@@ -33,10 +33,10 @@ func TestDevWindows(t *testing.T) {
 		build = nil
 		onMain(func() { devWindows.loaded, devWindows.list, devWindows.created = false, nil, 0 })
 	}
-	onMain(func() { devLaunched, devWindowsFile = true, file })
+	onMain(func() { devLaunched.Store(true); devWindowsFile = file })
 	relaunch()
 	t.Cleanup(func() {
-		onMain(func() { devLaunched, devWindowsFile = false, "" })
+		onMain(func() { devLaunched.Store(false); devWindowsFile = "" })
 		relaunch()
 		windowStateDelay = delay
 	})
@@ -110,7 +110,7 @@ func TestDevWindows(t *testing.T) {
 
 	// Without mygo dev, nothing is kept.
 	relaunch()
-	onMain(func() { devLaunched = false })
+	onMain(func() { devLaunched.Store(false) })
 	plain, _ := open(opts)
 	if slot := onMainValue(func() int { return plain.devSlot }); slot != 0 {
 		t.Errorf("a window of an app mygo dev did not launch has the place %d", slot)

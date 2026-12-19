@@ -4,32 +4,84 @@ import (
 	"math"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-// A Frame is the frame of a composition a view builds: its Index, counted
+// A Frame is the frame of a composition a view shows: its index, counted
 // from 0 at the start of the composition, or of the sequence showing the
 // view (Sequence, Shift), of Count frames at FPS frames a second.
 //
-// What a view shows follows from the frame alone, as a function of
-// Index: Interpolate and Spring turn it into positions, opacities and
+// A view runs once, as every view of package ui does, and follows the
+// frame as it follows signals: what it shows of the frame it reads in a
+// binding, which runs again for each frame made.
+//
+//	ui.Text("Hello").Style(s.Dynamic(func() s.Attr {
+//		return s.Opacity(float32(f.Interpolate([]float64{0, 20}, []float64{0, 1})))
+//	}))
+//
+// Interpolate and Spring turn the frame into positions, opacities and
 // colors, and Sequence shows a part of the video during some of its
-// frames. ui's own animations (Animate, Spring, Transition) move with the
-// video's clock too, but from what the frames before showed.
+// frames. ui's own animations (a Transition) move with the video's clock
+// too, from what the frames before showed.
 type Frame struct {
-	// Index is the frame's, from 0, and Count the frames of the
-	// composition or sequence.
-	Index, Count int
+	// Count is the frames of the composition or sequence.
+	Count int
 	// FPS is the frames a second.
 	FPS float64
 
-	// s is the render the frame is of, nil for a Frame made by hand; at is
-	// the index in the composition of this frame.
-	s  *session
-	at int
-	// sub is how far, in frames, the time the view builds is from Index's:
-	// before it, below 0, while motion blur samples the shutter's time.
-	sub float64
+	// s is the render the frame is of, nil for a Frame made by hand
+	// (FrameAt), whose index and sub are its own.
+	s     *session
+	index int
+	sub   float64
+	// up is the frame this one is a part of (Shift, Loop), which it maps
+	// with from and loop: its index is up's minus from, modulo loop when
+	// loop is more than 0.
+	up         *Frame
+	from, loop int
+}
+
+// position is where a render is: the frame of the composition it makes,
+// and how far, in frames, the time it makes it at is from the frame's,
+// below 0 while motion blur samples the shutter's time.
+type position struct {
+	index int
+	sub   float64
+}
+
+// FrameAt returns frame index of count at fps frames a second, as a view
+// is shown it alone, for tests and for Interpolate's maths.
+func FrameAt(index, count int, fps float64) Frame {
+	return Frame{index: index, Count: count, FPS: fps}
+}
+
+// at returns the frame's index and its fraction: read from the render as
+// a signal is, so that what reads it in a binding follows it.
+func (f Frame) at() (int, float64) {
+	if f.up == nil {
+		if f.s == nil {
+			return f.index, f.sub
+		}
+		p := f.s.pos.Get()
+		return p.index, p.sub
+	}
+	i, sub := f.up.at()
+	g := i - f.from
+	if f.loop > 0 {
+		g = ((g % f.loop) + f.loop) % f.loop
+		if g == 0 && sub < 0 && i-f.from != 0 {
+			// A sample just before the loop starts again is at its end.
+			g = f.loop
+		}
+	}
+	return g, sub
+}
+
+// Index returns the frame's index, from 0.
+func (f Frame) Index() int {
+	i, _ := f.at()
+	return i
 }
 
 // Exact returns where the frame is, in frames: Index, or a fraction
@@ -37,7 +89,10 @@ type Frame struct {
 // before the frame (Composition.MotionBlur). What moves with Exact,
 // Seconds, Time, Interpolate and Spring blurs; what moves with Index,
 // a whole number, does not.
-func (f Frame) Exact() float64 { return float64(f.Index) + f.sub }
+func (f Frame) Exact() float64 {
+	i, sub := f.at()
+	return float64(i) + sub
+}
 
 // Time returns how long after the start of the composition, or sequence,
 // the frame shows.
@@ -70,55 +125,57 @@ func (f Frame) Frames(d time.Duration) int {
 }
 
 // Shift returns the frame as a sequence of count frames starting at from
-// sees it, and whether the sequence shows then: Index is f.Index-from,
-// within 0 and count. A count of 0 or less lasts to the end of f's.
-func (f Frame) Shift(from, count int) (Frame, bool) {
+// sees it: its Index is f.Index()-from, and it Shows within 0 and count.
+// A count of 0 or less lasts to the end of f's.
+func (f Frame) Shift(from, count int) Frame {
 	if count <= 0 {
 		count = f.Count - from
 	}
-	g := f
-	g.Index, g.Count = f.Index-from, count
-	return g, g.Index >= 0 && g.Index < count
+	up := f
+	return Frame{Count: count, FPS: f.FPS, s: f.s, up: &up, from: from}
+}
+
+// Shows reports whether the frame is within its Count, as the frame of a
+// sequence (Shift) is while the sequence plays.
+func (f Frame) Shows() bool {
+	i := f.Index()
+	return i >= 0 && i < f.Count
 }
 
 // Loop returns the frame as a sequence of count frames playing again and
-// again sees it: Index is f.Index modulo count.
+// again sees it: Index is f.Index() modulo count.
 func (f Frame) Loop(count int) Frame {
 	if count <= 0 {
 		panic("render: Loop takes a positive count")
 	}
-	g := f
-	g.Index, g.Count = ((f.Index%count)+count)%count, count
-	if g.Index == 0 && f.sub < 0 && f.Index != 0 {
-		// A sample just before the loop starts again is at its end.
-		g.Index = count
-	}
-	return g
+	up := f
+	return Frame{Count: count, FPS: f.FPS, s: f.s, up: &up, loop: count}
 }
 
 // Sequence shows view during count frames from from, given the frame as
 // the sequence sees it (Shift), in a layer that fills the parent, above
 // the layers before it, as video editors stack clips. A count of 0 or
-// less lasts to the end of f's. The layer stays in the layout while the
-// sequence does not show, empty, so that the elements after it keep their
-// identities.
-func (f Frame) Sequence(c *ui.Context, from, count int, view func(f Frame)) {
-	g, ok := f.Shift(from, count)
-	Layer(c).Children(func() {
-		if ok {
-			view(g)
-		}
+// less lasts to the end of f's. view runs as the sequence starts showing,
+// and what it made goes as it stops; the layer stays in the layout
+// meanwhile, empty.
+func (f Frame) Sequence(from, count int, view func(f Frame)) {
+	g := f.Shift(from, count)
+	Layer().Children(func() {
+		ui.Show(g.Shows, func() { view(g) })
 	})
 }
+
+// layer is the style of Layer.
+var layer = style.Of(style.Position(style.Absolute), style.Top(0), style.Right(0), style.Bottom(0), style.Left(0))
 
 // Layer returns a box filling its parent, laid out apart from its
 // siblings, over those before it: for what overlaps, as the layers of a
 // video.
-func Layer(c *ui.Context) ui.Element {
-	return ui.Box(c).Absolute().Top(0).Right(0).Bottom(0).Left(0)
+func Layer() ui.Element {
+	return ui.Box().BaseStyle(layer)
 }
 
-// Interpolate maps f.Index from the frames in to the values out, as the
+// Interpolate maps f.Exact() from the frames in to the values out, as the
 // package's Interpolate does.
 func (f Frame) Interpolate(in, out []float64, o ...Interpolation) float64 {
 	return Interpolate(f.Exact(), in, out, o...)
@@ -214,7 +271,7 @@ func Interpolate(x float64, in, out []float64, o ...Interpolation) float64 {
 
 // InterpolateColor maps x from in to the colors out as Interpolate maps
 // it to numbers, mixing them in sRGB, outside in's range clamped.
-func InterpolateColor(x float64, in []float64, out []ui.Color, o ...Interpolation) ui.Color {
+func InterpolateColor(x float64, in []float64, out []style.Color, o ...Interpolation) style.Color {
 	if len(in) < 2 || len(in) != len(out) {
 		panic("render: InterpolateColor takes as many inputs as outputs, two at least")
 	}

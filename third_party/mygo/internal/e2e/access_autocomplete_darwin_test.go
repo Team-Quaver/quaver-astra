@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -16,13 +18,14 @@ import (
 // such attribute.
 func TestAccessAutoComplete(t *testing.T) {
 	var frames atomic.Int32
-	var city, word, note string
-	view := func(c *ui.Context) {
-		frames.Add(1)
-		ui.Column(c).Padding(20).Gap(10).Children(func() {
-			ui.Autocomplete(c, &city, []string{"Paris", "Prague"}).Label("City")
-			ui.TextInputBase(c, &word).Role(ui.RoleComboBox).Label("Word").AutoComplete(ui.AutoCompleteBoth)
-			ui.TextInput(c, &note).Label("Note")
+	city, word, note := ui.NewSignal(""), ui.NewSignal(""), ui.NewSignal("")
+	view := func() {
+		ui.Column().Style(style.Padding(20), style.Gap(10)).Draw(countFrames(&frames)).Children(func() {
+			ui.Combobox(city, []string{"Paris", "Prague"}).Label("City")
+			ui.TextInput(word).Label("Word").Access(func(n *platform.AccessNode) {
+				n.Role, n.AutoComplete = platform.RoleComboBox, platform.AutoCompleteBoth
+			})
+			ui.TextInput(note).Label("Note")
 		})
 	}
 	w := newWindow(t, mygo.WindowOptions{Title: "Autocomplete", Width: 400, Height: 300, Content: ui.View(view)})

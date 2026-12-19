@@ -6,6 +6,7 @@ package sensors
 import (
 	"context"
 	"encoding/json"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -32,8 +33,13 @@ type Reading struct {
 	Time    time.Time
 }
 
+// watches numbers the calls of Watch: the native code reads a sensor once for
+// all of them, until the last stops.
+var watches atomic.Int64
+
 // Watch calls fn on the main thread with what a sensor reads, every interval
-// (at the least what the system allows), until stop is called.
+// (at the least what the system allows), until stop is called. Where several
+// watch a sensor, all hear it as often as the shortest of their intervals.
 func Watch(ctx context.Context, s Sensor, interval time.Duration, fn func(Reading)) (stop func(), err error) {
 	p := mygo.Native(pluginID)
 	off := p.On(string(s), func(data []byte) {
@@ -45,13 +51,14 @@ func Watch(ctx context.Context, s Sensor, interval time.Duration, fn func(Readin
 			fn(Reading{r.X, r.Y, r.Z, time.UnixMilli(r.T)})
 		}
 	})
-	args := map[string]any{"sensor": string(s), "intervalMs": interval.Milliseconds()}
-	if err := p.Call(ctx, "start", args, nil); err != nil {
-		off()
-		return nil, err
-	}
-	return func() {
+	args := map[string]any{"sensor": string(s), "intervalMs": interval.Milliseconds(), "watch": watches.Add(1)}
+	stop = func() {
 		off()
 		go p.Call(context.Background(), "stop", args, nil)
-	}, nil
+	}
+	if err := p.Call(ctx, "start", args, nil); err != nil {
+		stop()
+		return nil, err
+	}
+	return stop, nil
 }

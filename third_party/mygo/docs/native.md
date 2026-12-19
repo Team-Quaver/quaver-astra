@@ -156,6 +156,33 @@ mygo.NewNotification(mygo.NotificationOptions{
 }).Show()
 ```
 
+`Level` sets how much a notification interrupts. The default,
+`mygo.NotificationActive`, shows a banner and plays the sound.
+`mygo.NotificationPassive` puts the notification straight into the
+system's notification history, with no banner and no sound, also while the
+app is in the foreground: for an app that already alerted the user in its
+own window, as a tray app's panel that a Focus does not hide, and still
+keeps each event for a user who was away. Without it, the user would see
+two alerts:
+
+```go
+showAlertPanel(event) // the app's own alert
+mygo.NewNotification(mygo.NotificationOptions{
+	ID:    "event:" + event.ID,
+	Title: "Blocked",
+	Body:  event.Summary,
+	Level: mygo.NotificationPassive, // to Notification Center only
+}).Show()
+```
+
+| Level | macOS 12+, iOS 15+ | Android | Windows | Linux |
+| --- | --- | --- | --- | --- |
+| `NotificationActive` | `interruptionLevel` active: a banner and the sound | the default channel | a balloon, shown as a toast | the notification |
+| `NotificationPassive` | `interruptionLevel` passive: Notification Center only | a channel of minimum importance: the shade only, no status bar icon, sound or pop-up | a balloon without sound: its toast still pops up, as balloons have no history-only mode | ignored: the notification |
+| `NotificationTimeSensitive` | `interruptionLevel` time-sensitive: through a Focus that allows it, with the `com.apple.developer.usernotifications.time-sensitive` entitlement | as active | as active | ignored: the notification |
+
+Older macOS and iOS versions ignore the level.
+
 ### Sender avatars on macOS
 
 An incoming direct message can supply a sender to display a prominent
@@ -192,6 +219,11 @@ provisioning profile, including for Developer ID distribution: set
 profile must authorize the app's identifier, certificate and entitlements.
 Do not add the restricted entitlement to an ad-hoc build: macOS can refuse
 to launch it.
+
+`mygo.NotificationSendersSupported()` reports without side effects whether the
+running bundle is entitled and configured (`NSUserActivityTypes` contains
+`INSendMessageIntent`) for sender avatars; on other platforms it returns
+`false`.
 
 MyGo checks the signed entitlement before donating the incoming message to
 SiriKit and updating its notification content. Without the capability, with
@@ -235,6 +267,24 @@ mygo.Shell.TrashItem(path)                     // to the trash
 mygo.Shell.PreviewItem(path)                   // Quick Look, as the space bar does
 mygo.Shell.Beep()
 ```
+
+Use `RevealItem` when you need to report an error selecting a file or
+directory in its parent folder. A relative path starts at the working
+directory. An empty path or a missing item fails before the request reaches
+the file manager.
+
+```go
+if err := mygo.Shell.RevealItem(path); err != nil {
+	log.Printf("Cannot show %q in its folder: %v", path, err)
+}
+```
+
+A nil error means the system accepted the request. Finder and Explorer
+may still be opening their windows. On Linux, if the desktop lacks
+`org.freedesktop.FileManager1.ShowItems`, opening the parent folder
+without a selection counts as success. A refusal from the file manager
+or a failure to open the folder returns an error. On phones and in
+browsers the error matches `errors.ErrUnsupported`.
 
 `TrashItem` fails and leaves the item where it is when it cannot go to
 the trash. On Windows that is an item too big for the recycle bin, or on
@@ -308,6 +358,54 @@ goroutine, and returns in tens of milliseconds. Drawing icons takes a few
 milliseconds each, on the main thread: draw those that show, and keep
 them.
 
+### Starting a new process
+
+`Shell.LaunchAppWithOptions(app, opts)` behaves like `LaunchApp` when
+`Args` and `Dir` are empty and `Env` is nil. Setting any of them, even
+`Env: []string{}`, requests a new process. To start one by path without
+listing installed apps, use `LaunchExecutable`. It starts a new process
+even with zero options.
+
+```go
+opts := mygo.LaunchOptions{
+	Args: []string{"--open", "meeting notes.txt"},
+	Env:  append(os.Environ(), "EDITOR_MODE=review"),
+	Dir:  projectDir,
+}
+err := mygo.Shell.LaunchExecutable(editorPath, opts)
+```
+
+The executable path is relative to the caller's working directory if
+it isn't absolute. MyGo never searches `PATH`. Each argument goes to the
+program as one value, without shell expansion. Leave off the program
+name and any quoting you would use in a terminal.
+
+`Env` follows Go's `os/exec` rules. A nil slice inherits the environment
+and setting `Dir` then updates `PWD` on macOS and Linux. A non-nil slice
+replaces the environment with the given `KEY=value` pairs, last value
+per key winning. An empty slice inherits nothing. Windows adds
+`SYSTEMROOT` if missing. Choose the executable and the variables you
+pass to it in trusted Go code.
+
+- **macOS** accepts executables and `.app` bundles. A bundle starts through
+  LaunchServices as a new instance, as `open -n` does, and asks for privacy
+  permissions as itself. It starts in `/`, so `Dir` returns an error
+  matching `errors.ErrUnsupported`: launch the executable in
+  `Contents/MacOS` instead. Its `Env` is added to the environment, not
+  replacing it. The call returns once the app has checked in with
+  LaunchServices, without holding the main thread. An executable runs
+  directly and doesn't request focus. Activating a running app can't change
+  its arguments, environment or working directory.
+- **Windows** needs a path to an `.exe`. Go quotes arguments for programs
+  using the usual `CommandLineToArgvW` rules. Start menu items, shortcuts
+  and batch files cannot take these options.
+- **Linux** needs the executable itself. Use `LaunchApp` for a `.desktop`
+  entry. MyGo leaves its `Exec` line and D-Bus activation to GIO.
+
+Unsupported targets return an error matching `errors.ErrUnsupported`.
+The call reports startup errors and returns without waiting for exit.
+The program may itself forward the request to a running instance and quit.
+
 ## Displays
 
 `mygo.Screen` describes the connected displays, in device-independent
@@ -366,8 +464,8 @@ p.HighContrast       // the desktop asks for more contrast
 p.TextScale          // how many times larger text should be; 1 is the usual size
 ```
 
-The accent is 8-bit sRGB with straight alpha; `ui.RGB(p.Accent.R, p.Accent.G, p.Accent.B)`
-makes it a `ui.Color` for drawing of your own.
+The accent is 8-bit sRGB with straight alpha; `style.RGB(p.Accent.R, p.Accent.G, p.Accent.B)`
+makes it a `style.Color` for drawing of your own.
 
 `ReduceMotion` is macOS's Reduce Motion, Windows's animation effects and
 GNOME's animations turned off, and KDE's Instant animation speed (the
@@ -432,6 +530,15 @@ threads, and on hybrid processors moves them to the efficiency cores.
 to Windows again, so an app that shows its window again is treated as
 Windows treats any other. Linux desktops do not slow an app out of sight,
 and do nothing for `KeepRunning`.
+
+Phones suspend an app soon after it leaves the screen, which drops the
+connection of an SSH session or a transfer the user just started.
+`KeepRunning` gives it time to finish there: on iOS a background task
+(`beginBackgroundTask`), about 30 seconds, ended before iOS suspends the
+app; on Android a short foreground service, about 3 minutes, whose
+notification shows the reason. Android starts one only while the app is
+in front, so hold it as the work starts. Work that can wait for the system
+belongs to the background plugin.
 
 On Linux, `OnLockScreen` is called when the screen saver starts,
 which usually locks the screen, and `IdleTime` is 0 on desktops that do not
@@ -583,6 +690,12 @@ request:
    by CFNetwork, with setup scripts; on Linux GIO's default proxy
    resolver, as WebKitGTK. Without an answer, requests go direct.
 
+Apps with their own proxy selection can use `netproxy.System(req.URL)`
+in a custom `http.Transport.Proxy` function. It goes straight to the
+system resolver, so the app can apply its own overrides and bypass rules
+before asking the system. It returns `nil` for a direct connection,
+including loopback.
+
 The system's answer for a scheme and host is kept for 5 seconds, so
 turning the proxy on or off, or changing it, applies to the requests that
 follow while the app runs. Requests under way, such as a download or a
@@ -615,11 +728,18 @@ mygo.Secrets.Delete("github-token") // on sign out; nil when there is none
 A secret may be at most `mygo.MaxSecretSize` (2560) bytes, the most the
 Credential Manager keeps, and a key at most 256 bytes. To keep more,
 encrypt it into a file in the user data directory with a key kept in
-`Secrets`. The methods are safe from any goroutine, also before `Run`, and
-may block while the system asks the user something, e.g. to unlock the
-keyring; on the main thread the app keeps handling events meanwhile. To
-use them from the page, bind a backend method that calls them, so that
-only what the page needs crosses into it.
+`Secrets`. A secret may be empty, and `Get` then returns it empty, not
+`ErrSecretNotFound`. On macOS an empty secret stored without options
+replaces the login keychain's item, which is deleted and added again
+without the old item's other attributes: another app the old item let
+read it, such as an Electron app that stored it, is asked again, and a
+`Set` that fails meanwhile leaves the key without a secret, or with the
+one stored with options before. The methods are safe from any
+goroutine, also before `Run`, and may block while the system asks the
+user something, e.g. to unlock the keyring; on the main thread the app
+keeps handling events meanwhile. To use them from the page, bind a
+backend method that calls them, so that only what the page needs
+crosses into it.
 
 A store keeps a secret under a service and an account: `Secrets` takes the
 key for the account and the app's identifier (`identifier` of
@@ -643,6 +763,79 @@ identity, while Linux and Windows let them read. `mygo dev` signs every
 build with the user's Apple Development identity, so "Always Allow" lasts
 across rebuilds; apps signed ad hoc, as without one, with `-sign -` or with
 `go run`, are asked again after each build.
+
+### Secrets for this device and its user
+
+`Set` takes `mygo.SecretOptions` to keep a secret off backups and other
+devices, and to have the system release it only once the user confirmed
+it's them, with Face ID, Touch ID, a fingerprint or the device's passcode:
+
+```go
+err := mygo.Secrets.Set("signing-key", key, mygo.SecretOptions{
+	Presence: mygo.SecretPresenceBiometry, // or SecretPresenceUser: biometry or the passcode
+})
+
+key, err := mygo.Secrets.Prompt("Sign the release").Get("signing-key")
+switch {
+case errors.Is(err, mygo.ErrSecretCanceled):
+	// The user dismissed the prompt: offer to try again.
+case errors.Is(err, mygo.ErrSecretInvalidated):
+	// Fingers or faces changed since it was stored: no one can read it.
+	mygo.Secrets.Delete("signing-key") // and sign in again another way
+}
+```
+
+`ThisDeviceOnly` keeps a secret from being synced to the user's other
+devices, and on iOS, macOS and Android from being restored onto another
+one from a backup or by migrating; on Linux and Windows the secret stays
+on this computer, but can follow a backup of the user's profile restored
+onto another. A presence implies it. `Set` never shows a presence's
+prompt (on macOS it may ask the user, as `Get` may, to let the app change
+what another app or a differently signed build stored in the login
+keychain); `Get` of a secret with a presence shows the
+system's prompt with the reason `Prompt` gives, and waits for the user.
+Read such a secret on a goroutine, as the user takes their time: on the
+main thread the app runs its events meanwhile, but on Android a read in
+the handler of a key, which the system waits for, holds its UI thread
+until the user answers, and after 5 seconds Android says the app isn't
+responding. On macOS the calls of one key take turns, so a `Set` or
+`Delete` of a key whose prompt is showing waits for the user's answer:
+make those off the main goroutine too. Other code of
+the app, and a copy of the store, can't read the secret without the user:
+the system itself releases it.
+
+| | `ThisDeviceOnly` | `SecretPresenceUser`, `SecretPresenceBiometry` |
+|---|---|---|
+| iOS | `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` | an access control (`.userPresence`, `.biometryCurrentSet`), `WhenUnlockedThisDeviceOnly`; Face ID needs `NSFaceIDUsageDescription` in `ios.infoPlist` |
+| macOS | the data protection keychain, as on iOS | the data protection keychain, as on iOS |
+| Android | what every secret is: encrypted with a key that never leaves the device, so that a copy in another device's backup reads as `ErrSecretInvalidated` | Android 11: a key of Android's keystore that decrypts only after `BiometricPrompt`, invalidated by new biometry for `SecretPresenceBiometry`; needs `USE_BIOMETRIC` in `android.permissions` |
+| Windows | the credential stays on this computer (`CRED_PERSIST_LOCAL_MACHINE`) rather than roaming with a domain profile; a restored backup of the user's profile brings it along | `errors.ErrUnsupported` |
+| Linux | what every secret is: the Secret Service syncs nothing; a restored backup of the user's keyring brings it along | `errors.ErrUnsupported` |
+| browsers | `errors.ErrUnsupported` | `errors.ErrUnsupported` |
+
+On macOS the data protection keychain needs the app signed with a
+keychain access group that its provisioning profile grants: a
+`keychain-access-groups` entitlement of `<team ID>.<identifier>` in
+`macos.entitlements` and the profile in `macos.provisioningProfile`
+(`mygo dev -sign <identity>` signs with them too, for an identifier the
+profile grants).
+An app without it, as with `go run`, `mygo dev` without a profile or an ad
+hoc signature, gets `errors.ErrUnsupported` from such a `Set`, rather than
+a secret kept as a plain one; macOS ends an app signed ad hoc with the
+entitlement as it starts. Plain secrets stay in the login keychain.
+
+A secret stored with options is a new item: `Set` with other options, or
+none, replaces it and its options, without asking the user. Storing a
+secret with a presence needs a passcode (on Android, a screen lock), and
+biometry enrolled for `SecretPresenceBiometry`: without them `Set` fails
+with an error that says the device "can't confirm the user", none of
+`ErrSecretCanceled`, `ErrSecretInvalidated` and `errors.ErrUnsupported`,
+and the secret stored before stays. On Android, reading one needs the app
+on screen.
+`SecretPresenceBiometry` stops working where biometry is locked out after
+failed attempts, until the user unlocks the device with the passcode.
+In the iOS simulator the keychain keeps access controls but never asks:
+check the prompt on a device.
 
 Where there is no credential store, the methods fail with an error for
 which `errors.Is(err, errors.ErrUnsupported)` holds: in browsers, and on
@@ -811,6 +1004,7 @@ the shortcut does, and tells the app the keys the shortcut got:
 
 ```go
 err := mygo.GlobalShortcut.RegisterWith("CmdOrCtrl+Alt+.", mygo.GlobalShortcutOptions{
+	ID:          "stop-all",
 	Description: "Stop all",
 	OnKeys: func(keys string) {
 		// "Ctrl+Alt+.", other keys the user picked, or "" for none.
@@ -820,7 +1014,77 @@ err := mygo.GlobalShortcut.RegisterWith("CmdOrCtrl+Alt+.", mygo.GlobalShortcutOp
 ```
 
 Without a description the desktop shows the accelerator in its place.
+`ID` is what the desktop keeps the shortcut by, and what a user's
+configuration names it by, as Hyprland's `hl.dsp.global("myapp:stop-all")`:
+give one that says what it does, and keep it as the app's keys change, so
+the keys the user gave it stay. Without one it is the accelerator.
 `OnKeys` runs on the main thread once the desktop answered and again when
 the user changes the keys; it gets them as the desktop writes them, so show
 them as they are. Where the app takes the keys itself (macOS, Windows, X11)
 it is not called, and the shortcut has its accelerator's keys.
+
+## Testing
+
+Package `apptest` runs an app's own tests on a fake desktop, so that the
+code wiring the app to the system is tested as it is: the functions that
+show dialogs and notifications, set the badge, open URLs and make windows.
+Nothing shows on the screen, and only tests import it, so a built app links
+none of it. `apptest.Run` in `TestMain` runs the tests inside the app, with
+`App.Run` on the main goroutine, as `main` runs the app:
+
+```go
+func TestMain(m *testing.M) {
+	os.Exit(apptest.Run(m))
+}
+```
+
+A test answers the dialogs the app will show, calls the app's own
+function, and reads what it asked of the desktop:
+
+```go
+func TestArchive(t *testing.T) {
+	apptest.Reset()
+	apptest.AnswerOpen([]string{"a.pdf"})                // the picker returns this
+	apptest.AnswerMessage(mygo.MessageResult{Button: 1}) // Delete
+	app.archiveSelected()                                // the app's real function
+
+	got := apptest.Dialogs() // the picker, then the question
+	if len(got) != 2 || got[1].Message.Parent != app.main {
+		t.Fatalf("dialogs = %+v", got)
+	}
+	if got := apptest.Badge(); got != "3" {
+		t.Errorf("badge = %q", got)
+	}
+}
+```
+
+- **Dialogs.** `AnswerOpen`, `AnswerSave` and `AnswerMessage` answer the
+  next dialog of their kind, one call per dialog, in order; a dialog
+  without an answer is canceled, a message dialog as Escape does, which
+  chooses its `CancelButton`. `Dialogs` returns those shown, each with the
+  options it showed (`Open`, `Save` or `Message`, with its `Parent`) and
+  whether an answer was given.
+- **Notifications.** `Notifications` returns those shown and not closed,
+  in order, with their IDs; `ClickNotification(id)` clicks one as the user
+  does and returns once the app's `OnClick` and `App.OnNotificationClick`
+  listeners ran, and an ID the app did not show is one of an earlier run.
+  `FailNotifications(mygo.ErrNotificationsDenied)` has them refused.
+- **File manager.** `Revealed` records requests from `Shell.RevealItem`
+  (absolute paths) and `Shell.ShowItemInFolder` (paths as given).
+  `FailReveals(err)` makes `RevealItem` report an error until
+  `FailReveals(nil)` restores normal replies.
+- **App launches.** `Launches` records the path and options without
+  starting anything. `NewProcess` tells whether a new process was requested.
+- **The rest.** `Badge` is the text `App.SetBadgeCount` and
+  `App.Dock.SetBadge` put on the icon, `OpenedURLs` the URLs of
+  `Shell.OpenExternal`, `Trashed` the paths of `Shell.TrashItem`, which
+  stay where they are, and `Windows` the windows the app created, closed
+  ones too.
+
+The tests share the app and its process. `Reset` forgets the dialogs, the
+answers left, the URLs, the launches, the revealed and trashed paths and the windows,
+so that a test reads only its own. The app keeps its windows,
+notifications and badge. It keeps running when its last window
+closes, as one with an `App.OnWindowAllClosed` listener does; a test that
+quits it ends it for the tests after it. Views of native UI are tested
+with a [`Tester`](ui/testing.md).

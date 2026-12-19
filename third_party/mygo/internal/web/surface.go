@@ -3,6 +3,7 @@
 package web
 
 import (
+	"image"
 	"log"
 	"math"
 	"strconv"
@@ -29,6 +30,18 @@ type surface struct {
 	ctx2d         js.Value
 	image         js.Value // ImageData of the frames drawn in memory
 	rgba          []byte
+	// dmgImages caches scratch ImageDatas by size, so PresentDamage
+	// doesn't allocate one per rect: damage rectangles often repeat
+	// (a button, a line of text), differing by a pixel as glyphs change.
+	dmgImages [8]dmgImage
+	dmgImageN int
+	// full asks the next PresentDamage for the whole frame: the 2D
+	// canvas lost what it showed, as when the browser evicts a tab's
+	// canvas in the background (contextlost) or restores the page.
+	full bool
+	// shownW and shownH are the size of the frame the 2D canvas shows: a
+	// frame of another size, the canvas resized and cleared, shows whole.
+	shownW, shownH int
 
 	// width and height are the canvas's size in DIPs, CSS pixels, and
 	// scale the device pixels of one.
@@ -48,6 +61,9 @@ type surface struct {
 	// held are the keys the content got pressed and not yet released,
 	// whose key ups an input method or Command may keep (key).
 	held platform.HeldKeys
+
+	// capture gives the content every key pressed first (CaptureKeys).
+	capture bool
 
 	// downX and downY place the last press, where a context menu opens.
 	downX, downY float64
@@ -144,6 +160,21 @@ func (s *surface) listen() {
 			s.RequestFrame()
 		}
 	})
+	if s.gl == nil {
+		// A 2D canvas the browser took the memory of (Chrome does, of
+		// background tabs) comes back blank: the next frame paints it all.
+		// So does a page back from the back/forward cache.
+		renew := func() {
+			s.full = true
+			s.send(platform.SurfaceEvent{Kind: platform.SurfaceRenew})
+		}
+		s.on(c, "contextrestored", true, func(js.Value) { renew() })
+		s.on(js.Global(), "pageshow", true, func(e js.Value) {
+			if e.Get("persisted").Truthy() {
+				renew()
+			}
+		})
+	}
 	if s.gl != nil {
 		s.on(c, "webglcontextlost", false, func(e js.Value) { e.Call("preventDefault") })
 		s.on(c, "webglcontextrestored", true, func(js.Value) {
@@ -164,14 +195,20 @@ func (s *surface) listen() {
 		if !primary(e) {
 			return
 		}
+		if samples := coalescedPointerEvents(e); samples.Truthy() {
+			for i := range samples.Length() {
+				s.sendPointerSample(platform.PointerMove, samples.Index(i))
+			}
+		} else {
+			s.sendPointerSample(platform.PointerMove, e)
+		}
 		x, y := s.point(e)
-		pointer, pressure := device(e)
-		s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: x, Y: y, Mods: s.mods(e), Pointer: pointer, Pressure: pressure})
 		// A button pressed or released while another is held comes as a
 		// move, which pointerdown and pointerup leave out; the desktop's
 		// windows hear each button.
 		if kind, b, ok := chord(e.Get("button").Int(), e.Get("buttons").Int()); ok {
-			ev := platform.SurfaceEvent{Kind: kind, X: x, Y: y, Button: b, Mods: s.mods(e), Pointer: pointer, Pressure: pressure}
+			ev := pointerSample(kind, e)
+			ev.X, ev.Y, ev.Button, ev.Mods = x, y, b, s.mods(e)
 			if kind == platform.PointerDown {
 				s.downX, s.downY = x, y
 				ev.Clicks = s.clicks.Press(b, x, y, uint32(e.Get("timeStamp").Float()), platform.DefaultDoubleClick)
@@ -202,8 +239,9 @@ func (s *surface) listen() {
 		b := buttonOf(button)
 		s.downX, s.downY = x, y
 		clicks := s.clicks.Press(b, x, y, uint32(e.Get("timeStamp").Float()), platform.DefaultDoubleClick) // browsers tell no double-click settings
-		pointer, pressure := device(e)
-		s.send(platform.SurfaceEvent{Kind: platform.PointerDown, X: x, Y: y, Button: b, Clicks: clicks, Mods: s.mods(e), Pointer: pointer, Pressure: pressure})
+		ev := pointerSample(platform.PointerDown, e)
+		ev.X, ev.Y, ev.Button, ev.Clicks, ev.Mods = x, y, b, clicks, s.mods(e)
+		s.send(ev)
 	})
 	s.on(c, "pointerup", true, func(e js.Value) {
 		s.touch(e, platform.TouchUp)
@@ -215,8 +253,9 @@ func (s *surface) listen() {
 			return
 		}
 		x, y := s.point(e)
-		pointer, _ := device(e)
-		s.send(platform.SurfaceEvent{Kind: platform.PointerUp, X: x, Y: y, Button: buttonOf(button), Mods: s.mods(e), Pointer: pointer})
+		ev := pointerSample(platform.PointerUp, e)
+		ev.X, ev.Y, ev.Button, ev.Mods = x, y, buttonOf(button), s.mods(e)
+		s.send(ev)
 	})
 	// The browser took the pointer, as a touch it scrolls or zooms the
 	// page with, or one the system took: its buttons go up with no
@@ -495,6 +534,48 @@ func primary(e js.Value) bool {
 	return p.Type() != js.TypeBoolean || p.Bool()
 }
 
+// coalescedPointerEvents returns the moves the browser merged into a
+// pointermove since the last frame, oldest first, its own the last, or
+// undefined where the browser tells none.
+func coalescedPointerEvents(e js.Value) js.Value {
+	if e.Get("getCoalescedEvents").Type() != js.TypeFunction {
+		return js.Undefined()
+	}
+	samples := e.Call("getCoalescedEvents")
+	if samples.Type() != js.TypeObject || samples.Length() == 0 {
+		return js.Undefined()
+	}
+	return samples
+}
+
+// sendPointerSample sends the pointer event e as one of kind.
+func (s *surface) sendPointerSample(kind platform.SurfaceEventKind, e js.Value) {
+	x, y := s.point(e)
+	ev := pointerSample(kind, e)
+	ev.X, ev.Y, ev.Mods = x, y, s.mods(e)
+	s.send(ev)
+}
+
+// pointerSample returns an event of kind with the device, pressure, time
+// and pen angles of the pointer event e.
+func pointerSample(kind platform.SurfaceEventKind, e js.Value) platform.SurfaceEvent {
+	pointer, pressure := device(e)
+	time, tiltX, tiltY, twist := 0.0, 0, 0, 0
+	if v := e.Get("timeStamp"); v.Type() == js.TypeNumber {
+		time = v.Float()
+	}
+	if v := e.Get("tiltX"); v.Type() == js.TypeNumber {
+		tiltX = v.Int()
+	}
+	if v := e.Get("tiltY"); v.Type() == js.TypeNumber {
+		tiltY = v.Int()
+	}
+	if v := e.Get("twist"); v.Type() == js.TypeNumber {
+		twist = v.Int()
+	}
+	return platform.SurfaceEvent{Kind: kind, Pointer: pointer, Pressure: pressure, Time: time, TiltX: tiltX, TiltY: tiltY, Twist: twist}
+}
+
 // touch sends a finger's pointer event as a touch of kind, by its
 // pointerId, with the size of its contact, for the views that follow each
 // finger (platform.TouchDown): the primary finger is the pointer as well.
@@ -505,7 +586,12 @@ func (s *surface) touch(e js.Value, kind platform.SurfaceEventKind) {
 	x, y := s.point(e)
 	_, pressure := device(e)
 	w, h := contact(e)
-	s.send(platform.SurfaceEvent{Kind: kind, ID: uint64(e.Get("pointerId").Int()), X: x, Y: y, Mods: s.mods(e), Pressure: pressure, Width: w, Height: h})
+	time := 0.0
+	if v := e.Get("timeStamp"); v.Type() == js.TypeNumber {
+		time = v.Float()
+	}
+	s.send(platform.SurfaceEvent{Kind: kind, ID: uint64(e.Get("pointerId").Int()), X: x, Y: y, Mods: s.mods(e), Pressure: pressure,
+		Width: w, Height: h, Time: time})
 }
 
 // cancelEvent returns the event of a pointer the browser took (pointercancel)
@@ -639,7 +725,7 @@ func (s *surface) key(e js.Value, down bool) {
 	}
 	k, physical, keyCode := keyOf(name, code), codeKey(code), platform.KeyCodeForDOM(code)
 	primary := mods&platform.ModCtrl != 0
-	if down && primary && mods&(platform.ModAlt|platform.ModShift) == 0 {
+	if down && primary && mods&(platform.ModAlt|platform.ModShift) == 0 && !s.capture {
 		switch k {
 		case platform.KeyV:
 			// The paste event brings the clipboard's text.
@@ -661,6 +747,10 @@ func (s *surface) key(e js.Value, down bool) {
 		return
 	}
 	switch {
+	case s.capture:
+		// What the browser keeps for itself (Cmd+W, Cmd+T, Ctrl+Tab)
+		// it does anyway.
+		e.Call("preventDefault")
 	case name == "F5" || name == "F11" || name == "F12":
 	case utf8.RuneCountInString(name) > 1 || primary:
 		e.Call("preventDefault")
@@ -749,7 +839,7 @@ func (s *surface) measure() bool {
 
 // pixels returns the size of frames, as package ui computes it.
 func (s *surface) pixels() (int, int) {
-	return int(math.Ceil(float64(float32(s.width) * float32(s.scale)))), int(math.Ceil(float64(float32(s.height) * float32(s.scale))))
+	return platform.FramePixels(float32(s.width), float32(s.height), float32(s.scale))
 }
 
 // drawFrame handles a frame of the browser's, when the content asked for
@@ -805,27 +895,85 @@ func (s *surface) PresentPixels(pix []byte, stride, width, height int) {
 	if s.ctx2d.IsUndefined() || s.ctx2d.IsNull() || width <= 0 || height <= 0 {
 		return
 	}
-	// ImageData holds straight RGBA; frames are premultiplied BGRA.
-	n := 4 * width * height
-	if cap(s.rgba) < n {
-		s.rgba = make([]byte, n)
-	}
-	rgba := s.rgba[:n]
-	for y := range height {
-		src, dst := pix[y*stride:][:4*width], rgba[4*width*y:][:4*width]
-		for x := 0; x < 4*width; x += 4 {
-			b, g, r, a := src[x], src[x+1], src[x+2], src[x+3]
-			if a != 0 && a != 255 {
-				r, g, b = unpremul(r, a), unpremul(g, a), unpremul(b, a)
-			}
-			dst[x], dst[x+1], dst[x+2], dst[x+3] = r, g, b, a
-		}
-	}
+	s.full, s.shownW, s.shownH = false, width, height
+	rgba := s.straight(pix, stride, image.Rect(0, 0, width, height))
 	if s.image.IsUndefined() || s.image.Get("width").Int() != width || s.image.Get("height").Int() != height {
 		s.image = s.ctx2d.Call("createImageData", width, height)
 	}
 	js.CopyBytesToJS(s.image.Get("data"), rgba)
 	s.ctx2d.Call("putImageData", s.image, 0, 0)
+}
+
+// straight returns the pixels of r of a premultiplied BGRA frame as
+// straight RGBA, which ImageData holds, in s.rgba.
+func (s *surface) straight(pix []byte, stride int, r image.Rectangle) []byte {
+	n := 4 * r.Dx() * r.Dy()
+	if cap(s.rgba) < n {
+		s.rgba = make([]byte, n)
+	}
+	toStraightRGBA(s.rgba[:n], pix, stride, r)
+	return s.rgba[:n]
+}
+
+// toStraightRGBA writes the pixels of r of a premultiplied BGRA frame to
+// dst, rows of r's width, as straight RGBA.
+func toStraightRGBA(dst, pix []byte, stride int, r image.Rectangle) {
+	w := 4 * r.Dx()
+	for y := 0; y < r.Dy(); y++ {
+		src, out := pix[(r.Min.Y+y)*stride+4*r.Min.X:][:w], dst[w*y:][:w]
+		for x := 0; x < w; x += 4 {
+			b, g, rr, a := src[x], src[x+1], src[x+2], src[x+3]
+			if a != 0 && a != 255 {
+				rr, g, b = unpremul(rr, a), unpremul(g, a), unpremul(b, a)
+			}
+			out[x], out[x+1], out[x+2], out[x+3] = rr, g, b, a
+		}
+	}
+}
+
+func (s *surface) PresentDamage(pix []byte, stride, width, height int, damage []image.Rectangle) {
+	if s.gl != nil || s.full || width != s.shownW || height != s.shownH {
+		s.PresentPixels(pix, stride, width, height)
+		return
+	}
+	if s.ctx2d.IsUndefined() || s.ctx2d.IsNull() || width <= 0 || height <= 0 {
+		return
+	}
+	frame := image.Rect(0, 0, width, height)
+	for _, d := range damage {
+		d = d.Intersect(frame)
+		if d.Empty() {
+			continue
+		}
+		rgba := s.straight(pix, stride, d)
+		img := s.dmgScratch(d.Dx(), d.Dy())
+		js.CopyBytesToJS(img.Get("data"), rgba)
+		s.ctx2d.Call("putImageData", img, d.Min.X, d.Min.Y)
+	}
+}
+
+// dmgImage is a scratch ImageData of one size, reused across frames.
+type dmgImage struct {
+	w, h int
+	img  js.Value
+}
+
+// dmgScratch returns a scratch ImageData of dw×dh, reusing a cached one
+// when a rectangle of that size was uploaded before.
+func (s *surface) dmgScratch(dw, dh int) js.Value {
+	for i := 0; i < s.dmgImageN; i++ {
+		if d := &s.dmgImages[i]; d.w == dw && d.h == dh {
+			return d.img
+		}
+	}
+	img := s.ctx2d.Call("createImageData", dw, dh)
+	if s.dmgImageN < len(s.dmgImages) {
+		s.dmgImages[s.dmgImageN] = dmgImage{dw, dh, img}
+		s.dmgImageN++
+	} else {
+		s.dmgImages[0] = dmgImage{dw, dh, img}
+	}
+	return img
 }
 
 func unpremul(c, a byte) byte { return byte(min(255, (int(c)*255+int(a)/2)/int(a))) }
@@ -843,6 +991,12 @@ var cursors = [...]string{
 	platform.CursorNoDrop: "no-drop",
 }
 
+// CaptureKeys gives the content every key pressed first: copying and
+// pasting keys come as keys rather than the browser's clipboard events,
+// and the browser does nothing with the keys it lets a page keep (F5,
+// Ctrl+S, Ctrl+P).
+func (s *surface) CaptureKeys(on bool) { s.capture = on }
+
 func (s *surface) SetCursor(c platform.Cursor) {
 	name := "default"
 	if int(c) < len(cursors) && cursors[c] != "" {
@@ -854,15 +1008,14 @@ func (s *surface) SetCursor(c platform.Cursor) {
 // SetTextInput moves the textarea to the caret, where input methods show
 // their candidates, and lets touch devices show their keyboard while an
 // element takes text: browsers show it, or hide it, as the inputmode of
-// the focused textarea changes. Keys of a hardware keyboard come either
-// way.
+// the focused textarea changes, in the layout of the input's keyboard.
+// Keys of a hardware keyboard come either way.
 func (s *surface) SetTextInput(t platform.TextInputState) {
-	if t.Active != s.text.Active {
-		mode := "none"
-		if t.Active {
-			mode = "text"
-		}
+	if mode := inputMode(t); mode != inputMode(s.text) {
 		s.input.Call("setAttribute", "inputmode", mode)
+	}
+	if ac := autocomplete(t); ac != autocomplete(s.text) {
+		s.input.Call("setAttribute", "autocomplete", ac)
 	}
 	s.text = t
 	st := s.input.Get("style")
@@ -874,6 +1027,55 @@ func (s *surface) SetTextInput(t platform.TextInputState) {
 	st.Set("left", ftoa(t.Caret.X)+"px")
 	st.Set("top", ftoa(t.Caret.Y)+"px")
 	st.Set("height", ftoa(max(t.Caret.H, 1))+"px")
+}
+
+// inputMode returns the textarea's inputmode for t: none while nothing
+// takes text, which hides the on-screen keyboard.
+func inputMode(t platform.TextInputState) string {
+	if !t.Active {
+		return "none"
+	}
+	switch t.Traits.Keyboard {
+	case platform.KeyboardNumber:
+		return "numeric"
+	case platform.KeyboardDecimal:
+		return "decimal"
+	case platform.KeyboardPhone:
+		return "tel"
+	case platform.KeyboardEmail:
+		return "email"
+	case platform.KeyboardURL:
+		return "url"
+	case platform.KeyboardSearch:
+		return "search"
+	}
+	// Both the default keyboard and KeyboardASCII use the text inputmode.
+	return "text"
+}
+
+// autocompletes are the textarea's autocomplete of each AutofillKind,
+// what the browser offers to fill in, as a code from a message.
+var autocompletes = [...]string{
+	platform.AutofillNone:        "off",
+	platform.AutofillUsername:    "username",
+	platform.AutofillPassword:    "current-password",
+	platform.AutofillNewPassword: "new-password",
+	platform.AutofillOneTimeCode: "one-time-code",
+	platform.AutofillEmail:       "email",
+	platform.AutofillName:        "name",
+	platform.AutofillPhone:       "tel",
+	platform.AutofillAddress:     "street-address",
+	platform.AutofillPostalCode:  "postal-code",
+	platform.AutofillCreditCard:  "cc-number",
+}
+
+// autocomplete returns the textarea's autocomplete for t: off while
+// nothing takes text.
+func autocomplete(t platform.TextInputState) string {
+	if k := int(t.Traits.Autofill); t.Active && k < len(autocompletes) {
+		return autocompletes[k]
+	}
+	return "off"
 }
 
 func (s *surface) UpdateAccessibility(*platform.AccessTree)  {}

@@ -13,18 +13,50 @@ type Rasterizer struct {
 	penX, penY     float32
 	firstX, firstY float32
 	open           bool
+	// span holds, for each row, the first and last cells of acc that
+	// edges added to, or an empty span: the rest of the row adds
+	// nothing to its running sum. A long thin path's mask is mostly such
+	// cells, which Mask then fills without summing, and Reset need not
+	// clear.
+	span [][2]int32
 }
 
 // Reset prepares the rasterizer for a w×h mask.
 func (z *Rasterizer) Reset(w, h int) {
+	// Only the spans edges added to hold anything but zeros.
+	for y, s := range z.span[:z.h] {
+		if s[0] <= s[1] {
+			clear(z.acc[y*z.w+int(s[0]) : y*z.w+int(s[1])+1])
+		}
+	}
 	z.w, z.h = w, h
 	if cap(z.acc) < w*h {
 		z.acc = make([]float32, w*h)
 	} else {
 		z.acc = z.acc[:w*h]
-		clear(z.acc)
+	}
+	if cap(z.span) < h {
+		z.span = make([][2]int32, h)
+	}
+	z.span = z.span[:h]
+	for y := range z.span {
+		z.span[y] = [2]int32{math.MaxInt32, -1}
 	}
 	z.open = false
+}
+
+// Size returns the size of the mask the rasterizer draws.
+func (z *Rasterizer) Size() (w, h int) { return z.w, z.h }
+
+// touch notes that edges add to cells x0 to x1 of row y: add moves those
+// left of the row to its first cell, and leaves out those right of it.
+func (z *Rasterizer) touch(y, x0, x1 int) {
+	if x0 >= z.w {
+		return
+	}
+	s := &z.span[y]
+	s[0] = min(s[0], int32(max(x0, 0)))
+	s[1] = max(s[1], int32(min(max(x1, 0), z.w-1)))
 }
 
 // MoveTo starts a contour, closing the previous one.
@@ -81,27 +113,108 @@ func (z *Rasterizer) LineTo(bx, by float32) {
 		dir = -1
 		ax, ay, bx, by = bx, by, ax, ay
 	}
-	if by-ay <= 0 || by <= 0 || ay >= float32(z.h) {
+	if !(by-ay > 0) || by <= 0 || ay >= float32(z.h) {
 		return
 	}
 	dxdy := (bx - ax) / (by - ay)
 	x := ax
-	y0 := int(math.Floor(float64(ay)))
-	y1 := int(math.Ceil(float64(by)))
-	if y0 < 0 {
+	var y0 int
+	if ay < 0 {
 		// Skip the rows above the mask.
 		x += dxdy * (0 - ay)
 		ay = 0
 		y0 = 0
+	} else {
+		y0 = int(ay)
 	}
-	y1 = min(y1, z.h)
+	var y1 int
+	if by >= float32(z.h) {
+		y1 = z.h
+	} else {
+		y1 = int(by)
+		if float32(y1) < by {
+			y1++
+		}
+	}
 	w := z.w
-	for y := y0; y < y1; y++ {
+	wLimit := float32(w - 2)
+	acc := z.acc
+	span := z.span
+	y := y0
+	if x >= 1 && bx >= 1 && x < wLimit && bx < wLimit {
+		for ; y < y1; y++ {
+			var dy float32
+			if y > y0 && y < y1-1 {
+				dy = 1
+			} else {
+				fy := float32(y)
+				dy = min(fy+1, by) - max(fy, ay)
+			}
+			xNext := x + dy*dxdy
+			d := dy * dir
+			x0, x1 := x, xNext
+			if dxdy < 0 {
+				x0, x1 = xNext, x
+			}
+			x0i := int(x0)
+			x0f := float32(x0i)
+			x1i := int(x1)
+			if float32(x1i) < x1 {
+				x1i++
+			}
+			hi := max(x1i, x0i+1)
+			if x0 < 0 || hi >= w {
+				// An edge from far away strays past bx, by the rounding
+				// of its x, and out of the row: the loop below takes the
+				// rest of it.
+				break
+			}
+			row := acc[y*w : y*w+w]
+			sp := &span[y]
+			if int32(x0i) < sp[0] {
+				sp[0] = int32(x0i)
+			}
+			if int32(hi) > sp[1] {
+				sp[1] = int32(hi)
+			}
+			_ = row[hi]
+			if x1i <= x0i+1 {
+				xmf := 0.5*(x+xNext) - x0f
+				dm := d * xmf
+				row[x0i] += d - dm
+				row[x0i+1] += dm
+			} else {
+				x1c := float32(x1i)
+				s := 1 / (x1 - x0)
+				x0fr := x0 - x0f
+				omx := 1 - x0fr
+				a0 := 0.5 * s * omx * omx
+				x1fr := x1 - x1c + 1
+				am := 0.5 * s * x1fr * x1fr
+				row[x0i] += d * a0
+				if x1i == x0i+2 {
+					row[x0i+1] += d * (1 - a0 - am)
+				} else {
+					a1 := s * (1.5 - x0fr)
+					row[x0i+1] += d * (a1 - a0)
+					ds := d * s
+					for xi := x0i + 2; xi < x1i-1; xi++ {
+						row[xi] += ds
+					}
+					a2 := a1 + s*float32(x1i-x0i-3)
+					row[x1i-1] += d * (1 - a2 - am)
+				}
+				row[x1i] += d * am
+			}
+			x = xNext
+		}
+	}
+	for ; y < y1; y++ {
 		fy := float32(y)
 		dy := min(fy+1, by) - max(fy, ay)
 		xNext := x + dy*dxdy
 		d := dy * dir
-		row := z.acc[y*w : (y+1)*w]
+		row := acc[y*w : y*w+w]
 		x0, x1 := x, xNext
 		if x0 > x1 {
 			x0, x1 = x1, x0
@@ -110,6 +223,7 @@ func (z *Rasterizer) LineTo(bx, by float32) {
 		x0f := float32(x0i)
 		x1i := int(math.Ceil(float64(x1)))
 		x1c := float32(x1i)
+		z.touch(y, x0i, max(x1i, x0i+1))
 		if x1i <= x0i+1 {
 			xmf := 0.5*(x+xNext) - x0f
 			add(row, x0i, d-d*xmf)
@@ -127,8 +241,16 @@ func (z *Rasterizer) LineTo(bx, by float32) {
 			} else {
 				a1 := s * (1.5 - x0fr)
 				add(row, x0i+1, d*(a1-a0))
-				for xi := x0i + 2; xi < x1i-1; xi++ {
-					add(row, xi, d*s)
+				ds := d * s
+				// The cells between, as add counts them, without a step
+				// for each of the millions there may be past the sides.
+				from, to := x0i+2, x1i-1
+				if from < 0 {
+					row[0] += ds * float32(min(to, 0)-from)
+					from = 0
+				}
+				for xi := from; xi < min(to, w); xi++ {
+					row[xi] += ds
 				}
 				a2 := a1 + s*float32(x1i-x0i-3)
 				add(row, x1i-1, d*(1-a2-am))
@@ -155,20 +277,60 @@ func add(row []float32, x int, v float32) {
 func (z *Rasterizer) Mask(dst []byte, stride int) {
 	z.ClosePath()
 	for y := 0; y < z.h; y++ {
+		out := dst[y*stride : y*stride+z.w]
+		row, from := z.row(y, out)
 		var acc float32
-		row := z.acc[y*z.w : (y+1)*z.w]
-		out := dst[y*stride:]
-		for x, v := range row {
-			acc += v
-			a := acc
-			if a < 0 {
-				a = -a
+		var cur uint8
+		if len(row) > 0 {
+			outSpan := out[from : from+len(row)]
+			for x, v := range row {
+				if v != 0 {
+					acc += v
+					cur = nonZero(acc)
+				}
+				outSpan[x] = cur
 			}
-			if a > 1 {
-				a = 1
-			}
-			out[x] = uint8(a*255 + 0.5)
 		}
+		z.fillPast(y, out, cur)
+	}
+}
+
+// nonZero returns the coverage of a running sum by the non-zero rule.
+func nonZero(a float32) uint8 {
+	if a < 0 {
+		a = -a
+	}
+	if a > 1 {
+		a = 1
+	}
+	return uint8(a*255 + 0.5)
+}
+
+// row returns the cells of row y of acc that edges added to, and the
+// first's index, and zeroes out before it.
+func (z *Rasterizer) row(y int, out []byte) ([]float32, int) {
+	s := z.span[y]
+	if s[0] > s[1] {
+		return nil, 0
+	}
+	clear(out[:s[0]])
+	return z.acc[y*z.w+int(s[0]) : y*z.w+int(s[1])+1], int(s[0])
+}
+
+// fillPast sets the cells of out past row y's span to v, the coverage of
+// the running sum there: all of them for a row edges added nothing to.
+func (z *Rasterizer) fillPast(y int, out []byte, v uint8) {
+	from := 0
+	if s := z.span[y]; s[0] <= s[1] {
+		from = int(s[1]) + 1
+	}
+	rest := out[from:]
+	if v == 0 {
+		clear(rest)
+		return
+	}
+	for i := range rest {
+		rest[i] = v
 	}
 }
 
@@ -177,22 +339,34 @@ func (z *Rasterizer) Mask(dst []byte, stride int) {
 func (z *Rasterizer) MaskEvenOdd(dst []byte, stride int) {
 	z.ClosePath()
 	for y := 0; y < z.h; y++ {
+		out := dst[y*stride : y*stride+z.w]
+		row, from := z.row(y, out)
 		var acc float32
-		row := z.acc[y*z.w : (y+1)*z.w]
-		out := dst[y*stride:]
-		for x, v := range row {
-			acc += v
-			a := acc
-			if a < 0 {
-				a = -a
+		var cur uint8
+		if len(row) > 0 {
+			outSpan := out[from : from+len(row)]
+			for x, v := range row {
+				if v != 0 {
+					acc += v
+					cur = evenOdd(acc)
+				}
+				outSpan[x] = cur
 			}
-			// Fold the winding number: 0, 2, 4… are outside, 1, 3, 5…
-			// inside, and coverage in between ramps.
-			a -= 2 * float32(int(a/2))
-			if a > 1 {
-				a = 2 - a
-			}
-			out[x] = uint8(a*255 + 0.5)
 		}
+		z.fillPast(y, out, cur)
 	}
+}
+
+// evenOdd returns the coverage of a running sum by the even-odd rule.
+func evenOdd(a float32) uint8 {
+	if a < 0 {
+		a = -a
+	}
+	// Fold the winding number: 0, 2, 4… are outside, 1, 3, 5… inside,
+	// and coverage in between ramps.
+	a -= 2 * float32(int(a/2))
+	if a > 1 {
+		a = 2 - a
+	}
+	return uint8(a*255 + 0.5)
 }

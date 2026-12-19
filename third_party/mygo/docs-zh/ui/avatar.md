@@ -2,15 +2,23 @@
 
 <!-- preview avatar 150 -->
 
-`ui.Avatar` 为人物或事物创建头像：有图像时裁成圆形；没有图像时，在由名称决定的背景色上显示名称的首字母，因此同一个人的颜色始终一致。头像高度略大于主题字号的两倍。
+`ui.Avatar` 创建一个人或一件事物的图片：把它的 `*ui.Bitmap` 裁剪为圆形；图片为 `nil` 时，在一个根据名称选出的颜色上显示名称的首字母，这样每个人都保持自己的颜色。默认情况下，它的高度略大于主题字体大小的两倍。
 
 ```go
-ui.Row(c).Gap(8).Children(func() {
-	ui.Avatar(c, user.Name, user.Photo) // a *ui.Bitmap, or nil
-	ui.Text(c, user.Name)
+ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+	ui.Avatar(user.Name, user.Photo) // a *ui.Bitmap, or nil
+	ui.Text(user.Name)
+})
+```
+
+`Avatar` 接受普通的 `string` 和 `*ui.Bitmap`。要跟随信号，例如正在编辑的名称或用 `ui/netimage` 加载的照片，把它放进 `ui.Dynamic`：
+
+```go
+ui.Dynamic(func() {
+	ui.Avatar(name.Get(), nil)
 })
 ```
 
 ## 辅助功能
 
-辅助技术看到一张以名字命名的图像。
+辅助技术将其识别为以该名称命名的图像。

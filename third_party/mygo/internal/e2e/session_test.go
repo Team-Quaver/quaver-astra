@@ -5,10 +5,12 @@ package e2e
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -209,6 +211,46 @@ func TestEphemeralSession(t *testing.T) {
 	w3 := sessionWindow(t, private, url+"/", "Private again")
 	if got := mustEval(t, w3, fmt.Sprintf(`document.cookie.includes("%s=") || localStorage.getItem("who")`, name)); got != false && got != nil {
 		t.Fatalf("the private session kept its data after its last window closed: %v", got)
+	}
+}
+
+// TestSessionSchemeDownload downloads an attachment that a scheme serves
+// in a page of a session that no default window uses the scheme in. On
+// Linux the response policy read only the default web context's schemes,
+// so the session's download went to WebKitGTK, which cannot download
+// from a custom scheme, and failed (#3494).
+func TestSessionSchemeDownload(t *testing.T) {
+	const scheme = "sessiondl"
+	err := mygo.Protocol.HandleFunc(scheme, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/report.bin" {
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Disposition", `attachment; filename="report.bin"`)
+			io.WriteString(w, "session report")
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		io.WriteString(w, "<!doctype html><title>sessions</title><body>sessions</body>")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { mygo.Protocol.Unhandle(scheme) })
+	w := sessionWindow(t, mygo.NewEphemeralSession(), scheme+"://localhost/", "Session download")
+	dir := t.TempDir()
+	w.Page().OnWillDownload(func(e *mygo.DownloadEvent) { e.Path = filepath.Join(dir, e.SuggestedName) })
+	done := make(chan *mygo.Download, 1)
+	w.Page().OnDownloadDone(func(d *mygo.Download) { done <- d })
+	mustEval(t, w, `(location.href = "report.bin", true)`)
+	select {
+	case d := <-done:
+		if d.Err != nil {
+			t.Fatal(d.Err)
+		}
+		if b, err := os.ReadFile(d.Path); err != nil || string(b) != "session report" {
+			t.Errorf("saved %q, %v", b, err)
+		}
+	case <-time.After(wait.Guard):
+		t.Fatal("OnDownloadDone was not called")
 	}
 }
 

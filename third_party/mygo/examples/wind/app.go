@@ -5,92 +5,115 @@ import (
 	"math/rand/v2"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // app is the window's state: the texture, and the draft in the composer.
 type app struct {
 	tex *texture
-	// draft is the composer's text, and typed what the texture last saw
-	// of it: typing keeps the wind blowing.
-	draft, typed string
-	// controls are where the controls were in the last frame, in the
-	// pane: a press there is theirs, and blows no ripple.
-	controls []ui.Rect
+	// draft is the composer's text: typing keeps the wind blowing.
+	draft *ui.Signal[string]
+	// name is the wind's look and seed, shown in the corner.
+	name *ui.Signal[string]
+	// pane draws the texture, and input is the composer: a press there is
+	// its own, and blows no ripple.
+	pane, input ui.Element
+	c           *ui.Context
+	// pending is when the texture's next frame is due, and cancel its
+	// timer.
+	pending time.Time
+	cancel  func()
 }
+
+var (
+	paneStyle = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Padding(0, 24), s.Background(s.Palette.Background))
+	card      = s.Of(s.Width(s.Fill), s.MaxWidth(640), s.Gap(12))
+	composer  = s.Of(s.Padding(14, 16), s.Radius(14), s.Background(s.Palette.Surface),
+		s.Shadow(s.BoxShadow{Y: 4, Blur: 18, Color: s.Hex("#0000000f")}))
+	hintStyle = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.TextAlign(s.Center))
+	corner    = s.Of(s.Direction(s.Horizontal), s.AlignSelf(s.End), s.Padding(0, 0, 10, 0))
+	nameStyle = s.Of(s.FontSize(11), s.Font(family), s.TextColor(s.Palette.TextMuted))
+)
 
 func newApp(seed uint32) *app {
-	return &app{tex: newTexture(seed, nil)}
+	a := &app{tex: newTexture(seed, nil), draft: ui.NewSignal("")}
+	a.name = ui.NewSignal(a.tex.w.name())
+	return a
 }
 
-func (s *app) view(c *ui.Context) {
-	t := c.Theme()
-	// While the desktop asks for less motion, the texture shows the wind
-	// as it stands.
-	s.tex.still = c.Preferences().ReduceMotion
-	if c.Shortcut(ui.Cmd, ui.KeyR) {
-		s.tex.reseed(rand.Uint32())
-	}
-	if s.draft != s.typed {
-		s.typed = s.draft
-		s.tex.wake()
-	}
-	w, _ := c.Size()
+func (a *app) view() {
+	a.c = ui.Current()
+	a.tex.after = a.after
+	ui.Shortcut(ui.Cmd, ui.KeyR, func() {
+		a.tex.reseed(rand.Uint32())
+		a.name.Set(a.tex.w.name())
+		a.pane.Repaint()
+	})
+	// Typing keeps the wind blowing.
+	ui.Watch(a.draft.Get, func(_, _ string) { a.wake() })
 
-	pane := ui.Column(c).Fill().AlignItems(ui.Center).Background(t.Background)
-	pane.Draw(func(p *ui.Painter, r ui.Rect) { s.tex.draw(p, r, t.Dark) })
+	a.pane = ui.Column().Style(paneStyle).Draw(func(p *ui.Painter, r ui.Rect) {
+		// While the desktop asks for less motion, the texture shows the
+		// wind as it stands.
+		a.tex.still = p.ReduceMotion()
+		a.tex.draw(p, r, p.Theme().Dark)
+	})
 	// The pointer stirs the air wherever it is over the pane, but for the
-	// controls, which take it themselves.
-	pane.HandleInput(func(ev ui.InputEvent) bool {
-		switch ev.Kind {
-		case ui.InputPointerMove:
-			calm := s.tex.calm
-			s.tex.move(ev.X, ev.Y, time.Now())
-			// A frame, to wake the texture as it rests.
-			return calm
-		case ui.InputPointerDown:
-			if ev.Button == 0 && !s.onControl(ev.X, ev.Y) {
-				s.tex.tap(ev.X, ev.Y, time.Now())
-				return true
-			}
-		case ui.InputKeyDown:
-			s.tex.wake()
+	// composer, which takes it itself.
+	a.pane.OnPointerMove(func(x, y float32) {
+		a.tex.move(x, y, a.c.Now())
+		a.wake()
+	}).OnPointer(func(ev ui.PointerEvent) {
+		if ev.Kind == ui.PointerPress && ev.Button == 0 && !a.onComposer(ev.Window) {
+			a.tex.tap(ev.X, ev.Y, a.c.Now())
+			a.wake()
 		}
+	}).OnKey(func(ui.KeyEvent) bool {
+		a.wake()
 		return false
-	})
-	pane.Children(func() {
+	}).Children(func() {
 		// The card's middle lies where the texture is calmest, 45% down.
-		ui.Spacer(c).Grow(45)
-		ui.Column(c).Width(min(640, w-48)).Gap(12).Children(func() {
-			input := ui.TextInput(c.Key("draft"), &s.draft).Placeholder("Describe a task or ask a question").
-				Label("Task").Padding(14, 16).Radius(14).Background(t.Surface).
-				Shadow(0, 4, 18, 0, ui.Hex("#0000000f"))
-			s.controls = append(s.controls[:0], input.Bounds())
-			ui.Text(c, fmt.Sprintf("Move the pointer to warm the air, click to blow a ripple (every third a heart), %s for another wind.", shortcutLabel())).
-				FontSize(12).TextColor(t.TextMuted).TextAlign(ui.Center)
+		ui.Spacer().Style(s.Grow(45))
+		ui.Column().Style(card).Children(func() {
+			a.input = ui.TextInput(a.draft).Placeholder("Describe a task or ask a question").Label("Task").Style(composer)
+			ui.Text(fmt.Sprintf("Move the pointer to warm the air, click to blow a ripple (every third a heart), %s for another wind.",
+				ui.ShortcutText(ui.Cmd, ui.KeyR))).Style(hintStyle)
 		})
-		ui.Spacer(c).Grow(55)
-		ui.Row(c).AlignSelf(ui.End).Padding(0, 14, 10, 0).Children(func() {
-			ui.Text(c, fmt.Sprintf("%s/%08x", s.tex.w.look, s.tex.w.seed)).FontSize(11).Font(family).TextColor(t.TextMuted)
+		ui.Spacer().Style(s.Grow(55))
+		ui.Row().Style(corner).Children(func() {
+			ui.Text(a.name).Style(nameStyle)
 		})
 	})
 }
 
-// shortcutLabel returns how the platform writes the shortcut of another
-// wind.
-func shortcutLabel() string {
-	if ui.Cmd == ui.Super {
-		return "⌘R"
+// wake has the wind blow again for its whole budget, and the texture
+// move on, if it rested.
+func (a *app) wake() {
+	calm := a.tex.calm
+	a.tex.wake()
+	if calm && a.pane.Valid() {
+		a.pane.Repaint()
 	}
-	return "Ctrl+R"
 }
 
-// onControl reports whether (x, y) in the pane lies on a control.
-func (s *app) onControl(x, y float32) bool {
-	for _, r := range s.controls {
-		if x >= r.X && x < r.X+r.W && y >= r.Y && y < r.Y+r.H {
-			return true
+// after paints the texture again in d, unless it paints sooner.
+func (a *app) after(d time.Duration) {
+	at := a.c.Now().Add(d)
+	if a.cancel != nil {
+		if !at.Before(a.pending) {
+			return
 		}
+		a.cancel()
 	}
-	return false
+	a.pending = at
+	a.cancel = a.c.After(d, func() {
+		a.cancel = nil
+		a.pane.Repaint()
+	})
+}
+
+// onComposer reports whether p, in the window, lies on the composer.
+func (a *app) onComposer(p ui.Point) bool {
+	return a.input.Bounds().Contains(p)
 }

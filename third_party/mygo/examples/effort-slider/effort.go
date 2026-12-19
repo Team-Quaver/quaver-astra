@@ -4,6 +4,9 @@ import (
 	"math"
 	"time"
 
+	"github.com/egoist/mygo/internal/platform"
+	s "github.com/egoist/mygo/style"
+
 	"github.com/egoist/mygo/ui"
 )
 
@@ -57,22 +60,22 @@ var levels = []string{"Low", "Medium", "High", "Extra", "Max", "Galaxy"}
 const galaxy = 5
 
 var (
-	pageColor      = ui.Hex("#101010")
-	cardColor      = ui.Hex("#171717")
-	borderColor    = ui.Hex("#262626")
-	trackColor     = ui.Hex("#262626")
-	titleColor     = ui.Hex("#767676")
-	valueColor     = ui.Hex("#e5e5e5")
-	labelColor     = ui.Hex("#6f6f6f")
-	recommendColor = ui.Hex("#777777")
-	dotColor       = ui.Hex("#525252")
-	barColor       = ui.Hex("#5f5f5f")
-	brainFill      = ui.Hex("#fd92ba")
-	brainStroke    = ui.Hex("#611836")
+	pageColor      = s.Hex("#101010")
+	cardColor      = s.Hex("#171717")
+	borderColor    = s.Hex("#262626")
+	trackColor     = s.Hex("#262626")
+	titleColor     = s.Hex("#767676")
+	valueColor     = s.Hex("#e5e5e5")
+	labelColor     = s.Hex("#6f6f6f")
+	recommendColor = s.Hex("#777777")
+	dotColor       = s.Hex("#525252")
+	barColor       = s.Hex("#5f5f5f")
+	brainFill      = s.Hex("#fd92ba")
+	brainStroke    = s.Hex("#611836")
 
 	// The fill shows a gradient across the whole track, pink to blue
 	// violet, more opaque toward the thumb.
-	fillFrom, fillTo         = ui.Hex("#9f5a7a"), ui.Hex("#6958a7")
+	fillFrom, fillTo         = s.Hex("#9f5a7a"), s.Hex("#6958a7")
 	fillAlpha        float32 = 0.071
 )
 
@@ -100,7 +103,10 @@ var labelEase = cubicBezier(0.25, 0.1, 0.25, 1)
 // slider is the demo's state: the level chosen, and the moves and changes
 // still animating.
 type slider struct {
-	value float64 // the level SliderBase sets, 0 to 5
+	// c is the window's context, for its clock, and card the element
+	// that draws the card, painted again as the level changes.
+	c    *ui.Context
+	card ui.Element
 
 	level   int       // the level the thumb goes to
 	from    float64   // where the thumb was when it set off
@@ -155,7 +161,7 @@ func (s *slider) setLevel(l int, t time.Time) {
 		s.galaxyLeft = t
 	}
 	s.level, s.movedAt = l, t
-	s.value = float64(l)
+	s.card.Repaint()
 }
 
 // hold puts the thumb under the pointer, at pos levels, at t.
@@ -173,55 +179,94 @@ func (s *slider) release(t time.Time) {
 	}
 }
 
-func (s *slider) view(c *ui.Context) {
-	c.Root().Background(pageColor)
-	w, h := c.Size()
-	// Centered across, on whole DIPs so that the card's edges are crisp.
-	ox, oy := float32(math.Round(float64(w-cardW)/2)), float32(math.Round(float64(cardY+(h-windowH)/2)))
-	ui.Box(c).Fill().Draw(func(p *ui.Painter, _ ui.Rect) {
-		t := p.Now()
-		if s.drawCard(p, ox, oy, t) {
-			p.AnimationFrame()
-		}
+// The page's parts: the stage, as large as the demo's frame, centered in
+// the window, the card on it, and the slider over the card's track.
+var (
+	page     = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Background(pageColor))
+	stage    = s.Of(s.Width(windowW), s.Height(windowH), s.NoShrink(true))
+	titleBar = s.Of(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(s.Fill))
+	// The slider takes the keys, as assistive technology sees it, and the
+	// pointer across the track: it spans the thumb's travel and a little
+	// more.
+	track = s.Of(s.Position(s.Absolute), s.Left((windowW-cardW)/2+trackX), s.Top(cardY+trackY-6),
+		s.Width(trackW), s.Height(trackH+12), s.Cursor(s.CursorPointer))
+)
+
+func (st *slider) view() {
+	c := ui.Current()
+	st.c = c
+	c.Root().Style(s.Background(pageColor))
+	ui.Box().Style(page).Children(func() {
+		st.card = ui.Box().Style(stage).Draw(func(p *ui.Painter, r ui.Rect) {
+			// On whole DIPs so that the card's edges are crisp.
+			ox := float32(math.Round(float64(r.X + (windowW-cardW)/2)))
+			oy := float32(math.Round(float64(r.Y + cardY)))
+			if st.drawCard(p, ox, oy, p.Now()) {
+				p.AnimationFrame()
+			}
+		}).Children(func() {
+			ui.Box().Style(track).Focusable().Role(ui.RoleSlider).Label("Effort").
+				Access(func(n *platform.AccessNode) { n.Value = levels[st.level] }).
+				OnKey(st.key).OnPointer(st.pointer)
+		})
 	})
 	// The title bar, under the window controls, drags the window.
 	bar := c.TitleBar()
-	ui.Box(c).Absolute().Left(0).Top(0).Size(w, max(bar.Height, 32)).DragWindow()
-	// The slider takes the keys, as assistive technology sees it, and
-	// the pointer across the track; its content box spans the thumb's
-	// travel. A drag moves the thumb with the pointer rather than from
-	// level to level.
-	sb := ui.SliderBase(c, &s.value, 0, galaxy).Step(1).FocusRing(false).Absolute().
-		Left(ox+trackX).Top(oy+trackY-6).Size(trackW, trackH+12).PaddingX(stopX - trackX)
-	t := c.Now()
-	if sb.Changed() && !s.holding {
-		s.setLevel(int(math.Round(s.value)), t)
+	ui.Box().Style(s.Dynamic(func() s.Attr {
+		return s.Of(titleBar, s.Height(max(bar.Get().Height, 32)))
+	})).DragWindow()
+}
+
+// key steps the level with the arrows, Home and End.
+func (s *slider) key(ev ui.KeyEvent) bool {
+	l := s.level
+	switch ev.Key {
+	case ui.KeyLeft, ui.KeyDown:
+		l--
+	case ui.KeyRight, ui.KeyUp:
+		l++
+	case ui.KeyHome:
+		l = 0
+	case ui.KeyEnd:
+		l = galaxy
+	default:
+		return false
 	}
-	if _, _, held := sb.Dragged(); held {
-		x, _, _ := sb.PointerPosition()
-		s.hold(float64(x-(stopX-trackX))/stopGap, t)
-	} else {
+	s.setLevel(max(0, min(l, galaxy)), s.c.Now())
+	return true
+}
+
+// pointer keeps the thumb under the pointer while it presses, moving it
+// rather than from level to level, and lets it ease to the level nearest
+// as it lets go.
+func (s *slider) pointer(ev ui.PointerEvent) {
+	t := s.c.Now()
+	switch ev.Kind {
+	case ui.PointerPress, ui.PointerMove:
+		s.hold(float64(ev.X-(stopX-trackX))/stopGap, t)
+	case ui.PointerRelease, ui.PointerCancel:
 		s.release(t)
 	}
+	s.card.Repaint()
 }
 
 // drawCard draws the card with its top left corner at (ox, oy), as it is
 // at t, and reports whether it is still animating.
-func (s *slider) drawCard(p *ui.Painter, ox, oy float32, t time.Time) bool {
-	pos, moving := s.thumb(t)
-	g := s.galaxyLevel(t)
-	secs := t.Sub(s.galaxyAt).Seconds()
+func (st *slider) drawCard(p *ui.Painter, ox, oy float32, t time.Time) bool {
+	pos, moving := st.thumb(t)
+	g := st.galaxyLevel(t)
+	secs := t.Sub(st.galaxyAt).Seconds()
 	if g > 0 {
 		moving = true
 	}
-	dx, dy := s.shakeAt(t)
+	dx, dy := st.shakeAt(t)
 	ox, oy = ox+dx, oy+dy
 
 	// The card, as CSS rounds it, with a 1 DIP border, on Tailwind's
 	// shadow-lg.
 	card := ui.Rect{X: ox, Y: oy, W: cardW, H: cardH}
-	p.Shadow(card, cardRadius, 0, 10, 15, -3, ui.RGBA(0, 0, 0, 0.1))
-	p.Shadow(card, cardRadius, 0, 4, 6, -4, ui.RGBA(0, 0, 0, 0.1))
+	p.Shadow(card, cardRadius, 0, 10, 15, -3, s.RGBA(0, 0, 0, 0.1))
+	p.Shadow(card, cardRadius, 0, 4, 6, -4, s.RGBA(0, 0, 0, 0.1))
 	var path ui.Path
 	roundRect(&path, ox, oy, cardW, cardH, cardRadius)
 	p.FillPath(&path, borderColor)
@@ -230,7 +275,7 @@ func (s *slider) drawCard(p *ui.Painter, ox, oy float32, t time.Time) bool {
 	p.FillPath(&path, cardColor)
 
 	drawWord(p, kerned("Effort", titleFont), ox+effortX, oy+titleBaseline, titleColor)
-	if s.drawLabel(p, ox+valueX, oy+titleBaseline, t) {
+	if st.drawLabel(p, ox+valueX, oy+titleBaseline, t) {
 		moving = true
 	}
 	drawHelp(p, ox+helpX, oy+helpY, titleColor)
@@ -251,8 +296,8 @@ func (s *slider) drawCard(p *ui.Painter, ox, oy float32, t time.Time) bool {
 		p.FillPathGradient(&path, ui.LinearGradient{From: trackColor.Alpha(1 - fillAlpha), To: trackColor.Alpha(0), Angle: 90})
 	}
 	gt := g
-	if s.galaxyLeft.IsZero() && !s.galaxyAt.IsZero() {
-		gt = min(float32(t.Sub(s.galaxyAt))/float32(trackIn), 1)
+	if st.galaxyLeft.IsZero() && !st.galaxyAt.IsZero() {
+		gt = min(float32(t.Sub(st.galaxyAt))/float32(trackIn), 1)
 	}
 	drawGalaxyTrack(p, ox, oy, thumbX, gt, secs)
 
@@ -262,7 +307,7 @@ func (s *slider) drawCard(p *ui.Painter, ox, oy float32, t time.Time) bool {
 		if i == 1 {
 			var bar ui.Path
 			roundRect(&bar, x-tickSize/2, oy+trackY+trackH/2-barH/2, tickSize, barH, tickSize/2)
-			p.FillPath(&bar, barColor.Mix(ui.Hex("#c8c4dc"), g))
+			p.FillPath(&bar, barColor.Mix(s.Hex("#c8c4dc"), g))
 			continue
 		}
 		var dot ui.Path
@@ -278,7 +323,7 @@ func (s *slider) drawCard(p *ui.Painter, ox, oy float32, t time.Time) bool {
 	bx, by := ox+thumbX, oy+brainY+(galaxyBrainY-brainY)*g
 	if g > 0 {
 		drawRays(p, bx, by, g, secs)
-		drawGlow(p, bx, by, 34, ui.Hex("#7c74ff"), 0.4*g)
+		drawGlow(p, bx, by, 34, s.Hex("#7c74ff"), 0.4*g)
 	}
 	if g < 1 {
 		drawBrain(p, bx, by, brainSize*grow, brainFill, brainStroke)
@@ -287,11 +332,11 @@ func (s *slider) drawCard(p *ui.Painter, ox, oy float32, t time.Time) bool {
 	if g > 0 {
 		drawSparkles(p, bx, by, g, secs)
 	}
-	if s.galaxyLeft.IsZero() && !s.galaxyAt.IsZero() {
-		since := t.Sub(s.galaxyAt)
+	if st.galaxyLeft.IsZero() && !st.galaxyAt.IsZero() {
+		since := t.Sub(st.galaxyAt)
 		drawBurst(p, bx, by, float32(since)/float32(burstTime))
 		if k := float32(since) / float32(flashTime); k < 1 {
-			drawGlow(p, bx, by, 44, ui.Hex("#f4f2ff"), 0.6*float32(math.Pow(float64(1-k), 1.6)))
+			drawGlow(p, bx, by, 44, s.Hex("#f4f2ff"), 0.6*float32(math.Pow(float64(1-k), 1.6)))
 		}
 	}
 	return moving
@@ -299,15 +344,15 @@ func (s *slider) drawCard(p *ui.Painter, ox, oy float32, t time.Time) bool {
 
 // drawLabel draws the level's label, and the last one while it goes, with
 // the pen at x on the baseline at y, and reports whether they move.
-func (s *slider) drawLabel(p *ui.Painter, x, y float32, t time.Time) bool {
-	since := t.Sub(s.changedAt)
-	if s.changedAt.IsZero() || since >= outDelay+outTime && since >= inStagger*time.Duration(len(levels[s.level])-1)+inTime {
-		drawWord(p, shapeWord(levels[s.level], titleFont), x, y, labelColorOf(levels[s.level]))
+func (st *slider) drawLabel(p *ui.Painter, x, y float32, t time.Time) bool {
+	since := t.Sub(st.changedAt)
+	if st.changedAt.IsZero() || since >= outDelay+outTime && since >= inStagger*time.Duration(len(levels[st.level])-1)+inTime {
+		drawWord(p, shapeWord(levels[st.level], titleFont), x, y, labelColorOf(levels[st.level]))
 		return false
 	}
 	// text draws str with its pen at x in color c, k opaque, as glyphs or
 	// blurred.
-	text := func(str string, glyphs []ui.Glyph, x float32, c ui.Color, k, dy, blur float32) {
+	text := func(str string, glyphs []ui.Glyph, x float32, c s.Color, k, dy, blur float32) {
 		if k <= 0 {
 			return
 		}
@@ -316,20 +361,20 @@ func (s *slider) drawLabel(p *ui.Painter, x, y float32, t time.Time) bool {
 			p.Glyphs(glyphs, x, y+dy, c)
 			return
 		}
-		bmp, bx, by := s.sheet.blurred(str, p.Scale(), blur, c)
+		bmp, bx, by := st.sheet.blurred(str, p.Scale(), blur, c)
 		if bmp != nil {
 			bw, bh := bmp.Size()
 			p.Image(bmp, ui.Rect{X: x + bx, Y: y + dy + by, W: float32(bw) / p.Scale(), H: float32(bh) / p.Scale()}, ui.FillBox)
 		}
 	}
 	// The old label goes as a whole, kerned, as a text of its own.
-	old := levels[s.prev]
+	old := levels[st.prev]
 	k := float32(labelEase(float64(since-outDelay) / float64(outTime)))
 	text(old, ui.Shape(old, titleFont), x, labelColorOf(old), 1-k, -outY*k, outBlur*k)
 	// The new one comes letter by letter.
-	cur := shapeWord(levels[s.level], titleFont)
-	c := labelColorOf(levels[s.level])
-	for i, r := range []rune(levels[s.level]) {
+	cur := shapeWord(levels[st.level], titleFont)
+	c := labelColorOf(levels[st.level])
+	for i, r := range []rune(levels[st.level]) {
 		k := float32(labelEase(float64(since-inStagger*time.Duration(i)) / float64(inTime)))
 		text(string(r), cur.letters[i], x+cur.x[i], c, k, inY*(1-k), inBlur*(1-k))
 	}
@@ -341,7 +386,7 @@ func (s *slider) drawLabel(p *ui.Painter, x, y float32, t time.Time) bool {
 var backOut = cubicBezier(0.34, 1.56, 0.64, 1)
 
 // labelColorOf returns the color of a level's label: Galaxy's is sky blue.
-func labelColorOf(label string) ui.Color {
+func labelColorOf(label string) s.Color {
 	if label == levels[galaxy] {
 		return galaxyLabel
 	}

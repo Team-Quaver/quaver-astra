@@ -736,8 +736,17 @@ func performRole(role MenuRole, win *Window) {
 			}
 			return
 		}
-	case RoleReload, RoleForceReload, RoleResetZoom, RoleZoomIn, RoleZoomOut:
+	case RoleReload, RoleForceReload:
 		if win.content {
+			return
+		}
+	case RoleResetZoom, RoleZoomIn, RoleZoomOut:
+		if win.content {
+			// Native UI has no page to zoom: the command goes to the
+			// window, whose shortcuts of the item's key take it, as a
+			// timeline zooms with Cmd+= and Cmd+−; the menu takes the key
+			// before the window sees it.
+			win.contentCommand(string(role))
 			return
 		}
 	}

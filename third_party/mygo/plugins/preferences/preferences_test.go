@@ -89,3 +89,46 @@ func TestStartsOver(t *testing.T) {
 		}
 	}
 }
+
+func TestFailedSaveKeepsPreferences(t *testing.T) {
+	dir := t.TempDir()
+	file := launch(t, dir)
+	if err := Set("theme", "dark"); err != nil {
+		t.Fatal(err)
+	}
+	backup := file + ".bak"
+	if err := os.Rename(file, backup); err != nil {
+		t.Fatal(err)
+	}
+	// Renaming a temporary file over a directory fails even as root.
+	if err := os.Mkdir(file, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := Set("theme", "light"); err == nil {
+		t.Fatal("Set succeeded with a directory in place of the preferences file")
+	}
+	var theme string
+	if !Get("theme", &theme) || theme != "dark" {
+		t.Errorf("theme after failed Set = %q, want dark", theme)
+	}
+	if err := Delete("theme"); err == nil {
+		t.Fatal("Delete succeeded with a directory in place of the preferences file")
+	}
+	if keys := Keys(); len(keys) != 1 || keys[0] != "theme" {
+		t.Errorf("keys after failed Delete = %q, want [theme]", keys)
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(backup, file); err != nil {
+		t.Fatal(err)
+	}
+	if err := Set("window", 1); err != nil {
+		t.Fatal(err)
+	}
+	launch(t, dir)
+	theme = ""
+	if !Get("theme", &theme) || theme != "dark" {
+		t.Errorf("theme after a later successful save and reload = %q, want dark", theme)
+	}
+}

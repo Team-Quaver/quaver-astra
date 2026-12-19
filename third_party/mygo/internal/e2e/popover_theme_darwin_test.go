@@ -15,7 +15,7 @@ func TestPopoverAppearanceFollowsAppInsteadOfAnchor(t *testing.T) {
 	mygo.Theme.SetSource(mygo.ThemeLight)
 	parent := newWindow(t, mygo.WindowOptions{Width: 300, Height: 200})
 	eventually(t, "anchor window visible", parent.IsVisible)
-	fl := mygo.NewFlyout(mygo.FlyoutOptions{Parent: parent, Anchor: mygo.Rectangle{X: 100, Y: 20, Width: 80, Height: 24}, Popover: true, Width: 220, Height: 120, Content: ui.View(func(c *ui.Context) { ui.Text(c, "Popover theme test") })})
+	fl := mygo.NewFlyout(mygo.FlyoutOptions{Parent: parent, Anchor: mygo.Rectangle{X: 100, Y: 20, Width: 80, Height: 24}, Popover: true, Width: 220, Height: 120, Content: ui.View(func() { ui.Text("Popover theme test") })})
 	defer fl.Destroy()
 	eventually(t, "popover window adopted", func() bool { return fl.NativeHandle() != 0 })
 	appearance := func() (chrome, window, content string) {

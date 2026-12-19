@@ -41,9 +41,11 @@ var errUnsupported = platform.Unsupported("mygo: " + runtime.GOOS + " does not s
 type Backend struct {
 	*unsupported.Backend
 
-	t      *transport
-	h      platform.AppHandler
-	mainID uint64
+	t *transport
+	h platform.AppHandler
+	// keepRunning counts the holds of Power.KeepRunning, main thread only.
+	keepRunning int
+	mainID      atomic.Uint64 // set by Init, read from any goroutine
 
 	// notify wakes the event loop: for events, Signal or Wake.
 	notify   chan struct{}
@@ -66,6 +68,8 @@ type Backend struct {
 	// shown lists the windows on screen, the one in front last.
 	shown []*window
 	dark  bool
+	badge int
+	pips  map[uintptr]platform.PictureInPictureHandler
 	// pluginEvents hears the events of plugins' native code.
 	pluginEvents func(plugin, name string, data []byte)
 	// ready is set once the core heard Ready, background while the app is
@@ -77,6 +81,12 @@ type Backend struct {
 	infoMu sync.Mutex
 	infoOK bool
 	info   wire.AppInfoReply
+
+	// secretReads are the reads and writes of secrets the host answers
+	// later, by their request (SecretResult), from any goroutine.
+	secretMu      sync.Mutex
+	secretReads   map[int]chan wire.SecretResultEvent
+	nextSecretReq int
 }
 
 type event struct {
@@ -143,7 +153,7 @@ func (b *Backend) Init(h platform.AppHandler, _ platform.AppOptions) error {
 		return errors.New("mygo: the app runs outside its host; build it with mygo build -platform " + runtime.GOOS)
 	}
 	b.h = h
-	b.mainID = goroutineID()
+	b.mainID.Store(goroutineID())
 	var t wire.ThemeReply
 	b.call(&wire.Theme{}, &t)
 	b.dark = t.Dark
@@ -255,7 +265,20 @@ func (b *Backend) Quit() {
 	b.wakeLoop()
 }
 
-func (b *Backend) IsMainThread() bool { return b.mainID == 0 || goroutineID() == b.mainID }
+// mainGoroutine is the goroutine start runs the app's main function on,
+// 0 until then (and in tests of the core, which have no host).
+var mainGoroutine atomic.Uint64
+
+// IsMainThread reports whether the caller runs on the main goroutine. Before
+// Init that is the one start runs main on, so that a goroutine main starts
+// before App.Run is told apart from main.
+func (b *Backend) IsMainThread() bool {
+	id := b.mainID.Load()
+	if id == 0 {
+		id = mainGoroutine.Load()
+	}
+	return id == 0 || goroutineID() == id
+}
 
 func (b *Backend) Signal() {
 	b.signaled.Store(true)
@@ -298,6 +321,12 @@ func deliver(msg []byte, onUI bool) []byte {
 			return nil
 		}
 		early.Unlock()
+	}
+	if op == wire.EventSecretResult {
+		// Answered where it comes, for Secrets work before Run and off
+		// the main thread, which may be waiting in the read.
+		b.secretAnswered(msg)
+		return nil
 	}
 	if !wire.EventWaits(op) {
 		b.mu.Lock()
@@ -421,7 +450,7 @@ func (b *Backend) ShowNotification(n *platform.Notification, done func(error)) {
 		done(errorOf(e.Error))
 	})
 	b.call(&wire.Notify{Req: req, NotificationID: n.ID, Title: n.Title, Subtitle: n.Subtitle, Body: n.Body,
-		Group: n.Group, Silent: n.Silent}, nil)
+		Group: n.Group, Silent: n.Silent, Level: int(n.Level)}, nil)
 }
 
 func (b *Backend) RemoveNotification(id string) {

@@ -12,7 +12,7 @@ const (
 )
 
 func (d *differ) myers(a0, a1, b0, b1 int) {
-	n := len(d.a) + len(d.b) + 3
+	n := (a1 - a0) + (b1 - b0) + 3
 	if len(d.myersV) < 2*n {
 		d.myersV = make([]int, 2*n)
 	}
@@ -46,11 +46,11 @@ func (d *differ) recsCmp(off1, lim1, off2, lim2 int, needMin bool) {
 // snake, or past the cost limit the best diagonal reached.
 func (d *differ) split(off1, lim1, off2, lim2 int, needMin bool) (int, int, bool, bool) {
 	ha1, ha2 := d.a, d.b
-	nd := len(d.a) + len(d.b) + 3
-	base := len(d.b) + 1
+	dmin, dmax := off1-lim2, lim1-off2
+	nd := (lim1 - off1) + (lim2 - off2) + 3
+	base := 1 - dmin
 	// Diagonal k is at base+k of each vector.
 	vf, vb := d.myersV[:nd], d.myersV[nd:2*nd]
-	dmin, dmax := off1-lim2, lim1-off2
 	fmid, bmid := off1-off2, lim1-lim2
 	odd := (fmid-bmid)&1 != 0
 	fmin, fmax := fmid, fmid

@@ -5,53 +5,81 @@ package windows
 import "unsafe"
 
 // A window without a caption, frameless or with a hidden title bar, has no
-// border at the top: frameCalcSize keeps the left, right and bottom ones,
-// which Windows draws invisible outside the window and which still resize
-// it, and gives the top to the client area, where the webview's or the
-// surface's window answers HTCLIENT. The top edge is an invisible window
-// (WS_EX_NOREDIRECTIONBITMAP) above them, as tall as the resize border,
-// along the top: across the whole width of a frameless window, and up to
-// the window controls of a hidden title bar. It answers HTTOP, and
-// HTTOPLEFT and HTTOPRIGHT near the corners, and hands presses to the
-// window, which then resizes from its top edge as one with a caption does.
-// Below it, a drag region of the page or of native UI still moves the
+// border at the top: frameCalcSize gives the top to the client area, where
+// the webview's or the surface's window answers HTCLIENT. The top edge is an
+// invisible window (WS_EX_NOREDIRECTIONBITMAP) above them, as tall as the
+// resize border, along the top: across the whole width of a frameless
+// window, and up to the window controls of a hidden title bar. It answers
+// HTTOP, and HTTOPLEFT and HTTOPRIGHT near the corners, and hands presses
+// to the window, which then resizes from its top edge as one with a caption
+// does. Below it, a drag region of the page or of native UI still moves the
 // window, as below the top border of other apps' frameless windows.
+//
+// On Windows 11 the left, right and bottom borders stay, which Windows draws
+// invisible outside the window and which resize it. On Windows 10 they go
+// to the client area too (frameCalcSize), as DWM draws a visible line along
+// their inner edge that nothing covers otherwise, and side edges, windows
+// like the top edge half as wide as those borders were (frameInset/2),
+// so that content against the edge, like a scrollbar, stays clickable,
+// take their place along the left, the right and the bottom. They answer
+// the system's hit test above the content, whatever window shows it:
+// WebView2's, of another process, never lets the window answer for it.
 
-// resizeCornerSize is how far from a corner the top edge resizes the
-// corner, as Chromium's frames do.
+// resizeCornerSize is how far from a corner the edges resize the corner,
+// as Chromium's frames do.
 const resizeCornerSize = 16
 
-// newTopEdge creates the top edge of a window without a caption. Flyouts,
-// which never resize, have none.
-func (w *window) newTopEdge() {
+// The side edges of a window on Windows 10, in window.sideEdges.
+const (
+	edgeLeft = iota
+	edgeRight
+	edgeBottom
+)
+
+// newEdges creates the edges of a window without a caption: the top edge,
+// and the side edges on Windows 10. Flyouts, which never resize, have none.
+func (w *window) newEdges() {
 	if !w.captionless() || w.opts.Flyout != nil {
 		return
 	}
+	w.topEdge = w.newEdge()
+	if windows11() {
+		return
+	}
+	for i := range w.sideEdges {
+		w.sideEdges[i] = w.newEdge()
+	}
+}
+
+func (w *window) newEdge() uintptr {
 	e := createWindow(wsExLayered|wsExNoRedirect, captionClass, "", wsChild|wsClipSiblings, 0, 0, 0, 0, w.hwnd)
 	if e == 0 {
-		return
+		return 0
 	}
 	// A layered window shows, and takes the mouse, once it has attributes;
 	// this one has no pixels to show.
 	procSetLayeredWindowAttributes.Call(e, 0, 255, lwaAlpha)
-	w.topEdge = e
-	w.b.topEdges[e] = w
+	w.b.edges[e] = w
+	return e
 }
 
-// layoutTopEdge puts the top edge along the top of the window, above the
-// webview or the surface, up to the window controls, or hides it while
+// layoutEdges puts the edges along the window's sides, above the webview or
+// the surface, the top one up to the window controls, or hides them while
 // nothing resizes the window. It runs when the window changes size, state
 // or DPI, when the webview appears, and when the window controls change.
-func (w *window) layoutTopEdge() {
+func (w *window) layoutEdges() {
 	if w.topEdge == 0 || w.IsMinimized() {
 		return
 	}
 	dpi := dpiOf(w.hwnd)
 	var r rect
 	procGetClientRect.Call(w.hwnd, uintptr(unsafe.Pointer(&r)))
-	width := r.Right
+	width, controls := r.Right, int32(0)
 	if w.caption != nil {
-		width -= toPx(captionButtonWidth, dpi) * int32(len(w.shownButtons()))
+		if n := int32(len(w.shownButtons())); n > 0 {
+			width -= toPx(captionButtonWidth, dpi) * n
+			controls = toPx(w.titleBarHeight(), dpi)
+		}
 	}
 	show := uintptr(swpShowWindow)
 	if w.fullScreen || w.IsMaximized() || !w.hasStyle(wsThickFrame) {
@@ -59,22 +87,56 @@ func (w *window) layoutTopEdge() {
 	}
 	// HWND_TOP (0): above the webview's window and the surface's.
 	procSetWindowPos.Call(w.topEdge, 0, 0, 0, uintptr(max(width, 0)), uintptr(resizeBorder(dpi)), swpNoActivate|show)
+	if w.sideEdges[0] == 0 {
+		return
+	}
+	// The edges take half of the band, not all of it: the other half stays
+	// clickable for content against the edge, like a scrollbar, which full
+	// width edges would partly cover.
+	b := w.frameInset / 2
+	if b <= 0 {
+		show = swpHideWindow
+	}
+	// The right edge starts below the window controls, which keep the
+	// pixels at the right of the close button.
+	for i, place := range [3]rect{
+		edgeLeft:   {0, 0, b, r.Bottom},
+		edgeRight:  {r.Right - b, controls, b, r.Bottom - controls},
+		edgeBottom: {0, r.Bottom - b, r.Right, b},
+	} {
+		procSetWindowPos.Call(w.sideEdges[i], 0, uintptr(place.Left), uintptr(place.Top), uintptr(max(place.Right, 0)), uintptr(max(place.Bottom, 0)), swpNoActivate|show)
+	}
 }
 
-// topEdgeMessage handles a message of the top edge's window; ok false lets
-// DefWindowProc run.
-func (w *window) topEdgeMessage(m uint32, wp, lp uintptr) (uintptr, bool) {
+// forgetEdges drops the edges of a window being destroyed, which Windows
+// destroys with it.
+func (w *window) forgetEdges() {
+	delete(w.b.edges, w.topEdge)
+	for _, e := range w.sideEdges {
+		delete(w.b.edges, e)
+	}
+}
+
+// edgeMessage handles a message of one of the window's edges, e; ok false
+// lets DefWindowProc run.
+func (w *window) edgeMessage(e uintptr, m uint32, wp, lp uintptr) (uintptr, bool) {
 	switch m {
 	case wmNCHitTest:
 		pt := point{getXParam(lp), getYParam(lp)}
 		procScreenToClient.Call(w.hwnd, uintptr(unsafe.Pointer(&pt)))
 		var edge, client rect
-		procGetClientRect.Call(w.topEdge, uintptr(unsafe.Pointer(&edge)))
+		procGetClientRect.Call(e, uintptr(unsafe.Pointer(&edge)))
 		procGetClientRect.Call(w.hwnd, uintptr(unsafe.Pointer(&client)))
-		return topEdgeHit(pt.X, edge.Right, client.Right, toPx(resizeCornerSize, dpiOf(w.hwnd))), true
+		corner := toPx(resizeCornerSize, dpiOf(w.hwnd))
+		for side, s := range w.sideEdges {
+			if s == e {
+				return sideEdgeHit(side, pt.X, pt.Y, client.Right, client.Bottom, corner), true
+			}
+		}
+		return topEdgeHit(pt.X, edge.Right, client.Right, corner), true
 	case wmNCLButtonDown, wmNCLButtonDblClk:
-		// The window resizes from its top edge, or a double click
-		// stretches it to the height of the screen, as from a caption.
+		// The window resizes from its edge, or a double click on the top
+		// one stretches it to the height of the screen, as from a caption.
 		r, _, _ := procSendMessageW.Call(w.hwnd, uintptr(m), wp, lp)
 		return r, true
 	}
@@ -94,6 +156,37 @@ func topEdgeHit(x, edgeWidth, clientWidth, corner int32) uintptr {
 		return htTopRight
 	}
 	return htTop
+}
+
+// sideEdgeHit returns the hit-test code at x, y, in pixels from the
+// top-left of a client area width by height, on a side edge: the corner
+// within corner pixels of the ends of the edge, the side elsewhere.
+func sideEdgeHit(side int, x, y, width, height, corner int32) uintptr {
+	switch side {
+	case edgeLeft:
+		switch {
+		case y < corner:
+			return htTopLeft
+		case y >= height-corner:
+			return htBottomLeft
+		}
+		return htLeft
+	case edgeRight:
+		switch {
+		case y < corner:
+			return htTopRight
+		case y >= height-corner:
+			return htBottomRight
+		}
+		return htRight
+	}
+	switch {
+	case x < corner:
+		return htBottomLeft
+	case x >= width-corner:
+		return htBottomRight
+	}
+	return htBottom
 }
 
 // resizeBorder is the height of the band along the top edge that resizes the

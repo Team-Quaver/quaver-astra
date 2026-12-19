@@ -118,7 +118,7 @@ import "github.com/egoist/mygo/plugins/updater"
 mygo.Use(updater.Plugin)
 ```
 
-插件文档介绍了“检查更新…”菜单项、配置选项、保存的偏好设置、支持的语言，以及 `native.Plugin`——为不显示网页的应用提供相同更新窗口的原生 UI 版本。
+插件文档介绍了“检查更新…”菜单项、配置选项、保存的偏好设置和支持的语言。更新窗口用原生 UI 绘制，因此在网页应用和原生 UI 应用中显示得一样。
 
 ## 你自己的更新 UI
 

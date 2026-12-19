@@ -162,11 +162,11 @@ func (c clipboard) ReadHTML() string {
 }
 
 func htmlOffset(data, key string) int {
-	i := strings.Index(data, key)
-	if i < 0 {
+	_, after, ok := strings.Cut(data, key)
+	if !ok {
 		return -1
 	}
-	rest := data[i+len(key):]
+	rest := after
 	j := strings.IndexAny(rest, "\r\n")
 	if j < 0 {
 		return -1
@@ -305,7 +305,7 @@ func dibToImage(dib []byte) image.Image {
 			row = height - 1 - y
 		}
 		line := dib[offset+row*stride:]
-		for x := 0; x < width; x++ {
+		for x := range width {
 			p := line[x*px:]
 			a := uint8(255)
 			if alpha {
@@ -463,8 +463,60 @@ func hasDriveRoot(path string) bool {
 
 func (shell) OpenPath(path string) error { return shellExecute("open", path, "") }
 
-func (shell) ShowItemInFolder(path string) {
-	_ = shellExecute("open", "explorer.exe", `/select,"`+path+`"`)
+// FileManager selects items in File Explorer.
+type FileManager struct {
+	// Post runs a completion on the main thread unless the app has quit.
+	Post func(func()) bool
+}
+
+// ShowItemInFolder still opens the parent when the shell cannot select
+// the item, as when the file is gone.
+func (FileManager) ShowItemInFolder(path string) {
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	go withCOM(func() error {
+		if err := selectItem(path, openFolderAndSelect); err != nil {
+			return shellExecute("open", filepath.Dir(path), "")
+		}
+		return nil
+	})
+}
+
+// The shell can wait on a network share. Ask it in its own apartment
+// and return the result on the main thread.
+func (m FileManager) RevealItem(path string, done func(error)) {
+	go func() {
+		err := withCOM(func() error { return selectItem(path, openFolderAndSelect) })
+		m.Post(func() { done(err) })
+	}()
+}
+
+// selectItem reuses the Explorer window showing the item's folder.
+// SHParseDisplayName gives us the HRESULT that ILCreateFromPathW loses.
+func selectItem(path string, open func(uintptr) uintptr) error {
+	name, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	var pidl uintptr
+	r, _, _ := procSHParseDisplayName.Call(uintptr(unsafe.Pointer(name)), 0, uintptr(unsafe.Pointer(&pidl)), 0, 0)
+	if failed(r) {
+		return hresultError("SHParseDisplayName", r)
+	}
+	if pidl == 0 {
+		return fmt.Errorf("mygo: no shell item for %q", path)
+	}
+	defer procCoTaskMemFree.Call(pidl)
+	if r := open(pidl); failed(r) {
+		return hresultError("SHOpenFolderAndSelectItems", r)
+	}
+	return nil
+}
+
+func openFolderAndSelect(pidl uintptr) uintptr {
+	r, _, _ := procSHOpenFolderAndSelectItems.Call(pidl, 0, 0, 0)
+	return r
 }
 
 func (shell) Beep() { procMessageBeep.Call(0) }
@@ -609,18 +661,21 @@ func (t theme) SetSource(source string) {
 }
 
 const (
-	spiGetHighContrast        = 0x0042
-	spiSetHighContrast        = 0x0043
-	spiGetClientAreaAnimation = 0x1042
-	spiSetClientAreaAnimation = 0x1043
-	hcfHighContrastOn         = 0x1
-	accessibilityKey          = `Software\Microsoft\Accessibility`
-	dwmKey                    = `Software\Microsoft\Windows\DWM`
-	personalizeKey            = `Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`
-	textScaleFactor           = "TextScaleFactor"
-	settingImmersiveColorSet  = "ImmersiveColorSet"
-	settingWindowMetrics      = "WindowMetrics"
-	settingSlateMode          = "ConvertibleSlateMode"
+	spiGetHighContrast           = 0x0042
+	spiSetHighContrast           = 0x0043
+	spiGetClientAreaAnimation    = 0x1042
+	spiSetClientAreaAnimation    = 0x1043
+	hcfHighContrastOn            = 0x1
+	accessibilityKey             = `Software\Microsoft\Accessibility`
+	controlPanelAccessibilityKey = `Control Panel\Accessibility`
+	dwmKey                       = `Software\Microsoft\Windows\DWM`
+	personalizeKey               = `Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`
+	textScaleFactor              = "TextScaleFactor"
+	dynamicScrollbars            = "DynamicScrollbars"
+	settingAccessibility         = "Accessibility"
+	settingImmersiveColorSet     = "ImmersiveColorSet"
+	settingWindowMetrics         = "WindowMetrics"
+	settingSlateMode             = "ConvertibleSlateMode"
 	// settingIntl is the lParam of WM_SETTINGCHANGE when the display
 	// languages or the regional formats changed.
 	settingIntl = "intl"
@@ -658,6 +713,11 @@ func (t theme) Preferences() platform.Preferences {
 		p.ReduceTransparency = v == 0
 	}
 	p.HighContrast = highContrastOn()
+	// Accessibility > Visual effects > Always show scrollbars sets
+	// DynamicScrollbars to 0 (1 hides them automatically).
+	if v, ok := regDWORD(hkeyCurrentUser, controlPanelAccessibilityKey, dynamicScrollbars); ok {
+		p.AlwaysShowScrollbars = v == 0
+	}
 	if v, ok := regDWORD(hkeyCurrentUser, accessibilityKey, textScaleFactor); ok && v >= 100 && v <= 500 {
 		p.TextScale = float64(v) / 100
 	}
@@ -723,7 +783,7 @@ func preferencesChanged(wp, lp uintptr) bool {
 		return false
 	}
 	switch wstr(lp) {
-	case settingImmersiveColorSet, settingWindowMetrics, textScaleFactor, settingSlateMode:
+	case settingImmersiveColorSet, settingWindowMetrics, textScaleFactor, dynamicScrollbars, settingAccessibility, settingSlateMode:
 		return true
 	}
 	return false
@@ -745,6 +805,11 @@ func (b *Backend) applyTheme() {
 	for _, w := range b.windows {
 		b.applyWindowTheme(w)
 		w.withWebView(func() { b.applyWebViewTheme(w) })
+		// A window of native UI has no web view of its own, but may show
+		// some in its surface (#2791).
+		for _, v := range w.webViews {
+			v.withWebView(func() { b.applyWebViewTheme(v) })
+		}
 	}
 }
 

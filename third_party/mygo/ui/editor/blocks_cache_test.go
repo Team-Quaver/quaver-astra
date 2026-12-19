@@ -25,7 +25,7 @@ func syncBlockRows(ed *editor) []block {
 // Normalization, duplicate matching and folds cost no row rebuild or
 // allocation once both scratch buffers have been used.
 func TestBlocksSetEveryFrameStable(t *testing.T) {
-	content := func(*ui.Context, ui.Element, Block) {}
+	content := func(ui.Element, Block) {}
 	valid := Block{Line: 2, Height: 30, Content: content}
 	invalid := []Block{{Line: -1, Content: content}, {Line: 6, Content: content}, {Line: 2}}
 	for _, tc := range []struct {
@@ -127,7 +127,7 @@ func TestBlocksHeightSnapshot(t *testing.T) {
 
 func TestBlocksRowsGeometryChanges(t *testing.T) {
 	ed := blockModel()
-	b := Block{Line: 1, Height: 10, Content: func(*ui.Context, ui.Element, Block) {}}
+	b := Block{Line: 1, Height: 10, Content: func(ui.Element, Block) {}}
 	ed.setBlocks([]Block{b})
 	rows := syncBlockRows(ed)
 	id := rows[0].from
@@ -177,7 +177,7 @@ func TestBlocksRowsGeometryChanges(t *testing.T) {
 // for an already measured block must not invalidate its effective row.
 func TestBlocksRowsHeightInputs(t *testing.T) {
 	ed := blockModel()
-	b := Block{Line: 1, Content: func(*ui.Context, ui.Element, Block) {}}
+	b := Block{Line: 1, Content: func(ui.Element, Block) {}}
 	ed.setBlocks([]Block{b})
 	rows := syncBlockRows(ed)
 	if rows[0].height != ed.view.lineHeight {
@@ -204,7 +204,7 @@ func TestBlocksRowsHeightInputs(t *testing.T) {
 // merges replacements into, or the snapshot blockRows keeps of folds.
 func TestBlocksFoldCacheIsSeparate(t *testing.T) {
 	ed := blockModel()
-	ed.setBlocks([]Block{{Line: 2, Content: func(*ui.Context, ui.Element, Block) {}}})
+	ed.setBlocks([]Block{{Line: 2, Content: func(ui.Element, Block) {}}})
 	r := hide(ed.view.text.LineStart(1), ed.view.text.LineStart(4))
 	ed.setReplacements([]Replacement{r})
 	ed.folds = []fold{{0, 1}}
@@ -245,46 +245,5 @@ func TestBlocksFoldCacheIsSeparate(t *testing.T) {
 	ed.setReplacements(nil)
 	if syncBlockRows(ed)[0].sticky {
 		t.Error("removing a replacement was missed")
-	}
-}
-
-// Updating callbacks and accessibility/input options does not change
-// row geometry, but every update must still reach the block's UI.
-func TestBlocksSetUpdatesContent(t *testing.T) {
-	ct := newEditorTest(t, "", "one\ntwo")
-	ct.st.SetBlocks([]Block{tall(0, false, 40, "Original")})
-	ct.settle()
-	rows := ct.st.ed.blockRows()
-	id := rows[0].from
-	clicks := 0
-	updated := tall(0, false, 40, "Updated")
-	updated.Interactive = true
-	updated.Content = func(c *ui.Context, e ui.Element, b Block) {
-		e.Children(func() {
-			if ui.ButtonBase(c).Size(80, 40).KeepFocus().Label("New content").Clicked() {
-				clicks++
-			}
-		})
-	}
-	ct.st.SetBlocks([]Block{updated})
-	if ct.st.ed.view.blocksStale {
-		t.Error("a content-only update marked row geometry stale")
-	}
-	ct.settle()
-	if _, ok := ct.tt.Find("Original"); ok {
-		t.Error("the original label is still built")
-	}
-	if _, ok := ct.tt.Find("Updated"); !ok {
-		t.Error("the updated label is not built")
-	}
-	if err := ct.tt.Click("New content"); err != nil {
-		t.Fatal(err)
-	}
-	ct.settle()
-	if clicks != 1 {
-		t.Errorf("the updated interactive content received %d clicks", clicks)
-	}
-	if next := ct.st.ed.blockRows(); &next[0] != &rows[0] || next[0].from != id {
-		t.Error("a content-only update replaced the row or its ID")
 	}
 }

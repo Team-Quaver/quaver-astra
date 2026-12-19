@@ -66,7 +66,7 @@ var javaKeywords = wordSet("abstract assert boolean break byte case catch char c
 
 func wordSet(s string) map[string]bool {
 	m := map[string]bool{}
-	for _, w := range strings.Fields(s) {
+	for w := range strings.FieldsSeq(s) {
 		m[w] = true
 	}
 	return m
@@ -462,9 +462,10 @@ func (g *kotlinGen) entry(it *Interface, m *Method) {
 	sym := it.Name + "_" + m.Name
 	stmts, vals := g.readArgs(m)
 	call := "_o." + ktMethodName(m) + "(" + strings.Join(vals, ", ") + ")"
-	prelude := fmt.Sprintf("            val _o: %s = obj(h)\n", it.Name)
+	var prelude strings.Builder
+	fmt.Fprintf(&prelude, "            val _o: %s = obj(h)\n", it.Name)
 	for _, s := range stmts {
-		prelude += "            " + s + "\n"
+		prelude.WriteString("            " + s + "\n")
 	}
 	main := "false"
 	if m.MainThread {
@@ -472,15 +473,15 @@ func (g *kotlinGen) entry(it *Interface, m *Method) {
 	}
 	switch {
 	case m.Stream != 0:
-		g.p("        %q -> start {\n%s            stream(call, %s, { %s }) { _w, _r -> %s }\n        }\n", sym, prelude, main, call, g.w.kotlinWrite(g, ref{m.Result, g.m}, "_w", "_r"))
+		g.p("        %q -> start {\n%s            stream(call, %s, { %s }) { _w, _r -> %s }\n        }\n", sym, prelude.String(), main, call, g.w.kotlinWrite(g, ref{m.Result, g.m}, "_w", "_r"))
 	case m.Async():
 		body := call
 		if m.Result != nil {
 			body = "val _r = " + call + "\n                " + g.w.kotlinWrite(g, ref{m.Result, g.m}, "_w", "_r")
 		}
-		g.p("        %q -> start {\n%s            task(call, %s) { _w ->\n                %s\n            }\n        }\n", sym, prelude, main, body)
+		g.p("        %q -> start {\n%s            task(call, %s) { _w ->\n                %s\n            }\n        }\n", sym, prelude.String(), main, body)
 	default:
-		g.p("        %q -> answer { _w ->\n%s", sym, prelude)
+		g.p("        %q -> answer { _w ->\n%s", sym, prelude.String())
 		switch {
 		case m.Closer:
 			g.p("            _w.u64(retain(%s))\n", call)

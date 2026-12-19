@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package linux
 
@@ -42,7 +42,7 @@ func (a appController) OpenAtLogin(id, name, arg string) bool {
 	if err != nil {
 		return false
 	}
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range strings.SplitSeq(string(data), "\n") {
 		switch strings.TrimSpace(line) {
 		case "Hidden=true", "X-GNOME-Autostart-enabled=false":
 			return false // turned off in the desktop's settings

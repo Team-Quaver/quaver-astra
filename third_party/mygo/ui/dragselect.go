@@ -1,120 +1,27 @@
 package ui
 
-import "runtime"
+import (
+	"time"
 
-// dragSelect chooses the rows press p on one of them drags over
-// (ListState.DragSelect), in a Table choosing cells the columns too; the
-// engine scrolls the list as the pointer nears its edges
-// (scrollDragSelect).
-func (f *listFrame) dragSelect(p *state) {
-	s, rt := f.s, f.c.rt
-	d := &s.dragSel
-	if !f.dragSelects() {
-		d.on = false
-		return
-	}
-	if p == nil || rt.pressButton != 0 {
-		if d.on && p == nil {
-			if _, built := s.rows[d.id]; !built {
-				d.on = false // released while its list was not built
-			}
-		}
-		return
-	}
-	b, ok := p.valueBinding.(*listRowInput)
-	if !ok || b.f != f {
-		return
-	}
-	if !d.on {
-		if !p.drag.far || b.i >= f.n || f.isHeader(b.i) {
-			return
-		}
-		d.on, d.from, d.id, d.add = true, b.i, p.id, p.pressMods&Cmd != 0
-		extend := p.pressMods&Shift != 0
-		switch {
-		case extend:
-			// The Shift-press extended the choice from where it began, and
-			// so does the drag.
-		case d.add:
-			f.lead(d.from, true)
-		default:
-			f.choose(d.from)
-		}
-		if f.choosesCells() {
-			f.startDragCells(p.drag.ox, p.drag.oy, extend)
-		}
-	}
-	if d.id != p.id {
-		return
-	}
-	x, y := p.pointer(rt)
-	if to := f.rowAt(x, y); to >= 0 && !f.isHeader(to) {
-		// Adding to the choice, the rows from the one pressed to the one
-		// under the pointer take the place of those the drag chose before
-		// on every platform, as on macOS: rows it leaves are no longer
-		// chosen.
-		f.extendBy(to, d.add, d.add || runtime.GOOS == "darwin")
-	}
-	if f.choosesCells() {
-		f.dragCells(x, y)
-	}
+	"github.com/egoist/mygo/internal/reactive"
+)
+
+// dragSel is a drag over a list's rows choosing them (DragSelect): from
+// the row pressed, with add when Cmd was held as it began, which then
+// keeps the rows chosen before; on once the pointer went a few DIPs.
+type dragSel struct {
+	on, pressed, add, extend bool
+	from                     int
+	at                       Point
+	cancel                   func()
 }
 
-// DragSelecting reports whether a drag choosing rows (DragSelect), or the
-// cells of a Table (CellSelect), goes on: the pointer holds it. An app can
-// put off work that follows the choice, as a sum of the cells chosen, until
-// it ends: from the frame of the release on, it reports false.
-func (s *ListState) DragSelecting() bool {
-	d, f := &s.dragSel, &s.frame
-	if !d.on || f.c == nil {
-		return false
-	}
-	p := f.c.rt.pressed
-	return p != nil && p.id == d.id
-}
-
-// dragSelects reports whether a drag over the rows chooses them
-// (ListState.DragSelect), as it does in a Table choosing cells.
-func (f *listFrame) dragSelects() bool {
-	return f.s.Selection != nil && (f.s.DragSelect || f.choosesCells())
-}
-
-// rowAt returns the row of the last frame at the window's point (x, y), as
-// the rows show, the first or last of those built when the point is above
-// or below them, or -1 for none.
-func (f *listFrame) rowAt(x, y float32) int {
-	rt := f.c.rt
-	at := -1
-	var first, last *state
-	firstRow, lastRow := -1, -1
-	for id, r := range f.s.rows {
-		st := rt.states[id]
-		if st == nil || r.row >= f.n {
-			continue
-		}
-		if _, ly := st.local(x, y); ly >= 0 && ly < st.h {
-			at = r.row
-		}
-		if first == nil || st.y < first.y {
-			first, firstRow = st, r.row
-		}
-		if last == nil || st.y+st.h > last.y+last.h {
-			last, lastRow = st, r.row
-		}
-	}
-	switch {
-	case at >= 0:
-		return at
-	case first == nil:
-		return -1
-	}
-	if _, ly := first.local(x, y); ly < 0 {
-		return firstRow
-	}
-	if _, ly := last.local(x, y); ly >= last.h {
-		return lastRow
-	}
-	return -1
+// dragAcross is what a drag choosing a table's cells (CellSelect) does
+// sideways: to chooses the columns to the window's x, and area returns
+// the part of the rows that scrolls sideways, in the window.
+type dragAcross struct {
+	to   func(x float32)
+	area func() (x, w float32)
 }
 
 // dragScrollEdge is how near an edge of a scrolling element the pointer
@@ -136,27 +43,179 @@ func dragScrollSpeed(at, size float32) float32 {
 	return 0
 }
 
-// scrollDragSelect scrolls the list a drag choosing its rows presses in as
-// the pointer nears or passes its top or bottom, and in a Table choosing
-// cells its sides, at the start of a frame as text selection scrolls.
-func (rt *engine) scrollDragSelect() {
-	p := rt.pressed
-	if p == nil || rt.pressButton != 0 {
+// DragSelect lets a drag over the rows choose them, in a list choosing
+// several (SelectMany), as Finder's lists: those from the row pressed to
+// the one under the pointer, as a Shift-click on it would, and with Cmd
+// (Ctrl on Linux and Windows) held as the press began, those besides the
+// rows chosen. Rows the drag leaves are no longer chosen by it. Held near
+// the list's top or bottom, or past them, the drag scrolls the list.
+func (l *ListElement[T, K]) DragSelect() *ListElement[T, K] {
+	l.drag = &dragSel{}
+	return l
+}
+
+// DragSelecting reports whether a drag choosing rows (DragSelect) goes
+// on: an app can put off work following the choice until it ends.
+func (l *ListElement[T, K]) DragSelecting() bool { return l.drag != nil && l.drag.on }
+
+// dragPointer follows the pointer pressing row i for DragSelect.
+func (l *ListElement[T, K]) dragPointer(i int, ev PointerEvent) {
+	d := l.drag
+	switch ev.Kind {
+	case PointerPress:
+		l.endDrag()
+		if l.v.header != nil && l.v.header(i) {
+			return
+		}
+		d.pressed, d.from, d.at = true, i, ev.Window
+		d.add, d.extend = ev.Mods&Cmd != 0, ev.Mods&Shift != 0
+	case PointerMove:
+		if !d.pressed {
+			return
+		}
+		if !d.on {
+			if dx, dy := ev.Window.X-d.at.X, ev.Window.Y-d.at.Y; dx*dx+dy*dy < dragSlop*dragSlop {
+				return
+			}
+			d.on = true
+			if l.held {
+				// The press on a row chosen waited for the release: the
+				// drag goes from it, alone.
+				l.held = false
+				l.ch.choose(d.from)
+			}
+			if !d.extend {
+				// The press chose the row, or toggled it with Cmd: the
+				// drag goes from it, chosen.
+				if d.add && l.ch.set.Set(l.ch.key(d.from), true) {
+					l.ch.dirty = true
+				}
+				l.ch.setPivot(d.from)
+			}
+		}
+		d.at = ev.Window
+		l.dragTo(ev.Window.Y)
+		l.dragScroll()
+	case PointerRelease:
+		l.endDrag()
+	}
+}
+
+// endDrag ends a drag choosing rows.
+func (l *ListElement[T, K]) endDrag() {
+	d := l.drag
+	if d.cancel != nil {
+		d.cancel()
+	}
+	d.on, d.pressed, d.cancel = false, false, nil
+}
+
+// dragTo chooses the rows from the pivot to the one at the window's y, in
+// place of those the drag chose before.
+func (l *ListElement[T, K]) dragTo(y float32) {
+	// Where the rows are laid out, under the poses of the list and those
+	// around it.
+	y = l.c.e.unpose(l.id, Point{l.drag.at.X, y}).Y
+	to := l.rowAt(y)
+	if to < 0 || l.v.header != nil && l.v.header(to) {
 		return
 	}
-	b, ok := p.valueBinding.(*listRowInput)
-	if !ok || b.f == nil || b.f.s == nil || !b.f.s.dragSel.on || b.f.s.dragSel.id != p.id {
+	ch := l.ch
+	n, s, p := ch.count(), ch.set, ch.pivotAt()
+	if p < 0 || p >= n {
 		return
 	}
-	f := b.f
-	st := f.e.st
-	x, y := st.local(rt.pointerX, rt.pointerY)
-	in := st.barInset
-	dx, dy := float32(0), dragScrollSpeed(y-in[0], st.h-in[0]-in[2])
-	if f.choosesCells() {
-		dx = dragScrollSpeed(x-in[3], st.w-in[1]-in[3])
+	lo, hi := min(p, to), max(p, to)
+	reactive.Batch(func() {
+		last := max(0, min(p+ch.span, n-1))
+		for j := min(p, last); j <= max(p, last); j++ {
+			if (j < lo || j > hi) && s.Set(ch.key(j), false) {
+				ch.dirty = true
+			}
+		}
+		for j := lo; j <= hi; j++ {
+			if (l.v.header == nil || !l.v.header(j)) && s.Set(ch.key(j), true) {
+				ch.dirty = true
+			}
+		}
+	})
+	ch.span = to - p
+	ch.lead(to, false)
+}
+
+// rowAt returns the row placed at the window's y, the first or last of
+// those placed when y is above or below them, or -1 for none.
+func (l *ListElement[T, K]) rowAt(y float32) int {
+	e := l.c.e
+	first, last := -1, -1
+	var fy, ly float32
+	for _, r := range l.v.rows {
+		if r.pass != l.v.pass {
+			continue
+		}
+		b := e.absRect(r.node)
+		if y >= b.Y && y < b.Y+b.H {
+			return r.i
+		}
+		if first < 0 || b.Y < fy {
+			first, fy = r.i, b.Y
+		}
+		if last < 0 || b.Y+b.H > ly {
+			last, ly = r.i, b.Y+b.H
+		}
 	}
-	if (dx != 0 || dy != 0) && scrollBy(st, dx, dy) {
-		rt.animating = true
+	switch {
+	case first < 0:
+		return -1
+	case y < fy:
+		return first
+	case y >= ly:
+		return last
 	}
+	return -1
+}
+
+// dragScroll scrolls the list while the pointer dragging is near its top
+// or bottom, or past them, a step a frame, choosing the rows coming.
+func (l *ListElement[T, K]) dragScroll() {
+	d := l.drag
+	if !d.on || d.cancel != nil {
+		return
+	}
+	// The edges are those its scroll bars keep clear of (ScrollbarInsets),
+	// as a bar floating over its end.
+	e := l.c.e
+	b := l.Bounds()
+	top, h := b.Y, b.H
+	if x := e.ext[l.id]; x != nil && x.bars != nil {
+		in := x.bars.inset.Physical(e.rtlAt(l.id))
+		top, h = top+in.Top, h-in.Top-in.Bottom
+	}
+	dy := dragScrollSpeed(d.at.Y-top, h)
+	moved := dy != 0 && l.v.scrollBy(float64(dy))
+	if a := l.across; a != nil && l.v.side != nil {
+		// Choosing cells, near the sides of the columns that scroll
+		// sideways, or past them, it scrolls them.
+		x, w := a.area()
+		if dx := dragScrollSpeed(d.at.X-x, w); dx != 0 && l.v.side.scrollBy(l.v, dx) {
+			moved = true
+		}
+	}
+	if !moved {
+		return
+	}
+	l.v.noteUser()
+	d.cancel = e.schedule(16*time.Millisecond, func() {
+		d.cancel = nil
+		if !l.Valid() || !d.on {
+			return
+		}
+		// The frame since placed the rows where it scrolled: those under
+		// the pointer now are chosen.
+		l.dragTo(d.at.Y)
+		if l.across != nil {
+			l.across.to(d.at.X)
+		}
+		l.dragScroll()
+	})
 }

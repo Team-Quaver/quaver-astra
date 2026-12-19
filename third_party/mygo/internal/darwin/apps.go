@@ -3,9 +3,13 @@
 package darwin
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
+
+	"github.com/ebitengine/purego/objc"
 
 	"github.com/egoist/mygo/internal/platform"
 )
@@ -92,3 +96,69 @@ func (b *Backend) Applications() ([]platform.Application, error) {
 
 // OpenApplication starts an app, or brings it to the front.
 func (s shell) OpenApplication(path string) error { return s.OpenPath(path) }
+
+// LaunchExecutable starts a new process and calls done once it has
+// started, from any goroutine. A .app bundle goes through
+// LaunchServices, as Finder, the Dock and open -n launch apps: a new
+// instance with the arguments, and Env added to the environment, which
+// is its own responsible process for privacy prompts (TCC) instead of
+// this app. LaunchServices has no working directory, so Dir needs the
+// bundle's executable. Any other path runs directly, in a new session.
+func LaunchExecutable(path string, options platform.LaunchOptions, done func(error)) {
+	if strings.EqualFold(filepath.Ext(filepath.Clean(path)), ".app") {
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			done(err)
+			return
+		}
+		info, err := os.Stat(abs)
+		if err != nil {
+			done(err)
+			return
+		}
+		if info.IsDir() {
+			if options.Dir != "" {
+				done(platform.Unsupported("mygo: a .app bundle cannot take a working directory, launch its executable in Contents/MacOS"))
+				return
+			}
+			openApplication(abs, options, done)
+			return
+		}
+	}
+	done(options.Start(path, &syscall.SysProcAttr{Setsid: true}, nil))
+}
+
+// openApplication launches a new instance of the bundle at path with
+// NSWorkspace's openApplicationAtURL:configuration:completionHandler:
+// (macOS 10.15+). LaunchServices answers once the app has checked in,
+// or exited if it never does: done is called then, by the completion
+// handler, on a queue of its own, not on the main thread.
+func openApplication(path string, options platform.LaunchOptions, done func(error)) {
+	withPool(func() {
+		config := send(class("NSWorkspaceOpenConfiguration"), "configuration")
+		send(config, "setCreatesNewApplicationInstance:", boolArg(true))
+		args := send(class("NSMutableArray"), "arrayWithCapacity:", uintptr(len(options.Args)))
+		for _, a := range options.Args {
+			send(args, "addObject:", uintptr(nsString(a)))
+		}
+		send(config, "setArguments:", uintptr(args))
+		if len(options.Env) > 0 {
+			// Added to the environment; the last value of a key wins.
+			env := send(class("NSMutableDictionary"), "dictionary")
+			for _, kv := range options.Env {
+				k, v, _ := strings.Cut(kv, "=")
+				send(env, "setObject:forKey:", uintptr(nsString(v)), uintptr(nsString(k)))
+			}
+			send(config, "setEnvironment:", uintptr(env))
+		}
+		blk := newBlock(func(_ objc.Block, _ id, nserr id) {
+			if err := nsError(nserr); err != nil {
+				done(fmt.Errorf("mygo: cannot launch %q: %w", path, err))
+				return
+			}
+			done(nil)
+		})
+		send(workspace(), "openApplicationAtURL:configuration:completionHandler:", uintptr(fileURL(path)), uintptr(config), uintptr(blk))
+		blk.Release()
+	})
+}

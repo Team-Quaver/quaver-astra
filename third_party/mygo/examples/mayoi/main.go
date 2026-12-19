@@ -33,8 +33,10 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/internal/text"
 	"github.com/egoist/mygo/plugins/game"
 	"github.com/egoist/mygo/plugins/game/gamepad"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -65,8 +67,8 @@ func newMayoi(withSound bool) *mayoi {
 	return g
 }
 
-func (g *mayoi) view(c *ui.Context) {
-	game.View(c, g).Fill().Background(ui.Hex("#272c3f")).Label("Mayoi")
+func (g *mayoi) view() {
+	game.View(g).Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Hex("#272c3f"))).Label("Mayoi")
 }
 
 func (g *mayoi) start() {
@@ -238,8 +240,8 @@ func (g *mayoi) Draw(p *ui.Painter, r ui.Rect, alpha float64) {
 		x := r.X + r.W/2 + (float32(pu.pos.x)-cam.X)*z
 		y := r.Y + r.H/2 + (float32(pu.pos.y-pu.t*20)-cam.Y)*z
 		fade := float32(1 - pu.t/0.6)
-		center(p, x+1, y+1, ui.Span{Text: pu.text, Size: 13, Weight: 700, Color: ui.RGBA(0, 0, 0, fade*0.6)})
-		center(p, x, y, ui.Span{Text: pu.text, Size: 13, Weight: 700, Color: ui.RGBA(255, 240, 200, fade)})
+		center(p, x+1, y+1, span{text: pu.text, size: 13, weight: 700, color: s.RGBA(0, 0, 0, fade*0.6)})
+		center(p, x, y, span{text: pu.text, size: 13, weight: 700, color: s.RGBA(255, 240, 200, fade)})
 	}
 	if w.state != title {
 		g.drawHUD(p, r)
@@ -253,8 +255,8 @@ func (g *mayoi) Draw(p *ui.Painter, r ui.Rect, alpha float64) {
 		g.drawOver(p, r)
 	case g.frozen:
 		dim(p, r)
-		center(p, r.X+r.W/2, r.Y+r.H/2-24, ui.Span{Text: "Paused", Size: 28, Weight: 700, Color: white})
-		center(p, r.X+r.W/2, r.Y+r.H/2+14, ui.Span{Text: "Click or press Space to play", Size: 14, Color: muted})
+		center(p, r.X+r.W/2, r.Y+r.H/2-24, span{text: "Paused", size: 28, weight: 700, color: white})
+		center(p, r.X+r.W/2, r.Y+r.H/2+14, span{text: "Click or press Space to play", size: 14, color: muted})
 	}
 }
 
@@ -283,7 +285,7 @@ func tileAt(x, y int) int {
 // then the picks and the notes.
 func (g *mayoi) drawWorld(p *ui.Painter, vis ui.Rect, a float64, tomori vec) {
 	w := g.w
-	none := ui.ImageOptions{}
+	none := imageOptions{}
 	x0, y0 := int(math.Floor(float64(vis.X/cell)))-1, int(math.Floor(float64(vis.Y/cell)))-1
 	x1, y1 := int(math.Ceil(float64((vis.X+vis.W)/cell)))+1, int(math.Ceil(float64((vis.Y+vis.H)/cell)))+1
 	for ty := y0; ty < y1; ty++ {
@@ -298,8 +300,8 @@ func (g *mayoi) drawWorld(p *ui.Painter, vis ui.Rect, a float64, tomori vec) {
 		t := w.beatFlash / 0.4
 		rr := float32(w.beatRadius() * (1 - 0.4*t))
 		ring := ui.Rect{X: float32(tomori.x) - rr, Y: float32(tomori.y-5) - rr, W: 2 * rr, H: 2 * rr}
-		p.Fill(ring, ui.RGBA(160, 90, 214, float32(t)*0.18), rr)
-		p.Stroke(ring, ui.RGBA(220, 190, 255, float32(t)), rr, 2)
+		p.Fill(ring, s.RGBA(160, 90, 214, float32(t)*0.18), rr)
+		p.Border(ring, s.RGBA(220, 190, 255, float32(t)), 2, rr)
 	}
 	for i, s := range w.stones {
 		c := cStone
@@ -313,7 +315,7 @@ func (g *mayoi) drawWorld(p *ui.Painter, vis ui.Rect, a float64, tomori vec) {
 		g.art.draw(p, c, box(s.prev.lerp(s.pos, a), 4+bob), none)
 	}
 	for _, pu := range w.puffs {
-		g.art.draw(p, cPuff+min(int(pu.t/0.32*3), 2), box(pu.pos, 4), ui.ImageOptions{Tint: ui.RGBA(255, 255, 255, float32(1-pu.t/0.32))})
+		g.art.draw(p, cPuff+min(int(pu.t/0.32*3), 2), box(pu.pos, 4), imageOptions{Tint: s.RGBA(255, 255, 255, float32(1-pu.t/0.32))})
 	}
 	// The band and the enemies, by their feet, back to front.
 	type figure struct {
@@ -346,7 +348,7 @@ func (g *mayoi) drawWorld(p *ui.Painter, vis ui.Rect, a float64, tomori vec) {
 			if f.member != vocalist {
 				left = f.at.x > tomori.x+2 || (f.at.x >= tomori.x-2 && w.facingLeft)
 			}
-			g.art.draw(p, cMember+f.member*2+frame, box(f.at, 1), ui.ImageOptions{FlipX: left})
+			g.art.draw(p, cMember+f.member*2+frame, box(f.at, 1), imageOptions{FlipX: left})
 			continue
 		}
 		e := &w.enemies[f.enemy]
@@ -357,9 +359,9 @@ func (g *mayoi) drawWorld(p *ui.Painter, vis ui.Rect, a float64, tomori vec) {
 		case shadow:
 			c, speed = cShadow, 3
 		}
-		o := ui.ImageOptions{FlipX: f.at.x > tomori.x}
+		o := imageOptions{FlipX: f.at.x > tomori.x}
 		if e.flash > 0 {
-			o.Tint = ui.RGB(255, 140, 170)
+			o.Tint = s.RGB(255, 140, 170)
 		}
 		g.art.draw(p, c+int(e.phase*speed)%2, box(f.at, 1), o)
 	}
@@ -367,7 +369,7 @@ func (g *mayoi) drawWorld(p *ui.Painter, vis ui.Rect, a float64, tomori vec) {
 		for i := range n {
 			b := w.pickPos(i, n, tomori, w.pickAngle)
 			deg := float32(w.pickAngle*180/math.Pi) + float32(i)*360/float32(n)
-			p.Transform(ui.Rotation(deg), float32(b.x), float32(b.y), func() {
+			p.Transform(rotation(deg, float32(b.x), float32(b.y)), func() {
 				g.art.draw(p, cPick, ui.Rect{X: float32(b.x) - 6, Y: float32(b.y) - 7, W: 12, H: 12}, none)
 			})
 		}
@@ -380,19 +382,63 @@ func (g *mayoi) drawWorld(p *ui.Painter, vis ui.Rect, a float64, tomori vec) {
 }
 
 var (
-	white = ui.RGB(255, 255, 255)
-	muted = ui.RGB(200, 196, 220)
-	gold  = ui.RGB(255, 217, 90)
-	pink  = ui.RGB(246, 184, 207)
+	white = s.RGB(255, 255, 255)
+	muted = s.RGB(200, 196, 220)
+	gold  = s.RGB(255, 217, 90)
+	pink  = s.RGB(246, 184, 207)
 )
 
-// center draws a line of text centered at x.
-func center(p *ui.Painter, x, y float32, s ui.Span) {
-	w, _ := p.MeasureText(0, s)
-	p.RichText(x-w/2, y, 0, s)
+// span is a line of text the game draws, in a look of its own.
+type span struct {
+	text    string
+	size    float32
+	weight  s.Weight
+	color   s.Color
+	spacing float32
 }
 
-func dim(p *ui.Painter, r ui.Rect) { p.Fill(r, ui.RGBA(14, 12, 28, 0.7), 0) }
+// shaped are the lines of text the game drew, laid out once: most of them
+// show frame after frame.
+var shaped = map[span]*text.Layout{}
+
+// layout returns s laid out, from shaped.
+func layout(st span) *text.Layout {
+	key := st
+	key.color = s.Color{}
+	if l := shaped[key]; l != nil {
+		return l
+	}
+	if len(shaped) > 512 {
+		clear(shaped) // the times and counts that went by
+	}
+	l := ui.ShapeText(st.text, s.Of(s.FontSize(st.size), s.FontWeight(st.weight), s.LetterSpacing(st.spacing)), 0)
+	shaped[key] = l
+	return l
+}
+
+// measure returns the size of s.
+func measure(s span) (w, h float32) {
+	l := layout(s)
+	return l.Width, l.Height
+}
+
+// draw draws s with its top left corner at (x, y).
+func draw(p *ui.Painter, x, y float32, s span) { p.Text(layout(s), x, y, s.color) }
+
+// center draws a line of text centered at x.
+func center(p *ui.Painter, x, y float32, s span) {
+	w, _ := measure(s)
+	draw(p, x-w/2, y, s)
+}
+
+// rotation turns by deg degrees, clockwise, around (x, y).
+func rotation(deg, x, y float32) ui.Matrix {
+	a := float64(deg) * math.Pi / 180
+	cos, sin := float32(math.Cos(a)), float32(math.Sin(a))
+	return ui.Matrix{A: cos, B: sin, C: -sin, D: cos, X: x - cos*x + sin*y, Y: y - sin*x - cos*y}
+}
+
+func dim(p *ui.Painter, r ui.Rect) { p.Fill(r, s.RGBA(14, 12, 28, 0.7), 0) }
 
 func clock(sec float64) string { return fmt.Sprintf("%d:%02d", int(sec)/60, int(sec)%60) }
 
@@ -401,7 +447,7 @@ func clock(sec float64) string { return fmt.Sprintf("%d:%02d", int(sec)/60, int(
 func (g *mayoi) drawHUD(p *ui.Painter, r ui.Rect) {
 	w := g.w
 	bar := ui.Rect{X: r.X, Y: r.Y, W: r.W, H: 8}
-	p.Fill(bar, ui.RGBA(0, 0, 0, 0.55), 0)
+	p.Fill(bar, s.RGBA(0, 0, 0, 0.55), 0)
 	bar.W *= float32(w.xp) / float32(w.xpNext)
 	p.Fill(bar, pink, 0)
 	for i := range w.maxHP {
@@ -409,30 +455,30 @@ func (g *mayoi) drawHUD(p *ui.Painter, r ui.Rect) {
 		if i >= w.hp {
 			c = cBandaidEmpty
 		}
-		g.art.draw(p, c, ui.Rect{X: r.X + 6 + float32(i)*24, Y: r.Y + 8, W: 30, H: 30}, ui.ImageOptions{})
+		g.art.draw(p, c, ui.Rect{X: r.X + 6 + float32(i)*24, Y: r.Y + 8, W: 30, H: 30}, imageOptions{})
 	}
-	center(p, r.X+r.W/2, r.Y+16, ui.Span{Text: clock(w.time), Size: 18, Weight: 700, Color: white})
-	center(p, r.X+r.W/2, r.Y+40, ui.Span{Text: fmt.Sprintf("Lv %d", w.level), Size: 13, Weight: 600, Color: gold})
-	stones := ui.Span{Text: fmt.Sprint(w.collected), Size: 16, Weight: 700, Color: white}
-	sw, _ := p.MeasureText(0, stones)
-	p.RichText(r.X+r.W-14-sw, r.Y+17, 0, stones)
-	g.art.draw(p, cStone+1, ui.Rect{X: r.X + r.W - 46 - sw, Y: r.Y + 4, W: 32, H: 32}, ui.ImageOptions{})
+	center(p, r.X+r.W/2, r.Y+16, span{text: clock(w.time), size: 18, weight: 700, color: white})
+	center(p, r.X+r.W/2, r.Y+40, span{text: fmt.Sprintf("Lv %d", w.level), size: 13, weight: 600, color: gold})
+	stones := span{text: fmt.Sprint(w.collected), size: 16, weight: 700, color: white}
+	sw, _ := measure(stones)
+	draw(p, r.X+r.W-14-sw, r.Y+17, stones)
+	g.art.draw(p, cStone+1, ui.Rect{X: r.X + r.W - 46 - sw, Y: r.Y + 4, W: 32, H: 32}, imageOptions{})
 	// The band so far, by the bottom left corner: who has yet to join is a
 	// silhouette.
 	for m := range memberCount {
-		o := ui.ImageOptions{Tint: ui.RGBA(0, 0, 0, 0.45)}
+		o := imageOptions{Tint: s.RGBA(0, 0, 0, 0.45)}
 		if m == vocalist || w.joined(m) {
-			o = ui.ImageOptions{}
+			o = imageOptions{}
 		}
 		g.art.draw(p, cMember+m*2, ui.Rect{X: r.X + 8 + float32(m)*30, Y: r.Y + r.H - 42, W: 32, H: 32}, o)
 	}
 	if w.bannerTime > 0 {
 		fade := float32(min(w.bannerTime/0.4, 1))
-		span := ui.Span{Text: w.banner, Size: 20, Weight: 800, Color: ui.RGBA(255, 217, 90, fade)}
-		bw, bh := p.MeasureText(0, span)
+		banner := span{text: w.banner, size: 20, weight: 800, color: s.RGBA(255, 217, 90, fade)}
+		bw, bh := measure(banner)
 		y := r.Y + r.H*0.24
-		p.Fill(ui.Rect{X: r.X + (r.W-bw)/2 - 16, Y: y - 8, W: bw + 32, H: bh + 16}, ui.RGBA(14, 12, 28, 0.75*fade), (bh+16)/2)
-		p.RichText(r.X+(r.W-bw)/2, y, 0, span)
+		p.Fill(ui.Rect{X: r.X + (r.W-bw)/2 - 16, Y: y - 8, W: bw + 32, H: bh + 16}, s.RGBA(14, 12, 28, 0.75*fade), (bh+16)/2)
+		draw(p, r.X+(r.W-bw)/2, y, banner)
 	}
 }
 
@@ -442,16 +488,16 @@ func (g *mayoi) drawTitle(p *ui.Painter, r ui.Rect) {
 	for m := range memberCount {
 		bob := float32(math.Sin(g.steps*0.08+float64(m)*1.2) * 3)
 		x := cx + (float32(m)-2)*52 - 20
-		g.art.draw(p, cMember+m*2+int(g.steps/20+float64(m))%2, ui.Rect{X: x, Y: cy - 128 + bob, W: 40, H: 40}, ui.ImageOptions{FlipX: m > 2})
-		center(p, x+20, cy-84, ui.Span{Text: memberNames[m], Size: 11, Weight: 600, Color: muted})
+		g.art.draw(p, cMember+m*2+int(g.steps/20+float64(m))%2, ui.Rect{X: x, Y: cy - 128 + bob, W: 40, H: 40}, imageOptions{FlipX: m > 2})
+		center(p, x+20, cy-84, span{text: memberNames[m], size: 11, weight: 600, color: muted})
 	}
-	center(p, cx, cy-58, ui.Span{Text: "MAYOI", Size: 44, Weight: 800, Color: white, LetterSpacing: 8})
-	center(p, cx, cy-6, ui.Span{Text: "迷子でもいい、前へ進め", Size: 15, Color: pink})
-	center(p, cx, cy+18, ui.Span{Text: "Hold out against stage fright, gather stones, and find your band.", Size: 14, Color: muted})
+	center(p, cx, cy-58, span{text: "MAYOI", size: 44, weight: 800, color: white, spacing: 8})
+	center(p, cx, cy-6, span{text: "迷子でもいい、前へ進め", size: 15, color: pink})
+	center(p, cx, cy+18, span{text: "Hold out against stage fright, gather stones, and find your band.", size: 14, color: muted})
 	if int(g.steps/30)%2 == 0 {
-		center(p, cx, cy+60, ui.Span{Text: "Click or press Space to start", Size: 17, Weight: 700, Color: gold})
+		center(p, cx, cy+60, span{text: "Click or press Space to start", size: 17, weight: 700, color: gold})
 	}
-	center(p, cx, r.Y+r.H-34, ui.Span{Text: "A MyGO!!!!! fan game · WASD or arrows walk · Esc pauses · M music · gamepads too", Size: 12, Color: muted})
+	center(p, cx, r.Y+r.H-34, span{text: "A MyGO!!!!! fan game · WASD or arrows walk · Esc pauses · M music · gamepads too", size: 12, color: muted})
 }
 
 // cards returns where the upgrades offered show in the view r.
@@ -472,33 +518,33 @@ func (g *mayoi) drawChoices(p *ui.Painter, r ui.Rect) {
 	dim(p, r)
 	cs := cards(len(w.choices), r)
 	if len(cs) > 0 {
-		center(p, r.X+r.W/2, cs[0].Y-50, ui.Span{Text: fmt.Sprintf("Level %d!", w.level), Size: 28, Weight: 800, Color: gold})
+		center(p, r.X+r.W/2, cs[0].Y-50, span{text: fmt.Sprintf("Level %d!", w.level), size: 28, weight: 800, color: gold})
 	}
 	for i, c := range cs {
 		u := upgrades[w.choices[i]]
-		p.Fill(c, ui.RGBA(40, 34, 64, 0.96), 12)
+		p.Fill(c, s.RGBA(40, 34, 64, 0.96), 12)
 		if i == g.pick {
-			p.Stroke(c, gold, 12, 2)
+			p.Border(c, gold, 2, 12)
 		}
-		p.Text(c.X+10, c.Y+8, fmt.Sprint(i+1), 12, muted)
+		draw(p, c.X+10, c.Y+8, span{text: fmt.Sprint(i + 1), size: 12, color: muted})
 		cx := c.X + c.W/2
 		icon := ui.Rect{X: cx - 24, Y: c.Y + 14, W: 48, H: 48}
 		if m := u.member; m >= 0 && !w.joined(m) {
 			// Who joins, with what they play.
-			g.art.draw(p, cMember+m*2, ui.Rect{X: cx - 44, Y: c.Y + 14, W: 48, H: 48}, ui.ImageOptions{})
+			g.art.draw(p, cMember+m*2, ui.Rect{X: cx - 44, Y: c.Y + 14, W: 48, H: 48}, imageOptions{})
 			icon = ui.Rect{X: cx + 2, Y: c.Y + 26, W: 36, H: 36}
 		}
-		g.art.draw(p, u.icon, icon, ui.ImageOptions{})
-		center(p, cx, c.Y+72, ui.Span{Text: u.name, Size: 15, Weight: 700, Color: white})
+		g.art.draw(p, u.icon, icon, imageOptions{})
+		center(p, cx, c.Y+72, span{text: u.name, size: 15, weight: 700, color: white})
 		for j, line := range strings.Split(u.desc, "\n") {
-			center(p, cx, c.Y+98+float32(j)*17, ui.Span{Text: line, Size: 12, Color: muted})
+			center(p, cx, c.Y+98+float32(j)*17, span{text: line, size: 12, color: muted})
 		}
 		lv := w.levels[w.choices[i]]
 		label := "New"
 		if lv > 0 {
 			label = fmt.Sprintf("Level %d → %d", lv, lv+1)
 		}
-		center(p, cx, c.Y+c.H-24, ui.Span{Text: label, Size: 11, Weight: 600, Color: gold})
+		center(p, cx, c.Y+c.H-24, span{text: label, size: 11, weight: 600, color: gold})
 	}
 }
 
@@ -506,11 +552,11 @@ func (g *mayoi) drawOver(p *ui.Painter, r ui.Rect) {
 	w := g.w
 	dim(p, r)
 	cx, cy := r.X+r.W/2, r.Y+r.H/2
-	center(p, cx, cy-70, ui.Span{Text: "It's okay to be lost.", Size: 30, Weight: 800, Color: white})
-	center(p, cx, cy-22, ui.Span{Text: fmt.Sprintf("You held out %s with a band of %d, reached level %d,", clock(w.time), len(w.band)+1, w.level), Size: 15, Color: muted})
-	center(p, cx, cy+2, ui.Span{Text: fmt.Sprintf("calmed %d frights and collected %d stones.", w.calmed, w.collected), Size: 15, Color: muted})
+	center(p, cx, cy-70, span{text: "It's okay to be lost.", size: 30, weight: 800, color: white})
+	center(p, cx, cy-22, span{text: fmt.Sprintf("You held out %s with a band of %d, reached level %d,", clock(w.time), len(w.band)+1, w.level), size: 15, color: muted})
+	center(p, cx, cy+2, span{text: fmt.Sprintf("calmed %d frights and collected %d stones.", w.calmed, w.collected), size: 15, color: muted})
 	if w.overTime > 0.8 {
-		center(p, cx, cy+52, ui.Span{Text: "Click or press Space to go on", Size: 17, Weight: 700, Color: gold})
+		center(p, cx, cy+52, span{text: "Click or press Space to go on", size: 17, weight: 700, color: gold})
 	}
 }
 

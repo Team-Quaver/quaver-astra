@@ -80,7 +80,7 @@ func mergeChecksums(path string, earlier []byte, version string) error {
 
 func parseChecksums(data []byte) map[string]string {
 	sums := map[string]string{}
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range strings.SplitSeq(string(data), "\n") {
 		if m := checksumLine.FindStringSubmatch(strings.TrimSuffix(line, "\r")); m != nil {
 			sums[m[2]] = m[1]
 		}

@@ -3,49 +3,44 @@ package ui
 import (
 	"testing"
 
-	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 )
 
 // A Hidden element takes no room: its siblings close up, with one gap
 // between them, in rows, columns and grids, and what sizes itself by its
 // content does not count it.
 func TestHiddenTakesNoRoom(t *testing.T) {
-	hide := true
-	view := func(c *context) {
-		coreColumn(c).AlignItems(Start).Children(func() {
-			coreRow(c).Gap(10).Label("row").Children(func() {
-				coreBox(c).Size(20, 20).Label("a")
-				coreBox(c).Size(30, 30).Hidden(hide).Children(func() {
-					coreBox(c).Size(5, 5).Label("inside")
+	hide := NewSignal(true)
+	sized := func(label string, w, h float32) Element {
+		return Box().Label(label).Style(style.Width(w), style.Height(h))
+	}
+	tt := NewTester(func() {
+		Column().Style(style.Align(style.Start)).Children(func() {
+			Row().Label("row").Style(style.Gap(10)).Children(func() {
+				sized("a", 20, 20)
+				sized("", 30, 30).Hidden(hide).Children(func() {
+					sized("inside", 5, 5)
 				})
-				coreBox(c).Size(20, 20).Label("c")
+				sized("c", 20, 20)
 			})
-			coreColumn(c).Gap(10).Children(func() {
-				coreBox(c).Size(20, 20).Label("d")
-				coreBox(c).Size(30, 30).Hidden(hide)
-				coreBox(c).Size(20, 20).Label("f")
+			Column().Style(style.Gap(10)).Children(func() {
+				sized("d", 20, 20)
+				sized("", 30, 30).Hidden(hide)
+				sized("f", 20, 20)
 			})
-			coreRow(c).Width(100).Justify(SpaceBetween).Children(func() {
-				coreBox(c).Size(20, 20).Label("g")
-				coreBox(c).Size(20, 20).Hidden(hide)
-				coreBox(c).Size(20, 20).Label("i")
+			Row().Style(style.Width(100), style.Justify(style.SpaceBetween)).Children(func() {
+				sized("g", 20, 20)
+				sized("", 20, 20).Hidden(hide)
+				sized("i", 20, 20)
 			})
-			coreBox(c).Grid().Columns(2).Gap(10).Children(func() {
-				coreBox(c).Size(20, 20).Label("j")
-				coreBox(c).Size(20, 20).Hidden(hide)
-				coreBox(c).Size(20, 20).Label("l")
+			Box().Style(style.Columns(style.Repeat(2, style.FitContent())), style.Gap(10)).Children(func() {
+				sized("j", 20, 20)
+				sized("", 20, 20).Hidden(hide)
+				sized("l", 20, 20)
 			})
 		})
-	}
-	tt := coreNewTester(view, 300, 300)
-	b := func(label string) Rect {
-		t.Helper()
-		r, ok := tt.Find(label)
-		if !ok {
-			t.Fatalf("no element %q", label)
-		}
-		return r
-	}
+	}, 300, 300)
+	b := func(label string) Rect { t.Helper(); return box(t, tt, label) }
 	check := func() {
 		t.Helper()
 		if a, c := b("a"), b("c"); c.X != a.X+30 {
@@ -68,9 +63,8 @@ func TestHiddenTakesNoRoom(t *testing.T) {
 		}
 	}
 	check()
-	// Shown, it takes its room again; hidden once more, it gives it up,
-	// the layout reusing what it can between.
-	hide = false
+	// Shown, it takes its room again; hidden once more, it gives it up.
+	hide.Set(false)
 	tt.Frame()
 	if a, c := b("a"), b("c"); c.X != a.X+70 {
 		t.Errorf("shown: c at %v, a at %v", c.X, a.X)
@@ -78,7 +72,7 @@ func TestHiddenTakesNoRoom(t *testing.T) {
 	if r := b("inside"); r.W != 5 {
 		t.Errorf("shown: inside %v", r)
 	}
-	hide = true
+	hide.Set(true)
 	tt.Frame()
 	check()
 	tt.Frame()
@@ -88,24 +82,22 @@ func TestHiddenTakesNoRoom(t *testing.T) {
 // A Hidden element neither paints nor takes the pointer, Tab passes it,
 // and the focus leaves it as it hides.
 func TestHiddenInput(t *testing.T) {
-	hideB, hideC := true, false
+	hideB, hideC := NewSignal(true), NewSignal(false)
 	clicked := map[string]int{}
 	painted := 0
-	tt := coreNewTester(func(c *context) {
-		coreRow(c).Children(func() {
+	tt := NewTester(func() {
+		Row().Children(func() {
 			for _, l := range []string{"a", "b", "c"} {
-				e := coreButtonBase(c).Size(40, 20).Label(l).Background(RGB(255, 0, 0))
+				el := ButtonBase().Label(l).Style(style.Width(40), style.Height(20), style.Background(style.RGB(255, 0, 0))).
+					OnClick(func() { clicked[l]++ })
 				switch l {
 				case "b":
-					e.Hidden(hideB).Draw(func(p *Painter, r Rect) {
+					el.Hidden(hideB).Draw(func(p *Painter, r Rect) {
 						painted++
 						p.AnimationFrame()
 					})
 				case "c":
-					e.Hidden(hideC)
-				}
-				if e.Clicked() {
-					clicked[l]++
+					el.Hidden(hideC)
 				}
 			}
 		})
@@ -113,25 +105,25 @@ func TestHiddenInput(t *testing.T) {
 	if painted != 0 {
 		t.Error("a hidden element painted")
 	}
-	if tt.FramePending() {
+	if tt.FrameRequested() || tt.Animating() {
 		t.Error("a hidden element's drawing asks for frames")
 	}
 	if c := tt.Image().RGBAAt(80+10, 10); c.R == 255 && c.G == 0 {
 		t.Error("something shows where the hidden button would be after a and c")
 	}
 	// c is where b would be.
-	tt.ClickAt(50, 10)
+	tt.ClickAt(Point{50, 10})
 	if clicked["b"] != 0 || clicked["c"] != 1 {
 		t.Errorf("clicks %v: want c clicked, in b's place", clicked)
 	}
-	tt.Key(0, KeyTab)
+	tt.Focus("a")
 	tt.Key(0, KeyTab)
 	if !tt.Focused("c") {
 		t.Error("Tab did not pass the hidden button")
 	}
-	hideC = true
+	hideC.Set(true)
 	tt.Frame()
-	if tt.Focused("c") || tt.rt.focused != 0 {
+	if tt.Focused("c") || tt.e.focused != 0 {
 		t.Error("the focus stayed in an element that hid")
 	}
 	tt.Key(0, KeyEnter)
@@ -143,16 +135,15 @@ func TestHiddenInput(t *testing.T) {
 // Assistive technology does not read a Hidden element, nor what is inside
 // it.
 func TestHiddenAccessibility(t *testing.T) {
-	tt := coreNewTester(func(c *context) {
-		coreButtonBase(c).Size(40, 20).Label("shown")
-		coreColumn(c).Hidden(true).Children(func() {
-			coreButtonBase(c).Size(40, 20).Label("gone")
-			coreText(c, "a hidden text")
+	tt := NewTester(func() {
+		ButtonBase().Label("shown").Style(style.Width(40), style.Height(20))
+		Column().Hidden(true).Children(func() {
+			ButtonBase().Label("gone").Style(style.Width(40), style.Height(20))
+			Text("a hidden text")
 		})
 	}, 200, 100)
-	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
-	tree := tt.h.access
-	accessNode(t, tree, platform.RoleButton, "shown")
+	tree := accessOn(tt)
+	accessNode(t, tree, RoleButton, "shown")
 	for _, n := range tree.Nodes {
 		if n.Label == "gone" || n.Label == "a hidden text" {
 			t.Errorf("a hidden element is in the tree: %+v", n)
@@ -160,75 +151,77 @@ func TestHiddenAccessibility(t *testing.T) {
 	}
 }
 
-// What is inside a Hidden element is still built, so its state lives on
-// while it hides: a scroll offset, a local value.
+// What is inside a Hidden element is kept, so its state lives on while it
+// hides: a scroll offset, a signal.
 func TestHiddenKeepsState(t *testing.T) {
-	hide := false
-	var scroll, local uint64
-	tt := coreNewTester(func(c *context) {
-		coreColumn(c).Hidden(hide).Children(func() {
-			sc := coreScroll(c).Size(100, 100).Label("scroll").Children(func() {
-				coreBox(c).Size(100, 400)
+	hide := NewSignal(false)
+	var sc Element
+	var made []*Signal[int]
+	tt := NewTester(func() {
+		Column().Hidden(hide).Children(func() {
+			sc = ScrollView().Label("scroll").Style(style.Width(100), style.Height(100)).Children(func() {
+				Box().Style(style.Width(100), style.Height(400))
 			})
-			scroll = sc.id
-			n := coreLocal(sc, "n", func() int { return 0 })
-			*n++
-			local = uint64(*n)
+			made = append(made, NewSignal(1))
 		})
 	}, 200, 200)
-	tt.Scroll(50, 50, 0, 120)
-	before := tt.rt.states[scroll].scrollY
+	tt.Scroll(Point{50, 50}, 0, 120)
+	before := tt.e.x(sc.node()).scrollY
 	if before != 120 {
 		t.Fatalf("scrolled to %v", before)
 	}
-	hide = true
+	stats := tt.Stats()
+	hide.Set(true)
 	for range 3 {
 		tt.Frame()
 	}
 	if _, ok := tt.Find("scroll"); ok {
 		t.Error("the hidden scroll container is found")
 	}
-	if s := tt.rt.states[scroll]; s == nil || s.scrollY != before {
-		t.Fatalf("hidden, the scroll container lost its offset: %+v", s)
+	if !sc.Valid() || tt.e.x(sc.node()).scrollY != before {
+		t.Fatalf("hidden, the scroll container lost its offset")
 	}
-	counted := local
-	hide = false
+	hide.Set(false)
 	tt.Frame()
-	if s := tt.rt.states[scroll]; s.scrollY != before {
-		t.Errorf("shown again at %v, want %v", s.scrollY, before)
+	if y := tt.e.x(sc.node()).scrollY; y != before {
+		t.Errorf("shown again at %v, want %v", y, before)
 	}
-	if local <= counted {
-		t.Errorf("the local value started again: %d after %d", local, counted)
+	if d := diff(tt.Stats(), stats); d.Made != 0 || len(made) != 1 {
+		t.Errorf("hidden and shown, %d elements and %d signals made again", d.Made, len(made)-1)
 	}
 }
 
 // What is attached to a Hidden element hides with it.
 func TestHiddenPopover(t *testing.T) {
-	hide := false
-	tt := coreNewTester(func(c *context) {
-		coreRow(c).Hidden(hide).Children(func() {
-			b := coreButtonBase(c).Size(40, 20).Label("anchor")
-			coreOverlay(c, func() {
-				coreButtonBase(c).Size(60, 30).Label("panel").AttachTo(b, AnchorBottomLeft, AnchorTopLeft)
+	hide := NewSignal(false)
+	tt := NewTester(func() {
+		Row().Hidden(hide).Children(func() {
+			b := ButtonBase().Label("anchor").Style(style.Width(40), style.Height(20))
+			AttachTo(b, Placement{}, func(panel Element) {
+				ButtonBase().Label("panel").Style(style.Width(60), style.Height(30))
 			})
 		})
 	}, 200, 200)
 	if _, ok := tt.Find("panel"); !ok {
 		t.Fatal("no panel")
 	}
-	hide = true
+	hide.Set(true)
 	tt.Frame()
-	if _, ok := tt.Find("panel"); ok {
-		t.Error("a panel attached to a hidden element shows")
+	if r, ok := tt.Find("panel"); ok && r.W > 0 {
+		t.Errorf("a panel attached to a hidden element shows at %v", r)
+	}
+	if _, ok := tt.AccessNamed("panel"); ok {
+		t.Error("assistive technology reads a panel attached to a hidden element")
 	}
 }
 
-// A Hidden text inside another leaves the paragraph.
+// A Hidden text inside a paragraph leaves it.
 func TestHiddenInline(t *testing.T) {
-	tt := coreNewTester(func(c *context) {
-		coreText(c, "Hello").Children(func() {
-			coreText(c, " cruel").Hidden(true)
-			coreText(c, " world")
+	tt := NewTester(func() {
+		RichText(func() {
+			Text("Hello")
+			Text(" cruel").Hidden(true)
+			Text(" world")
 		})
 	}, 300, 100)
 	if !tt.HasText("Hello world") || tt.HasText("cruel") {
@@ -239,12 +232,12 @@ func TestHiddenInline(t *testing.T) {
 // A Hidden dialog keeps neither the focus nor the window's elements to
 // itself.
 func TestHiddenDialog(t *testing.T) {
-	hide := true
-	tt := coreNewTester(func(c *context) {
-		coreButtonBase(c).Size(40, 20).Label("outside")
-		coreOverlay(c, func() {
-			coreBox(c).Fill().Modal().Hidden(hide).Children(func() {
-				coreButtonBase(c).Size(40, 20).Label("inside")
+	hide := NewSignal(true)
+	tt := NewTester(func() {
+		ButtonBase().Label("outside").Style(style.Width(40), style.Height(20))
+		Overlay(func() {
+			Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Hidden(hide).Modal().Children(func() {
+				ButtonBase().Label("inside").Style(style.Width(40), style.Height(20))
 			})
 		})
 	}, 200, 200)
@@ -252,9 +245,32 @@ func TestHiddenDialog(t *testing.T) {
 	if !tt.Focused("outside") {
 		t.Error("a hidden dialog kept the focus from the window")
 	}
-	hide = false
+	hide.Set(false)
 	tt.Frame()
 	if !tt.Focused("inside") {
 		t.Error("the dialog shown did not take the focus")
+	}
+}
+
+// An element turning Invisible gives up the focus, as a Hidden one does:
+// Enter presses it no more.
+func TestInvisibleGivesUpTheFocus(t *testing.T) {
+	hide, clicks := NewSignal(false), 0
+	tt := NewTester(func() {
+		ButtonBase().Label("b").Style(style.Dynamic(func() style.Attr { return style.Of(style.Width(40), style.Height(20), style.Invisible(hide.Get())) })).
+			OnClick(func() { clicks++ })
+	}, 100, 100)
+	tt.Key(0, KeyTab)
+	if !tt.Focused("b") {
+		t.Fatal("Tab did not focus the button")
+	}
+	hide.Set(true)
+	tt.Frame()
+	if tt.e.focused != 0 {
+		t.Error("the focus stayed in an element that turned invisible")
+	}
+	tt.Key(0, KeyEnter)
+	if clicks != 0 {
+		t.Error("Enter pressed an invisible button")
 	}
 }

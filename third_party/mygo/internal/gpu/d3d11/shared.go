@@ -45,8 +45,10 @@ type sharedDevice struct {
 	device, ctx, ctx1, factory uintptr
 	warp                       bool
 	lease                      *device.Lease // nil for Frames, which own the native objects
-	// refs counts the renderers holding the device.
-	refs int
+	// refs counts the renderers holding the device, and idle those of
+	// them that trimmed and drew nothing since (Renderer.TrimIdle), under
+	// devices' lock.
+	refs, idle int
 
 	vs, ps, layout                             uintptr
 	blend, holeBlend, overBlend, overHoleBlend uintptr
@@ -84,6 +86,12 @@ var newDevice = device.Acquire
 // is none, it was removed, or it draws with WARP and the GPU can make one
 // now.
 func acquireDevice() (*sharedDevice, error) {
+	awaitPrepared()
+	if held := takePrepared(); held != nil {
+		// The renderer holds the device in Prepare's place (or the one
+		// that replaced it, freeing it), once devices' lock is let go.
+		defer releaseDevice(held)
+	}
 	devices.Lock()
 	defer devices.Unlock()
 	d := devices.current
@@ -105,6 +113,113 @@ func acquireDevice() (*sharedDevice, error) {
 	}
 	d.refs++
 	return d, nil
+}
+
+// prepared holds the device Prepare makes off the main thread: busy while
+// it is made, with the functions to run then, and made, held for the next
+// renderer, which takes its count of it (acquireDevice).
+var prepared struct {
+	sync.Mutex
+	busy  bool
+	ready []func()
+	held  *sharedDevice
+	// done is closed once the device made while busy is (or failed to
+	// be).
+	done chan struct{}
+}
+
+// Prepare reports whether the device renderers share is made, so that a
+// renderer made now draws at once. Where it is not, it makes it on another
+// goroutine, and ready, unless nil, runs there once it is, or failed to be
+// (a renderer made then makes it again, or reports why it cannot).
+//
+// The first D3D11CreateDevice of a process takes 30 to 80 ms on most
+// machines, and up to a second on some drivers (#2688), all of which a
+// window's first frame would otherwise wait out on the main thread before
+// the window shows. Only the device is made there, which Direct3D lets any
+// thread make (the device is not single-threaded): the swap chains, of the
+// windows, are made on the main thread with the renderers' first frames.
+func Prepare(ready func()) bool {
+	devices.Lock()
+	made := devices.current != nil
+	devices.Unlock()
+	if made {
+		return true
+	}
+	prepared.Lock()
+	defer prepared.Unlock()
+	if prepared.held != nil {
+		return true
+	}
+	if ready != nil {
+		prepared.ready = append(prepared.ready, ready)
+	}
+	if !prepared.busy {
+		prepared.busy, prepared.done = true, make(chan struct{})
+		go prepareDevice()
+	}
+	return false
+}
+
+// prepareDevice makes the device for Prepare, without holding devices'
+// lock meanwhile: the renderers drawing on a device found removed check
+// it as they draw.
+func prepareDevice() {
+	d, err := newWindowDevice(newDevice())
+	if err == nil {
+		devices.Lock()
+		if devices.current == nil {
+			devices.current = d
+			d.refs++
+		} else {
+			// A renderer made one meanwhile, on the main thread.
+			d.free()
+			d = nil
+		}
+		devices.Unlock()
+	}
+	prepared.Lock()
+	prepared.held = d
+	ready, done := prepared.ready, prepared.done
+	prepared.ready, prepared.busy, prepared.done = nil, false, nil
+	prepared.Unlock()
+	close(done)
+	for _, f := range ready {
+		f()
+	}
+}
+
+// awaitPrepared returns once the device Prepare is making, if it is, is
+// made, for the renderer the caller makes to draw on it rather than make
+// another meanwhile: the first renderer of a window whose frames show
+// through DirectComposition (a material, a web view) is made with its
+// first frame, which does not wait for Prepare as other windows' do, and
+// making the device twice at once, each building the shaders and states,
+// delayed the window (#3162). The goroutine making the device needs
+// nothing of the main thread, and the device it makes is no later than
+// one made here instead would be.
+func awaitPrepared() {
+	prepared.Lock()
+	done := prepared.done
+	prepared.Unlock()
+	if done != nil {
+		awaitingPrepared()
+		<-done
+	}
+}
+
+// awaitingPrepared tells that a renderer waits for the device Prepare is
+// making; tests replace it.
+var awaitingPrepared = func() {}
+
+// takePrepared returns the device Prepare made, with the count it holds of
+// it, for the renderer the caller makes; nil when there is none.
+func takePrepared() *sharedDevice {
+	prepared.Lock()
+	defer prepared.Unlock()
+	d := prepared.held
+	prepared.held = nil
+	return d
 }
 
 func newWindowDevice(lease *device.Lease, err error) (*sharedDevice, error) {
@@ -145,6 +260,35 @@ func releaseDevice(d *sharedDevice) {
 		devices.current = nil
 	}
 	d.free()
+}
+
+// idled counts a renderer of d as idle, and reports whether all are.
+func (d *sharedDevice) idled() bool {
+	devices.Lock()
+	defer devices.Unlock()
+	d.idle++
+	return d.idle >= d.refs
+}
+
+// busy counts a renderer of d that was idle as drawing again.
+func (d *sharedDevice) busy() {
+	devices.Lock()
+	defer devices.Unlock()
+	d.idle--
+}
+
+// trim has the driver free what it keeps for drawing on d, its own memory
+// of the frames drawn, which it would keep for those to come: what
+// Microsoft asks of apps no longer drawing (IDXGIDevice3::Trim, Windows
+// 8.1 and later). The context must have let go of what it bound first
+// (ClearState).
+func (d *sharedDevice) trim() {
+	var dxgiDev3 uintptr
+	if failed(call(d.device, 0, uintptr(unsafe.Pointer(&iidIDXGIDevice3)), uintptr(unsafe.Pointer(&dxgiDev3)))) {
+		return
+	}
+	call(dxgiDev3, dxgiDevTrim)
+	free(&dxgiDev3)
 }
 
 // replaced reports whether renderers made now share another device than d.
@@ -292,6 +436,10 @@ func (d *sharedDevice) free() {
 func (r *Renderer) useDevice(d *sharedDevice) {
 	r.dev = d
 	r.device, r.ctx, r.ctx1, r.factory, r.warp = d.device, d.ctx, d.ctx1, d.factory, d.warp
+	r.maxTexture = 8192
+	if r.device != 0 && uint32(call(r.device, devGetFeatureLevel)) >= 0xb000 { // 11_0
+		r.maxTexture = 16384
+	}
 	r.vs, r.ps, r.layout = d.vs, d.ps, d.layout
 	r.blend, r.holeBlend, r.overBlend, r.overHoleBlend = d.blend, d.holeBlend, d.overBlend, d.overHoleBlend
 	r.raster, r.samp = d.raster, d.samp
@@ -305,6 +453,10 @@ func (r *Renderer) dropDevice() {
 		return
 	}
 	d := r.dev
+	if r.idle {
+		r.idle = false
+		d.busy()
+	}
 	r.useDevice(&sharedDevice{})
 	r.dev, r.classes = nil, nil
 	releaseDevice(d)

@@ -101,7 +101,7 @@ var dtTypes = [...]dtType{
 // canonicalIndex returns the row of dtTypes of a field of n letters c,
 // or -1.
 func canonicalIndex(c byte, n int) int {
-	for i := 0; i < len(dtTypes); i++ {
+	for i := range len(dtTypes) {
 		if dtTypes[i].char != c {
 			continue
 		}
@@ -255,7 +255,7 @@ func newSkeleton(p string) *skeleton {
 // distance is ICU's DateTimeMatcher.getDistance: how far a pattern's
 // skeleton is from the one asked for, of the fields of mask.
 func (s *skeleton) distance(other *skeleton, mask int) (dist, missing int) {
-	for i := 0; i < fieldCount; i++ {
+	for i := range fieldCount {
 		my := 0
 		if mask&(1<<i) != 0 {
 			my = s.typ[i]
@@ -363,7 +363,7 @@ func (d *localeData) generator() *patternGenerator {
 		for _, c := range "GyQMwWEDFdaHmsSv" {
 			g.add(string(c), "", false)
 		}
-		for i := 0; i < 4; i++ {
+		for i := range 4 {
 			g.add(d.v[slotDateFormats+i], "", false)
 			g.add(d.v[slotTimeFormats+i], "", false)
 		}
@@ -452,7 +452,8 @@ func (g *patternGenerator) bestAppending(s *skeleton, mask int) string {
 	if e == nil {
 		return ""
 	}
-	result := g.adjustFieldTypes(e.pattern, e, s)
+	var result strings.Builder
+	result.WriteString(g.adjustFieldTypes(e.pattern, e, s))
 	last := 0
 	for missing != 0 && missing != last {
 		last = missing
@@ -467,9 +468,9 @@ func (g *patternGenerator) bestAppending(s *skeleton, mask int) string {
 		}
 		// CLDR's appendItems put most fields after the pattern with a
 		// space or in parentheses with their names; a space it is.
-		result += " " + g.adjustFieldTypes(e2.pattern, e2, s)
+		result.WriteString(" " + g.adjustFieldTypes(e2.pattern, e2, s))
 	}
-	return result
+	return result.String()
 }
 
 // mapHourMetacharacters replaces j with the locale's hour letter, as

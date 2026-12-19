@@ -1,21 +1,21 @@
 package markdown
 
 import (
-	"math"
-
 	"github.com/egoist/mygo/internal/l10n"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
 )
 
 // EnableFrontmatter reads YAML or TOML front matter and shows it as a
-// collapsed block of highlighted code. It preserves Extensions, using
-// parser.Default when they are zero, and Block can still build the block
-// instead. Call it when setting up the options, before building a view.
+// collapsed block of highlighted code, opened by its header. It keeps
+// Extensions, parser.Default when they are zero, and Block can still make
+// the block instead. Call it when setting up the options, before a view
+// is made.
 //
-// Setting parser.ExtFrontmatter alone reads the metadata and hides the block,
-// which Block can still build. Only callers of EnableFrontmatter link this
-// UI.
+// parser.ExtFrontmatter alone reads the metadata and hides the block,
+// which Block can still make. Only callers of EnableFrontmatter link the
+// block.
 func (o *Options) EnableFrontmatter() {
 	if o.Extensions == 0 {
 		o.Extensions = parser.Default
@@ -24,60 +24,66 @@ func (o *Options) EnableFrontmatter() {
 	o.frontmatter = (*viewState).frontmatter
 }
 
-// frontmatter builds the block of front matter i: a box as a code block's,
-// whose header opens and closes the metadata below it.
-func (st *viewState) frontmatter(c *ui.Context, i int) ui.Element {
+// chevronTurn is how the arrow of the block of front matter turns open.
+var chevronTurn = &ui.Transition{Animation: ui.Smooth, Pose: true}
+
+// frontmatter makes the block of front matter of row r: a box as a code
+// block's, whose header opens and closes the metadata below it.
+func (st *viewState) frontmatter(r *blockRow) {
+	c := st.c
 	th := &st.th
-	b := st.doc.Block(i)
-	cb := &CodeBlockView{Language: b.Info(), Info: b.Info(), Index: i, st: st}
+	if st.fmOpen == nil {
+		st.fmOpen = ui.NewSignal(false)
+	}
+	open := st.fmOpen
+	b := st.doc.Block(r.i)
+	cb := &CodeBlockView{Language: b.Info(), Info: b.Info(), st: st, r: r, cs: r.code}
 	tx := l10n.In(c.Locale())
-	box := ui.Column(c).Background(th.CodeBlockBackground).Border(1, th.CodeBlockBorder).Radius(th.CodeBlockRadius).AlignSelf(ui.Stretch).Clip()
-	box.Role(ui.RoleGroup).Label(tx.FrontMatter())
-	return box.Children(func() {
-		p := ui.CollapsibleBase(c, &st.fmOpen)
-		tr := p.Trigger.AlignItems(ui.Center).Gap(th.em(0.4)).Padding(th.em(0.45), th.em(0.6), th.em(0.45), th.em(th.CodeBlockPadding)-th.em(0.2))
-		if tr.Hovered() {
-			tr.Background(c.Theme().SurfaceHover)
-		}
-		// The box clips what is around the header: ring inside it, as an
-		// accordion's headers do.
-		tr.FocusRing(false)
-		radius := c.Theme().Radius
-		tr.DrawOver(func(p *ui.Painter, r ui.Rect) {
-			if tr.FocusVisible() {
-				p.FocusRing(ui.Rect{X: r.X + 4, Y: r.Y + 4, W: r.W - 8, H: r.H - 8}, [4]float32{radius, radius, radius, radius})
-			}
-		})
-		tr.Children(func() {
-			chevron(c, th, 90*p.Progress())
-			ui.Text(c, tx.FrontMatter()).FontSize(th.em(0.8)).SingleLine().Unselectable()
+	box := ui.Column().Style(style.Background(th.CodeBlockBackground), style.BorderWidth(1), style.BorderColor(th.CodeBlockBorder),
+		style.Radius(th.CodeBlockRadius), style.Overflow(style.Clip)).Role(ui.RoleGroup).Label(tx.FrontMatter())
+	box.Children(func() {
+		p := ui.CollapsibleBase(open)
+		p.Trigger.Label(tx.FrontMatter()).Style(
+			style.Direction(style.Horizontal), style.Align(style.Center), style.Gap(th.em(0.4)),
+			style.Padding(th.em(0.45), th.em(0.6), th.em(0.45), th.em(th.CodeBlockPadding)-th.em(0.2)),
+			style.Hover(style.Background(style.Palette.SurfaceHover)),
+		).Children(func() {
+			chevron(th, open)
+			ui.Text(tx.FrontMatter()).Style(style.FontSize(th.em(0.8)), style.NoWrap(true)).Unselectable()
 		})
 		// Nothing while closed.
-		p.Panel(func() { cb.Body(c) }).BorderWidth(1, 0, 0, 0).BorderColor(th.CodeBlockBorder)
+		p.Panel(func(panel ui.Element) {
+			panel.Style(style.BorderColor(th.CodeBlockBorder), style.BorderWidth(1, 0, 0, 0))
+			cb.Body()
+		})
 	})
 }
 
-// chevron draws the arrow of a disclosure as ui.Collapsible's: a box of 4
-// spaces, the arrow pointing right turned by deg degrees clockwise, or
-// left, turned the other way, right to left.
-func chevron(c *ui.Context, th *Theme, deg float32) ui.Element {
-	size := c.Theme().Space(4)
-	e := ui.Box(c).Size(size, size).Shrink(0)
-	// The direction of what is built now, which a callback that paints
-	// later no longer reads.
-	rtl := c.Direction() == ui.RightToLeft
-	return e.Draw(func(p *ui.Painter, r ui.Rect) {
-		cx, cy, d := r.X+r.W/2, r.Y+r.H/2, r.W/8
-		s := float32(1)
-		if rtl {
-			s, deg = -1, -deg
+// chevron makes the arrow of a disclosure, as ui.Collapsible's: pointing
+// along the line, right, or left right to left, and down while open.
+func chevron(th *Theme, open *ui.Signal[bool]) ui.Element {
+	size := th.em(1)
+	rtl := ui.Current().Direction() == ui.RightToLeft
+	turn := float32(90)
+	if rtl {
+		turn = -90
+	}
+	return ui.Box().Style(style.Dynamic(func() style.Attr {
+		s := style.Of(style.Width(size), style.Height(size), style.NoShrink(true), ui.Animate(chevronTurn))
+		if open.Get() {
+			s = style.Of(s, style.Rotate(turn))
 		}
-		sin, cos := math.Sincos(float64(deg) * math.Pi / 180)
-		at := func(x, y float32) (float32, float32) {
-			return cx + x*float32(cos) - y*float32(sin), cy + x*float32(sin) + y*float32(cos)
+		return s
+	})).Draw(func(p *ui.Painter, r ui.Rect) {
+		cx, cy, d := r.X+r.W/2, r.Y+r.H/2, r.W/8
+		sx := float32(1)
+		if rtl {
+			sx = -1
 		}
 		var path ui.Path
-		path.MoveTo(at(-s*d, -2*d)).LineTo(at(s*d, 0)).LineTo(at(-s*d, 2*d))
+		path.MoveTo(cx-sx*d, cy-2*d)
+		path.LineTo(cx+sx*d, cy)
+		path.LineTo(cx-sx*d, cy+2*d)
 		p.StrokePath(&path, 1.5, th.Muted)
 	})
 }

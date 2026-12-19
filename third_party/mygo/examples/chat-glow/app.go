@@ -5,8 +5,8 @@ import (
 	"math/rand/v2"
 	"runtime"
 	"strings"
-	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
 )
@@ -23,10 +23,6 @@ const (
 	ringPadding, fieldRadius = 12, 16
 	// maxWidth is the conversation's width at most.
 	maxWidth = 660
-	// jumpWords is how many words coming in one frame make the
-	// conversation jump to its end rather than glide there: a reply
-	// writes a word or so a frame.
-	jumpWords = 12
 	// replySize is the size of the replies' text and replyLeading its line
 	// height, which "Thinking…" takes too, so that the row keeps its
 	// height as the first words replace it.
@@ -43,174 +39,224 @@ type message struct {
 	mine  bool
 	text  string
 	words []string
-	shown int
+	shown *ui.Signal[int]
 }
 
 // app is the window's state.
 type app struct {
-	messages []*message
-	input    string
-	list     ui.ListState
-	// seen is how many words of the replies the last frame showed.
-	seen    int
-	next    int
-	replies int
+	messages *ui.Signal[[]*message]
+	input    *ui.Signal[string]
+	busy     *ui.Signal[bool]
+	list     *ui.ListElement[*message, int]
+	next     int
+	replies  int
 	// The assistant's work, by the conversation's clock (now, in
-	// seconds): when the last message was sent (asked), when the
-	// assistant began to write (writing, 0 before), and whether it works.
+	// seconds): when the last message was sent (asked), and when the
+	// assistant began to write (writing, 0 before).
 	now, asked, writing float64
-	busy                bool
-	last                time.Time
 	// glow is how much the window's edges glow, from 0 to 1, energy how
 	// lively the orb is, and orbPhase how far its colors have moved.
 	glow, energy, orbPhase float64
 	// still stops what moves on its own, while the desktop asks for less
 	// motion.
 	still bool
-	// stops are the edge glow's colors around the window, moving about,
-	// and gpu tells that the last frame drew on a GPU, where it glows.
+	// stops are the edge glow's colors around the window, moving about.
 	stops stops
-	gpu   bool
 	sh    shaders
+	// loop moves the conversation on while something moves; ring and edge
+	// are the composer's ring and the window's edges, which it paints
+	// anew, as the drawings that move do themselves.
+	loop       *ui.FrameLoop
+	ring, edge ui.Element
+	c          *ui.Context
 }
 
 func newApp() *app {
-	return &app{sh: newShaders(), stops: newStops(rand.Float64)}
+	return &app{sh: newShaders(), stops: newStops(rand.Float64),
+		messages: ui.NewSignalFunc[[]*message](nil, nil), input: ui.NewSignal(""), busy: ui.NewSignal(false)}
 }
 
-func (a *app) view(c *ui.Context) {
-	t := c.Theme()
-	a.still = c.Preferences().ReduceMotion
-	a.tick(c.Now())
-	if a.moving() {
-		c.AnimationFrame()
-	}
-	if c.Shortcut(0, ui.KeyEscape) && a.busy {
-		a.stop()
-	}
+var (
+	rootStyle = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background))
+	welcome   = s.Of(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(10), s.Padding(40, 24, 0, 24))
+	greeting  = s.Of(s.FontSize(28), s.FontWeight(600), s.TextColor(s.Palette.Text), s.Padding(4, 0, 0, 0))
+	muted     = s.Of(s.FontSize(14), s.TextColor(s.Palette.TextMuted))
+	chips     = s.Of(s.Direction(s.Horizontal), s.Gap(8), s.Justify(s.Center), s.Padding(18, 0, 0, 0))
+	chip      = s.Of(s.Padding(9, 14), s.Radius(999), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+		s.Cursor(s.CursorPointer), s.FontSize(13), s.TextColor(s.Palette.Text), s.Hover(s.Background(s.Palette.SurfaceHover)))
+	listStyle = s.Of(s.Grow(1), s.Padding(52, 24, 16, 24), s.Gap(22))
+	centered  = s.Align(s.Center)
+	column    = s.Of(s.Width(s.Fill), s.MaxWidth(maxWidth))
+	bubble    = s.Of(s.Padding(9, 14), s.Radius(18), s.Background(s.Palette.Surface), s.MaxWidth(460))
+	mineRow   = s.Direction(s.Horizontal)
+	theirs    = s.Of(s.Direction(s.Horizontal), s.Gap(12), s.Align(s.Start))
+	avatar    = s.Of(s.Width(30), s.Height(30), s.NoShrink(true), s.Y(-3))
+	replyText = s.Of(s.FontSize(replySize), s.LineHeight(replyLeading), s.TextColor(s.Palette.Text), s.Grow(1), s.MinWidth(0.01))
+	thinking  = s.Of(s.Width(120), s.Height(replySize*replyLeading))
+	bar       = s.Of(s.Direction(s.Horizontal), s.Justify(s.Center), s.Padding(0, 24-ringPadding, 22-ringPadding, 24-ringPadding))
+	ringBox   = s.Of(s.Direction(s.Horizontal), s.Grow(1), s.MaxWidth(maxWidth+2*ringPadding), s.Padding(ringPadding))
+	field     = s.Of(s.Direction(s.Horizontal), s.Grow(1), s.Align(s.Center), s.Gap(8), s.Padding(6, 6, 6, 16),
+		s.Radius(fieldRadius), s.Background(s.Palette.Surface))
+	inputStyle = s.Of(s.Grow(1), s.Background(s.Transparent), s.BorderColor(s.Transparent), s.Padding(8, 0),
+		s.Focused(s.BorderColor(s.Transparent)))
+	sendStyle = s.Of(s.Width(34), s.Height(34), s.Radius(17), s.Cursor(s.CursorPointer))
+	overlay   = s.Of(s.Position(s.Absolute), s.Top(0.01), s.Left(0.01), s.Right(0.01), s.Bottom(0.01))
+)
 
-	root := ui.Column(c).Fill().Background(t.Background)
-	// Whether frames draw on a GPU, for the next frames' glow.
-	root.Draw(func(p *ui.Painter, r ui.Rect) { a.gpu = p.Accelerated() })
-	root.Children(func() {
-		if len(a.messages) == 0 {
-			a.welcome(c)
-		} else {
-			a.conversation(c)
+func (a *app) view() {
+	a.c = ui.Current()
+	ui.Shortcut(0, ui.KeyEscape, func() {
+		if a.busy.Peek() {
+			a.stop()
 		}
-		a.composer(c)
-		// The title bar, under the window controls, drags the window.
-		bar := c.TitleBar()
-		ui.Box(c).Absolute().Top(0).Left(0).Right(0).Height(max(bar.Height, 32)).DragWindow()
-		// The edges' glow, over everything, which the pointer goes through.
-		a.edge(c)
 	})
+	a.loop = ui.OnFrame(a.tick)
+	ui.Column().Style(rootStyle).Children(func() {
+		ui.Show(func() bool { return len(a.messages.Get()) == 0 }, a.welcome, a.conversation)
+		a.composer()
+		// The title bar, under the window controls, drags the window.
+		ui.Box().Style(s.Dynamic(func() s.Attr {
+			return s.Of(s.Position(s.Absolute), s.Top(0.01), s.Left(0.01), s.Right(0.01), s.Height(s.Length(max(a.c.TitleBar().Get().Height, 32))))
+		})).DragWindow()
+		// The edges' glow, over everything; the pointer goes through it,
+		// as it does through what takes no input.
+		a.edge = ui.Box().Style(overlay).Draw(a.drawEdge)
+	})
+}
+
+// tick moves the conversation on to the frame's time, and paints anew
+// what moves; it runs while something does. The assistant works in real
+// time, as a model streams whether the window shows or not: once the
+// window shows again after frames paused while it was hidden, the clock
+// catches up and the reply shows as far as it came.
+func (a *app) tick(f ui.Frame) bool {
+	a.still = a.c.Preferences().ReduceMotion
+	a.step(f.Delta.Seconds())
+	a.ring.Repaint()
+	a.edge.Repaint()
+	return a.moving()
+}
+
+// wake has the conversation move on, as the assistant starts to work.
+func (a *app) wake() {
+	if a.loop != nil && !a.loop.Running() {
+		a.loop.Start()
+	}
 }
 
 // welcome builds the empty conversation: the orb, a greeting, and
 // suggestions to ask.
-func (a *app) welcome(c *ui.Context) {
-	t := c.Theme()
-	ui.Column(c).Grow(1).AlignItems(ui.Center).Justify(ui.Center).Gap(10).Padding(40, 24, 0, 24).Children(func() {
-		ui.Box(c).Size(150, 150).Draw(a.drawOrb).Label("Assistant")
-		ui.Text(c, "How can I help?").FontSize(28).FontWeight(600).TextColor(t.Text).Margin(4, 0, 0, 0)
-		ui.Text(c, "Ask anything, or start with one of these.").FontSize(14).TextColor(t.TextMuted)
-		ui.Row(c).Gap(8).Wrap().Justify(ui.Center).Margin(18, 0, 0, 0).Children(func() {
-			for _, s := range suggestions {
-				chip := ui.Box(c.Key(s)).Padding(9, 14).Radius(999).Border(1, t.Border).Label(s).Cursor(ui.CursorPointer)
-				if chip.Hovered() {
-					chip.Background(t.SurfaceHover)
-				}
-				chip.Children(func() { ui.Text(c, s).FontSize(13).TextColor(t.Text) })
-				if chip.Clicked() {
-					a.send(s)
-				}
+func (a *app) welcome() {
+	ui.Column().Style(welcome).Children(func() {
+		ui.Box().Style(s.Width(150), s.Height(150)).Draw(a.drawOrb).Label("Assistant")
+		ui.Text("How can I help?").Style(greeting)
+		ui.Text("Ask anything, or start with one of these.").Style(muted)
+		ui.Row().Style(chips).Children(func() {
+			for _, q := range suggestions {
+				ui.Box().Style(chip).Label(q).OnClick(func() { a.send(q) }).Children(func() { ui.Text(q) })
 			}
 		})
 	})
+	// The orb drifts unless the desktop asks for less motion.
+	a.wake()
 }
 
 // conversation builds the messages, following the end as replies grow.
-func (a *app) conversation(c *ui.Context) {
-	a.list.Key = func(i int) any { return a.messages[i].id }
-	a.list.FollowEnd = true
-	// Glide up as the reply grows, but jump to the end when much came at
-	// once, as when the window shows again after it was hidden.
-	a.list.FollowAnimation = &ui.Smooth
-	shown := 0
-	for _, m := range a.messages {
-		shown += m.shown
-	}
-	if shown-a.seen > jumpWords {
-		a.list.FollowAnimation = nil
-	}
-	a.seen = shown
-	ui.List(c, &a.list, len(a.messages), func(i int) {
+func (a *app) conversation() {
+	a.list = ui.List(a.messages, func(m *message) int { return m.id }, func(m *message, _ ui.ListRow) {
 		// Each message in the middle, the list as wide as the window, so
 		// that it scrolls wherever the pointer is.
-		ui.Row(c).Justify(ui.Center).Children(func() {
-			ui.Column(c).Grow(1).MaxWidth(maxWidth).Children(func() { a.message(c, a.messages[i]) })
+		ui.Column().Style(centered).Children(func() {
+			ui.Column().Style(column).Children(func() { a.message(m) })
 		})
-	}).Grow(1).Padding(52, 24, 16, 24).Gap(22).Justify(ui.End)
+	}).Style(listStyle)
+	a.follow()
+}
+
+// follow keeps the list at its end.
+func (a *app) follow() {
+	if a.list != nil && a.list.Valid() {
+		a.list.ScrollTo(len(a.messages.Peek())-1, s.End)
+	}
+}
+
+// last reports whether m is the conversation's last message.
+func (a *app) last(m *message) bool {
+	ms := a.messages.Get()
+	return len(ms) > 0 && ms[len(ms)-1] == m
 }
 
 // message builds a message: the user's in a bubble on the right, the
 // assistant's beside its orb, thinking until it writes.
-func (a *app) message(c *ui.Context, m *message) {
-	t := c.Theme()
+func (a *app) message(m *message) {
 	if m.mine {
-		ui.Row(c).Children(func() {
-			ui.Spacer(c)
-			ui.Text(c, m.text).Selectable().Padding(9, 14).Radius(18).Background(t.Surface).MaxWidth(460)
+		ui.Row().Style(mineRow).Children(func() {
+			ui.Spacer()
+			ui.Text(m.text).Selectable().Style(bubble)
 		})
 		return
 	}
-	last := m == a.messages[len(a.messages)-1]
-	ui.Row(c).Gap(12).AlignItems(ui.Start).Children(func() {
-		avatar := ui.Box(c).Size(30, 30).Margin(-3, 0, 0, 0)
-		if last {
-			avatar.Draw(a.drawOrb)
-		} else {
-			avatar.Draw(func(p *ui.Painter, r ui.Rect) { a.drawStillOrb(p, r, m.id) })
-		}
-		if m.shown == 0 && last && a.busy {
-			ui.Box(c).Size(120, replySize*replyLeading).Label("Thinking").Draw(func(p *ui.Painter, r ui.Rect) { a.drawThinking(p, r, t) })
-			return
-		}
-		ui.Text(c, strings.Join(m.words[:m.shown], "")).Selectable().FontSize(replySize).LineHeight(replyLeading).TextColor(t.Text).Grow(1).MinWidth(0)
+	ui.Row().Style(theirs).Children(func() {
+		// The last reply's orb moves with the assistant's work; an
+		// earlier one's rests.
+		var orb ui.Element
+		orb = ui.Box().Style(avatar).Draw(func(p *ui.Painter, r ui.Rect) {
+			if a.lastPeek(m) {
+				a.drawOrb(p, r)
+			} else {
+				a.drawStillOrb(p, r, m.id)
+			}
+		})
+		ui.Watch(func() bool { return a.last(m) }, func(_, _ bool) { orb.Repaint() })
+		ui.Show(func() bool { return m.shown.Get() == 0 && a.last(m) && a.busy.Get() }, func() {
+			ui.Box().Style(thinking).Label("Thinking").Draw(a.drawThinking)
+		}, func() {
+			ui.Text(func() string { return strings.Join(m.words[:m.shown.Get()], "") }).Selectable().Style(replyText)
+		})
 	})
+}
+
+// lastPeek is last, untracked, for drawings.
+func (a *app) lastPeek(m *message) bool {
+	ms := a.messages.Peek()
+	return len(ms) > 0 && ms[len(ms)-1] == m
 }
 
 // composer builds the field to write in, in its glowing ring, and the
 // button that sends, or stops the assistant.
-func (a *app) composer(c *ui.Context) {
-	t := c.Theme()
-	ui.Row(c).Justify(ui.Center).Padding(0, 24-ringPadding, 22-ringPadding, 24-ringPadding).Children(func() {
-		box := ui.Row(c).Grow(1).MaxWidth(maxWidth + 2*ringPadding).Padding(ringPadding).Draw(a.drawRing)
-		box.Children(func() {
-			ui.Row(c).Grow(1).AlignItems(ui.Center).Gap(8).Padding(6, 6, 6, 16).Radius(fieldRadius).Background(t.Surface).Children(func() {
-				in := ui.TextInput(c, &a.input).Placeholder("Ask anything").Grow(1).AutoFocus().
-					Background(ui.Color{}).Border(0, ui.Color{}).Padding(8, 0).Label("Message")
-				ready := strings.TrimSpace(a.input) != ""
-				label := "Send"
-				if a.busy {
-					label = "Stop"
-				}
-				send := ui.Box(c).Size(34, 34).Radius(17).Label(label).Cursor(ui.CursorPointer)
-				switch {
-				case a.busy || ready:
-					send.Background(t.Text)
-				default:
-					send.Background(t.Border)
-				}
-				send.Draw(func(p *ui.Painter, r ui.Rect) { drawSendIcon(p, r, a.busy, t.Background) })
-				if a.busy {
-					if send.Clicked() {
-						a.stop()
+func (a *app) composer() {
+	ready := func() bool { return strings.TrimSpace(a.input.Get()) != "" }
+	submit := func() {
+		if a.busy.Peek() {
+			a.stop()
+		} else if strings.TrimSpace(a.input.Peek()) != "" {
+			a.send(a.input.Peek())
+		}
+	}
+	ui.Row().Style(bar).Children(func() {
+		a.ring = ui.Row().Style(ringBox).Draw(a.drawRing).Children(func() {
+			ui.Row().Style(field).Children(func() {
+				in := ui.TextInput(a.input).Placeholder("Ask anything").OnSubmit(func() {
+					if !a.busy.Peek() {
+						submit()
 					}
-				} else if (send.Clicked() || in.Submitted()) && ready {
-					a.send(a.input)
-				}
+				})
+				in.Label("Message").Style(inputStyle).Focus()
+				var send ui.Element
+				send = ui.Box().Style(s.Dynamic(func() s.Attr {
+					if a.busy.Get() || ready() {
+						return s.Of(sendStyle, s.Background(s.Palette.Text))
+					}
+					return s.Of(sendStyle, s.Background(s.Palette.Border))
+				})).Label(func() string {
+					if a.busy.Get() {
+						return "Stop"
+					}
+					return "Send"
+				}).OnClick(submit).Draw(func(p *ui.Painter, r ui.Rect) {
+					drawSendIcon(p, r, a.busy.Peek(), p.Theme().Background)
+				})
+				ui.Watch(a.busy.Get, func(_, _ bool) { send.Repaint() })
 			})
 		})
 	})
@@ -218,7 +264,7 @@ func (a *app) composer(c *ui.Context) {
 
 // drawSendIcon draws the button's icon: an arrow up, or a square while
 // the assistant works.
-func drawSendIcon(p *ui.Painter, r ui.Rect, busy bool, c ui.Color) {
+func drawSendIcon(p *ui.Painter, r ui.Rect, busy bool, c s.Color) {
 	cx, cy := r.X+r.W/2, r.Y+r.H/2
 	if busy {
 		p.Fill(ui.Rect{X: cx - 5, Y: cy - 5, W: 10, H: 10}, c, 2)
@@ -229,36 +275,31 @@ func drawSendIcon(p *ui.Painter, r ui.Rect, busy bool, c ui.Color) {
 	p.StrokePath(&arrow, 2.2, c)
 }
 
-// glowLayers are the edge glow's layers, as the SwiftUI recreation of
-// Apple Intelligence's glow draws them (jacobamobin/
-// AppleIntelligenceGlowEffect): its outline stroked inside the window's
-// edge this wide and blurred this much, by SwiftUI's radius, whose
-// standard deviation is 0.95 of it, measured.
-var glowLayers = []struct{ width, blur float32 }{{6, 0}, {9, 4}, {11, 12}, {15, 15}}
-
-// edge builds the window's edges glowing while the assistant works: the
-// window's outline stroked with a conic gradient of the glow's colors,
-// their stops moving about, a crisp line and lines blurred over it, which
-// the pointer goes through.
-func (a *app) edge(c *ui.Context) {
-	// Without a GPU, four layers of the window blurred every frame cost too
-	// much: none.
-	if a.glow <= 0.001 || !a.gpu {
+// drawEdge draws the window's edges glowing while the assistant works:
+// its outline stroked with a conic gradient of the glow's colors, their
+// stops moving about, a crisp line and lines blurred over it (edge.kage).
+// Without a GPU, the window's every pixel shaded every frame costs too
+// much: none.
+func (a *app) drawEdge(p *ui.Painter, r ui.Rect) {
+	if a.glow <= 0.001 || !p.Accelerated() {
 		return
 	}
 	corner := float32(10)
 	if runtime.GOOS == "darwin" {
 		corner = 16
 	}
-	// From the right, as SwiftUI's AngularGradient goes, blended in Oklab
-	// as SwiftUI blends it.
-	g := ui.ConicGradient{Stops: a.stops.gradient(a.now), Angle: 90, Oklab: true}
-	ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().Opacity(float32(ease(a.glow))).Children(func() {
-		for _, l := range glowLayers {
-			ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).PassThrough().Radius(corner).
-				Border(l.width, ui.Color{}).BorderConicGradient(g).Blur(0.95 * l.blur)
-		}
-	})
+	edge.Draw(p, r, shader.Options{Values: a.sh.edge.Float(edgeCorner, corner).Float(edgeOpacity, float32(ease(a.glow))),
+		Uniforms: map[string]any{"Stops": flat(a.stops.gradient(a.now))}})
+}
+
+// flat returns the gradient's stops as the shader's array of vec4s takes
+// them: the numbers in order.
+func flat(g [len(glowColors) + 2][4]float32) []float32 {
+	out := make([]float32, 0, 4*len(g))
+	for _, x := range g {
+		out = append(out, x[:]...)
+	}
+	return out
 }
 
 // drawRing draws the composer's ring, faint at rest and bright while the
@@ -273,17 +314,20 @@ func (a *app) drawRing(p *ui.Painter, r ui.Rect) {
 }
 
 // drawThinking draws "Thinking…" with a shine sweeping across it.
-func (a *app) drawThinking(p *ui.Painter, r ui.Rect, t *ui.Theme) {
+func (a *app) drawThinking(p *ui.Painter, r ui.Rect) {
 	const text = "Thinking…"
-	_, h := p.MeasureText(0, ui.Span{Text: text, Size: replySize})
-	y := r.Y + (r.H-h)/2
+	t := p.Theme()
+	l := p.ShapeText(text, s.FontSize(replySize), 0)
+	y := r.Y + (r.H-l.Height)/2
+	if a.moving() {
+		p.AnimationFrame()
+	}
 	if !p.Accelerated() {
-		p.Text(r.X, y, text, replySize, t.TextMuted)
+		p.Text(l, r.X, y, t.TextMuted)
 		return
 	}
-	base, shine := t.TextMuted, t.Text
 	shimmer.Text(p, r.X, y, text, replySize, shader.Options{Values: a.sh.shimmer.
-		Float(shimmerTime, float32(a.now)).Color(shimmerBase, base).Color(shimmerShine, shine)})
+		Float(shimmerTime, float32(a.now)).Color(shimmerBase, t.TextMuted).Color(shimmerShine, t.Text)})
 }
 
 // drawStillOrb draws an earlier reply's orb, at rest, its colors where
@@ -300,63 +344,63 @@ func (a *app) drawStillOrb(p *ui.Painter, r ui.Rect, id int) {
 func (a *app) send(text string) {
 	text = strings.TrimSpace(text)
 	a.next++
-	a.messages = append(a.messages, &message{id: a.next, mine: true, text: text})
+	mine := &message{id: a.next, mine: true, text: text, shown: ui.NewSignal(0)}
 	a.next++
 	reply := replies[a.replies%len(replies)]
 	a.replies++
-	a.messages = append(a.messages, &message{id: a.next, text: reply, words: splitWords(reply)})
-	a.input = ""
-	a.asked, a.writing, a.busy = a.now, 0, true
+	answer := &message{id: a.next, text: reply, words: splitWords(reply), shown: ui.NewSignal(0)}
+	a.messages.Update(func(ms []*message) []*message { return append(ms, mine, answer) })
+	a.input.Set("")
+	a.busy.Set(true)
+	a.asked, a.writing = a.now, 0
+	a.follow()
+	a.wake()
 }
 
 // stop has the assistant stop where it is.
 func (a *app) stop() {
-	a.busy = false
-	if n := len(a.messages); n > 0 {
-		if m := a.messages[n-1]; !m.mine && m.shown == 0 {
-			m.words, m.shown = []string{"Stopped."}, 1
+	a.busy.Set(false)
+	if ms := a.messages.Peek(); len(ms) > 0 {
+		if m := ms[len(ms)-1]; !m.mine && m.shown.Peek() == 0 {
+			m.words = []string{"Stopped."}
+			m.shown.Set(1)
 		}
 	}
-}
-
-// tick moves the conversation's clock on to now. The assistant works in
-// real time, as a model streams whether the window shows or not: once
-// the window shows again after frames paused while it was hidden, the
-// clock catches up and the reply shows as far as it came.
-func (a *app) tick(now time.Time) {
-	dt := 0.0
-	if !a.last.IsZero() {
-		dt = max(now.Sub(a.last).Seconds(), 0)
-	}
-	a.last = now
-	a.step(dt)
 }
 
 // step moves the conversation on by dt seconds: the assistant thinks,
 // then writes word by word; the glow and the orb follow its work.
 func (a *app) step(dt float64) {
+	dt = max(dt, 0)
 	a.now += dt
-	if a.busy {
-		m := a.messages[len(a.messages)-1]
+	busy := a.busy.Peek()
+	if busy {
+		ms := a.messages.Peek()
+		m := ms[len(ms)-1]
 		if a.writing == 0 && a.now-a.asked >= thinkTime {
 			// It began to write as it stopped thinking, however late the
 			// clock tells.
 			a.writing = a.asked + thinkTime
 		}
 		if a.writing > 0 {
-			m.shown = min(len(m.words), int((a.now-a.writing)*wordsPerSecond)+1)
-			if m.shown == len(m.words) {
-				a.busy = false
+			n := min(len(m.words), int((a.now-a.writing)*wordsPerSecond)+1)
+			if n != m.shown.Peek() {
+				m.shown.Set(n)
+				a.follow()
+			}
+			if n == len(m.words) {
+				busy = false
+				a.busy.Set(false)
 			}
 		}
 	}
-	if a.busy {
+	if busy {
 		a.glow = min(1, a.glow+dt/fadeIn)
 	} else {
 		a.glow = max(0, a.glow-dt/fadeOut)
 	}
 	goal := 0.0
-	if a.busy {
+	if busy {
 		goal = 1
 	}
 	a.energy += (goal - a.energy) * (1 - math.Exp(-dt/liven))
@@ -372,7 +416,7 @@ func (a *app) step(dt float64) {
 // work, the glow fading, the orb calming down, or the welcome's orb, which
 // drifts unless the desktop asks for less motion.
 func (a *app) moving() bool {
-	return a.busy || a.glow > 0 || a.energy > 0.01 || (len(a.messages) == 0 && !a.still)
+	return a.busy.Peek() || a.glow > 0 || a.energy > 0.01 || (len(a.messages.Peek()) == 0 && !a.still)
 }
 
 // ease is CSS's ease-in-out, for the glow's fades.

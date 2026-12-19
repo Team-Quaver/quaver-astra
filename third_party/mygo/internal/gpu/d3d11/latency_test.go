@@ -76,9 +76,11 @@ func TestFrameLatencyTokens(t *testing.T) {
 // wait on the object timed out, as it does while the window shows
 // nowhere, takes no token and does not wait for one again on the main
 // thread, which would stall it a whole timeout more for each such frame.
+// The object, signaled before the present, tells whether it waited: a wait
+// takes the object's count, which stays for none.
 func TestLapsedWaitPresentsAtOnce(t *testing.T) {
 	defer func(ms uintptr) { latencyTimeout = ms }(latencyTimeout)
-	latencyTimeout = 400
+	latencyTimeout = 20
 	h, _, err := procCreateSemaphore.Call(0, 0, 8, 0)
 	if h == 0 {
 		t.Fatal(err)
@@ -89,13 +91,13 @@ func TestLapsedWaitPresentsAtOnce(t *testing.T) {
 	woke := make(chan struct{}, 1)
 	l.waitThen(func() { woke <- struct{}{} })
 	wait.For(t, "the wait's timeout", woke)
-	start := time.Now()
+	procReleaseSemaphore.Call(h, 1, 0)
 	l.take()
-	if d := time.Since(start); d >= 200*time.Millisecond {
-		t.Fatalf("the present waited %v again after a lapsed wait", d)
-	}
 	if l.token || l.lapsed {
 		t.Fatalf("after the present: token %v, lapsed %v", l.token, l.lapsed)
+	}
+	if !l.waitObject(0) {
+		t.Fatal("the present waited on the object again after a lapsed wait")
 	}
 	// The next present that the screen has room for takes its token as
 	// before.
@@ -156,6 +158,53 @@ func TestUnchangedFrameWaitsForRefresh(t *testing.T) {
 	if err := r.Render(s); err != nil {
 		t.Fatal(err)
 	}
+	refresh <- struct{}{}
+	wait.For(t, "the refresh's end", posted)()
+	wait.For(t, "the wake", woke)
+	if !r.Ready(func() { woke <- struct{}{} }) {
+		t.Fatal("not ready after the refresh")
+	}
+	if len(woke) != 0 || len(posted) != 0 {
+		t.Fatal("woken twice")
+	}
+}
+
+// TestSkippedFrameWaitsForRefresh checks that a frame the toolkit did not
+// render, as it changed nothing, has the next wait for the display's
+// refresh (SkipFrame) as a frame rendered that changed nothing does
+// (#3359).
+func TestSkippedFrameWaitsForRefresh(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	refresh := make(chan struct{})
+	defer func(f func(_, _ time.Duration)) { awaitRefresh = f }(awaitRefresh)
+	awaitRefresh = func(_, _ time.Duration) { <-refresh }
+
+	s := gputest.NewChanging(1).Scene()
+	r, err := New(hiddenWindow(t, s.Width, s.Height))
+	if err != nil {
+		t.Skip("no Direct3D 11:", err)
+	}
+	defer r.Release()
+	posted := make(chan func(), 4)
+	r.SetPost(func(f func()) { posted <- f })
+	r.cost.estimate = time.Hour // frames that go through the frame latency object
+	if err := r.Render(s); err != nil {
+		t.Fatal(err)
+	}
+	for r.pending {
+		wait.For(t, "the first frame's present", posted)() // once the screen has room
+	}
+	if !r.Ready(func() {}) {
+		t.Fatal("not ready after a frame presented")
+	}
+	r.SkipFrame()
+	woke := make(chan struct{}, 2)
+	if r.Ready(func() { woke <- struct{}{} }) {
+		t.Fatal("ready at once after a frame skipped")
+	}
+	// The next frame skipped waits for the same refresh.
+	r.SkipFrame()
 	refresh <- struct{}{}
 	wait.For(t, "the refresh's end", posted)()
 	wait.For(t, "the wake", woke)

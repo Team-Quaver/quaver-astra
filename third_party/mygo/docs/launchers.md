@@ -68,10 +68,8 @@ panel := mygo.NewWindow(mygo.WindowOptions{
 	DisableResize: true,
 	Content:       ui.View(app.view), // or URL: "/launcher"
 })
-var quitting bool // a quit closes the panel
-mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { quitting = true })
 panel.OnClose(func(e *mygo.CloseEvent) { // Escape, Cmd-W, Alt-F4
-	if !quitting {
+	if !e.Quitting { // a quit closes the panel
 		e.PreventDefault()
 		panel.Hide()
 	}
@@ -136,8 +134,7 @@ go func() {
 		log.Print(err)
 	}
 	panel.Update(func() {
-		app.apps = apps
-		app.filter()
+		app.apps.Set(apps) // a signal: the rows the query filters follow it
 	})
 }()
 ```

@@ -1,0 +1,148 @@
+// Clipboard demonstrates one data model for copying and dragging a note.
+// Run: go run ./examples/clipboard
+package main
+
+import (
+	"encoding/json"
+
+	"html"
+	"log"
+	"strings"
+
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/transfer"
+	"github.com/egoist/mygo/ui"
+)
+
+const noteFormat transfer.Format = "application/vnd.mygo.clipboard-note+json"
+
+type note struct{ Title, Body string }
+type demo struct {
+	note                         note
+	path, status                 string
+	providers, releases, changes int
+	win                          *mygo.Window
+}
+
+func (d *demo) data() transfer.Data {
+	frozen := d.note // all alternatives describe this same frozen value
+	return transfer.New(transfer.NewItem(
+		transfer.Bytes(transfer.Text, []byte(frozen.Title+"\n"+frozen.Body)),
+		transfer.Bytes(transfer.HTML, []byte("<h1>"+html.EscapeString(frozen.Title)+"</h1><p>"+html.EscapeString(frozen.Body)+"</p>")),
+		transfer.Lazy(noteFormat, func() ([]byte, error) {
+			d.providers++
+			// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
+			d.win.Invalidate()
+			return json.Marshal(frozen)
+		}),
+	))
+}
+
+func (d *demo) receive(data transfer.Data) {
+	if f, ok := data.Preferred(noteFormat, transfer.Text); ok {
+		b, err := data.Read(f)
+		if err != nil {
+			d.status = err.Error()
+			return
+		}
+		if f == noteFormat {
+			if err := json.Unmarshal(b, &d.note); err != nil {
+				d.status = err.Error()
+				return
+			}
+		} else {
+			d.note.Body = string(b)
+		}
+		d.status = "Received " + string(f)
+	} else if files, err := data.Files(); err == nil {
+		d.status = "Files: " + strings.Join(files, ", ")
+	}
+}
+
+func (d *demo) view() {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20), s.Gap(12)).Children(func() {
+		ui.Text("Clipboard and drag data").Style(s.FontSize(24), s.FontWeight(s.Bold))
+		ui.Text("Copy or drag the same note as text, HTML, or lazy JSON. Paste in another app to use its preferred representation.").Style(s.TextColor(s.Palette.TextMuted))
+		// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep d.note.Title in a *ui.Signal and pass it
+		ui.TextInput(&d.note.Title).Placeholder("Title")
+		// TODO(mygo 1.0): ui.TextArea takes a signal in 1.0, not a pointer: keep d.note.Body in a *ui.Signal and pass it
+		ui.TextArea(&d.note.Body).Style(s.Height(90))
+		ui.Row().Style(s.Gap(8)).Children(func() {
+			// TODO(mygo 1.0): this handler changes d.status, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+			ui.Button("Copy note").OnClick(func() {
+				err := mygo.Clipboard.Write(d.data(), mygo.ClipboardOptions{OnRelease: func() {
+					d.releases++
+					// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
+					d.win.Invalidate()
+				}})
+				if err != nil {
+					d.status = err.Error()
+				} else {
+					d.status = "Copied; JSON is produced only if requested"
+				}
+			})
+			ui.Button("Paste").OnClick(func() {
+				preferred, _ := transfer.PreferredFormat(mygo.Clipboard.Formats(), noteFormat, transfer.Text, transfer.FileList, transfer.URIList)
+				if preferred == "" {
+					d.status = "No supported clipboard format"
+				} else if data, err := mygo.Clipboard.Read(preferred); err != nil {
+					d.status = err.Error()
+				} else {
+					d.receive(data)
+				}
+			})
+			ui.Button("Flush").OnClick(func() {
+				if err := mygo.Clipboard.Flush(); err != nil {
+					d.status = err.Error()
+				} else {
+					d.status = "Clipboard persisted; provider resources released"
+				}
+			})
+		})
+		ui.Box().Style(s.Padding(16), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(8)).DragDataFrom(d.data).Children(func() { ui.Text("Drag this note").Style(s.FontWeight(s.Bold)) })
+		zone := ui.Box().Style(s.Padding(16), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(8))
+		opts := transfer.DropOptions{Formats: []transfer.Format{noteFormat, transfer.Text, transfer.FileList, transfer.URIList}}
+		// TODO(mygo 1.0): ui.DataDragOver is gone: use .OnDataDragOver(func(offer transfer.Offer, over bool) { … })
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+		if _, over := ui.DataDragOver(zone, opts); over {
+			// TODO(mygo 1.0): .Border is an attribute now: put s.BorderWidth(…), s.BorderColor(…) in the element's Style, given a signal or a function of the state
+			zone.Border(2, s.Palette.Accent)
+		}
+		zone.Children(func() { ui.Text("Drop notes, text, or files here") })
+		// TODO(mygo 1.0): ui.DropData is gone: use .OnDataDrop(options, func(d transfer.Drop) { … })
+		// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+		if drop, ok := ui.DropData(zone, opts); ok {
+			d.receive(drop.Data)
+		}
+		ui.Row().Style(s.Gap(8)).Children(func() {
+			// TODO(mygo 1.0): ui.TextInput takes a signal in 1.0, not a pointer: keep d.path in a *ui.Signal and pass it
+			ui.TextInput(&d.path).Placeholder("Absolute file path").Style(s.Grow(1))
+			ui.Button("Copy file").OnClick(func() {
+				if err := mygo.Clipboard.WriteFiles(d.path); err != nil {
+					d.status = err.Error()
+				} else {
+					d.status = "Copied native file list"
+				}
+			})
+		})
+		ui.Textf("JSON requests: %d · Clipboard releases: %d", d.providers, d.releases).Style(s.TextColor(s.Palette.TextMuted))
+		ui.Textf("Clipboard changes observed: %d", d.changes).Style(s.TextColor(s.Palette.TextMuted))
+		ui.Text(d.status)
+	})
+}
+
+func main() {
+	d := &demo{note: note{Title: "A portable note", Body: "Shared clipboard and drag representations."}}
+	mygo.App.WhenReady(func() {
+		d.win = mygo.NewWindow(mygo.WindowOptions{Title: "MyGo Clipboard", Width: 640, Height: 580, Content: ui.View(d.view)})
+		d.win.OnClosed(mygo.Clipboard.OnChanged(func() {
+			d.changes++ // observing changes does not request the note's JSON
+			// TODO(mygo 1.0): w.Invalidate() only repaints in 1.0, and runs no view again: keep what the view shows in signals, and set them (from a goroutine, in c.Post or w.Update)
+			d.win.Invalidate()
+		}))
+	})
+	if err := mygo.App.Run(); err != nil {
+		log.Fatal(err)
+	}
+}

@@ -14,8 +14,11 @@ import (
 // strikethrough, code, links, images, and the HTML tags of these marks
 // and of underlines, <u>. A list item's paragraphs after its first are
 // indented under it; a table's rows are rows (ParagraphStyle.Row), their
-// cells apart by tabs. Math, which the editor does not show, stays
-// as written: \[ is an escaped bracket, as everywhere but in math.
+// cells apart by tabs. A block of code keeps its info string
+// (ParagraphStyle.CodeInfo), a line break within a paragraph is a line
+// separator (U+2028), which Markdown writes as a new line, and other
+// inline HTML is text, as written. Math, which the editor does not show,
+// stays as written: \[ is an escaped bracket, as everywhere but in math.
 func ParseMarkdown(s string) Text {
 	// Invalid UTF-8 becomes U+FFFD: the halves of a broken sequence,
 	// apart in the source, would meet in the text as one rune, which the
@@ -39,6 +42,9 @@ type mdReader struct {
 	// html counts the inline HTML tags open, by the attribute they turn
 	// on: <u>, <s>, <b> and <i> and their synonyms.
 	html [4]int
+	// soft is what a soft line break reads as: a line separator in a
+	// paragraph, a space where a line can't break, as in a heading.
+	soft string
 }
 
 // textBuilder builds the paragraphs of a Text in one byte buffer and
@@ -193,7 +199,7 @@ func (m *mdReader) block(i int, st ParagraphStyle, depth int) {
 		st.Heading, st.List, st.Checked = b.Level, NoList, false
 		m.inlinePara(st, m.d.Inlines(i))
 	case parser.CodeBlock:
-		st.CodeBlock, st.Heading = true, 0
+		st.CodeBlock, st.Heading, st.CodeInfo = true, 0, b.Info()
 		n := m.d.LineCount(i)
 		for k := range n {
 			line, _ := m.d.Line(i, k)
@@ -257,7 +263,7 @@ func (m *mdReader) block(i int, st ParagraphStyle, depth int) {
 					m.b.add(string(CellSeparator), Attributes{})
 				}
 				k++
-				m.html = [4]int{}
+				m.html, m.soft = [4]int{}, " "
 				in := m.d.Inlines(c)
 				m.inlines(in, 0, len(in), Attributes{}, cell)
 			}
@@ -335,7 +341,10 @@ func (m *mdReader) bareTask(i int) (checked, ok bool) {
 // own.
 func (m *mdReader) inlinePara(st ParagraphStyle, in []parser.Inline) {
 	m.b.start(st)
-	m.html = [4]int{}
+	m.html, m.soft = [4]int{}, string(lineSeparator)
+	if st.Heading > 0 {
+		m.soft = " "
+	}
 	m.inlines(in, 0, len(in), Attributes{}, func(s string, a Attributes) {
 		for {
 			line, rest, br := strings.Cut(s, "\n")
@@ -369,14 +378,20 @@ func (m *mdReader) inlines(in []parser.Inline, from, to int, a Attributes, emit 
 		}
 		emit(s, a)
 	}
+	br := false
 	for k := from; k < to; k = in[k].Next {
 		n := &in[k]
 		x := a
+		afterBr := br
+		br = false
 		switch n.Kind {
 		case parser.Text:
 			add(n.Text, a)
 		case parser.SoftBreak:
-			add(" ", a)
+			// The end of a line after <br> breaks no other.
+			if !afterBr {
+				add(m.soft, a)
+			}
 		case parser.LineBreak:
 			add("\n", a)
 		case parser.Code:
@@ -399,20 +414,31 @@ func (m *mdReader) inlines(in []parser.Inline, from, to int, a Attributes, emit 
 			x.Attachment = &Attachment{Name: parser.PlainText(in[k+1 : n.Next]), URL: safeLink(n.Dest)}
 			emit(string(ObjectReplacement), x)
 		case parser.HTML:
-			m.tag(n.Text, a, emit)
+			br = isBr(n.Text)
+			if !m.tag(n.Text, a, emit) {
+				// Kept as written, its lines too.
+				add(strings.ReplaceAll(n.Text, "\n", m.soft), a)
+			}
 		case parser.FootnoteRef:
 			add("["+n.Text+"]", a)
 		}
 	}
 }
 
-// tag applies an inline HTML tag: the opening and closing tags of
-// underlines, strikethrough, bold and italic, and line breaks. Other
-// tags are left out, as a browser shows none.
-func (m *mdReader) tag(s string, a Attributes, emit func(string, Attributes)) {
+// isBr reports whether inline HTML s is a line break, <br>.
+func isBr(s string) bool {
+	s = strings.ToLower(strings.TrimSpace(s))
+	return strings.HasPrefix(s, "<br") && (len(s) == 3 || strings.ContainsRune(" \t\n/>", rune(s[3])))
+}
+
+// tag applies an inline HTML tag and reports whether it did: the opening
+// and closing tags of underlines, strikethrough, bold and italic, and
+// line breaks. Other HTML, which the editor can't show, stays text, so
+// that Markdown gives it back.
+func (m *mdReader) tag(s string, a Attributes, emit func(string, Attributes)) bool {
 	s = strings.ToLower(strings.TrimSpace(s))
 	if !strings.HasPrefix(s, "<") || !strings.HasSuffix(s, ">") {
-		return
+		return false
 	}
 	s = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(s, "<"), ">"))
 	closing := strings.HasPrefix(s, "/")
@@ -423,7 +449,7 @@ func (m *mdReader) tag(s string, a Attributes, emit func(string, Attributes)) {
 	switch name {
 	case "br":
 		emit("\n", a)
-		return
+		return true
 	case "u", "ins":
 		which = 0
 	case "s", "strike", "del":
@@ -434,11 +460,12 @@ func (m *mdReader) tag(s string, a Attributes, emit func(string, Attributes)) {
 		which = 3
 	}
 	if which < 0 {
-		return
+		return false
 	}
 	if closing {
 		m.html[which] = max(m.html[which]-1, 0)
 	} else {
 		m.html[which]++
 	}
+	return true
 }

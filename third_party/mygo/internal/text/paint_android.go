@@ -101,10 +101,7 @@ func (e *paintEngine) pens(f *Font, text []rune, bounds []int, noKern bool) []fl
 	runeAdv := make([]float32, len(text))
 	u := 0
 	for i, r := range text {
-		n := utf16.RuneLen(r)
-		if n < 1 {
-			n = 1
-		}
+		n := max(utf16.RuneLen(r), 1)
 		for k := 0; k < n && u < len(adv); k++ {
 			runeAdv[i] += float32(adv[u])
 			u++
@@ -147,6 +144,12 @@ func (e *paintEngine) glyph(f *Font, id uint32, scale, dx float32, _ Shade, _ bo
 // antialiasing, which Android's text has none of.
 func (e *paintEngine) textParams() (scene.TextParams, bool) { return scene.TextParams{}, false }
 
+// positions: a glyph at a whole pixel, as a TextView's Paint, without
+// SUBPIXEL_TEXT_FLAG, draws it. One bitmap a glyph, not one for each of
+// four places within a pixel, which text moving sideways (a page pushed
+// in) would have the host draw each.
+func (e *paintEngine) positions(*Font, float32, bool) (int, bool) { return 1, true }
+
 // maxTexts is how many glyphs, texts, the engine keeps before it has the
 // System let go of its fonts with them.
 const maxPaintTexts = 1 << 16
@@ -178,8 +181,13 @@ func (e *paintEngine) appFamilies() []FontFamily {
 // generic ones.
 func (e *paintEngine) systemFamilies() func() []FontFamily { return nil }
 
+// paintFonts are the fonts the engines registered with the host, whose
+// registry is the process's: a System New makes registers the app's fonts
+// again (takeAppFonts), which the host reads, and keeps, once.
+var paintFonts hostFonts
+
 func (e *paintEngine) register(data []byte, family string) error {
-	name, err := mobile.RegisterFont(data, family)
+	name, err := paintFonts.register(data, family, mobile.RegisterFont)
 	if err != nil {
 		return err
 	}

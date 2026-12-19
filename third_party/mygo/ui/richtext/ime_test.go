@@ -1,15 +1,274 @@
 package richtext
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/internal/text"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
+
+// client returns the input methods' client of the window: the editor
+// with the focus, in window DIPs.
+func client(t *testing.T, tt *ui.Tester) platform.TextInputClient {
+	t.Helper()
+	s := tt.TextInputState()
+	if !s.Active || s.Client == nil {
+		t.Fatalf("no client of input methods: %+v", s)
+	}
+	return s.Client
+}
+
+// Input methods read the whole text and the selection in it, in UTF-16
+// units, and the caret's box in the window.
+func TestTextInputState(t *testing.T) {
+	doc := NewDocument(NewText("first\nsecond 𝄞 line"))
+	tt, _ := richTester(t, doc)
+	doc.SetSelection(9, 12)
+	tt.Frame()
+	c := client(t, tt)
+	if s, got := c.TextForRange(platform.TextRange{Start: 0, End: 100}); s != "first\nsecond 𝄞 line" || got.End != 20 {
+		t.Fatalf("text %q of %+v", s, got)
+	}
+	if s, _ := c.TextForRange(platform.TextRange{Start: 13, End: 15}); s != "𝄞" {
+		t.Fatalf("the clef reads %q", s)
+	}
+	if sel := c.Selection(); sel.Range != (platform.TextRange{Start: 9, End: 12}) || sel.Reversed {
+		t.Fatalf("selection %+v", sel)
+	}
+	doc.SetSelection(16, 16)
+	tt.Frame()
+	if sel := c.Selection(); sel.Range != (platform.TextRange{Start: 17, End: 17}) {
+		t.Fatalf("the caret after the clef at %+v, want unit 17", sel)
+	}
+	if !tt.TextInputState().Traits.Multiline {
+		t.Fatal("not multiline")
+	}
+	doc.SetSelection(6, 6)
+	tt.Frame()
+	at := tt.TextInputState().Caret
+	doc.SetSelection(11, 11)
+	tt.Frame()
+	if c := tt.TextInputState().Caret; c.X <= at.X || c.Y != at.Y || c.H <= 0 {
+		t.Fatalf("caret at 11 %+v, at 6 %+v", c, at)
+	}
+}
+
+// What an input method composes shows at the caret, without being in the
+// text, and goes in as one edit when committed.
+func TestComposition(t *testing.T) {
+	doc := NewDocument(NewText("ab"))
+	tt, _ := richTester(t, doc)
+	doc.SetSelection(1, 1)
+	tt.Frame()
+	tt.Compose("ni", 2)
+	if got := doc.Text().String(); got != "ab" {
+		t.Fatalf("composing changed the text to %q", got)
+	}
+	if r, ok := client(t, tt).MarkedRange(); !ok || r != (platform.TextRange{Start: 1, End: 3}) {
+		t.Fatalf("marked %+v %v", r, ok)
+	}
+	if s, _ := client(t, tt).TextForRange(platform.TextRange{Start: 0, End: 10}); s != "anib" {
+		t.Fatalf("the text with the composition reads %q", s)
+	}
+	before := tt.TextInputState().Caret
+	tt.Compose("nihao", 5)
+	if after := tt.TextInputState().Caret; after.X <= before.X {
+		t.Fatalf("the caret stays at %v as more is composed (%v)", after.X, before.X)
+	}
+	tt.Type("你好")
+	if got := doc.Text().String(); got != "a你好b" {
+		t.Fatalf("committed %q", got)
+	}
+	if _, c := doc.Selection(); c != 3 {
+		t.Fatalf("caret at %d", c)
+	}
+	tt.Key(ui.Cmd, ui.KeyZ)
+	if got := doc.Text().String(); got != "ab" {
+		t.Fatalf("one undo left %q", got)
+	}
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyZ)
+	// The focus leaving leaves what is composed in the text, as
+	// NSTextView does.
+	tt.Compose("x", 1)
+	tt.SetFocused(false)
+	if got := doc.Text().String(); got != "a你好xb" {
+		t.Fatalf("the focus leaving left %q", got)
+	}
+}
+
+// A Pinyin input method composes in place of a selection across
+// paragraphs: the selection goes as the composition starts, the
+// candidates' window is placed by the composition's box, and the commit
+// and the deletion are one step of undo.
+func TestCompositionReplacesASelectionAcrossParagraphs(t *testing.T) {
+	doc := NewDocument(NewText("one\ntwo\nthree"))
+	tt, _ := richTester(t, doc)
+	doc.SetSelection(2, 10)
+	tt.Frame()
+	c := client(t, tt)
+	for _, s := range []string{"n", "ni", "nih", "niha", "nihao"} {
+		c.SetMarkedText(nil, s, platform.TextRange{Start: len(s), End: len(s)})
+		tt.Frame()
+	}
+	if got := doc.Text().String(); got != "onree" {
+		t.Fatalf("composing left %q", got)
+	}
+	if n := doc.Text().ParagraphCount(); n != 1 {
+		t.Fatalf("%d paragraphs", n)
+	}
+	if s, _ := c.TextForRange(platform.TextRange{Start: 0, End: 100}); s != "onnihaoree" {
+		t.Fatalf("read %q", s)
+	}
+	marked, ok := c.MarkedRange()
+	if !ok || marked != (platform.TextRange{Start: 2, End: 7}) {
+		t.Fatalf("marked %+v %v", marked, ok)
+	}
+	if sel := c.Selection(); sel.Range != (platform.TextRange{Start: 7, End: 7}) {
+		t.Fatalf("selection in the composition %+v", sel)
+	}
+	// The candidates go under the composition, which is on the caret's
+	// line, as wide as it.
+	box, got, ok := c.BoundsForRange(marked)
+	caret := tt.TextInputState().Caret
+	if !ok || got != marked || box.W <= 10 || box.Y != caret.Y || box.X >= caret.X {
+		t.Fatalf("the composition's box %+v of %+v (%v), the caret %+v", box, got, ok, caret)
+	}
+	// Pinyin picks a candidate for the first syllable: the rest stays
+	// composed.
+	c.SetMarkedText(nil, "你hao", platform.TextRange{Start: 4, End: 4})
+	tt.Frame()
+	c.ReplaceText(nil, "你好")
+	tt.Frame()
+	if got := doc.Text().String(); got != "on你好ree" {
+		t.Fatalf("committed %q", got)
+	}
+	if _, ok := c.MarkedRange(); ok {
+		t.Fatal("still composing")
+	}
+	if a, z := doc.Selection(); a != 4 || z != 4 {
+		t.Fatalf("selection %d…%d", a, z)
+	}
+	tt.Key(ui.Cmd, ui.KeyZ)
+	if got := doc.Text().String(); got != "one\ntwo\nthree" {
+		t.Fatalf("one undo left %q", got)
+	}
+	if a, z := doc.Selection(); a != 2 || z != 10 {
+		t.Fatalf("undo selected %d…%d", a, z)
+	}
+	// Typing goes on as a step of its own.
+	doc.SetSelection(0, 0)
+	tt.Frame()
+	tt.Type("x")
+	tt.Key(ui.Cmd, ui.KeyZ)
+	if got := doc.Text().String(); got != "one\ntwo\nthree" {
+		t.Fatalf("undoing the typing left %q", got)
+	}
+}
+
+// An input method replaces a range it read anywhere in the text, as
+// macOS's reconversion and phones' autocorrection do, and marks one,
+// across paragraphs.
+func TestReplaceAndMarkRanges(t *testing.T) {
+	doc := NewDocument(NewText("hello\nworld\nagain"))
+	tt, _ := richTester(t, doc)
+	doc.SetSelection(17, 17)
+	tt.Frame()
+	c := client(t, tt)
+	c.ReplaceText(&platform.TextRange{Start: 0, End: 5}, "Hi")
+	tt.Frame()
+	if got := doc.Text().String(); got != "Hi\nworld\nagain" {
+		t.Fatalf("replaced %q", got)
+	}
+	if _, caret := doc.Selection(); caret != 2 {
+		t.Fatalf("the caret after the replacement at %d", caret)
+	}
+	// Marking a range from the end of one paragraph into the next joins
+	// them, as typing over that selection would.
+	c.SetMarkedText(&platform.TextRange{Start: 1, End: 5}, "ey", platform.TextRange{Start: 2, End: 2})
+	tt.Frame()
+	if got := doc.Text().String(); got != "Hrld\nagain" {
+		t.Fatalf("marking a range left %q", got)
+	}
+	c.UnmarkText()
+	tt.Frame()
+	if got := doc.Text().String(); got != "Heyrld\nagain" {
+		t.Fatalf("unmarked %q", got)
+	}
+	tt.Key(ui.Cmd, ui.KeyZ)
+	if got := doc.Text().String(); got != "Hi\nworld\nagain" {
+		t.Fatalf("one undo left %q", got)
+	}
+	tt.Key(ui.Cmd, ui.KeyZ)
+	if got := doc.Text().String(); got != "hello\nworld\nagain" {
+		t.Fatalf("two undos left %q", got)
+	}
+}
+
+// On-screen keyboards move the selection, as iOS's space bar held down
+// does, through the text and across paragraphs, committing what is
+// composed.
+func TestSetTextSelection(t *testing.T) {
+	doc := NewDocument(NewText("a𝄞b\ncd"))
+	tt, _ := richTester(t, doc)
+	c := client(t, tt)
+	set, ok := c.(platform.TextSelectionSetter)
+	if !ok {
+		t.Fatal("the client takes no selection")
+	}
+	set.SetTextSelection(platform.TextRange{Start: 1, End: 6})
+	tt.Frame()
+	if a, z := doc.Selection(); a != 1 || z != 5 {
+		t.Fatalf("selected %d…%d", a, z)
+	}
+	set.SetTextSelection(platform.TextRange{Start: 3, End: 3})
+	tt.Frame()
+	tt.Compose("x", 1)
+	set.SetTextSelection(platform.TextRange{Start: 0, End: 0})
+	tt.Frame()
+	if got := doc.Text().String(); got != "a𝄞xb\ncd" {
+		t.Fatalf("moving the selection while composing left %q", got)
+	}
+	if a, z := doc.Selection(); a != 0 || z != 0 {
+		t.Fatalf("selected %d…%d", a, z)
+	}
+	tt.Type("z")
+	if got := doc.Text().String(); got != "za𝄞xb\ncd" {
+		t.Fatalf("typed %q", got)
+	}
+}
+
+// IndexForPoint finds the text under a point, in the paragraphs after the
+// composition too.
+func TestIndexForPoint(t *testing.T) {
+	doc := NewDocument(NewText("abc\ndef"))
+	tt, _ := richTester(t, doc)
+	ed := doc.shown
+	b, _, ok := ed.BoundsForRange(ui.TextInputRange{Start: 5, End: 5})
+	if !ok {
+		t.Fatal("no box of the second paragraph")
+	}
+	if i, ok := ed.IndexForPoint(ui.Point{X: b.X + 0.5, Y: b.Y + b.H/2}); !ok || i != 5 {
+		t.Fatalf("index %d %v, want 5", i, ok)
+	}
+	doc.SetSelection(1, 1)
+	tt.Frame()
+	tt.Compose("xy", 2)
+	b, _, _ = ed.BoundsForRange(ui.TextInputRange{Start: 7, End: 7})
+	if i, ok := ed.IndexForPoint(ui.Point{X: b.X + 0.5, Y: b.Y + b.H/2}); !ok || i != 7 {
+		t.Fatalf("index after the composition %d %v, want 7", i, ok)
+	}
+	if s, _ := ed.TextForRange(ui.TextInputRange{Start: 4, End: 7}); s != "c\nd" {
+		t.Fatalf("read %q", s)
+	}
+}
 
 func TestBoundsForRangePlain(t *testing.T) {
 	doc := NewDocument(NewText("hello world"))
 	richTester(t, doc)
-	v := doc.shownIn.Value()
+	v := doc.shown
 
 	one, _, ok := v.BoundsForRange(ui.TextInputRange{Start: 0, End: 1})
 	if !ok {
@@ -35,8 +294,9 @@ func TestBoundsForRangeComposition(t *testing.T) {
 	doc.SetSelection(1, 1)
 	tt.Frame()
 
-	v := doc.shownIn.Value()
+	v := doc.shown
 	v.SetMarkedText(nil, "nihao", ui.TextInputRange{Start: 5, End: 5})
+	tt.Frame()
 
 	// Virtual text is "anihaob"; query subrange "iha" inside the composition.
 	startCaret, _, _ := v.BoundsForRange(ui.TextInputRange{Start: 2, End: 2})
@@ -57,7 +317,7 @@ func TestBoundsForRangeComposition(t *testing.T) {
 func TestBoundsForRangeLineBreak(t *testing.T) {
 	doc := NewDocument(NewText("hi\nhello world"))
 	richTester(t, doc)
-	v := doc.shownIn.Value()
+	v := doc.shown
 
 	startCaret, _, _ := v.BoundsForRange(ui.TextInputRange{Start: 1, End: 1})
 	cross, actual, ok := v.BoundsForRange(ui.TextInputRange{Start: 1, End: 10})
@@ -65,14 +325,15 @@ func TestBoundsForRangeLineBreak(t *testing.T) {
 		t.Fatalf("newline cross: rect=%+v actual=%+v ok=%v, want rect=%+v", cross, actual, ok, startCaret)
 	}
 
-	const wrapped = "aa bbbbbb"
+	// Two words that wrap at the width, the second on a line of its own,
+	// whatever the system's font.
+	const wrapped = "aaaa bbbb"
 	wrapDoc := NewDocument(NewText(wrapped))
-	tt := ui.NewTester(func(c *ui.Context) {
-		Editor(c, wrapDoc).Width(80).Height(200)
+	tt := ui.NewTester(func() {
+		Editor(wrapDoc).Style(style.Width(80), style.Height(200), style.MinHeight(0))
 	}, 100, 220)
-	tt.Press(10, 10)
-	tt.Release(10, 10)
-	wv := wrapDoc.shownIn.Value()
+	tt.ClickAt(ui.Point{X: 10, Y: 10})
+	wv := wrapDoc.shown
 
 	line0, _, _ := wv.BoundsForRange(ui.TextInputRange{Start: 0, End: 0})
 	wrapAt := -1
@@ -95,8 +356,9 @@ func TestBoundsForRangeLineBreak(t *testing.T) {
 		t.Fatalf("cross wrap: rect=%+v actual=%+v ok=%v, want rect=%+v", crossWrap, crossActual, ok, line0)
 	}
 
-	wv.caret = wrapAt
-	wv.affinity = ui.TextUpstream
+	wrapDoc.SetSelection(wrapAt, wrapAt)
+	tt.Frame()
+	wv.affinity = text.Upstream
 	secondLine, secondActual, ok := wv.BoundsForRange(ui.TextInputRange{Start: wrapAt, End: len(wrapped)})
 	if !ok || secondActual != (ui.TextInputRange{Start: wrapAt, End: len(wrapped)}) || secondLine.Y <= line0.Y || secondLine.W <= 1 {
 		t.Fatalf("second wrapped line: rect=%+v actual=%+v ok=%v (line0Y=%v)", secondLine, secondActual, ok, line0.Y)
@@ -104,5 +366,161 @@ func TestBoundsForRangeLineBreak(t *testing.T) {
 	atWrapCaret, _, _ := wv.BoundsForRange(ui.TextInputRange{Start: wrapAt, End: wrapAt})
 	if atWrapCaret.Y != line0.Y || atWrapCaret.W != 1 {
 		t.Fatalf("collapsed caret at wrap with upstream affinity: rect=%+v, want on line 0 (Y=%v)", atWrapCaret, line0.Y)
+	}
+}
+
+// A paragraph out of view has no box.
+func TestBoundsForRangeOutOfView(t *testing.T) {
+	doc := NewDocument(NewText(strings.Repeat("line\n", 300)))
+	tt, _ := richTester(t, doc)
+	doc.SetSelection(0, 0)
+	tt.Frame()
+	if _, _, ok := doc.shown.BoundsForRange(ui.TextInputRange{Start: 1400, End: 1400}); ok {
+		t.Fatal("a paragraph far out of view has a box")
+	}
+}
+
+// Composing in a paragraph laid out in chunks places it as in one layout.
+func TestChunkedComposition(t *testing.T) {
+	doc := NewDocument(NewText(strings.Repeat("word ", 1000)))
+	tt, _ := richTester(t, doc)
+	doc.SetSelection(2500, 2500)
+	tt.Frame()
+	c := client(t, tt)
+	c.SetMarkedText(nil, "nihao", platform.TextRange{Start: 5, End: 5})
+	tt.Frame()
+	b, got, ok := c.BoundsForRange(platform.TextRange{Start: 2500, End: 2505})
+	if !ok || got != (platform.TextRange{Start: 2500, End: 2505}) || b.W <= 1 {
+		t.Fatalf("composition's box %+v of %+v (%v)", b, got, ok)
+	}
+	tt.Type("你好")
+	if got := doc.Text().Slice(2500, 2502).String(); got != "你好" {
+		t.Fatalf("committed %q", got)
+	}
+}
+
+func TestRichTextSetMarkedEmpty(t *testing.T) {
+	checkCleared := func(t *testing.T, v *editor, label string) {
+		t.Helper()
+		if v.imeEdit || v.compose != "" || v.composeCaret != 0 || v.composeSelected != (ui.TextInputRange{}) {
+			t.Fatalf("%s: composition state not cleared: edit=%v compose=%q caret=%d sel=%+v",
+				label, v.imeEdit, v.compose, v.composeCaret, v.composeSelected)
+		}
+		if mr, marked := v.MarkedRange(); marked {
+			t.Fatalf("%s: MarkedRange() = %+v, true; want false", label, mr)
+		}
+	}
+
+	t.Run("idle", func(t *testing.T) {
+		doc := NewDocument(Text{})
+		tt, _ := richTester(t, doc)
+		typeRunes(tt, "hello")
+		v := doc.shown
+		v.SetMarkedText(nil, "", ui.TextInputRange{})
+		tt.Frame()
+		checkCleared(t, v, "idle")
+		if got := doc.Text().String(); got != "hello" {
+			t.Fatalf("text = %q, want %q", got, "hello")
+		}
+		tt.Key(ui.Cmd, ui.KeyZ)
+		if got := doc.Text().String(); got != "" {
+			t.Fatalf("after one undo = %q, want empty", got)
+		}
+	})
+
+	t.Run("idle with active selection", func(t *testing.T) {
+		doc := NewDocument(Text{})
+		tt, _ := richTester(t, doc)
+		typeRunes(tt, "hello")
+		doc.SetSelection(1, 4)
+		tt.Frame()
+		v := doc.shown
+		v.SetMarkedText(nil, "", ui.TextInputRange{})
+		tt.Frame()
+		checkCleared(t, v, "idle with active selection")
+		if got := doc.Text().String(); got != "hello" {
+			t.Fatalf("text = %q, want %q", got, "hello")
+		}
+		if a, c := doc.Selection(); a != 1 || c != 4 {
+			t.Fatalf("selection = (%d, %d), want (1, 4)", a, c)
+		}
+		tt.Key(ui.Cmd, ui.KeyZ)
+		if got := doc.Text().String(); got != "" {
+			t.Fatalf("after one undo = %q, want empty", got)
+		}
+	})
+
+	t.Run("GTK commit order", func(t *testing.T) {
+		doc := NewDocument(Text{})
+		tt, _ := richTester(t, doc)
+		typeRunes(tt, "hello")
+		doc.SetSelection(1, 4)
+		tt.Frame()
+		v := doc.shown
+		v.SetMarkedText(nil, "ni", ui.TextInputRange{Start: 2, End: 2})
+		v.SetMarkedText(nil, "", ui.TextInputRange{})
+		v.UnmarkText()
+		v.ReplaceText(nil, "你")
+		tt.Frame()
+		checkCleared(t, v, "GTK commit order")
+		if got := doc.Text().String(); got != "h你o" {
+			t.Fatalf("text = %q, want %q", got, "h你o")
+		}
+		if a, c := doc.Selection(); a != 2 || c != 2 {
+			t.Fatalf("selection = (%d, %d), want (2, 2)", a, c)
+		}
+		tt.Key(ui.Cmd, ui.KeyZ)
+		if got := doc.Text().String(); got != "hello" {
+			t.Fatalf("after one undo = %q, want %q", got, "hello")
+		}
+		if a, c := doc.Selection(); a != 1 || c != 4 {
+			t.Fatalf("after one undo selection = (%d, %d), want (1, 4)", a, c)
+		}
+	})
+}
+
+func TestRichTextReplaceCRLF(t *testing.T) {
+	doc := NewDocument(Text{})
+	tt, _ := richTester(t, doc)
+	typeRunes(tt, "ab")
+	tt.Compose("x", 1)
+	tt.Type("c\r\nd")
+	if got := doc.Text().String(); got != "abc\nd" {
+		t.Fatalf("committed %q", got)
+	}
+	v := doc.shown
+	v.ReplaceText(&ui.TextInputRange{Start: 0, End: 1}, "e\r\nf")
+	tt.Frame()
+	if got := doc.Text().String(); got != "e\nfbc\nd" {
+		t.Fatalf("replaced %q", got)
+	}
+	if _, caret := doc.Selection(); caret != 3 {
+		t.Fatalf("caret at %d, want 3", caret)
+	}
+	tt.Compose("g\r\nh", 4)
+	v.UnmarkText()
+	tt.Frame()
+	if got := doc.Text().String(); got != "e\nfg\nhbc\nd" {
+		t.Fatalf("left as it is %q", got)
+	}
+	if n := doc.Text().ParagraphCount(); n != 4 {
+		t.Fatalf("%d paragraphs, want 4", n)
+	}
+}
+
+func TestRichTextComposeDropped(t *testing.T) {
+	doc := NewDocument(Text{})
+	tt, _ := richTester(t, doc)
+	start := tt.TextInputState().Caret
+	typeRunes(tt, "abc")
+	tt.Compose("nihao", 5)
+	doc.SetSelection(0, 0)
+	tt.Frame()
+	if got := tt.TextInputState().Caret; got.X != start.X {
+		t.Fatalf("caret at x %v, want %v", got.X, start.X)
+	}
+	tt.Type("z")
+	if got := doc.Text().String(); got != "zabc" {
+		t.Fatalf("text %q", got)
 	}
 }

@@ -286,9 +286,7 @@ func FuzzFixPDFText(f *testing.F) {
 	f.Add(printed[:len(printed)/2])
 	f.Add(testPDF("1 beginbfrange\n<01> <02> [<2F42> <2ED3>]\nendbfrange", "/Filter /FlateDecode", true, "/BaseFont /Test-Regular"))
 	fonts := map[string]map[rune]rune{}
-	for name, m := range printedIdeographs {
-		fonts[name] = m
-	}
+	maps.Copy(fonts, printedIdeographs)
 	fonts["Test-Regular"] = testFont["Test-Regular"]
 	f.Fuzz(func(t *testing.T, p []byte) {
 		if got := fixPDFText(p, ideographsFrom(fonts, map[string]string{})); !bytes.HasPrefix(got, p) {

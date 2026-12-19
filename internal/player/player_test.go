@@ -166,6 +166,7 @@ func TestNextIndexModes(t *testing.T) {
 	// 随机播放在末尾同样回绕
 	p.shuf = true
 	p.shufOrder = []int{0, 1, 2}
+	p.shufDay = time.Now().Format("2006-01-02") // keep the order above
 	if got := p.nextIndexLocked(true); got != 0 {
 		t.Errorf("shuffle wrap: got %d", got)
 	}
@@ -319,6 +320,10 @@ func TestFadePresetAppliedToEngine(t *testing.T) {
 }
 
 // stubBackend 不触网的空后端（只测队列/模式逻辑）。
+//
+// Resolve 必须返回一条可用的假流：PlayList/PlayNow 会异步走完整起播链，
+// 返回 nil,nil 会被当成取流失败并自动跳歌，测试里的队列/当前曲断言就会
+// 和后台自动跳歌赛跑（-race 下最容易踩到）。
 type stubBackend struct{}
 
 func (stubBackend) LoginStatus() (bool, error)                      { return false, nil }
@@ -327,8 +332,13 @@ func (stubBackend) LikedPage(int, int) ([]Song, int64, bool, error) { return nil
 func (stubBackend) Playlists() ([]PlaylistRef, error)               { return nil, nil }
 func (stubBackend) GuessSongs(int) ([]Song, error)                  { return nil, nil }
 func (stubBackend) Tiers() (*TierTable, error)                      { return nil, nil }
-func (stubBackend) Resolve(string, string, int64, string, []string, int64) (*StreamInfo, error) {
-	return nil, nil
+func (stubBackend) Resolve(mid, mediaMid string, songType int64, tier string, dep []string, durationMs int64) (*StreamInfo, error) {
+	return &StreamInfo{
+		URL:       "http://stub/" + mid + "/" + tier,
+		Tier:      tier,
+		TierLabel: tier,
+		Token:     "token-" + mid + "-" + tier,
+	}, nil
 }
 func (stubBackend) FetchLyric(string, bool, bool) (string, string, string, error) {
 	return "", "", "", nil
@@ -797,10 +807,10 @@ func TestSetEngineSwitchesBackend(t *testing.T) {
 	p.SetEngine(newEng)
 
 	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) && !oldEng.closed {
+	for time.Now().Before(deadline) && !oldEng.isClosed() {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if !oldEng.closed {
+	if !oldEng.isClosed() {
 		t.Error("旧引擎应被关闭")
 	}
 	if got := p.Position(); got != 42 {
@@ -811,5 +821,39 @@ func TestSetEngineSwitchesBackend(t *testing.T) {
 	}
 	if newEng.vol != 0.8 {
 		t.Fatalf("新引擎音量 = %v，期望继承 0.8", newEng.vol)
+	}
+}
+
+// likeCaptureBackend 记录 ToggleLove 下发的 song_type。
+type likeCaptureBackend struct {
+	stubBackend
+	calls chan likeCall
+}
+
+type likeCall struct {
+	songID, songType int64
+	like             bool
+}
+
+func (b *likeCaptureBackend) LikeSong(songID, songType int64, like bool) error {
+	b.calls <- likeCall{songID: songID, songType: songType, like: like}
+	return nil
+}
+
+// TestToggleLoveSendsReadSongType 锁住收藏写接口的 song_type 契约：发读侧
+// Song.type 原值，写侧映射由 Typhoeus-go 的 SDK 统一完成。客户端再 -1 会让
+// 特殊类型（2/5/111…）静默失败。
+func TestToggleLoveSendsReadSongType(t *testing.T) {
+	be := &likeCaptureBackend{calls: make(chan likeCall, 1)}
+	p := New(be, &fakeEngine{}, fakePrefs{})
+	p.ToggleLove(Song{Mid: "m", SongID: 100, SongType: 113})
+
+	select {
+	case got := <-be.calls:
+		if got.songID != 100 || got.songType != 113 || !got.like {
+			t.Fatalf("LikeSong call = %+v，song_type 必须是读侧原值 113", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("ToggleLove 没有调用 LikeSong")
 	}
 }

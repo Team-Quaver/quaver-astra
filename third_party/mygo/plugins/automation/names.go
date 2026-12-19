@@ -74,6 +74,11 @@ var actionKinds = map[string]platform.AccessActionKind{
 	"insertText":     platform.AccessInsertText,
 }
 
+// maxClicks bounds an event's clicks: windows tell presses apart
+// only up to a triple click, and this stops a small request
+// expanding clicks into unbounded events.
+const maxClicks = 8
+
 // inputEvent is an event of an input request.
 type inputEvent struct {
 	// Type is pointerMove, pointerDown, pointerUp, click, wheel, keyDown,
@@ -122,6 +127,9 @@ func surfaceEvents(evs []inputEvent) ([]platform.SurfaceEvent, error) {
 			return nil, errorf(codeInvalid, "event %d: no button %q: left, right or middle", i, e.Button)
 		}
 		clicks := max(e.Clicks, 1)
+		if clicks > maxClicks {
+			return nil, errorf(codeInvalid, "event %d: clicks %d is more than %d", i, clicks, maxClicks)
+		}
 		at := platform.SurfaceEvent{X: e.X, Y: e.Y, Mods: mods, Touch: e.Touch}
 		pointer := func(kind platform.SurfaceEventKind, clicks int) platform.SurfaceEvent {
 			ev := at

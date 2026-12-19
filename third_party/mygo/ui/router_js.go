@@ -3,21 +3,51 @@
 package ui
 
 import (
+	"net/url"
+	"path"
 	"strings"
 	"syscall/js"
+	"time"
+
+	"github.com/egoist/mygo/internal/reactive"
 )
 
-func init() { browserHistory = &tabHistory{} }
+// maxHistory is how many entries a history holds: what Chrome and Firefox
+// keep; Safari keeps 100.
+const maxHistory = 50
+
+// browserHistory is the tab's history, which only a Router reaches
+// (getBrowserHistory): set in an init function, every app would link it.
+var browserHistory = &tabHistory{}
+
+func getBrowserHistory() browserHistoryStore { return browserHistory }
 
 // tabHistory is the history of the browser's tab: the router following
-// it keeps its location in the URL's fragment, as "#/notes/42", and the
-// number of its entry (Router.base + Router.at) in the state of the
-// browser's entry, which tells where the browser's back and forward
-// buttons go among the router's entries.
+// it keeps its location in the URL (in the fragment by default, or in the
+// path under BasePath and the query with HistoryPath) and the number of its
+// entry (Router.base + Router.at) in the state of the browser's entry,
+// which tells where the browser's back and forward buttons go among the
+// router's entries. The router moves first and the browser follows (sync),
+// or the browser moves and the router follows or, as BeforeNavigate says,
+// stays, which takes the browser back (popped).
 type tabHistory struct {
 	r *Router
-	// popping tells that the router changes for the browser, which has
-	// done what the change would ask of it.
+	e *engine
+	// at is the number of the browser's entry, and last the highest it is
+	// known to have.
+	at, last int
+	// going tells that the browser was asked to go to entry to, which its
+	// popstate says it did: what the router does meanwhile waits for it.
+	going bool
+	to    int
+	// again tells that it was asked to a second time, from a standstill, as
+	// it went elsewhere.
+	again bool
+	// pops counts the popstates, and later runs a function once none came
+	// for a moment.
+	pops  int
+	later func(fn func())
+	// popping tells that the router follows the browser (popped).
 	popping  bool
 	popstate js.Func
 }
@@ -25,123 +55,372 @@ type tabHistory struct {
 // stateKey is the property of history.state holding an entry's number.
 const stateKey = "mygoEntry"
 
-// claim has r follow the history when no open window's router does: it
-// shows the page of the URL's fragment, if any, and takes over the
-// browser's entry.
-func (h *tabHistory) claim(r *Router) {
-	if h.r == r {
+// query returns a query, from its "?", as the browser's URL gives it back,
+// for the locations of popstate to be those of the router's entries: the
+// path's and the fragment's escape other characters.
+func (*tabHistory) query(mode HistoryMode, query string) string {
+	if mode == HistoryMemory {
+		return query
+	}
+	u := js.Global().Get("URL").New("https://localhost/")
+	if mode == HistoryPath {
+		u.Set("search", query)
+		return u.Get("search").String()
+	}
+	u.Set("hash", query)
+	return strings.TrimPrefix(u.Get("hash").String(), "#")
+}
+
+// claim has r, shown in e, follow the history when no open window's
+// router does: it shows the page of the URL, if any, and takes
+// over the browser's entry.
+func (h *tabHistory) claim(r *Router, e *engine) {
+	if h.r == r || r.HistoryMode == HistoryMemory {
 		return
 	}
 	// A Tester's routers leave the page's history alone, as do those of
 	// an app in a frame of another page, whose history the tab's is too.
-	if _, ok := r.rt.host.(*windowHost); !ok || !js.Global().Get("top").Equal(js.Global().Get("self")) {
+	if _, ok := e.host.(*windowHost); !ok || !js.Global().Get("top").Equal(js.Global().Get("self")) {
 		return
 	}
-	if h.r != nil && h.r.rt != nil && !h.r.rt.closed {
+	if h.r != nil && h.e != nil && !h.e.closed {
 		return
 	}
-	h.r = r
+	h.r, h.e = r, e
+	h.later = func(fn func()) {
+		pops := h.pops
+		time.AfterFunc(100*time.Millisecond, func() {
+			e.host.post(func() {
+				if h.r == r && h.pops == pops && !e.closed {
+					e.handle(fn)
+				}
+			})
+		})
+	}
 	if h.popstate.IsUndefined() {
 		h.popstate = js.FuncOf(func(js.Value, []js.Value) any {
-			r := h.r
-			if r == nil || r.rt == nil || r.rt.closed {
+			r, e := h.r, h.e
+			if r == nil || e == nil || e.closed {
 				return nil
 			}
-			state, loc := historyState(), fragment()
-			r.rt.host.post(func() {
+			state, loc := historyState(), r.browserLocation(js.Global().Get("location"))
+			e.host.post(func() {
 				if h.r == r {
-					h.popped(state, loc)
+					e.handle(func() { h.popped(state, loc) })
 				}
 			})
 			return nil
 		})
 		js.Global().Call("addEventListener", "popstate", h.popstate)
 	}
-	if loc := fragment(); loc != "" {
+	r.current()
+	for _, en := range r.entries {
+		if loc, _, ok := r.resolve(en.loc); ok {
+			en.loc = loc
+		}
+	}
+	state := historyState()
+	// After a reload, the browser's entry has its number: anchor the
+	// router's opening entry there before BeforeNavigate may redirect.
+	n, _ := entryNumber(state)
+	h.at, h.last, h.going = n, n, false
+	r.base = max(0, n-r.at)
+	if loc := r.firstLocation(js.Global().Get("location"), state); loc != "" {
 		h.popping = true
-		r.Replace(loc)
+		// BeforeNavigate may write the app's signals, as in a handler.
+		reactive.Handle(func() { r.Replace(loc) })
 		h.popping = false
 	}
-	// After a reload, the browser's entry has its number: the entries
-	// before and after it come back as the router's (popped).
-	if state := historyState(); state.Type() == js.TypeObject && state.Get(stateKey).Type() == js.TypeNumber {
-		r.base = state.Get(stateKey).Int() - r.at
-	}
-	h.write("replaceState", r)
+	h.sync()
 }
 
-func (h *tabHistory) pushed(r *Router) {
-	if h.r == r && !h.popping {
-		h.write("pushState", r)
+func (h *tabHistory) moved(r *Router) {
+	if h.r == r {
+		h.sync()
 	}
 }
 
-func (h *tabHistory) replaced(r *Router) {
-	if h.r == r && !h.popping {
-		h.write("replaceState", r)
+// sync has the browser's history follow the router's: it writes the
+// entries the browser lacks, in the place of another (replaceState) or
+// after the one before, which drops those that follow (pushState), and
+// goes to the one shown. Where it has to go through the history, it goes
+// on from there once the browser did.
+func (h *tabHistory) sync() {
+	if h.going || h.popping {
+		return
 	}
-}
-
-// went follows the router's Back and Forward: the browser goes as far,
-// and its popstate finds the router there already.
-func (h *tabHistory) went(r *Router, n int) {
-	if h.r == r && !h.popping {
-		js.Global().Get("history").Call("go", n)
-	}
-}
-
-// write records the router's entry in the browser's current one
-// (replaceState) or a new one (pushState).
-func (h *tabHistory) write(method string, r *Router) {
-	state := map[string]any{stateKey: r.base + r.at}
-	js.Global().Get("history").Call(method, state, "", "#"+r.current().loc)
-}
-
-// popped shows the router's entry the browser went to: by its number,
-// where the router has it; next to the router's first or last entry, as
-// after a reload, where the router had none before, a new one there; and
-// a location typed into the address bar, as a page pushed.
-func (h *tabHistory) popped(state js.Value, loc string) {
 	r := h.r
-	h.popping = true
-	defer func() { h.popping = false }()
+	// A location typed in drops the browser's entries after it, the
+	// router's among them: they follow its last.
+	r.base = min(r.base, h.last+1)
+	h.forget()
+	for i, e := range r.entries {
+		if e.inTab {
+			continue
+		}
+		n, final := r.base+i, i == len(r.entries)-1
+		// The browser's entries after the router's last go as it is pushed.
+		if h.last >= n && (i == 0 || h.at != n-1 && (!final || h.last == n)) {
+			if !h.goTo(n) {
+				return
+			}
+			h.write("replaceState", n, e.loc)
+		} else {
+			if !h.goTo(n - 1) {
+				return
+			}
+			h.write("pushState", n, e.loc)
+			h.drop(n + 1)
+		}
+		e.inTab = true
+	}
+	if r.base < h.first() {
+		// The browser forgot some as others were pushed.
+		h.sync()
+		return
+	}
+	h.goTo(r.base + r.at)
+}
+
+// first returns the number of the first entry the browser can go back to
+// in the app. Chrome does not always forget its oldest entry: it prefers
+// those the user did nothing at, keeping a page before the app. So its
+// Navigation API counts the app's; without one, the entries the tab had
+// before count too.
+func (h *tabHistory) first() int {
+	entries, i, ok := tabEntries()
+	if !ok {
+		return h.last - js.Global().Get("history").Get("length").Int() + 1
+	}
+	n, numbered := entryNumber(historyState())
+	if !numbered {
+		n = h.at
+	}
+	for ; i > 0 && entries.Index(i-1).Get("sameDocument").Bool(); i-- {
+		n--
+	}
+	return n
+}
+
+// tabEntries returns the tab's entries around the app's and the index of
+// the one shown, in a browser with the Navigation API.
+func tabEntries() (entries js.Value, at int, ok bool) {
+	nav := js.Global().Get("navigation")
+	if !nav.Truthy() || !nav.Get("currentEntry").Truthy() {
+		return js.Value{}, 0, false
+	}
+	return nav.Call("entries"), nav.Get("currentEntry").Get("index").Int(), true
+}
+
+// forget drops the router's entries the browser forgot, as a location
+// typed in, which BeforeNavigate refused, took the place of its first. If
+// the one shown is among them, it and those after it are written anew from
+// the browser's first on.
+func (h *tabHistory) forget() {
+	r, first := h.r, h.first()
+	if r.base >= first {
+		return
+	}
+	n := min(first-r.base, r.at)
+	r.entries = r.entries[n:]
+	r.at -= n
+	r.base += n
+	if r.base < first {
+		r.entries = r.entries[:min(len(r.entries), h.last-first+1)]
+		r.base = first
+		for _, e := range r.entries {
+			e.inTab = false
+		}
+	}
+	r.changed()
+}
+
+// goTo takes the browser to entry n and reports whether it is there
+// already: else popped goes on, once it is.
+func (h *tabHistory) goTo(n int) bool {
+	if n == h.at {
+		return true
+	}
+	d := n - h.at
+	if entries, i, ok := tabEntries(); ok && i+d >= entries.Length() {
+		// The browser forgot some on the way.
+		if d = entries.Length() - 1 - i; d <= 0 {
+			h.drop(h.at + 1)
+			h.sync()
+			return false
+		}
+	}
+	h.going, h.to = true, n
+	js.Global().Get("history").Call("go", d)
+	return false
+}
+
+// write records entry n, of location loc, in the browser's current one
+// (replaceState) or a new one (pushState).
+func (h *tabHistory) write(method string, n int, loc string) {
+	js.Global().Get("history").Call(method, map[string]any{stateKey: n}, "", h.r.browserURLFor(loc))
+	h.at, h.last = n, max(h.last, n)
+}
+
+// drop notes that the browser forgot its entries from the n-th on.
+func (h *tabHistory) drop(n int) {
+	h.last = n - 1
+	for _, e := range h.r.entries[min(max(0, n-h.r.base), len(h.r.entries)):] {
+		e.inTab = false
+	}
+}
+
+// popped has the router follow the browser, which went to another of its
+// entries, with its own buttons or as sync asked, or to a location typed
+// into the address bar, which has no number. Where the router does not
+// follow, sync takes the browser back. A user going elsewhere just as the
+// browser goes where sync asked is taken back too, once it stands still:
+// asked again at once, it could go both ways in turn.
+func (h *tabHistory) popped(state js.Value, loc string) {
 	if loc == "" {
 		loc = "/"
 	}
-	if state.Type() != js.TypeObject || state.Get(stateKey).Type() != js.TypeNumber {
-		r.Push(loc)
-		h.write("replaceState", r)
+	h.pops++
+	n, numbered := entryNumber(state)
+	if numbered && h.going && n != h.to {
+		h.at, h.last = n, max(h.last, n)
+		if k := h.to - h.r.base; h.again && k >= 0 && k < len(h.r.entries) {
+			// Nor did it from a standstill: the browser forgot the entry,
+			// which is written here, and sync writes those after it.
+			if n > h.to {
+				h.write("replaceState", h.to, h.r.entries[k].loc)
+				h.drop(h.to + 1)
+				h.r.entries[k].inTab = true
+			} else {
+				h.drop(n + 1)
+			}
+		}
+		h.later(func() { h.going = false; h.sync(); h.again = h.going })
 		return
 	}
-	k := state.Get(stateKey).Int() - r.base
-	r.current()
-	switch {
-	case k >= 0 && k < len(r.entries) && r.entries[k].loc == loc:
+	h.again = false
+	asked := h.going
+	h.going = false
+	if numbered {
+		h.at, h.last = n, max(h.last, n)
+		if k := n - h.r.base; k >= 0 && k < len(h.r.entries) && h.r.entries[k].loc != loc {
+			// One of the same number left from before others were written.
+			h.r.entries[k].inTab = false
+		}
+	} else {
+		n = h.at + 1
+		h.drop(n)
+		h.write("replaceState", n, loc)
+	}
+	if !numbered || !asked {
+		h.popping = true
+		h.follow(n, loc, numbered)
+		h.popping = false
+	}
+	h.sync()
+}
+
+// follow shows the router's entry n: one it has; next to its first or
+// last, as after a reload, where it had none before, a new one there; and
+// a location typed, as a page pushed.
+func (h *tabHistory) follow(n int, loc string, numbered bool) {
+	r := h.r
+	k := n - r.base
+	if !numbered {
+		r.Push(loc)
+		return
+	}
+	if k >= 0 && k < len(r.entries) {
 		r.Go(k - r.at)
-	case k == -1:
-		e := &routeEntry{loc: loc}
-		e.pages, e.layouts = shared(r.entries[0], escapedPathOf(loc))
+		return
+	}
+	kind := NavigateForward
+	if k < 0 {
+		kind = NavigateBack
+	}
+	loc, p, ok := r.resolve(loc)
+	if !ok || !r.allow(loc, kind) {
+		return
+	}
+	e := &routeEntry{loc: loc, inTab: true}
+	switch k {
+	case -1:
+		e.pages, _ = r.shared(r.entries[0], p)
 		r.entries = append([]*routeEntry{e}, r.entries...)
 		r.base--
-		r.at = 0
+		r.at, r.step = 0, -1
 		r.changed()
-	case k == len(r.entries):
-		r.at = len(r.entries) - 1
-		r.Push(loc)
+	case len(r.entries):
+		r.at = k - 1
+		e.pages, _ = r.shared(r.entries[r.at], p)
+		r.add(e)
 	default:
-		// Out of what the router knows: the entry starts its history anew.
-		r.entries, r.at, r.base = []*routeEntry{{loc: loc}}, 0, k+r.base
+		// The entry starts the history anew, but its number still tells
+		// which way the browser went.
+		r.step = k - r.at
+		r.entries, r.at, r.base = []*routeEntry{e}, 0, n
 		r.changed()
 	}
+}
+
+// entryNumber returns the number of the entry with state, if it has one.
+func entryNumber(state js.Value) (int, bool) {
+	if state.Type() != js.TypeObject || state.Get(stateKey).Type() != js.TypeNumber {
+		return 0, false
+	}
+	return state.Get(stateKey).Int(), true
 }
 
 // historyState returns history.state.
 func historyState() js.Value { return js.Global().Get("history").Get("state") }
 
-// fragment returns the location in the URL's fragment, "" without one:
-// "#/notes/42" is "/notes/42".
-func fragment() string {
-	hash := js.Global().Get("location").Get("hash").String()
+// browserBase returns BasePath as a URL's path starts with it, escaped and
+// without the slash at its end: "" for the root.
+func (r *Router) browserBase() string {
+	u := url.URL{Path: path.Clean("/" + r.BasePath)}
+	return strings.TrimSuffix(u.EscapedPath(), "/")
+}
+
+// browserURLFor returns the URL of loc, relative to the tab's.
+func (r *Router) browserURLFor(loc string) string {
+	if r.HistoryMode == HistoryPath {
+		return r.browserBase() + loc
+	}
+	return "#" + loc
+}
+
+// browserURL returns the URL of the page shown, relative to the tab's.
+func (r *Router) browserURL() string {
+	return r.browserURLFor(r.current().loc)
+}
+
+// firstLocation returns the location the router starts at as it takes over
+// the tab, at URL u with the history.state given: u's, but the router's own
+// first page where the app opens at its root, which names no page. An entry
+// the router made there, as before a reload, is its page "/".
+func (r *Router) firstLocation(u, state js.Value) string {
+	loc := r.browserLocation(u)
+	if _, ok := entryNumber(state); !ok && r.HistoryMode == HistoryPath && loc == "/" {
+		return r.current().loc
+	}
+	return loc
+}
+
+// browserLocation returns the location in URL u, a Location or a URL: its
+// path under BasePath and its query with HistoryPath, else the one in its
+// fragment, "" without one: "#/notes/42" is "/notes/42".
+func (r *Router) browserLocation(u js.Value) string {
+	if r.HistoryMode == HistoryPath {
+		p := path.Clean(escapeParts(u.Get("pathname").String()))
+		base := r.browserBase()
+		if p == base {
+			p = "/"
+		} else if strings.HasPrefix(p, base+"/") {
+			p = p[len(base):]
+		}
+		return p + u.Get("search").String()
+	}
+	hash := u.Get("hash").String()
 	loc, ok := strings.CutPrefix(hash, "#")
 	if !ok || !strings.HasPrefix(loc, "/") {
 		return ""

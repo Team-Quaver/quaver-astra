@@ -3,6 +3,7 @@
 package d3d11
 
 import (
+	"slices"
 	"unsafe"
 
 	"github.com/egoist/mygo/internal/scene"
@@ -136,12 +137,7 @@ func (r *Renderer) sharedView(s *scene.Surface) uintptr {
 }
 
 func (v *videoState) holds(mutex uintptr) bool {
-	for _, m := range v.acquired {
-		if m == mutex {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(v.acquired, mutex)
 }
 
 // releaseShared releases the keyed mutexes of the shared textures the

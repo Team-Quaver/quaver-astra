@@ -676,7 +676,7 @@ func orderedObject(data []byte) ([]string, map[string]json.RawMessage, error) {
 // capitalized.
 func goName(key string) string {
 	var b strings.Builder
-	for _, w := range strings.Split(key, "_") {
+	for w := range strings.SplitSeq(key, "_") {
 		if w == "" {
 			continue
 		}

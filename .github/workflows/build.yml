@@ -87,7 +87,17 @@ jobs:
       - name: Install FFmpeg runtime
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
 
-      - run: go test ./internal/...
+      - name: Check formatting
+        run: |
+          unformatted="$(gofmt -l $(git ls-files '*.go' | grep -v '^third_party/'))"
+          if [ -n "$unformatted" ]; then
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - run: go vet ./...
+      - run: go test ./...
+      - run: go test -race ./internal/...
 
   build:
     name: Build (${{ matrix.target }})

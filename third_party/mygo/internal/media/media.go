@@ -53,6 +53,24 @@ type Engine interface {
 	Close() error
 }
 
+// A NativePlayer is an Engine that plays with a player object of the
+// system's media framework.
+type NativePlayer interface {
+	// NativePlayer returns the player object, or 0 once the engine is
+	// closed: the AVPlayer on Apple's systems, the IMFMediaEngine on
+	// Windows, the playbin on Linux. The engine owns it and releases it
+	// in Close.
+	NativePlayer() uintptr
+}
+
+// A Follower is an Engine whose player the system plays and pauses too:
+// picture in picture's buttons, a call, headphones that disconnect.
+type Follower interface {
+	// Followed reports whether it plays, and whether the system played
+	// or paused it since the last call.
+	Followed() (playing, changed bool)
+}
+
 // A Picture is a frame of video where the engine left it.
 type Picture struct {
 	Surface *scene.Surface

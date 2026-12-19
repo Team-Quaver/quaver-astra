@@ -19,10 +19,11 @@ in the icon's right-click menu, which opens below the menu bar on macOS
 with AppKit's status-item placement and highlighting. Cmd+W/Ctrl+W hides
 the panel, and Cmd+Q/Ctrl+Q quits while it has focus.
 
-Linux uses AppIndicator, which supports menus but no click events or icon
-bounds. Choose **Open Quick Notes** from the tray menu to open the same
-native window, centered on screen. Install `libayatana-appindicator3` if
-`NewTray` reports it missing. Wayland compositors choose window positions.
+On Linux the tray icon is a StatusNotifierItem, which the panel shows
+(GNOME needs the AppIndicator extension). A click toggles the same native
+window (a double click on GNOME's extension), as does **Open Quick Notes**
+in the icon's menu; panels give no icon bounds, so it opens centered on
+screen. Wayland compositors choose window positions.
 
 The example needs Go alone, with no frontend build or webview. To develop
 with live reload or package it:

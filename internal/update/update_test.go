@@ -131,15 +131,21 @@ func TestRelate(t *testing.T) {
 }
 
 func TestRelationAvailable(t *testing.T) {
-	for _, r := range []Relation{RelationNewer, RelationSwitch, RelationOlder} {
+	for _, r := range []Relation{RelationNewer, RelationSwitch} {
 		if !r.Available() {
 			t.Errorf("%v should be available", r)
 		}
 	}
-	for _, r := range []Relation{RelationSame, RelationUnknown} {
+	for _, r := range []Relation{RelationSame, RelationOlder, RelationUnknown} {
 		if r.Available() {
 			t.Errorf("%v should not be available", r)
 		}
+	}
+	// 回归：当前版本比最新 release 更新时不能向用户提供降级。
+	older := &Release{Tag: "v1.0.0", Name: "x"}
+	older.normalize()
+	if Relate("12.2", older).Available() {
+		t.Error("older release must not be offered as an update")
 	}
 }
 

@@ -3,6 +3,7 @@ package terminal
 import (
 	"math"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -58,7 +59,7 @@ func noMinContrast(r rune) bool {
 }
 
 // drawBox draws r in cell c.
-func drawBox(p *ui.Painter, r rune, c ui.Rect, col ui.Color) {
+func drawBox(p *ui.Painter, r rune, c ui.Rect, col style.Color) {
 	s := p.Scale()
 	// The cell in device pixels.
 	x0, y0 := float32(math.Round(float64(c.X*s))), float32(math.Round(float64(c.Y*s)))
@@ -289,7 +290,7 @@ func drawSextant(r rune, x0, y0, w, h float32, fill func(ax, ay, bx, by float32)
 }
 
 // drawBlock draws a block element (U+2580 to U+259F).
-func drawBlock(r rune, x0, y0, w, h float32, fill func(ax, ay, bx, by float32), p *ui.Painter, col ui.Color, s float32) {
+func drawBlock(r rune, x0, y0, w, h float32, fill func(ax, ay, bx, by float32), p *ui.Painter, col style.Color, s float32) {
 	rx := func(f float32) float32 { return x0 + float32(math.Round(float64(w*f))) }
 	ry := func(f float32) float32 { return y0 + float32(math.Round(float64(h*f))) }
 	x1, y1 := x0+w, y0+h

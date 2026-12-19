@@ -114,7 +114,7 @@ func TestView(t *testing.T) {
 		t.Errorf("zoom %d after +", g.zoom)
 	}
 	x := g.w.x
-	tt.KeyDown(ui.KeyD)
+	tt.KeyPress(0, ui.KeyD)
 	tt.Advance(200 * time.Millisecond)
 	if g.w.x <= x || g.w.facing != right {
 		t.Errorf("D held: at %v facing %v", g.w.x, g.w.facing)

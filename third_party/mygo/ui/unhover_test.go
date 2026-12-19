@@ -1,49 +1,55 @@
 package ui
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/egoist/mygo/style"
+)
 
 // TestHoverAsPopupCloses checks that a select's trigger, the pointer
 // resting on it, hovers in the frame its popup closes, as the popup's
-// backdrop covered it: it did not until the next frame, so a trigger
-// lit while open or hovered went dark for a frame.
+// backdrop covered it, so that a trigger lit while open or hovered does
+// not go dark for a frame.
 func TestHoverAsPopupCloses(t *testing.T) {
 	for _, how := range []string{"click", "escape"} {
 		t.Run(how, func(t *testing.T) {
-			choice := 1
+			choice, open, hovered := NewSignal(1), NewSignal(false), NewSignal(false)
+			var dark []int // the frames painted with the trigger dark
 			var tt *Tester
-			lit := map[uint64]bool{} // each frame's last pass
-			tt = coreNewTester(func(c *context) {
-				coreColumn(c).Padding(20).Children(func() {
-					s := coreSelectBase(c, &choice)
-					s.Trigger.Size(80, 24).Label("Pick")
-					lit[c.rt.frame] = s.Trigger.Hovered() || s.Open()
-					s.Popup(func(panel *node) {
-						panel.Width(120)
+			tt = NewTester(func() {
+				Column().Style(style.Padding(20), style.Align(style.Start)).Children(func() {
+					s := SelectBaseOpen(choice, open)
+					s.Trigger.Label("Pick").Style(style.Width(80), style.Height(24)).OnHover(hovered.Set).
+						Draw(func(p *Painter, r Rect) {
+							if !hovered.Get() && !open.Get() && tt != nil {
+								dark = append(dark, tt.Stats().Frames)
+							}
+						})
+					s.Popup(func(panel Element) {
+						panel.Style(style.Width(120))
 						for v := range 3 {
-							s.Item(v).Height(24).Label(string(rune('A' + v)))
+							s.Item(v).Label(string(rune('A' + v))).Style(style.Height(24))
 						}
 					})
 				})
 			}, 300, 200)
-			tt.Frame()
-			tt.Move(40, 32)
-			tt.Frame()
-			tt.ClickAt(40, 32)
-			tt.Frame()
-			if !lit[tt.rt.frame] {
+			tt.MoveTo(Point{40, 32})
+			tt.ClickAt(Point{40, 32})
+			if !open.Peek() {
 				t.Fatal("the popup did not open")
 			}
-			from := tt.rt.frame
+			dark = nil
 			if how == "click" {
-				tt.ClickAt(40, 32) // on the backdrop, over the trigger
+				tt.ClickAt(Point{40, 32}) // on the backdrop, over the trigger
 			} else {
 				tt.Key(0, KeyEscape)
 			}
 			tt.Frame()
-			for f := from; f <= tt.rt.frame; f++ {
-				if on, ok := lit[f]; ok && !on {
-					t.Fatalf("frame %d: the trigger under the pointer went dark", f)
-				}
+			if open.Peek() {
+				t.Fatal("the popup did not close")
+			}
+			if len(dark) > 0 || !hovered.Peek() {
+				t.Fatalf("the trigger under the pointer painted dark in frames %v, hovered %v", dark, hovered.Peek())
 			}
 		})
 	}

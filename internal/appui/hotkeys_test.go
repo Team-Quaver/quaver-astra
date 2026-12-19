@@ -3,6 +3,7 @@ package appui
 import (
 	"errors"
 	"fmt"
+	"math"
 	"runtime"
 	"slices"
 	"strings"
@@ -23,15 +24,19 @@ import (
 type fakeHotkeyRegistrar struct {
 	mu          sync.Mutex
 	registered  map[string]func()
+	ids         map[string]string // accelerator → 门户条目 ID
+	descs       map[string]string // accelerator → 动作说明
 	unregisters int
 	fail        map[string]error // accelerator → 注册失败
 }
 
-func (f *fakeHotkeyRegistrar) Register(acc string, fn func()) error {
+func (f *fakeHotkeyRegistrar) Register(acc, id, desc string, fn func()) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.registered == nil {
 		f.registered = map[string]func(){}
+		f.ids = map[string]string{}
+		f.descs = map[string]string{}
 	}
 	if _, ok := f.registered[acc]; ok {
 		return fmt.Errorf("mygo: shortcut %s is already registered", acc)
@@ -40,6 +45,8 @@ func (f *fakeHotkeyRegistrar) Register(acc string, fn func()) error {
 		return err
 	}
 	f.registered[acc] = fn
+	f.ids[acc] = id
+	f.descs[acc] = desc
 	return nil
 }
 
@@ -47,6 +54,8 @@ func (f *fakeHotkeyRegistrar) UnregisterAll() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.registered = map[string]func(){}
+	f.ids = map[string]string{}
+	f.descs = map[string]string{}
 	f.unregisters++
 }
 
@@ -63,6 +72,18 @@ func (f *fakeHotkeyRegistrar) keys() []string {
 
 func (f *fakeHotkeyRegistrar) has(acc string) bool {
 	return slices.Contains(f.keys(), acc)
+}
+
+func (f *fakeHotkeyRegistrar) id(acc string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ids[acc]
+}
+
+func (f *fakeHotkeyRegistrar) desc(acc string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.descs[acc]
 }
 
 // press 模拟系统送来一次全局按键。
@@ -122,6 +143,7 @@ func hotkeyApp(t *testing.T) (*App, *fakeHotkeyRegistrar, *hotkeyEngine) {
 		singers:       map[string]*singerState{},
 		lastLyricLine: -2,
 	}
+	app.initSignals()
 	app.settings.draftsLoaded = true
 	app.hotkeys.reg = &fakeHotkeyRegistrar{fail: map[string]error{}}
 	return app, app.hotkeys.reg.(*fakeHotkeyRegistrar), eng
@@ -231,14 +253,14 @@ func TestHotkeyToUIRejectsMediaKeys(t *testing.T) {
 	}
 
 	// 录制回来的串要能和解析器对上（round-trip）。
-	name, recErr := hotkeyFromEvent(ui.InputEvent{Kind: ui.InputKeyDown, Mods: ui.Ctrl | ui.Shift, Key: ui.KeyF5})
+	name, recErr := hotkeyFromEvent(ui.KeyEvent{Mods: ui.Ctrl | ui.Shift, Key: ui.KeyF5})
 	if recErr != nil || name != "Ctrl+Shift+F5" {
 		t.Errorf("hotkeyFromEvent = %q / %v，期望 Ctrl+Shift+F5", name, recErr)
 	}
-	if _, err := hotkeyFromEvent(ui.InputEvent{Kind: ui.InputKeyDown, Mods: ui.Ctrl, Key: ui.KeyUnknown}); err == nil {
+	if _, err := hotkeyFromEvent(ui.KeyEvent{Mods: ui.Ctrl, Key: ui.KeyUnknown}); err == nil {
 		t.Error("只按修饰键（KeyUnknown）应当报错，让录制继续等下一个键")
 	}
-	if _, err := hotkeyFromEvent(ui.InputEvent{Kind: ui.InputKeyDown, Mods: 0, Key: ui.KeyA}); err == nil {
+	if _, err := hotkeyFromEvent(ui.KeyEvent{Mods: 0, Key: ui.KeyA}); err == nil {
 		t.Error("不带修饰键的字母不该被录进来")
 	}
 }
@@ -281,27 +303,37 @@ func TestSyncHotkeysDefaults(t *testing.T) {
 
 	// 全局出厂默认是一组明确的 Ctrl+Alt 组合（不再用媒体键）。
 	cc := cmdOrCtrl()
-	want := []string{cc + "+Alt+Left", cc + "+Alt+P", cc + "+Alt+Right"}
+	want := []string{cc + "+Alt+Down", cc + "+Alt+Left", cc + "+Alt+P", cc + "+Alt+Right", cc + "+Alt+Up"}
 	if got := reg.keys(); !slices.Equal(got, want) {
 		t.Errorf("全局注册 = %v，期望 %v", got, want)
 	}
-	// 窗口内三条播放键默认与全局同键，被系统截走的同动作绑定不重复登记，
-	// 所以全局开着时只剩「退出」一条窗口内绑定；全局不可用时它们会顶上来
+	// 播放三键窗口内默认与全局同键，被系统截走的同动作绑定不重复登记；
+	// 音量窗口内是 Ctrl+上/下，与全局的 Ctrl+Alt+上/下不撞车，再加上「退出」，
+	// 全局开着时共有 3 条窗口内绑定。全局不可用时播放键会顶上来
 	//（见 TestSyncHotkeysGlobalDisabledKeepsLocal）。
-	if len(app.hotkeys.local) != 1 {
-		t.Errorf("窗口内绑定 = %d 条，期望 1 条（只有退出）", len(app.hotkeys.local))
+	if len(app.hotkeys.local) != 3 {
+		t.Errorf("窗口内绑定 = %d 条，期望 3 条（退出 + 音量上下）", len(app.hotkeys.local))
 	}
 	cmd := ui.Ctrl
 	if runtime.GOOS == "darwin" {
 		cmd = ui.Super
 	}
 	for _, b := range app.hotkeys.local {
-		if b.action != hkQuit {
+		switch b.action {
+		case hkQuit:
+			if b.mods != cmd || b.key != ui.KeyQ {
+				t.Errorf("退出快捷键 = %+v，期望 %s+Q", b, cmdOrCtrl())
+			}
+		case hkVolumeUp:
+			if b.mods != cmd || b.key != ui.KeyUp {
+				t.Errorf("增大音量窗口内快捷键 = %+v，期望 %s+Up", b, cmdOrCtrl())
+			}
+		case hkVolumeDown:
+			if b.mods != cmd || b.key != ui.KeyDown {
+				t.Errorf("减小音量窗口内快捷键 = %+v，期望 %s+Down", b, cmdOrCtrl())
+			}
+		default:
 			t.Errorf("同键全局绑定生效时不该重复登记窗口内绑定：%+v", b)
-			continue
-		}
-		if b.mods != cmd || b.key != ui.KeyQ {
-			t.Errorf("退出快捷键 = %+v，期望 %s+Q", b, cmdOrCtrl())
 		}
 	}
 	for _, acc := range want {
@@ -312,7 +344,7 @@ func TestSyncHotkeysDefaults(t *testing.T) {
 	if n := len(app.hotkeys.notes); n != 0 {
 		t.Errorf("默认配置不该有问题提示，实际 %d 条：%v", n, app.hotkeys.notes)
 	}
-	// 四个动作之外没有残留的单向「播放/暂停」动作。
+	// 双向动作之外没有残留的单向「播放/暂停」动作。
 	for _, suffix := range []string{"Play", "Pause"} {
 		if _, ok := hotkeySpecOf(hotkeyAction(strings.ToLower(suffix))); ok {
 			t.Errorf("单向动作 %s 应当已经移除", suffix)
@@ -328,7 +360,7 @@ func TestSyncHotkeysGlobalDisabledKeepsLocal(t *testing.T) {
 	if len(reg.keys()) != 0 {
 		t.Errorf("关掉开关后仍注册了全局快捷键：%v", reg.keys())
 	}
-	if len(app.hotkeys.local) != 4 {
+	if len(app.hotkeys.local) != 6 {
 		t.Errorf("窗口内快捷键不该被全局开关关掉，实际 %d 条", len(app.hotkeys.local))
 	}
 }
@@ -384,16 +416,17 @@ func TestSyncHotkeysWaylandRegistersGlobal(t *testing.T) {
 	app.syncHotkeys()
 
 	cc := cmdOrCtrl()
-	want := []string{cc + "+Alt+Left", cc + "+Alt+P", cc + "+Alt+Right"}
+	want := []string{cc + "+Alt+Down", cc + "+Alt+Left", cc + "+Alt+P", cc + "+Alt+Right", cc + "+Alt+Up"}
 	if got := reg.keys(); !slices.Equal(got, want) {
 		t.Errorf("Wayland 会话下全局注册 = %v，期望 %v", got, want)
 	}
 	if reg.unregisters == 0 {
 		t.Error("注册前也要先撤干净，否则会留下上一个会话的半套绑定")
 	}
-	// 全局占住了三个默认键，同动作同键的窗口内绑定不重复登记，只剩「退出」。
-	if len(app.hotkeys.local) != 1 {
-		t.Errorf("窗口内绑定 = %d 条，期望 1 条（只有退出）", len(app.hotkeys.local))
+	// 全局占住了五个默认键，同动作同键的播放键窗口内绑定不重复登记；
+	// 音量窗口内用 Ctrl+上/下，再加上「退出」，共 3 条。
+	if len(app.hotkeys.local) != 3 {
+		t.Errorf("窗口内绑定 = %d 条，期望 3 条（退出 + 音量上下）", len(app.hotkeys.local))
 	}
 	// 注册不是错误：设置页只是不展示全局一列，不该留逐条的问题提示。
 	if n := len(app.hotkeys.notes); n != 0 {
@@ -402,6 +435,93 @@ func TestSyncHotkeysWaylandRegistersGlobal(t *testing.T) {
 	app.closeHotkeys()
 	if len(reg.keys()) != 0 {
 		t.Errorf("退出后仍挂着全局快捷键：%v", reg.keys())
+	}
+}
+
+// TestGlobalHotkeyPortalMetadata 检查送进桌面门户的条目带稳定的动作 ID 与
+// 动作名：用户反馈门户确认框里列出的条目是一串组合键（Ctrl+Alt+Left），
+// 分不清每个条目干什么，改键后桌面也认不回同一条目。病根是注册时只传了
+// accelerator；这条测试守住每个动作的 ID、说明与组合键解耦。
+func TestGlobalHotkeyPortalMetadata(t *testing.T) {
+	app, reg, _ := hotkeyApp(t)
+	app.syncHotkeys()
+
+	ids := map[string]bool{}
+	for _, spec := range hotkeySpecs {
+		if spec.id == "" {
+			t.Errorf("动作「%s」缺少稳定条目 ID", spec.label)
+		}
+		if ids[spec.id] {
+			t.Errorf("条目 ID %q 重复", spec.id)
+		}
+		ids[spec.id] = true
+		if spec.action == hkQuit {
+			continue // 退出只给窗口内，不进全局注册面
+		}
+		bind, err := parseHotkey(spec.globalDefault)
+		if err != nil {
+			t.Fatalf("默认绑定 %q 解不开：%v", spec.globalDefault, err)
+		}
+		acc := bind.String()
+		if got := reg.id(acc); got != spec.id {
+			t.Errorf("%s 的条目 ID = %q，期望 %q", acc, got, spec.id)
+		}
+		if got := reg.desc(acc); got != spec.label {
+			t.Errorf("%s 的条目说明 = %q，期望 %q", acc, got, spec.label)
+		}
+		if reg.id(acc) == acc || reg.desc(acc) == acc {
+			t.Errorf("%s 的条目信息不应只是组合键本身（id=%q desc=%q）", acc, reg.id(acc), reg.desc(acc))
+		}
+	}
+
+	// 改键不换条目：桌面凭同一个 ID 保留用户选过的键。
+	app.Conf.Set(hotkeyConfKey(scopeGlobal, "Prev"), "Ctrl+Alt+J")
+	app.syncHotkeys()
+	if got := reg.id("Ctrl+Alt+J"); got != "previous-track" {
+		t.Errorf("改键后条目 ID = %q，期望仍是 previous-track", got)
+	}
+	if got := reg.desc("Ctrl+Alt+J"); got != "上一曲" {
+		t.Errorf("改键后条目说明 = %q，期望仍是「上一曲」", got)
+	}
+}
+
+// TestGlobalHotkeyVolumeAdjust 检查 Ctrl+Alt+上/下 的音量快捷键：每次 5%、
+// 夹在 0..1、静音时调音量会解除静音。
+func TestGlobalHotkeyVolumeAdjust(t *testing.T) {
+	app, reg, _ := hotkeyApp(t)
+	app.syncHotkeys()
+	up := cmdOrCtrl() + "+Alt+Up"
+	down := cmdOrCtrl() + "+Alt+Down"
+
+	app.PL.SetVolume(0.5)
+	reg.press(t, up)
+	if got := app.PL.Volume(); math.Abs(got-0.55) > 1e-9 {
+		t.Errorf("增大音量后 = %.3f，期望 0.55", got)
+	}
+	reg.press(t, down)
+	if got := app.PL.Volume(); math.Abs(got-0.5) > 1e-9 {
+		t.Errorf("减小音量后 = %.3f，期望 0.5", got)
+	}
+
+	app.PL.SetVolume(0.98)
+	reg.press(t, up)
+	if got := app.PL.Volume(); got != 1 {
+		t.Errorf("音量上限应夹到 1，实际 %.3f", got)
+	}
+	app.PL.SetVolume(0.02)
+	reg.press(t, down)
+	if got := app.PL.Volume(); got != 0 {
+		t.Errorf("音量下限应夹到 0，实际 %.3f", got)
+	}
+
+	app.PL.SetVolume(0.4)
+	app.PL.ToggleMute()
+	reg.press(t, up)
+	if app.PL.Muted() {
+		t.Error("静音时按增大音量应当解除静音")
+	}
+	if got := app.PL.Volume(); math.Abs(got-0.45) > 1e-9 {
+		t.Errorf("解除静音后音量 = %.3f，期望 0.45", got)
 	}
 }
 
@@ -607,7 +727,8 @@ func TestLocalHotkeyFiresAndYieldsToRecorder(t *testing.T) {
 	app, _, eng := hotkeyApp(t)
 	// 这一条测的是窗口内作用域：关掉全局，让默认同键的窗口内绑定真正顶上。
 	app.Conf.Set(hotkeyEnabledKey, false)
-	app.settings.tab = hotkeysTab
+	app.settings.tabSig().Set(hotkeysTab)
+	app.invalidate()
 	app.syncHotkeys()
 	app.PL.EnqueueMany([]player.Song{{Mid: "a", SongID: 1, Interval: 269}})
 
@@ -627,8 +748,24 @@ func TestLocalHotkeyFiresAndYieldsToRecorder(t *testing.T) {
 	// 换曲的载入是异步的，等它落定再断言：否则「在播」会在下一行才成立。
 	waitPlaying(t, app.PL, true)
 
+	// 窗口内音量快捷键默认是 Ctrl+上/下（macOS 上为 ⌘+上/下）。
+	cmd := ui.Ctrl
+	if runtime.GOOS == "darwin" {
+		cmd = ui.Super
+	}
+	app.PL.SetVolume(0.5)
+	tester.Key(cmd, ui.KeyUp)
+	if got := app.PL.Volume(); math.Abs(got-0.55) > 1e-9 {
+		t.Errorf("窗口内 Ctrl+Up 后音量 = %.3f，期望 0.55", got)
+	}
+	tester.Key(cmd, ui.KeyDown)
+	if got := app.PL.Volume(); math.Abs(got-0.5) > 1e-9 {
+		t.Errorf("窗口内 Ctrl+Down 后音量 = %.3f，期望 0.5", got)
+	}
+
 	// 录制中：窗口内快捷键整段让路，否则按键永远进不了录制控件。
 	app.startRecording(scopeLocal, hotkeySpecs[1])
+	app.invalidate()
 	tester.Frame()
 	before := eng.plays
 	playingBefore := app.PL.Playing()
@@ -639,7 +776,8 @@ func TestLocalHotkeyFiresAndYieldsToRecorder(t *testing.T) {
 	}
 
 	// 离开「快捷键」tab 时录制状态自动收尾：不然所有窗口内快捷键都被压住。
-	app.settings.tab = aboutTab
+	app.settings.tabSig().Set(aboutTab)
+	app.invalidate()
 	tester.Frame()
 	if app.hotkeys.record != nil {
 		t.Error("切走 tab 后录制状态应当清空")
@@ -651,7 +789,8 @@ func TestLocalHotkeyFiresAndYieldsToRecorder(t *testing.T) {
 // 录了但没按（用户转头去点别处、焦点跑了）不能把窗口内快捷键永久压住。
 func TestRecordingTimesOut(t *testing.T) {
 	app, _, _ := hotkeyApp(t)
-	app.settings.tab = hotkeysTab
+	app.settings.tabSig().Set(hotkeysTab)
+	app.invalidate()
 	app.Conf.Set(hotkeyEnabledKey, false) // 让默认同键的窗口内绑定生效
 	app.PL.EnqueueMany([]player.Song{{Mid: "a", SongID: 1, Interval: 269}})
 	app.syncHotkeys()
@@ -659,12 +798,14 @@ func TestRecordingTimesOut(t *testing.T) {
 	tester := ui.NewTester(app.View, 1200, 1100)
 	tester.Frame()
 	app.startRecording(scopeLocal, hotkeySpecs[1])
+	app.invalidate()
 	tester.Frame()
 	if app.hotkeys.record == nil {
 		t.Fatal("刚进入录制就被清了")
 	}
 
-	app.hotkeys.recordAt = time.Now().Add(-2 * hotkeyRecordTimeout)
+	app.hotkeys.recordAt = time.Unix(1_000_000, 0).Add(-2 * hotkeyRecordTimeout)
+	app.invalidate()
 	tester.Frame()
 	if app.hotkeys.record != nil {
 		t.Error("超时后录制态应当自动结束")
@@ -676,7 +817,8 @@ func TestRecordingTimesOut(t *testing.T) {
 
 func TestRecorderCapturesAndClearsBinding(t *testing.T) {
 	app, reg, _ := hotkeyApp(t)
-	app.settings.tab = hotkeysTab
+	app.settings.tabSig().Set(hotkeysTab)
+	app.invalidate()
 	app.syncHotkeys()
 
 	// 快捷键页比默认窗口高，用够高的视口，保证「恢复默认」在可视区内可点。
@@ -792,7 +934,8 @@ func TestHotkeyTipPrefersEffectiveBinding(t *testing.T) {
 // 能点；但全局绑定仍会通过门户注册，tooltip 也照常报出生效的那条。
 func TestSettingsPageHidesGlobalColumnOnWayland(t *testing.T) {
 	app, reg, _ := hotkeyApp(t)
-	app.settings.tab = hotkeysTab
+	app.settings.tabSig().Set(hotkeysTab)
+	app.invalidate()
 	app.hotkeys.wayland = true
 	// 全局绑一条媒体键、窗口内解掉：tooltip 应当报出这条仍然生效的全局绑定。
 	app.Conf.Set(hotkeyConfKey(scopeGlobal, "Prev"), "MediaPreviousTrack")

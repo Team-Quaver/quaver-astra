@@ -354,3 +354,109 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		}
 	}
 }
+
+// Statements compute what they do in Go: results and indices before
+// anything is assigned, a range over an array as it was before the loop,
+// with keys the body cannot change, and the locals of a loop's body
+// around a block that is all it holds.
+func TestGoEvaluation(t *testing.T) {
+	for _, c := range []struct {
+		name, src string // src declares probe, called with 3
+		want      float32
+	}{
+		{"named results swapped", `
+func f(x int) (a, b int) {
+	a = x
+	b = 10
+	return b, a
+}
+
+func probe(x int) int {
+	p, q := f(x)
+	return p*100 + q
+}`, 1003},
+		{"index assigned with its variable", `
+func probe(x int) int {
+	var a [4]int
+	i := 0
+	i, a[i] = 2, x
+	return i*100 + a[0]*10 + a[2]
+}`, 230},
+		{"uint index with untyped shift", `
+func probe(x int) int {
+	var a [8]int
+	u := uint(1)
+	i := uint(0)
+	i, a[(1<<u)+i] = 3, x
+	return int(i)*100 + a[2]*10 + a[5]
+}`, 330},
+		{"index assigned by a call's results", `
+func f(x int) (int, int) {
+	return 2, x
+}
+
+func probe(x int) int {
+	var a [4]int
+	i := 0
+	i, a[i] = f(x)
+	return i*100 + a[0]*10 + a[2]
+}`, 230},
+		{"range key assigned", `
+func probe(x int) int {
+	n := 0
+	for i := range 6 {
+		i += x
+		n += i
+	}
+	return n
+}`, 33},
+		{"range array assigned", `
+func probe(x int) int {
+	var a [3]int
+	a[0], a[1], a[2] = 1, 2, x
+	s := 0
+	for i, v := range a {
+		a[2] = 50
+		s += v * (i + 1)
+	}
+	return s
+}`, 14},
+		{"for body of a block", `
+func probe(x int) int {
+	s := 0
+	for i := 0; i < 3; i++ {
+		var k int
+		{
+			k += i + x
+			s += k
+		}
+	}
+	return s
+}`, 12},
+		{"range body of a block", `
+func probe(x int) int {
+	s := 0
+	for i := range 3 {
+		var k int
+		{
+			k += i + x
+			s += k
+		}
+	}
+	return s
+}`, 12},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p, prog := compile(t, "package main\n"+c.src+`
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	return vec4(float(probe(int(pos.x))))
+}
+`)
+			in := &interp.Inputs{Uniforms: uniforms(p, nil)}
+			if got, ok := prog.Color(in, [4]float32{}, 3, 0); !ok || got[0] != c.want {
+				t.Errorf("%v, %v, want %v", got[0], ok, c.want)
+			}
+		})
+	}
+}

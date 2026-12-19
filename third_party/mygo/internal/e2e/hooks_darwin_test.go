@@ -215,7 +215,6 @@ func setWindowAppearance(w *mygo.Window, dark bool) {
 func movePointer(int, int) bool                { return false }
 func pressButton(bool) bool                    { return false }
 func resizeCursor(*mygo.Window) (string, bool) { return "", false }
-func pageCursor(*mygo.Window) (string, bool)   { return "", false }
 
 // The menu bar belongs to the application on macOS.
 func menuBarShown(*mygo.Window) (bool, bool)                { return false, false }
@@ -540,3 +539,15 @@ func requireForeground(_ *testing.T, w *mygo.Window) { w.Focus() }
 // Only X servers keep a keyboard's state for the tests after a test: see
 // left_behind_linux_test.go.
 func keyboardState() (state string, restore func()) { return "", func() {} }
+
+// shownOnScreen returns at once: AppKit shows a window as it orders it in,
+// and clicks reach it before its first frame.
+func shownOnScreen(*testing.T, *mygo.Window) {}
+
+// pointerOnContent moves nothing here: tests that open something under
+// the pointer leave it where it is.
+func pointerOnContent(*mygo.Window, float64, float64) {}
+
+// accessCan reports whether assistive technology can do an action: on
+// macOS, all the tests do.
+func accessCan(string) bool { return true }

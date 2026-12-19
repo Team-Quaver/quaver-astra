@@ -82,6 +82,11 @@ Beside it, the same name with `-dev` (`resources/icon-dev.png`) is the icon
 of the development app that `mygo dev` builds, when it exists, to tell it
 from the app in the Dock or the taskbar; it does not ship with the app.
 
+On Windows, set `windows.icon` to an `.ico` file, such as `art/app.ico`, to
+draw the small taskbar sizes separately. The executable, installer and
+uninstaller use its images in place of the ones rendered from the PNG.
+`mygo dev` uses `art/app-dev.ico` beside it when present.
+
 On macOS, `macos.icon` adds an asset catalog, which macOS prefers to the
 `.icns`: an `Assets.car` compiled with `actool`, whose app icon is named
 `AppIcon` (or what `macos.infoPlist` sets as `CFBundleIconName`), or an
@@ -89,12 +94,17 @@ Icon Composer `.icon`, the layered icon of macOS 26, which `mygo build`
 compiles with `actool` from Xcode 26 or later, with the `.icns` that
 `actool` renders from it in place of the PNG's. Building elsewhere, or when
 the compilation fails, skips the `.icon` with a message, and the app keeps
-the PNG's `.icns`. `mygo dev` shows the `.icns`.
+the PNG's `.icns`.
 
 `macos.icon` can also be an `.icns` of your own, which the app gets in place
 of the one rendered from the PNG: for an icon drawn per size, such as a
 closer crop for 16 and 32 points, made with `iconutil` from an `.iconset`.
-`mygo dev` still shows the PNG's.
+
+The development app of `mygo dev` on macOS shows `macos.icon` as the built
+app does, or its name with `-dev` (`AppIcon-dev.icon`, `Assets-dev.car`,
+`AppIcon-dev.icns`) beside it, when it exists, as Xcode's debug builds can
+have an icon of their own. `mygo dev` compiles a `.icon` when it starts and
+again when it changes.
 
 ```ts
 export default defineConfig({
@@ -110,7 +120,7 @@ file, and compiles nothing when `--app-icon` differs.
 ```sh
 mkdir -p icon
 xcrun actool AppIcon.icon --compile icon --platform macosx --target-device mac \
-  --minimum-deployment-target 12.0 --app-icon AppIcon \
+  --minimum-deployment-target 13.0 --app-icon AppIcon \
   --output-partial-info-plist icon/partial.plist
 ```
 
@@ -304,6 +314,28 @@ package has no file for fails.
 `mygo build` makes an app bundle, signs it, and puts it in a disk image
 whose window invites users to drag the app to Applications.
 
+### The installer package
+
+With `"pkg"` in `macos.formats`, `mygo build` also packages the app in an
+installer package, `my-app-1.2.0-arm64.pkg`, named as the disk image is,
+which installs it in /Applications. The Mac App Store takes apps only as
+packages, and device management services (Jamf, Intune) install them.
+`productbuild`, which ships with macOS, makes it, and signs it with
+`macos.installerIdentity`: a Developer ID Installer identity outside the
+Mac App Store, which `macos.notarize` also has notarized, or a 3rd Party
+Mac Developer Installer one for it. Without one the package is unsigned.
+
+```ts
+export default defineConfig({
+  macos: {
+    signingIdentity: "Developer ID Application: Jane Doe (TEAMID)",
+    installerIdentity: "Developer ID Installer: Jane Doe (TEAMID)",
+    formats: ["dmg", "pkg"],
+    notarize: { keychainProfile: "notary" },
+  },
+});
+```
+
 ### Signing and notarization
 
 Apps signed ad hoc, the default, run on the Mac that built them, but
@@ -408,8 +440,8 @@ export default defineConfig({
 
 `entitlements` signs the app with a property list of entitlements, and
 `helperEntitlements` [helper executables](#helper-executables).
-`minimumSystemVersion` is the oldest macOS the app runs on, 12.0 by
-default.
+`minimumSystemVersion` is the oldest macOS the app runs on, 13.0 by
+default and at the least: Go's programs run on macOS 13 and later.
 
 ### Provisioning profiles
 
@@ -496,23 +528,36 @@ adds a second copy of them to the Share menu. Once the built app has run,
 `pluginkit -m -i com.example.app.share` shows whether macOS found the
 extension.
 
+On iOS, app extensions — a WidgetKit widget, an ActivityKit Live Activity's
+widget or a Network Extension's packet tunnel — are flat bundles in the
+app's `PlugIns/`, each with a provisioning profile of its own. They go in
+[`ios.extensions`](mobile/building.md#app-extensions).
+
 ### The Mac App Store
 
-App Review may reject an app that uses private API. MyGo reaches a few of
-AppKit's private methods only for options an app sets, so an app for the
-Mac App Store leaves these alone:
+Build with the `mygo_appstore` Go tag to leave MyGo's private AppKit and
+WebKit selectors out of the executable. With the CLI, run this from your
+app's directory:
 
-- `WindowOptions.CornerRadius` on a titled window, whose corners AppKit
-  draws: MyGo overrides the private `_getCachedWindowCornerRadii`,
-  `_getCachedDefaultWindowCornerRadius` and `_adjustedCornerRadii:` of
-  AppKit's window frame, in classes it defines only when it creates the
-  first titled window with a radius. A frameless window's `CornerRadius`
-  uses public API alone, and an app that gives no titled window a radius
-  defines none of these classes, though the methods' names are in its
-  executable all the same.
-- `Window.SetActiveAppearance(true)`, which keeps a window drawn as active
-  through a private AppKit call (see
-  [size, position and state](windows.md#size-position-and-state)).
+```sh
+GOFLAGS=-tags=mygo_appstore mygo build
+```
+
+The tag changes the macOS backend only. Signing, sandbox entitlements and
+submission are separate steps. Check any native code your app adds too.
+
+- Titled windows keep the system corners and report an estimated radius.
+  Frameless windows still honor `CornerRadius`. AppKit controls the active
+  appearance. Cursors without a public equivalent fall back to the arrow.
+- WebKit manages its page cache and background throttling, and pages loaded
+  from `file://` URLs can't read other local files. Use Safari to inspect an
+  inspectable page. MyGo can't open the inspector itself.
+- WebKit process IDs, audio playback state, mute controls, display capture
+  state and picture-in-picture controls are unavailable. Camera and
+  microphone capture state still work. `Page.UserAgent()` can be empty
+  until WebKit returns the default `navigator.userAgent` asynchronously.
+- Navigation uses the navigation type to infer user actions. WebKit
+  handles scroll restoration after back and forward navigation.
 
 ## Windows
 
@@ -596,8 +641,12 @@ that has both.
 an NSIS script, relative to the project's directory, that the installer
 includes after MUI2.nsh and its languages, as electron-builder's `include`
 does. Of the macros it defines, `customInstall` runs at the end of the
-install, once the app's files are in `$INSTDIR`; `customUnInstall` runs in
-the uninstall, before the uninstaller removes `$INSTDIR`; and `customInit`
+install, once the app's files are in `$INSTDIR`; `customUnInstallBefore`
+runs first in the uninstall, once the app is closed and before the
+uninstaller deletes its shortcuts, registry keys and file associations, e.g.
+to unregister a [package identity](configuration.md#windows) while the
+install is still whole; `customUnInstall` runs in the uninstall, before the
+uninstaller removes `$INSTDIR`; and `customInit`
 runs in `.onInit`, when the installer starts, e.g. to check what the app
 needs before anything is installed. A macro the script does not define is left out, and
 `mygo build` stops when the script does not exist.
@@ -723,19 +772,59 @@ export default defineConfig({
     comment: "Take notes",
     categories: ["Office"],
     depends: {
-      deb: ["libayatana-appindicator3-1"],
-      rpm: ["libayatana-appindicator-gtk3"],
-      arch: ["libayatana-appindicator"],
+      deb: ["libnotify4"],
+      rpm: ["libnotify"],
+      arch: ["libnotify"],
     },
     command: "my-app",
   },
 });
 ```
 
-The packages depend on GTK 3 and WebKitGTK; `depends` adds more packages
+The packages depend on GTK 4.14 or later, the earliest MyGo runs on
+(`libgtk-4-1 (>= 4.14)` in the Debian package, `gtk4>=1:4.14` in the
+PKGBUILD, and in the RPM package GTK's library and
+`(gtk4 >= 4.14 or libgtk-4-1 >= 4.14)`, Fedora's package or openSUSE's),
+and WebKitGTK 6.0; `depends` adds more packages
 for each format (`deb`, `rpm` and `arch`), or takes a list of Debian
-packages, as `["libayatana-appindicator3-1"]`, mapped to the Arch Linux and
+packages, as `["libnotify4"]`, mapped to the Arch Linux and
 RPM packages MyGo knows.
+A package the app imports can name the Linux packages it needs itself, in
+the `linux` key of its `mygo-plugin.json`, beside its sources:
+
+```json
+{
+  "linux": {
+    "depends": {
+      "deb": ["gstreamer1.0-plugins-base"],
+      "rpm": ["gstreamer1-plugins-base"],
+      "arch": ["gst-plugins-base"]
+    },
+    "recommends": {
+      "deb": ["gstreamer1.0-libav"],
+      "rpm": ["gstreamer1-plugin-libav"],
+      "arch": ["gst-libav: h.264 and aac"]
+    }
+  }
+}
+```
+
+The packages of each format are named exactly, as `linux.depends` names
+them, and only the object form is taken: a package author knows the names
+of the packages of each format. The app depends on what its packages
+depend on (the `Depends:` of the Debian package, the requirements of the
+RPM, `depends` in the PKGBUILD) and recommends what they recommend (the
+`Recommends:` of the Debian package, the recommendations of the RPM,
+`optdepends` in the PKGBUILD); what the app itself depends on is not
+recommended too. The Arch Linux recommends may carry a reason after a
+colon, as the `optdepends` of a PKGBUILD do.
+
+Every app recommends the system keyring for its secrets (`libsecret-1-0`
+on Debian, `libsecret-1.so.0` on RPM, `libsecret` on Arch Linux), which
+most desktops have already. A tray icon needs no library: the app serves it
+on the session bus as a StatusNotifierItem, which the desktop's panel
+shows (KDE Plasma and most panels do; GNOME needs the AppIndicator
+extension, which Ubuntu ships).
 An app that shows no web page, in a window or a `ui.WebView`, as an app of
 [native UI](native.md), needs GTK alone: `webview: false` leaves WebKitGTK
 out of its packages, and out of what `install.sh` and `mygo doctor` (in the
@@ -806,7 +895,8 @@ the archive holds the original. Its fields come from the configuration:
 | `arch` | `x86_64` of amd64, `aarch64` of arm64 |
 | `url` | `homepage` in package.json, else the repository of `updates.github` |
 | `license` | `license` in mygo.json, else in package.json, else `LicenseRef-custom` |
-| `depends` | `gtk3` and, unless `linux.webview` is `false`, `webkit2gtk-4.1`, then `linux.depends.arch`, or when `linux.depends` is a list of Debian packages, the Arch Linux packages of those MyGo knows, as `libnotify` of `libnotify4`; the build warns about a Debian package it knows no Arch Linux package for, and leaves it out |
+| `depends` | `gtk4>=1:4.14` and, unless `linux.webview` is `false`, `webkitgtk-6.0`, then `linux.depends.arch`, or when `linux.depends` is a list of Debian packages, the Arch Linux packages of those MyGo knows, as `libnotify` of `libnotify4`; the build warns about a Debian package it knows no Arch Linux package for, and leaves it out |
+| `optdepends` | the packages the app recommends: those its own packages recommend, with the reason after a colon, and the system keyring |
 
 `-upload` leaves the PKGBUILD out: it packages the archive next to it, and
 every architecture has its own. Copy it, with the icons, next to the
@@ -853,6 +943,10 @@ Running it again installs the version it finds over the installed one; a
 link of a name the app no longer has, other than its slug, stays, as one
 the user made would, until `--uninstall` removes every link to the app in
 `~/.local/bin`.
+The app needs GTK 4.14 or later: where the system's library cache has an
+older GTK 4, or GTK 3 and no GTK 4, `install.sh` installs nothing and says
+which GTK is there and what to do. Where it cannot tell, or there is no
+GTK at all, as on a server, it installs.
 The app needs WebKitGTK, which `install.sh` does not install: when the
 system's library cache has none, it says so after installing, with the
 command that installs it on Debian, Ubuntu, Fedora, Arch and openSUSE,

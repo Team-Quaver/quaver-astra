@@ -14,23 +14,22 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/native/internal/roundtrip/check"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 func main() {
-	result := "running"
+	result := ui.NewSignal("running")
 	mygo.App.WhenReady(func() {
-		var w *mygo.Window
-		w = mygo.NewWindow(mygo.WindowOptions{Title: "Round trip", Content: ui.View(func(c *ui.Context) {
-			ui.Column(c).Fill().Padding(24).Children(func() {
-				ui.Text(c, "roundtrip: "+result).FontSize(20)
+		mygo.NewWindow(mygo.WindowOptions{Title: "Round trip", Content: ui.View(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(24)).Children(func() {
+				ui.Text(func() string { return "roundtrip: " + result.Get() }).Style(s.FontSize(20))
 			})
 		})})
 		go func() {
 			failed := run()
 			mygo.RunOnMain(func() {
-				result = map[bool]string{true: "FAIL", false: "PASS"}[failed]
-				w.Invalidate()
+				result.Set(map[bool]string{true: "FAIL", false: "PASS"}[failed])
 			})
 			log.Printf("roundtrip: %s", map[bool]string{true: "FAIL", false: "PASS"}[failed])
 		}()

@@ -21,9 +21,13 @@ type Snapshot struct {
 	Playing  bool
 	Position float64 // 秒
 	Duration float64 // 秒
-	Volume   float64 // 0..1，静音时为 0
-	Loop     string  // all | one
-	Shuffle  bool
+	// PositionStale 表示播放器传输态是 Playing，但引擎尚未确认真实出声
+	// （缓冲/卡顿/设备挂起）：此时 MPRIS 不得拿 wall clock 外推 Position，
+	// 否则进度条和 SeekRel 的基点会跑到实际前面。App 用 PlayingAudio 填。
+	PositionStale bool
+	Volume        float64 // 0..1，静音时为 0
+	Loop          string  // all | one
+	Shuffle       bool
 }
 
 // Commands 是系统媒体控制中心回传的播放命令。全部由实现方在任意

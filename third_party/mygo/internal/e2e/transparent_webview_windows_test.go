@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -25,7 +26,7 @@ func TestTransparentWebWindow(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			back := newWindow(t, mygo.WindowOptions{
 				X: 40, Y: 40, Width: 400, Height: 300, Frameless: true,
-				Content: ui.View(func(c *ui.Context) { c.Root().Background(ui.RGB(0, 0, 255)) }),
+				Content: ui.View(func() { setBackground(style.RGB(0, 0, 255)) }),
 			})
 			pixel := func(x float64, red bool) bool {
 				r, g, b, ok := screenColor(back, x, 150)

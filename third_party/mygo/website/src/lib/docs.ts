@@ -3,6 +3,7 @@ import { staticFunctionMiddleware } from "@tanstack/start-static-server-function
 
 import { loadDoc, loadNav } from "@/lib/docs.server"
 import { stripLang, type Language } from "@/lib/locale"
+import type { NavSection } from "@/lib/nav"
 
 export interface TocItem {
   id: string
@@ -10,18 +11,7 @@ export interface TocItem {
   depth: number
 }
 
-/** A page of the docs (`slug`, "" for the introduction) or an external link (`href`). */
-export interface NavItem {
-  slug?: string
-  href?: string
-  title: string
-  description?: string
-}
-
-export interface NavSection {
-  title: string
-  items: NavItem[]
-}
+export type { NavItem, NavSection } from "@/lib/nav"
 
 /** The docs, and native UI's, which have a sidebar of their own at /docs/ui. */
 export type Book = "docs" | "ui"

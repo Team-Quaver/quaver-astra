@@ -415,7 +415,11 @@ func scanDelimiterRow(line string) ([]Align, bool) {
 // optional pipe, then cells between pipes. A pipe immediately after a
 // backslash does not split, whatever precedes the backslash.
 func splitRow(line string) [][2]int {
-	var cells [][2]int
+	return splitRowAppend(line, nil)
+}
+
+func splitRowAppend(line string, cells [][2]int) [][2]int {
+	cells = cells[:0]
 	i := 0
 	if i < len(line) && line[i] == '|' {
 		i++
@@ -454,9 +458,13 @@ func splitRow(line string) [][2]int {
 	return cells
 }
 
-// rowHasCells reports whether a line makes a table row of cells.
+// rowHasCells reports whether splitRow would find any cells. Only an
+// empty line or a leading pipe followed solely by spaces or tabs has none.
 func rowHasCells(line string) bool {
-	return len(splitRow(line)) > 0
+	if rest, ok := strings.CutPrefix(line, "|"); ok {
+		return strings.TrimLeft(rest, " \t") != ""
+	}
+	return line != ""
 }
 
 // isEscapable reports whether a backslash escapes c: ASCII punctuation.

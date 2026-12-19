@@ -115,11 +115,12 @@ func readSurface(s uintptr) []byte {
 	return out
 }
 
-var (
-	selDescriptor = objc.RegisterName("texture2DDescriptorWithPixelFormat:width:height:mipmapped:")
-	selSetUsage   = objc.RegisterName("setUsage:")
-	selNewTexture = objc.RegisterName("newTextureWithDescriptor:iosurface:plane:")
-)
+// sels are the selectors metalTexture sends, registered as it first runs,
+// not as every program that links package ui starts.
+var sels struct {
+	once                             sync.Once
+	descriptor, setUsage, newTexture objc.SEL
+}
 
 // metalTexture returns a new texture of the Metal device showing the
 // 32-bit BGRA surface s, w×h, which it retains while frames draw it.
@@ -127,11 +128,16 @@ func metalTexture(device, s uintptr, w, h int) uintptr {
 	if device == 0 || s == 0 {
 		return 0
 	}
+	sels.once.Do(func() {
+		sels.descriptor = objc.RegisterName("texture2DDescriptorWithPixelFormat:width:height:mipmapped:")
+		sels.setUsage = objc.RegisterName("setUsage:")
+		sels.newTexture = objc.RegisterName("newTextureWithDescriptor:iosurface:plane:")
+	})
 	const pixelFormatBGRA8Unorm, usageShaderRead = 80, 1
-	desc := objc.ID(objc.GetClass("MTLTextureDescriptor")).Send(selDescriptor, pixelFormatBGRA8Unorm, w, h, false)
+	desc := objc.ID(objc.GetClass("MTLTextureDescriptor")).Send(sels.descriptor, pixelFormatBGRA8Unorm, w, h, false)
 	if desc == 0 {
 		return 0
 	}
-	desc.Send(selSetUsage, usageShaderRead)
-	return uintptr(objc.ID(device).Send(selNewTexture, desc, s, 0))
+	desc.Send(sels.setUsage, usageShaderRead)
+	return uintptr(objc.ID(device).Send(sels.newTexture, desc, s, 0))
 }

@@ -24,6 +24,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/game"
 	"github.com/egoist/mygo/plugins/game/gamepad"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -71,8 +72,8 @@ func (g *farm) setMusic(on bool) {
 	}
 }
 
-func (g *farm) view(c *ui.Context) {
-	game.View(c, g).Fill().Background(ui.Hex("#4b9a2a")).Label("Farm")
+func (g *farm) view() {
+	game.View(g).Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Hex("#4b9a2a"))).Label("Farm")
 }
 
 // Update steps the world: the keys and the gamepad walk and act, then
@@ -148,12 +149,11 @@ func (g *farm) readPad() {
 	g.pad = s
 }
 
-// tint is the color the world takes at the light of the hour: the night
+// night is the shade over the world at the light of the hour: the night
 // is blue.
-func (g *farm) tint() ui.Color {
+func (g *farm) night() s.Color {
 	light, _ := g.w.daylight()
-	mix := func(night, day float64) uint8 { return uint8(night + (day-night)*light) }
-	return ui.RGB(mix(80, 255), mix(95, 255), mix(160, 255))
+	return s.RGBA(20, 30, 90, float32(0.55*(1-light)))
 }
 
 // Draw draws the world through a camera that follows the farmer, within
@@ -166,8 +166,10 @@ func (g *farm) Draw(p *ui.Painter, r ui.Rect, alpha float64) {
 	cam := game.Camera{Zoom: zooms[g.zoom]}
 	cam.X = follow(fx*cell, mapW*cell, r.W/cam.Zoom)
 	cam.Y = follow(fy*cell, mapH*cell, r.H/cam.Zoom)
-	tint := g.tint()
-	cam.Draw(p, r, func() { g.drawWorld(p, tint, fx, fy) })
+	cam.Draw(p, r, func() { g.drawWorld(p, fx, fy) })
+	if night := g.night(); night.A > 0 {
+		p.Fill(r, night, 0)
+	}
 	g.drawHUD(p, r)
 }
 
@@ -183,12 +185,10 @@ func follow(at, world, view float32) float32 {
 // drawWorld draws the map in the art's pixels: the ground, crops, then
 // what stands, row by row with the farmer among them, at fx, fy, so that
 // what stands south of another covers it.
-func (g *farm) drawWorld(p *ui.Painter, tint ui.Color, fx, fy float32) {
+func (g *farm) drawWorld(p *ui.Painter, fx, fy float32) {
 	w := g.w
 	put := func(i int, x, y float32) {
-		s := g.art.cell(i)
-		s.tint = tint
-		g.art.draw(p, s, ui.Rect{X: x, Y: y, W: cell, H: cell})
+		g.art.draw(p, g.art.cell(i), ui.Rect{X: x, Y: y, W: cell, H: cell})
 	}
 	waterFrame := cWater0
 	if int(w.now*2)%2 == 1 {
@@ -238,7 +238,7 @@ func (g *farm) drawWorld(p *ui.Painter, tint ui.Color, fx, fy float32) {
 			}
 		}
 		if y == feet {
-			g.art.draw(p, g.farmer(tint), ui.Rect{X: fx*cell - cell/2, Y: fy*cell - cell + 2, W: cell, H: cell})
+			g.art.draw(p, g.farmer(), ui.Rect{X: fx*cell - cell/2, Y: fy*cell - cell + 2, W: cell, H: cell})
 		}
 	}
 }
@@ -246,7 +246,7 @@ func (g *farm) drawWorld(p *ui.Painter, tint ui.Color, fx, fy float32) {
 // farmer returns the farmer's sprite: their frame of walking, facing
 // where they go, flipped to face left. They move smoothly: under the
 // camera's transform, sprites are where they are, not on whole pixels.
-func (g *farm) farmer(tint ui.Color) sprite {
+func (g *farm) farmer() sprite {
 	w := g.w
 	frame := 0
 	if w.moving {
@@ -262,20 +262,19 @@ func (g *farm) farmer(tint ui.Color) sprite {
 		s = g.art.cell(cSide + frame)
 		s.flipX = w.facing == left
 	}
-	s.tint = tint
 	return s
 }
 
 // drawHUD draws, over the world, the coins and the hour, and the toolbar.
 func (g *farm) drawHUD(p *ui.Painter, r ui.Rect) {
 	w := g.w
-	panel := ui.RGBA(20, 18, 30, 0.75)
-	white, muted := ui.RGB(255, 255, 255), ui.RGB(200, 200, 215)
+	panel := s.RGBA(20, 18, 30, 0.75)
+	white, muted := s.RGB(255, 255, 255), s.RGB(200, 200, 215)
 	_, hour := w.daylight()
 	p.Fill(ui.Rect{X: r.X + 12, Y: r.Y + 12, W: 168, H: 40}, panel, 10)
 	g.art.draw(p, g.art.cell(cCoin), ui.Rect{X: r.X + 18, Y: r.Y + 16, W: 32, H: 32})
-	p.Text(r.X+54, r.Y+21, fmt.Sprint(w.coins), 18, white)
-	p.Text(r.X+110, r.Y+23, fmt.Sprintf("%02d:00", hour), 15, muted)
+	p.Text(ui.ShapeText(fmt.Sprint(w.coins), s.FontSize(18), 0), r.X+54, r.Y+21, white)
+	p.Text(ui.ShapeText(fmt.Sprintf("%02d:00", hour), s.FontSize(15), 0), r.X+110, r.Y+23, muted)
 	// The toolbar, at the bottom, the tool in use framed.
 	const slot, gap = 52, 8
 	bw := float32(3*slot + 2*gap + 16)
@@ -285,17 +284,17 @@ func (g *farm) drawHUD(p *ui.Painter, r ui.Rect) {
 		x := bx + 8 + float32(i)*(slot+gap)
 		box := ui.Rect{X: x, Y: by + 8, W: slot, H: slot}
 		if tool(i) == w.tool {
-			p.Fill(box, ui.RGBA(255, 255, 255, 0.15), 8)
-			p.Stroke(box, ui.RGB(251, 242, 54), 8, 2)
+			p.Fill(box, s.RGBA(255, 255, 255, 0.15), 8)
+			p.Border(box, s.RGB(251, 242, 54), 2, 8)
 		}
 		g.art.draw(p, g.art.cell(icon), ui.Rect{X: x + 4, Y: by + 12, W: slot - 8, H: slot - 8})
-		p.Text(x+4, by+10, fmt.Sprint(i+1), 11, muted)
+		p.Text(ui.ShapeText(fmt.Sprint(i+1), s.FontSize(11), 0), x+4, by+10, muted)
 	}
 	hint := toolNames[w.tool] + " · Space uses it · 1 2 3 or Q switch · + − zoom · M music"
-	label := ui.Span{Text: hint, Size: 12, Color: muted}
-	tw, th := p.MeasureText(0, label)
+	label := ui.ShapeText(hint, s.FontSize(12), 0)
+	tw, th := label.Width, label.Height
 	p.Fill(ui.Rect{X: r.X + (r.W-tw)/2 - 10, Y: r.Y + r.H - 30, W: tw + 20, H: th + 10}, panel, (th+10)/2)
-	p.RichText(r.X+(r.W-tw)/2, r.Y+r.H-25, 0, label)
+	p.Text(label, r.X+(r.W-tw)/2, r.Y+r.H-25, muted)
 }
 
 func main() {

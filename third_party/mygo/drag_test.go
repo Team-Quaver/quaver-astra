@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 )
@@ -19,14 +20,11 @@ func TestDataDragAcrossContentWindows(t *testing.T) {
 	value := &struct{ Name string }{"original"}
 	var received any
 	var results []transfer.Result
-	w, _, src := contentWindow(t, func(c *ui.Context) {
-		ui.Box(c).Size(100, 50).Drag(value).DragData(transfer.TextData(value.Name), transfer.DragOptions{Done: func(r transfer.Result) { results = append(results, r) }})
+	w, _, src := contentWindow(t, func() {
+		ui.Box().Style(style.Width(100), style.Height(50)).Drag(value).DragData(transfer.TextData(value.Name), transfer.DragOptions{Done: func(r transfer.Result) { results = append(results, r) }})
 	})
-	_, _, dst := contentWindow(t, func(c *ui.Context) {
-		e := ui.Box(c).Size(100, 100)
-		if v, ok := ui.Drop[*struct{ Name string }](e); ok {
-			received = v
-		}
+	_, _, dst := contentWindow(t, func() {
+		ui.Box().Style(style.Width(100), style.Height(100)).OnDrop(func(v *struct{ Name string }, at ui.Point) { received = v })
 	})
 	onMain(func() {
 		src.Send(platform.SurfaceEvent{Kind: platform.PointerDown, X: 10, Y: 10})
@@ -68,7 +66,7 @@ func TestDataDragAcrossContentWindows(t *testing.T) {
 func TestDataDragCancellationLifecycle(t *testing.T) {
 	for _, destroy := range []bool{false, true} {
 		t.Run(map[bool]string{false: "cancel", true: "destroy"}[destroy], func(t *testing.T) {
-			w, _, s := contentWindow(t, func(c *ui.Context) { ui.Text(c, "source") })
+			w, _, s := contentWindow(t, func() { ui.Text("source") })
 			var results []transfer.Result
 			if err := w.StartDataDrag(transfer.TextData("data"), DragOptions{Done: func(r transfer.Result) { results = append(results, r) }}); err != nil {
 				t.Fatal(err)
@@ -113,7 +111,7 @@ func TestDataDragEndReasonAndPoint(t *testing.T) {
 		{"drop", transfer.Result{Operation: transfer.Copy, Escaped: true, Point: image.Pt(7, 8)}, transfer.Result{Operation: transfer.Copy, Point: image.Pt(7, 8)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w, _, s := contentWindow(t, func(c *ui.Context) { ui.Text(c, "source") })
+			w, _, s := contentWindow(t, func() { ui.Text("source") })
 			var results []transfer.Result
 			if err := w.StartDataDrag(transfer.TextData("data"), DragOptions{Done: func(r transfer.Result) { results = append(results, r) }}); err != nil {
 				t.Fatal(err)
@@ -129,11 +127,8 @@ func TestDataDragEndReasonAndPoint(t *testing.T) {
 func TestDataDragPreservesFileDropFallback(t *testing.T) {
 	var received []string
 	var listener *FileDropEvent
-	w, _, s := contentWindow(t, func(c *ui.Context) {
-		e := ui.Box(c).Size(100, 100)
-		if files := e.DroppedFiles(); files != nil {
-			received = append(received, files...)
-		}
+	w, _, s := contentWindow(t, func() {
+		ui.Box().Style(style.Width(100), style.Height(100)).OnFileDrop(func(files []string) { received = append(received, files...) })
 	})
 	paths := []string{filepath.Join(t.TempDir(), "a.txt")}
 	data, _ := transfer.FileData(paths...)
@@ -163,7 +158,7 @@ func TestDataDragPreservesFileDropFallback(t *testing.T) {
 }
 
 func TestDataDragValidationAndPreviewOwnership(t *testing.T) {
-	w, _, s := contentWindow(t, func(c *ui.Context) { ui.Text(c, "source") })
+	w, _, s := contentWindow(t, func() { ui.Text("source") })
 	if err := w.StartDataDrag(transfer.Data{}, DragOptions{}); err == nil {
 		t.Fatal("empty source accepted")
 	}
@@ -194,7 +189,7 @@ func TestDataDragValidationAndPreviewOwnership(t *testing.T) {
 }
 
 func TestDataDragCompletionCannotExceedSourceOperations(t *testing.T) {
-	w, _, s := contentWindow(t, func(c *ui.Context) { ui.Text(c, "source") })
+	w, _, s := contentWindow(t, func() { ui.Text("source") })
 	var result transfer.Result
 	if err := w.StartDataDrag(transfer.TextData("copy only"), DragOptions{Done: func(r transfer.Result) { result = r }}); err != nil {
 		t.Fatal(err)
@@ -207,10 +202,8 @@ func TestDataDragCompletionCannotExceedSourceOperations(t *testing.T) {
 
 func TestDataDragPreservesRawNativeFilePaths(t *testing.T) {
 	var received []string
-	w, _, s := contentWindow(t, func(c *ui.Context) {
-		if files := ui.Box(c).Size(100, 100).DroppedFiles(); files != nil {
-			received = files
-		}
+	w, _, s := contentWindow(t, func() {
+		ui.Box().Style(style.Width(100), style.Height(100)).OnFileDrop(func(files []string) { received = files })
 	})
 	// Legacy native deliveries preserve paths verbatim, including paths
 	// that cannot be advertised by transfer.FileData as absolute file URLs.
@@ -236,4 +229,142 @@ func TestDataDragPreservesRawNativeFilePaths(t *testing.T) {
 	if listener == nil || !slices.Equal(listener.Paths, paths) {
 		t.Fatalf("listener %+v", listener)
 	}
+}
+
+func TestDataDragLocalOperationsAndRefusal(t *testing.T) {
+	type fileDrag string
+	path := filepath.Join(t.TempDir(), "doc.txt")
+	fileData, err := transfer.FileData(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var results []transfer.Result
+	w, _, src := contentWindow(t, func() {
+		ui.Box().Style(style.Width(100), style.Height(50)).
+			Drag(fileDrag(path)).
+			DragData(fileData, transfer.DragOptions{
+				LocalOperations: transfer.Move | transfer.Copy,
+				Done:            func(r transfer.Result) { results = append(results, r) },
+			})
+	})
+	var dropped []fileDrag
+	var fileDrops [][]string
+	var fileOver []bool
+	_, _, dst := contentWindow(t, func() {
+		ui.Column().Style(style.Width(200), style.Height(200)).Children(func() {
+			// Sidebar root accepts fileDrag; nested folder refuses self unless Copy.
+			ui.Column().Style(style.Width(200), style.Height(100)).
+				OnDrop(func(v fileDrag, _ ui.Point) { dropped = append(dropped, "root:"+v) }).
+				Children(func() {
+					ui.Box().Style(style.Width(200), style.Height(100)).
+						OnDropOperation(func(v fileDrag, offer transfer.Offer) transfer.Operation {
+							if string(v) == path && offer.Suggested != transfer.Copy {
+								return transfer.None
+							}
+							if offer.Suggested == transfer.Copy {
+								return transfer.Copy
+							}
+							return transfer.Move
+						}).
+						OnDrop(func(v fileDrag, _ ui.Point) { dropped = append(dropped, "folder:"+v) }).
+						OnFileDrop(func(files []string) { fileDrops = append(fileDrops, files) })
+				})
+			// Separate pane only accepts OnFileDrop (like a terminal pane).
+			ui.Box().Style(style.Width(200), style.Height(100)).
+				OnFileDragOver(func(over bool) { fileOver = append(fileOver, over) }).
+				OnFileDrop(func(files []string) { fileDrops = append(fileDrops, files) })
+		})
+	})
+
+	onMain(func() {
+		src.Send(platform.SurfaceEvent{Kind: platform.PointerDown, X: 10, Y: 10})
+		src.Send(platform.SurfaceEvent{Kind: platform.PointerMove, X: 30, Y: 20})
+	})
+	onMain(func() {
+		r := src.DataDrag()
+		if r == nil {
+			t.Error("native source was not scheduled")
+			return
+		}
+		if r.Operations != transfer.Copy || r.LocalOperations != transfer.Move|transfer.Copy {
+			t.Errorf("operations = %v, local = %v; want Copy, Copy|Move", r.Operations, r.LocalOperations)
+			return
+		}
+		// Hovering the bottom pane (no OnDrop[fileDrag]) still falls back to OnFileDrop.
+		d := &platform.DataDragEvent{Session: r.Session, HasFiles: true, Offer: transfer.Offer{Formats: r.Data.Formats(), Operations: r.Operations}}
+		if !dst.Send(platform.SurfaceEvent{Kind: platform.DataDragOver, X: 20, Y: 150, Drag: d}) {
+			t.Error("bottom OnFileDrop pane did not accept file drag")
+		}
+		// Moving onto the top folder that refuses self must not fall back to OnFileDrop or parent OnDrop, and must clear prior fileOver.
+		d = &platform.DataDragEvent{Session: r.Session, HasFiles: true, Offer: transfer.Offer{Formats: r.Data.Formats(), Operations: r.Operations}}
+		if dst.Send(platform.SurfaceEvent{Kind: platform.DataDragOver, X: 20, Y: 20, Drag: d}) || !d.Refused || d.Operation != transfer.None {
+			t.Errorf("refused folder over: refused=%v op=%v", d.Refused, d.Operation)
+		}
+		if len(fileOver) < 2 || fileOver[len(fileOver)-1] {
+			t.Errorf("fileOver after refusal = %v; want trailing false", fileOver)
+		}
+		// With Copy suggested, the same folder accepts Copy; simulate Windows/Linux clamped Copy finish for Move below.
+		d = &platform.DataDragEvent{Session: r.Session, HasFiles: true, Offer: transfer.Offer{Formats: r.Data.Formats(), Operations: r.Operations, Suggested: transfer.Copy}}
+		if !dst.Send(platform.SurfaceEvent{Kind: platform.DataDragOver, X: 20, Y: 20, Drag: d}) || d.Operation != transfer.Copy {
+			t.Errorf("copy over: op=%v, want Copy", d.Operation)
+		}
+		// Different target path accepts Move even though OS mask was Copy, and finish reports Move.
+		activeDataDrag.local = fileDrag(path + ".other")
+		d = &platform.DataDragEvent{Session: r.Session, HasFiles: true, Offer: transfer.Offer{Formats: r.Data.Formats(), Operations: r.Operations}}
+		if !dst.Send(platform.SurfaceEvent{Kind: platform.DataDragOver, X: 20, Y: 20, Drag: d}) || d.Operation != transfer.Move {
+			t.Errorf("move over: op=%v, want Move", d.Operation)
+		}
+		if !dst.Send(platform.SurfaceEvent{Kind: platform.DataDrop, X: 20, Y: 20, Drag: d}) || d.Operation != transfer.Move {
+			t.Errorf("move drop: op=%v, want Move", d.Operation)
+		}
+		dst.Frame()
+		// Backend reports the clamped external mask (Copy); core reports the true local Move.
+		src.FinishDataDrag(transfer.Result{Operation: transfer.Copy})
+	})
+	if len(dropped) != 1 || dropped[0] != fileDrag("folder:"+path+".other") || len(fileDrops) != 0 {
+		t.Fatalf("dropped=%v fileDrops=%v", dropped, fileDrops)
+	}
+	if len(results) != 1 || results[0].Operation != transfer.Move || results[0].Err != nil {
+		t.Fatalf("results=%+v; want Move", results)
+	}
+
+	// An external drop cannot return Move when Operations only allows Copy.
+	var extResult transfer.Result
+	if err := w.StartDataDrag(fileData, DragOptions{
+		Operations:      transfer.Copy,
+		LocalOperations: transfer.Move | transfer.Copy,
+		Done:            func(r transfer.Result) { extResult = r },
+	}); err != nil {
+		t.Fatal(err)
+	}
+	onMain(func() { src.FinishDataDrag(transfer.Result{Operation: transfer.Move}) })
+	if extResult.Operation != transfer.None || extResult.Err == nil {
+		t.Fatalf("external move completed despite Copy-only Operations: %+v", extResult)
+	}
+
+	// When the OS already reports LocalOperations (macOS WithinApplication),
+	// modifier-narrowed Offer.Operations must be preserved, not overwritten.
+	if err := w.StartDataDrag(fileData, DragOptions{
+		Operations:      transfer.Copy,
+		LocalOperations: transfer.Move | transfer.Copy,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	onMain(func() {
+		r := src.DataDrag()
+		d := &platform.DataDragEvent{
+			Session:               r.Session,
+			HasFiles:              true,
+			NativeLocalOperations: true,
+			Offer:                 transfer.Offer{Formats: r.Data.Formats(), Operations: transfer.Move, Suggested: transfer.Move},
+		}
+		// Bottom pane only accepts Copy (via OnFileDrop), so Move-only OS mask must be refused.
+		if dst.Send(platform.SurfaceEvent{Kind: platform.DataDragOver, X: 20, Y: 150, Drag: d}) {
+			t.Errorf("Move-only native mask accepted Copy-only file drop: op=%v", d.Operation)
+		}
+		if d.Offer.Operations != transfer.Move {
+			t.Errorf("Offer.Operations = %v; want Move preserved", d.Offer.Operations)
+		}
+		src.FinishDataDrag(transfer.Result{Canceled: true})
+	})
 }

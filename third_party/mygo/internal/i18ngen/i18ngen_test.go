@@ -137,6 +137,35 @@ func TestApp(t *testing.T) {
 	golden(t, "testdata/app/locales.ts", ts)
 }
 
+func TestGoZip(t *testing.T) {
+	c, diags := loadDir(t, "testdata/app", Options{Dir: "locales", Source: "en", Libraries: map[string]*Catalog{"mygo": library(t)}, Translations: []string{"zh-Hant"}})
+	if diags.Errors() != 0 {
+		t.Fatal(diags.Err())
+	}
+	src, err := GoZip(c, "locales")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`"archive/zip"`,
+		"//go:embed " + CatalogZipFile,
+		"zip.NewReader",
+		"i18n.NewCatalog(files",
+		"func FilesSelected(count int) string",
+		"func (msgs Messages) Greeting(name string) string",
+	} {
+		if !bytes.Contains(src, []byte(want)) {
+			t.Errorf("the compressed accessors lack %q:\n%s", want, src)
+		}
+	}
+	if bytes.Contains(src, []byte("//go:embed *.json")) {
+		t.Errorf("the compressed accessors embed JSON:\n%s", src)
+	}
+	if _, err := GoZip(&Catalog{Own: true}, "l10n"); err == nil {
+		t.Error("MyGo's own catalog is compressed")
+	}
+}
+
 // TestGoldenBuilds compiles the Go accessors of the golden catalog, with a
 // program that says its messages.
 func TestGoldenBuilds(t *testing.T) {

@@ -1,8 +1,8 @@
 // Package sfsymbols draws Apple's SF Symbols, as the running macOS has
 // them, for native UI.
 //
-//	sfsymbols.Symbol(c, "gearshape")
-//	sfsymbols.Symbol(c, "trash").Size(20).Color(t.Accent).Weight(sfsymbols.Semibold).Fill()
+//	sfsymbols.Symbol("gearshape")
+//	sfsymbols.Symbol("trash").Size(20).Color(s.Palette.Accent).Weight(sfsymbols.Semibold).Fill()
 //
 // Symbol shows one as SwiftUI's Image(systemName:) does; Image gives the
 // bitmap, for drawing with a ui.Painter.

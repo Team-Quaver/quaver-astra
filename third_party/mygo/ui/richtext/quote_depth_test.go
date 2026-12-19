@@ -81,13 +81,13 @@ func TestQuoteDepthSurvivesSplitJoinAndUndo(t *testing.T) {
 }
 
 func TestQuoteDepthIsIndependentOfListIndentInLayout(t *testing.T) {
-	v := &view{}
-	v.look.indent = 20
+	var lk look
+	lk.indent = 20
 	shallow := ParagraphStyle{Quote: true, List: Bullets, Indent: 2}
 	deep := shallow
 	deep.QuoteDepth = 3
-	a, _ := v.insets(shallow)
-	b, _ := v.insets(deep)
+	a, _ := lk.insets(shallow)
+	b, _ := lk.insets(deep)
 	if b-a != 30 {
 		t.Fatalf("quote inset delta=%v", b-a)
 	}

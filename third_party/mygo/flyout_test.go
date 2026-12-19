@@ -8,76 +8,16 @@ import (
 
 	"github.com/egoist/mygo/internal/fake"
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-// testFlyout creates a flyout and returns it with its fake native window.
 func testFlyout(t *testing.T, opts FlyoutOptions) (*Window, *fake.Window) {
 	t.Helper()
 	fl := NewFlyout(opts)
 	t.Cleanup(fl.Destroy)
 	wins := fb.Windows()
 	return fl, wins[len(wins)-1]
-}
-
-func TestFlyoutOptions(t *testing.T) {
-	parent, _ := testWindow(t, WindowOptions{X: 100, Y: 100, Width: 400, Height: 300})
-	fl, fw := testFlyout(t, FlyoutOptions{
-		Parent:    parent,
-		Anchor:    Rectangle{X: 10, Y: 20, Width: 80, Height: 24},
-		Placement: PlacementRightEnd,
-		Gap:       4,
-		Width:     150,
-		Focusable: true,
-		Content:   ui.View(func(c *ui.Context) {}),
-	})
-	o := fw.Opts
-	want := platform.Flyout{Anchor: platform.Rect{X: 10, Y: 20, Width: 80, Height: 24}, Side: platform.SideRight, Align: platform.AlignEnd, Gap: 4, Focusable: true}
-	if o.Flyout == nil || *o.Flyout != want {
-		t.Fatalf("platform flyout %+v, want %+v", o.Flyout, want)
-	}
-	if !o.Frameless || !o.Transparent || !o.SkipTaskbar || o.Resizable || o.HasShadow || o.Center || !o.Focusable || o.Parent == nil {
-		t.Errorf("flyout window options %+v", o)
-	}
-	if o.Width != 150 || o.Height != 200 || !o.Surface {
-		t.Errorf("size %dx%d, surface %v; want 150x200 of native UI", o.Width, o.Height, o.Surface)
-	}
-	if !fl.IsFlyout() || parent.IsFlyout() || fl.Parent() != parent {
-		t.Errorf("IsFlyout %v, parent's %v", fl.IsFlyout(), parent.IsFlyout())
-	}
-	if !fl.IsVisible() || !fl.IsFocused() {
-		t.Errorf("a focusable flyout shows focused: visible %v, focused %v", fl.IsVisible(), fl.IsFocused())
-	}
-	// Right of the anchor, their bottoms lined up, which would cross the
-	// top of the work area (25): their tops instead.
-	if got := fl.Bounds(); got != (Rectangle{X: 100 + 10 + 80 + 4, Y: 100 + 20, Width: 150, Height: 200}) {
-		t.Errorf("flyout at %+v", got)
-	}
-}
-
-// TestFlyoutGlass passes a flyout's glass and corners to its window.
-func TestFlyoutGlass(t *testing.T) {
-	parent, _ := testWindow(t, WindowOptions{})
-	_, fw := testFlyout(t, FlyoutOptions{Parent: parent, Vibrancy: VibrancyGlassClear, CornerRadius: 12, Content: ui.View(func(c *ui.Context) {})})
-	if o := fw.Opts; o.Vibrancy != "glass-clear" || o.Flyout == nil || o.Flyout.Radius != 12 {
-		t.Errorf("vibrancy %q, flyout %+v", o.Vibrancy, o.Flyout)
-	}
-}
-
-// TestFlyoutBackgroundColor checks that a flyout's BackgroundColor reaches
-// its window and follows the theme, and makes it opaque.
-func TestFlyoutBackgroundColor(t *testing.T) {
-	parent, _ := testWindow(t, WindowOptions{})
-	light, dark := platform.Color{R: 0xf6, G: 0xf7, B: 0xf9, A: 255}, platform.Color{R: 0x0f, G: 0x11, B: 0x15, A: 255}
-	_, fw := testFlyout(t, FlyoutOptions{Parent: parent, BackgroundColor: "light-dark(#f6f7f9, #0f1115)", Content: ui.View(func(c *ui.Context) {})})
-	if o := fw.Opts; o.Transparent || o.BackgroundColor == nil || *o.BackgroundColor != light {
-		t.Errorf("background options %+v, want opaque %v", o, light)
-	}
-	Theme.SetSource(ThemeDark)
-	defer Theme.SetSource(ThemeSystem)
-	if fw.Background != dark {
-		t.Errorf("dark background %v, want %v", fw.Background, dark)
-	}
 }
 
 func TestFlyoutPlacement(t *testing.T) {
@@ -142,8 +82,6 @@ func TestFlyoutValidation(t *testing.T) {
 	expectPanic("invalid background", func() { NewFlyout(FlyoutOptions{Parent: parent, BackgroundColor: "nope"}) })
 }
 
-// TestFlyoutEscape closes a flyout on an Escape its page did not handle,
-// as the user closing it, and no other window.
 func TestFlyoutEscape(t *testing.T) {
 	parent, pw := testWindow(t, WindowOptions{})
 	fl, fw := testFlyout(t, FlyoutOptions{Parent: parent, Focusable: true})
@@ -174,42 +112,6 @@ func TestFlyoutEscape(t *testing.T) {
 	}
 }
 
-// TestFlyoutWebViewEscape checks that an Escape the page of a web view in
-// a flyout of native UI leaves closes the flyout, as one in the native UI.
-func TestFlyoutWebViewEscape(t *testing.T) {
-	parent, _ := testWindow(t, WindowOptions{})
-	var v *WebView
-	fl, fw := testFlyout(t, FlyoutOptions{Parent: parent, Width: 150, Height: 100, Focusable: true, Content: ui.View(func(c *ui.Context) {
-		if v != nil {
-			ui.WebView(c, v).Fill()
-		}
-	})})
-	s := fw.FakeSurface()
-	v, err := fl.NewWebView(WebViewOptions{Page: PageOptions{Untrusted: true}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	fv := s.WebViews()[0]
-	frame := func() {
-		fl.Invalidate()
-		onMain(func() {})
-		onMain(func() { s.Frame() })
-	}
-	frame()
-	v.Focus()
-	onMain(func() { fv.UnhandledKey(0, platform.KeyJ) })
-	frame()
-	if fl.IsDestroyed() {
-		t.Fatal("J the page left closed the flyout")
-	}
-	onMain(func() { fv.UnhandledKey(0, platform.KeyEscape) })
-	frame()
-	onMain(func() {}) // the close posted after the key
-	if !fl.IsDestroyed() {
-		t.Error("Escape the page left did not close the flyout")
-	}
-}
-
 func TestTrayFlyout(t *testing.T) {
 	tray, err := NewTray(TrayOptions{})
 	if err != nil {
@@ -236,8 +138,6 @@ func TestTrayFlyout(t *testing.T) {
 	}()
 }
 
-// TestFlyoutModalWindow opens a window modal to a flyout, a tray's too:
-// centered over it, in the work area, and closing with it.
 func TestFlyoutModalWindow(t *testing.T) {
 	parent, _ := testWindow(t, WindowOptions{X: 100, Y: 100, Width: 400, Height: 300})
 	fl, fw := testFlyout(t, FlyoutOptions{Parent: parent, Anchor: Rectangle{X: 10, Y: 20, Width: 80, Height: 24}, Gap: 4, Width: 200, Height: 100, Focusable: true})
@@ -279,8 +179,6 @@ func TestFlyoutModalWindow(t *testing.T) {
 	}
 }
 
-// TestTrayID names the icons that have an ID, so that macOS keeps where
-// the user put each of an app's icons.
 func TestTrayID(t *testing.T) {
 	before := len(fb.TrayIDs())
 	for _, id := range []string{"cpu", "", "memory"} {
@@ -295,8 +193,6 @@ func TestTrayID(t *testing.T) {
 	}
 }
 
-// TestTrayMonospacedTitle asks for the monospaced font of the titles that
-// want it, and of no others.
 func TestTrayMonospacedTitle(t *testing.T) {
 	before := fb.MonospacedTrayTitles()
 	for _, mono := range []bool{false, true, false} {
@@ -311,8 +207,6 @@ func TestTrayMonospacedTitle(t *testing.T) {
 	}
 }
 
-// TestTrayDark tells an icon's listeners as the bar it shows on turns
-// dark or light, and not when it stays as it was.
 func TestTrayDark(t *testing.T) {
 	tray, err := NewTray(TrayOptions{})
 	if err != nil {
@@ -336,5 +230,99 @@ func TestTrayDark(t *testing.T) {
 	fb.SetTrayDark(false)
 	if tray.Dark() || told != 1 {
 		t.Errorf("turned light: Dark %v, told %d times after off", tray.Dark(), told)
+	}
+}
+
+// TestFlyoutBackgroundColor checks that a flyout's BackgroundColor reaches
+// its window and follows the theme, and makes it opaque.
+func TestFlyoutBackgroundColor(t *testing.T) {
+	parent, _ := testWindow(t, WindowOptions{})
+	light, dark := platform.Color{R: 0xf6, G: 0xf7, B: 0xf9, A: 255}, platform.Color{R: 0x0f, G: 0x11, B: 0x15, A: 255}
+	_, fw := testFlyout(t, FlyoutOptions{Parent: parent, BackgroundColor: "light-dark(#f6f7f9, #0f1115)", Content: ui.View(func() {})})
+	if o := fw.Opts; o.Transparent || o.BackgroundColor == nil || *o.BackgroundColor != light {
+		t.Errorf("background options %+v, want opaque %v", o, light)
+	}
+	Theme.SetSource(ThemeDark)
+	defer Theme.SetSource(ThemeSystem)
+	if fw.Background != dark {
+		t.Errorf("dark background %v, want %v", fw.Background, dark)
+	}
+}
+
+// TestFlyoutGlass passes a flyout's glass and corners to its window.
+func TestFlyoutGlass(t *testing.T) {
+	parent, _ := testWindow(t, WindowOptions{})
+	_, fw := testFlyout(t, FlyoutOptions{Parent: parent, Vibrancy: VibrancyGlassClear, CornerRadius: 12, Content: ui.View(func() {})})
+	if o := fw.Opts; o.Vibrancy != "glass-clear" || o.Flyout == nil || o.Flyout.Radius != 12 {
+		t.Errorf("vibrancy %q, flyout %+v", o.Vibrancy, o.Flyout)
+	}
+}
+
+func TestFlyoutOptions(t *testing.T) {
+	parent, _ := testWindow(t, WindowOptions{X: 100, Y: 100, Width: 400, Height: 300})
+	fl, fw := testFlyout(t, FlyoutOptions{
+		Parent:    parent,
+		Anchor:    Rectangle{X: 10, Y: 20, Width: 80, Height: 24},
+		Placement: PlacementRightEnd,
+		Gap:       4,
+		Width:     150,
+		Focusable: true,
+		Content:   ui.View(func() {}),
+	})
+	o := fw.Opts
+	want := platform.Flyout{Anchor: platform.Rect{X: 10, Y: 20, Width: 80, Height: 24}, Side: platform.SideRight, Align: platform.AlignEnd, Gap: 4, Focusable: true}
+	if o.Flyout == nil || *o.Flyout != want {
+		t.Fatalf("platform flyout %+v, want %+v", o.Flyout, want)
+	}
+	if !o.Frameless || !o.Transparent || !o.SkipTaskbar || o.Resizable || o.HasShadow || o.Center || !o.Focusable || o.Parent == nil {
+		t.Errorf("flyout window options %+v", o)
+	}
+	if o.Width != 150 || o.Height != 200 || !o.Surface {
+		t.Errorf("size %dx%d, surface %v; want 150x200 of native UI", o.Width, o.Height, o.Surface)
+	}
+	if !fl.IsFlyout() || parent.IsFlyout() || fl.Parent() != parent {
+		t.Errorf("IsFlyout %v, parent's %v", fl.IsFlyout(), parent.IsFlyout())
+	}
+	if !fl.IsVisible() || !fl.IsFocused() {
+		t.Errorf("a focusable flyout shows focused: visible %v, focused %v", fl.IsVisible(), fl.IsFocused())
+	}
+	// Right of the anchor, their bottoms lined up, which would cross the
+	// top of the work area (25): their tops instead.
+	if got := fl.Bounds(); got != (Rectangle{X: 100 + 10 + 80 + 4, Y: 100 + 20, Width: 150, Height: 200}) {
+		t.Errorf("flyout at %+v", got)
+	}
+}
+
+// TestFlyoutWebViewEscape checks that an Escape the page of a web view in
+// a flyout of native UI leaves closes the flyout, as one in the native UI.
+func TestFlyoutWebViewEscape(t *testing.T) {
+	parent, _ := testWindow(t, WindowOptions{})
+	view := ui.NewSignalFunc[*WebView](nil, nil)
+	fl, fw := testFlyout(t, FlyoutOptions{Parent: parent, Width: 150, Height: 100, Focusable: true, Content: ui.View(func() {
+		ui.Dynamic(func() {
+			if v := view.Get(); v != nil {
+				ui.WebView(v).Style(style.Width(style.Fill), style.Height(style.Fill))
+			}
+		})
+	})})
+	s := fw.FakeSurface()
+	v, err := fl.NewWebView(WebViewOptions{Page: PageOptions{Untrusted: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fv := s.WebViews()[0]
+	fl.Update(func() { view.Set(v) })
+	frame(s)
+	v.Focus()
+	onMain(func() { fv.UnhandledKey(0, platform.KeyJ) })
+	frame(s)
+	if fl.IsDestroyed() {
+		t.Fatal("J the page left closed the flyout")
+	}
+	onMain(func() { fv.UnhandledKey(0, platform.KeyEscape) })
+	frame(s)
+	onMain(func() {}) // the close posted after the key
+	if !fl.IsDestroyed() {
+		t.Error("Escape the page left did not close the flyout")
 	}
 }

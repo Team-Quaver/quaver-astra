@@ -58,9 +58,102 @@ func (d *differ) histogram(a0, a1, b0, b1, depth int) {
 func (d *differ) lcs(a0, a1, b0, b1 int) (la0, la1, lb0, lb1 int, ok bool) {
 	n := a1 - a0
 	if cap(d.next) < n {
-		d.next, d.cnt = make([]int, n), make([]int, n)
+		scratch := make([]int32, 2*n)
+		d.next, d.cnt = scratch[:n:n], scratch[n:]
 	}
 	next, cnt := d.next[:n], d.cnt[:n]
+	if d.numIDs > 0 {
+		return d.lcsDense(a0, a1, b0, b1, next, cnt)
+	}
+	return d.lcsMap(a0, a1, b0, b1, next, cnt)
+}
+
+func (d *differ) lcsDense(a0, a1, b0, b1 int, next, cnt []int32) (la0, la1, lb0, lb1 int, ok bool) {
+	if d.dense == nil {
+		d.dense = make([]denseRec, d.numIDs)
+	}
+	d.gen++
+	if d.gen == 0 {
+		clear(d.dense)
+		d.gen = 1
+	}
+	gen := d.gen
+	dense := d.dense
+	a, b := d.a, d.b
+	// From the end, so each record's chain goes forward from its first.
+	for i := a1 - 1; i >= a0; i-- {
+		r := &dense[a[i]]
+		if r.gen == gen {
+			next[i-a0] = r.first
+			r.count++
+		} else {
+			r.gen = gen
+			next[i-a0] = -1
+			r.count = 1
+		}
+		r.first = int32(i)
+	}
+	// How rare each line is: its record's count in the region, as git's
+	// CNT, not the count from it to the region's end, which makes the last
+	// of many blank lines look unique.
+	for i := a0; i < a1; i++ {
+		cnt[i-a0] = dense[a[i]].count
+	}
+	best := int32(maxChain + 1)
+	common := false
+	la0, la1 = a0, a0
+	for bi := b0; bi < b1; {
+		bnext := bi + 1
+		r := &dense[b[bi]]
+		if r.gen != gen {
+			bi = bnext
+			continue
+		}
+		common = true
+		if r.count > best {
+			bi = bnext
+			continue
+		}
+		for as := int(r.first); as >= 0; {
+			s, bs, e, be := as, bi, as+1, bi+1
+			rc := cnt[as-a0]
+			for s > a0 && bs > b0 && a[s-1] == b[bs-1] {
+				s--
+				bs--
+				if rc > 1 {
+					rc = min(rc, cnt[s-a0])
+				}
+			}
+			for e < a1 && be < b1 && a[e] == b[be] {
+				if rc > 1 {
+					rc = min(rc, cnt[e-a0])
+				}
+				e++
+				be++
+			}
+			if bnext < be {
+				bnext = be
+			}
+			if la1-la0 < e-s || rc < best {
+				la0, la1, lb0, lb1, best = s, e, bs, be, rc
+			}
+			// The next occurrence past this run.
+			np := int(next[as-a0])
+			for np >= 0 && np < e {
+				np = int(next[np-a0])
+			}
+			as = np
+		}
+		bi = bnext
+	}
+	if common && best > maxChain {
+		return 0, 0, 0, 0, false
+	}
+	return la0, la1, lb0, lb1, true
+}
+
+func (d *differ) lcsMap(a0, a1, b0, b1 int, next, cnt []int32) (la0, la1, lb0, lb1 int, ok bool) {
+	n := a1 - a0
 	// Clearing costs the map's capacity: a small region takes a new one.
 	if d.recs == nil || d.recsCap > 8*n+64 {
 		d.recs, d.recsCap = make(map[int32]record, n), n
@@ -78,7 +171,7 @@ func (d *differ) lcs(a0, a1, b0, b1 int) (la0, la1, lb0, lb1 int, ok bool) {
 			next[i-a0] = -1
 			r.count = 1
 		}
-		r.first = i
+		r.first = int32(i)
 		recs[d.a[i]] = r
 	}
 	// How rare each line is: its record's count in the region, as git's
@@ -87,7 +180,7 @@ func (d *differ) lcs(a0, a1, b0, b1 int) (la0, la1, lb0, lb1 int, ok bool) {
 	for i := a0; i < a1; i++ {
 		cnt[i-a0] = recs[d.a[i]].count
 	}
-	best := maxChain + 1
+	best := int32(maxChain + 1)
 	common := false
 	la0, la1 = a0, a0
 	for bi := b0; bi < b1; {
@@ -102,7 +195,7 @@ func (d *differ) lcs(a0, a1, b0, b1 int) (la0, la1, lb0, lb1 int, ok bool) {
 			bi = bnext
 			continue
 		}
-		for as := r.first; as >= 0; {
+		for as := int(r.first); as >= 0; {
 			s, bs, e, be := as, bi, as+1, bi+1
 			rc := cnt[as-a0]
 			for s > a0 && bs > b0 && d.a[s-1] == d.b[bs-1] {
@@ -126,9 +219,9 @@ func (d *differ) lcs(a0, a1, b0, b1 int) (la0, la1, lb0, lb1 int, ok bool) {
 				la0, la1, lb0, lb1, best = s, e, bs, be, rc
 			}
 			// The next occurrence past this run.
-			np := next[as-a0]
+			np := int(next[as-a0])
 			for np >= 0 && np < e {
-				np = next[np-a0]
+				np = int(next[np-a0])
 			}
 			as = np
 		}

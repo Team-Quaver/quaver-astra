@@ -44,7 +44,7 @@ var tableCases = []struct {
 	{name: "in a list item", md: "- Notes\n\n    | a | b |\n    | --- | --- |\n    | 1 | 2 |"},
 	{name: "right under a paragraph", md: "The plan:\n| a | b |\n| --- | --- |\n| 1 | 2 |"},
 	{name: "HTML marks in a cell", md: "| a |\n| --- |\n| <b>bold</b> <s>gone</s> |", lost: "nothing seen: <b> and <s> come back as ** and ~~ (<strong>, <del>)"},
-	{name: "inline HTML other than marks", md: "| a |\n| --- |\n| <span>kept text</span> |", lost: "the <span> tag, which the editor never keeps"},
+	{name: "inline HTML other than marks", md: "| a |\n| --- |\n| <span>kept text</span> |"},
 }
 
 // TestTablesRoundTripAsGFM reads each table, writes it back and reads

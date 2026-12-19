@@ -63,6 +63,7 @@ func menuTestApp(t *testing.T) (*App, *player.Player, *ui.Tester) {
 		probedMid:     "q1", // 跳过封面取色：否则会异步拉图
 		lastLyricLine: -2,
 	}
+	app.initSignals()
 	return app, p, ui.NewTester(app.View, testWinW, testWinH)
 }
 
@@ -108,12 +109,13 @@ func seedAlbum(app *App) {
 // 顶层必须是 [下一首播放, 添加到队列, -, 收藏, 添加到歌单, -, 跳转至, 更多操作]——
 // 旧菜单的「插队播放（立即切歌）」「加入队列（语义名不副实）」不得回来。
 // 「添加到歌单」子菜单列出用户自建歌单，无自建歌单时显示占位项。
+// 每日 30 首是带评论入口的页面，末尾多一条分隔线 + 「评论」。
 func TestSongRowMenuStructure(t *testing.T) {
 	_, _, tester := menuTestApp(t)
 	if err := tester.RightClick("稻香"); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"下一首播放", "添加到队列", "-", "收藏", "添加到歌单", "-", "跳转至", "更多操作"}
+	want := []string{"下一首播放", "添加到队列", "-", "收藏", "添加到歌单", "-", "跳转至", "更多操作", "-", "评论"}
 	if got := tester.Menu(); !slices.Equal(got, want) {
 		t.Fatalf("右键菜单 = %v，期望 %v", got, want)
 	}
@@ -207,12 +209,12 @@ func TestContextMenuJumpsToSingerThenAlbum(t *testing.T) {
 	mustFind(t, tester, "晴天")
 
 	// 切新歌标签：只换显示，不重新加载（状态是预置的，加载会打到假 API）。
-	app.singers["s1"].tab = 1
+	app.singers["s1"].tabSig().Set(1)
 	tester.Frame()
 	mustFind(t, tester, "新歌蓝")
 
 	// 专辑标签：计数 + 专辑卡。
-	app.singers["s1"].tab = 2
+	app.singers["s1"].tabSig().Set(2)
 	tester.Frame()
 	mustFind(t, tester, "共 12 张")
 	mustFind(t, tester, "叶惠美")
@@ -378,7 +380,7 @@ func TestNonCreatedPlaylistMenuSingleSeparator(t *testing.T) {
 	if err := tester.RightClick("稻香"); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"下一首播放", "添加到队列", "-", "收藏", "添加到歌单", "-", "跳转至", "更多操作"}
+	want := []string{"下一首播放", "添加到队列", "-", "收藏", "添加到歌单", "-", "跳转至", "更多操作", "-", "评论"}
 	if got := tester.Menu(); !slices.Equal(got, want) {
 		t.Fatalf("非自建歌单右键菜单 = %v，期望 %v", got, want)
 	}
@@ -403,6 +405,7 @@ func TestCreatedPlaylistMenuKeepsDelete(t *testing.T) {
 		playlist:      map[int64]*playlistState{},
 		lastLyricLine: -2,
 	}
+	app.initSignals()
 	app.playlist[77] = &playlistState{
 		loaded: true,
 		info:   backend.SonglistSummary{ID: 77, Title: "自建", Songnum: 1},
@@ -415,7 +418,7 @@ func TestCreatedPlaylistMenuKeepsDelete(t *testing.T) {
 	if err := tester.RightClick("稻香"); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"下一首播放", "添加到队列", "-", "收藏", "添加到歌单", "-", "从歌单删除", "-", "跳转至", "更多操作"}
+	want := []string{"下一首播放", "添加到队列", "-", "收藏", "添加到歌单", "-", "从歌单删除", "-", "跳转至", "更多操作", "-", "评论"}
 	if got := tester.Menu(); !slices.Equal(got, want) {
 		t.Fatalf("自建歌单右键菜单 = %v，期望 %v", got, want)
 	}

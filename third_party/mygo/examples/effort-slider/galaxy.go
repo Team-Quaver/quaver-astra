@@ -5,6 +5,7 @@ import (
 	"math"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -13,20 +14,20 @@ import (
 // pixels, and dotted rays stream out of the brain.
 
 var (
-	galaxyStroke              = ui.Hex("#22137c")
-	galaxyFrom, galaxyTo      = ui.Hex("#8b91fd"), ui.Hex("#b781f3")
-	galaxyTrack, galaxyTrack2 = ui.Hex("#0f0a21"), ui.Hex("#3b2a78")
-	galaxyLabel               = ui.Hex("#8fd0f6")
+	galaxyStroke              = s.Hex("#22137c")
+	galaxyFrom, galaxyTo      = s.Hex("#8b91fd"), s.Hex("#b781f3")
+	galaxyTrack, galaxyTrack2 = s.Hex("#0f0a21"), s.Hex("#3b2a78")
+	galaxyLabel               = s.Hex("#8fd0f6")
 
 	// The colors of the pixels, the burst's and the rays'.
-	pixelColors = []ui.Color{
-		ui.Hex("#f472b6"), ui.Hex("#c084fc"), ui.Hex("#a78bfa"), ui.Hex("#818cf8"),
-		ui.Hex("#67e8f9"), ui.Hex("#7dd3fc"), ui.Hex("#f5f3ff"), ui.Hex("#e9d5ff"),
+	pixelColors = []s.Color{
+		s.Hex("#f472b6"), s.Hex("#c084fc"), s.Hex("#a78bfa"), s.Hex("#818cf8"),
+		s.Hex("#67e8f9"), s.Hex("#7dd3fc"), s.Hex("#f5f3ff"), s.Hex("#e9d5ff"),
 	}
-	burstColors = []ui.Color{
-		ui.Hex("#5b3cf0"), ui.Hex("#67e8f9"), ui.Hex("#ffffff"), ui.Hex("#f472b6"), ui.Hex("#a78bfa"),
+	burstColors = []s.Color{
+		s.Hex("#5b3cf0"), s.Hex("#67e8f9"), s.Hex("#ffffff"), s.Hex("#f472b6"), s.Hex("#a78bfa"),
 	}
-	rayColors = []ui.Color{ui.Hex("#5fb4bd"), ui.Hex("#9a9aac"), ui.Hex("#b3a8f0")}
+	rayColors = []s.Color{s.Hex("#5fb4bd"), s.Hex("#9a9aac"), s.Hex("#b3a8f0")}
 )
 
 const (
@@ -194,9 +195,9 @@ func drawSparkles(p *ui.Painter, cx, cy, g float32, secs float64) {
 		if a < 0.05 {
 			continue
 		}
-		color := ui.Hex("#ffffff")
+		color := s.Hex("#ffffff")
 		if i%3 == 0 {
-			color = ui.Hex("#7dd3fc")
+			color = s.Hex("#7dd3fc")
 		}
 		p.Fill(ui.Rect{X: x - 0.75, Y: y - 0.75, W: 1.5, H: 1.5}, color.Alpha(a), 0)
 	}
@@ -210,7 +211,7 @@ const glowSteps = 32
 
 // drawGlow draws a soft glow of color c and opacity a, radius r DIPs,
 // centered on (cx, cy).
-func drawGlow(p *ui.Painter, cx, cy, r float32, c ui.Color, a float32) {
+func drawGlow(p *ui.Painter, cx, cy, r float32, c s.Color, a float32) {
 	step := int(a*glowSteps + 0.5)
 	if step <= 0 {
 		return

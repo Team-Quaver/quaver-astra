@@ -2,52 +2,48 @@
 
 <!-- preview checkbox 220 -->
 
-`ui.Checkbox` 创建带标签的复选框，用于切换 `*bool` 的值：单击复选框或标签会勾选或取消勾选，获得键盘焦点后按 Space 也一样，`Changed` 报告这次操作。
+`ui.Checkbox` 创建一个带标签、切换 `*ui.Signal[bool]` 的复选框：单击复选框或它的标签会选中或取消选中它，复选框获得键盘焦点时按 Space 和 Enter 也一样。
 
 ```go
-ui.Checkbox(c, &app.settings.Sync, "Sync across devices")
-if ui.Checkbox(c, &app.showHidden, "Show hidden files").Changed() {
-	app.reload()
-}
+sync := ui.NewSignal(true)
+showHidden := ui.NewSignal(false)
+
+ui.Checkbox(sync, "Sync across devices")
+ui.Checkbox(showHidden, "Show hidden files")
 ```
 
-用户单击时，复选框会立即修改值：直接读取即可；需要进一步处理时，用 `Changed` 判断是否发生了操作。
-
-## 组
-
-`ui.CheckboxGroup` 在一组复选框上方创建一个总复选框，内部的复选框缩进显示，例如权限列表：全部勾选时，总复选框显示为勾选状态；部分勾选时显示为混合状态。单击总复选框，或在它获得焦点后按 Space，会全部勾选；若已全部勾选，则全部取消。`Changed` 报告这次操作。
+用户切换复选框时，复选框会自己更新信号。在绑定中读取信号以更新视图，或者在 `ui.Effect` 或 `ui.Watch` 中读取它以响应变化：
 
 ```go
-ui.CheckboxGroup(c, "Notifications", func() {
-	ui.Checkbox(c, &app.mail, "Mail")
-	ui.Checkbox(c, &app.calendar, "Calendar")
-	ui.Checkbox(c, &app.messages, "Messages")
+ui.Effect(func() {
+	reload(showHidden.Get())
 })
 ```
 
-## 混合
-
-`ui.CheckboxState` 是支持混合状态的复选框，如表头中的“全选”框：全部行都勾选时显示为勾选状态，部分行勾选时显示为混合状态。它设置 `*ui.CheckState`，取值为 `ui.CheckOff`、`ui.CheckOn` 或 `ui.CheckMixed`，混合状态下显示短横线；单击它，或在它获得焦点后按 Space，会勾选它，已勾选时则取消勾选，`Changed` 报告这次操作：
+标签为空时，复选框旁不显示文本；用 `Label` 为辅助技术命名它：
 
 ```go
-all := ui.CheckOff
-switch n := app.selected(); {
-case n == len(app.rows):
-	all = ui.CheckOn
-case n > 0:
-	all = ui.CheckMixed
-}
-if ui.CheckboxState(c, &all, "").Label("Select all").Changed() {
-	app.selectAll(all == ui.CheckOn)
-}
+ui.Checkbox(selected, "").Label("Select row")
 ```
 
-`CheckboxGroup` 就是这样一个复选框，位于它所容纳的复选框之上。
+## 分组
 
-## 无外观
+用 `ui.RoleGroup` 和一个命名该组的 `Label`，把相关的复选框放在一列中：
 
-`ui.CheckboxBase` 是无外观的复选框：单击一行即可切换它的 `*bool`，外观由你根据值绘制；`ui.CheckboxStateBase` 则设置 `*ui.CheckState`，如 `CheckboxState` 所做：见[自定义控件](custom-widgets.md)。
+```go
+ui.Text("Notifications").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+ui.Column().Style(s.Gap(6), s.Padding(0, 0, 0, 12)).
+	Role(ui.RoleGroup).Label("Notifications").Children(func() {
+	ui.Checkbox(mail, "Mail")
+	ui.Checkbox(calendar, "Calendar")
+	ui.Checkbox(messages, "Messages")
+})
+```
+
+## 状态与样式
+
+`Disabled` 接受一个 bool，或者一个返回 bool 的信号、memo 或函数，并跟随它。`Style` 合并到复选框自身的行样式之上。要做自己设计的复选框，使用 `ui.CheckboxBase(checked)`，或者用 `ui.CheckboxStateBase(state)` 做一个可以处于混合状态的复选框：见[自定义控件](custom-widgets.md#无外观的基础)。
 
 ## 辅助功能
 
-辅助技术将其识别为由标签命名的复选框，能读取勾选状态，并像单击一样切换它；支持混合状态的复选框还会报告混合状态。复选框组包含一个总复选框（部分勾选时为混合状态），以及由其标签命名的一组子复选框。
+辅助技术将其识别为以标签（或 `Label`）命名的复选框（`ui.RoleCheckBox`），处于选中或未选中状态，并像单击一样切换它。

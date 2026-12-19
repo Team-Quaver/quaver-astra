@@ -4,7 +4,9 @@ import (
 	"image"
 	"math"
 	"testing"
+	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -15,11 +17,12 @@ func pixelAt(img *image.RGBA, x, y int) [3]int {
 }
 
 func TestGlassPaintsOverWhatIsBehind(t *testing.T) {
-	g := Glass{}
-	view := func(c *ui.Context) {
-		ui.Box(c).Fill().Background(ui.RGB(20, 120, 220)).Children(func() {
-			ui.Row(c).Size(200, 44).Radius(22).Material(g).Children(func() {
-				ui.Text(c, "On glass")
+	g := ui.NewSignal(Glass{})
+	view := func() {
+		ui.Box().Style(filled(style.RGB(20, 120, 220))).Children(func() {
+			ui.Row().Style(style.Width(200), style.Height(44), style.Radius(22)).
+				MaterialFunc(func() ui.Material { return g.Get() }).Children(func() {
+				ui.Text("On glass")
 			})
 		})
 	}
@@ -38,7 +41,7 @@ func TestGlassPaintsOverWhatIsBehind(t *testing.T) {
 		t.Errorf("dark glass over blue is %v, not darker than light glass's %v", dark, light)
 	}
 	tt.SetDark(false)
-	g.Style = Clear
+	g.Set(Glass{Style: Clear})
 	tt.Frame()
 	if clear := pixelAt(tt.Image(), 300, 70); clear[0] >= light[0] {
 		t.Errorf("clear glass over blue is %v, not clearer than regular glass's %v", clear, light)
@@ -46,9 +49,9 @@ func TestGlassPaintsOverWhatIsBehind(t *testing.T) {
 }
 
 func TestInteractiveGlassGrowsWhilePressed(t *testing.T) {
-	view := func(c *ui.Context) {
-		ui.Box(c).Fill().Background(ui.RGB(0, 0, 0)).Children(func() {
-			ui.Box(c).Absolute().Left(50).Top(50).Size(200, 100).Radius(20).Material(Glass{Interactive: true})
+	view := func() {
+		ui.Box().Style(filled(style.RGB(0, 0, 0))).Children(func() {
+			ui.Box().Style(at(50, 50, 200, 100, 20)).Material(Glass{Interactive: true}).OnClick(func() {})
 		})
 	}
 	tt := ui.NewTester(view, 300, 200)
@@ -58,12 +61,12 @@ func TestInteractiveGlassGrowsWhilePressed(t *testing.T) {
 	// The pixel left of the glass's left edge, in the middle.
 	outside := func() int { return pixelAt(tt.Image(), 99, 200)[0] }
 	before := outside()
-	tt.Press(150, 100)
+	tt.Press(ui.Point{X: 150, Y: 100}, 0)
 	tt.Frame()
 	if grown := outside(); grown <= before+50 {
 		t.Errorf("pressed, the pixel left of the glass is %d, as before (%d)", grown, before)
 	}
-	tt.Release(150, 100)
+	tt.Release(ui.Point{X: 150, Y: 100})
 	tt.Frame()
 	if after := outside(); after != before {
 		t.Errorf("after the release, the pixel left of the glass is %d, not %d", after, before)
@@ -71,9 +74,9 @@ func TestInteractiveGlassGrowsWhilePressed(t *testing.T) {
 }
 
 func TestInteractiveGlassLightsOnHover(t *testing.T) {
-	view := func(c *ui.Context) {
-		ui.Box(c).Fill().Background(ui.RGB(0, 0, 0)).Children(func() {
-			ui.Box(c).Absolute().Left(40).Top(30).Size(240, 100).Radius(20).Material(Glass{Interactive: true})
+	view := func() {
+		ui.Box().Style(filled(style.RGB(0, 0, 0))).Children(func() {
+			ui.Box().Style(at(40, 30, 240, 100, 20)).Material(Glass{Interactive: true})
 		})
 	}
 	tt := ui.NewTester(view, 320, 160)
@@ -83,50 +86,22 @@ func TestInteractiveGlassLightsOnHover(t *testing.T) {
 	rim := func() int { return pixelAt(tt.Image(), 320, 62)[0] }
 	before := rim()
 	// The pointer enters the glass: its top rim lights.
-	tt.Move(160, 80)
+	tt.MoveTo(ui.Point{X: 160, Y: 80})
 	tt.Frame()
 	if hovered := rim(); hovered <= before {
 		t.Errorf("the rim is %v while hovered, not lighter than %v", hovered, before)
 	}
 	// Leaving it restores the rim.
-	tt.Move(10, 10)
+	tt.MoveTo(ui.Point{X: 10, Y: 10})
 	tt.Frame()
 	if after := rim(); after != before {
 		t.Errorf("the rim is %v after the pointer left, not %v", after, before)
 	}
 }
 
-// Panes close together merge into one surface; far apart, they do not.
-func TestGroupMergesNearPanes(t *testing.T) {
-	gap := float32(8)
-	view := func(c *ui.Context) {
-		ui.Box(c).Fill().Background(ui.RGB(0, 0, 0)).Children(func() {
-			g := NewGroup(c)
-			g.Radius = 22
-			g.Gap(gap).Children(func() {
-				g.Pane(ui.Box(c).Size(80, 44))
-				g.Pane(ui.Box(c).Size(80, 44))
-			})
-		})
-	}
-	tt := ui.NewTester(view, 320, 100)
-	tt.SetScale(2)
-	// The first pane ends at 80, the second starts at 88: their gap's
-	// middle is 84, which the glass bridges.
-	if p := pixelAt(tt.Image(), 168, 44); p[0] < 30 {
-		t.Errorf("the gap between close panes is %v, not glass", p)
-	}
-	// Far apart, nothing bridges the gap.
-	gap = 40
-	tt.Frame()
-	if p := pixelAt(tt.Image(), 200, 44); p[0] > 10 {
-		t.Errorf("the gap between far panes is %v, not the background", p)
-	}
-}
-
 func TestPaintInDrawing(t *testing.T) {
-	view := func(c *ui.Context) {
-		ui.Box(c).Fill().Background(ui.RGB(0, 0, 0)).Draw(func(p *ui.Painter, r ui.Rect) {
+	view := func() {
+		ui.Box().Style(filled(style.RGB(0, 0, 0))).Draw(func(p *ui.Painter, r ui.Rect) {
 			Paint(p, ui.Rect{X: 20, Y: 20, W: 100, H: 60}, 20, Glass{})
 		})
 	}
@@ -138,7 +113,7 @@ func TestPaintInDrawing(t *testing.T) {
 }
 
 func TestString(t *testing.T) {
-	if s := (Glass{Style: Clear, Tint: ui.RGB(1, 2, 3), Interactive: true}).String(); s != "glass clear tint(#010203ff) interactive" {
+	if s := (Glass{Style: Clear, Tint: style.RGB(1, 2, 3), Interactive: true}).String(); s != "glass clear tint(#010203ff) interactive" {
 		t.Errorf("String: %q", s)
 	}
 }
@@ -146,11 +121,11 @@ func TestString(t *testing.T) {
 // With Reduce Transparency, a glass pane, a blur and a scroll edge are
 // opaque: the theme's surfaces, not what is behind them.
 func TestReduceTransparency(t *testing.T) {
-	view := func(c *ui.Context) {
-		ui.Box(c).Fill().Background(ui.RGB(20, 120, 220)).Children(func() {
-			ui.Box(c).Absolute().Left(50).Top(20).Size(200, 60).Radius(12).Material(Glass{})
-			ui.Box(c).Absolute().Left(50).Top(100).Size(200, 40).Radius(8).Material(ScrollEdge{Hard: true})
-			ui.Box(c).Absolute().Left(50).Top(160).Size(200, 40).Radius(8).Material(Blur{Radius: 8})
+	view := func() {
+		ui.Box().Style(filled(style.RGB(20, 120, 220))).Children(func() {
+			ui.Box().Style(at(50, 20, 200, 60, 12)).Material(Glass{})
+			ui.Box().Style(at(50, 100, 200, 40, 8)).Material(ScrollEdge{Hard: true})
+			ui.Box().Style(at(50, 160, 200, 40, 8)).Material(Blur{Radius: 8})
 		})
 	}
 	tt := ui.NewTester(view, 320, 220)
@@ -192,9 +167,9 @@ func TestReduceTransparency(t *testing.T) {
 
 // High Contrast lights the glass's rim more.
 func TestHighContrastGlass(t *testing.T) {
-	view := func(c *ui.Context) {
-		ui.Box(c).Fill().Background(ui.RGB(0, 0, 0)).Children(func() {
-			ui.Box(c).Absolute().Left(40).Top(30).Size(240, 100).Radius(20).Material(Glass{})
+	view := func() {
+		ui.Box().Style(filled(style.RGB(0, 0, 0))).Children(func() {
+			ui.Box().Style(at(40, 30, 240, 100, 20)).Material(Glass{})
 		})
 	}
 	tt := ui.NewTester(view, 320, 160)
@@ -315,8 +290,8 @@ func TestPaneClarity(t *testing.T) {
 // lighter in light mode the less clear, the same for small panes.
 func TestClarityPaints(t *testing.T) {
 	gray := func(k float32, w, h float32) int {
-		view := func(c *ui.Context) {
-			ui.Box(c).Fill().Background(ui.RGB(0, 0, 0)).Draw(func(p *ui.Painter, r ui.Rect) {
+		view := func() {
+			ui.Box().Style(filled(style.RGB(0, 0, 0))).Draw(func(p *ui.Painter, r ui.Rect) {
 				Paint(p, ui.Rect{X: 10, Y: 10, W: w, H: h}, 20, Glass{Clarity: k})
 			})
 		}
@@ -373,5 +348,127 @@ func TestClarityClear(t *testing.T) {
 	}
 	if clear.rim != 0.5 || clear.bezel != 48 {
 		t.Errorf("rim and bezel: %+v", clear)
+	}
+}
+
+// filled is a box filling its parent with c.
+func filled(c style.Color) style.Attr {
+	return style.Of(style.Width(style.Fill), style.Height(style.Fill), style.Background(c))
+}
+
+// at is a box placed at (x, y) in its parent, w×h and rounded by r.
+func at(x, y, w, h, r float32) style.Attr {
+	return style.Of(style.Position(style.Absolute), style.Left(x), style.Top(y), style.Width(w), style.Height(h), style.Radius(r))
+}
+
+// A glass's tint following a signal paints the glass alone: one binding
+// runs, nothing is measured, and the rows around it copy what they
+// painted.
+func TestTintChangePaintsAlone(t *testing.T) {
+	tint := ui.NewSignal(style.RGB(255, 0, 0))
+	tt := ui.NewTester(func() {
+		ui.Column().Style(filled(style.RGB(20, 120, 220))).Children(func() {
+			for range 200 {
+				ui.Text("row")
+			}
+			ui.Box().Style(at(20, 20, 200, 44, 22)).MaterialFunc(func() ui.Material { return Glass{Tint: tint.Get()} })
+		})
+	}, 300, 400)
+	tt.SetScale(2)
+	before := pixelAt(tt.Image(), 200, 84)
+	s0 := tt.Stats()
+	tint.Set(style.RGB(0, 255, 0))
+	tt.Frame()
+	s := tt.Stats()
+	if d := s.Bindings - s0.Bindings; d != 1 {
+		t.Errorf("a new tint ran %d bindings", d)
+	}
+	if d := s.Measured - s0.Measured; d != 0 {
+		t.Errorf("a new tint measured %d nodes", d)
+	}
+	if d := s.Painted - s0.Painted; d > 3 {
+		t.Errorf("a new tint painted %d nodes", d)
+	}
+	if after := pixelAt(tt.Image(), 200, 84); after[1] <= before[1] || after[0] >= before[0] {
+		t.Errorf("tinted green, the glass is %v, from %v", after, before)
+	}
+}
+
+// The press grows an interactive glass over 150 ms, frame by frame, and
+// asks for no frame once it has.
+func TestInteractiveGlassAnimates(t *testing.T) {
+	tt := ui.NewTester(func() {
+		ui.Box().Style(filled(style.RGB(0, 0, 0))).Children(func() {
+			ui.Box().Style(at(50, 50, 200, 100, 20)).Material(Glass{Interactive: true}).OnClick(func() {})
+		})
+	}, 300, 200)
+	tt.SetScale(2)
+	outside := func() int { return pixelAt(tt.Image(), 99, 200)[0] }
+	before := outside()
+	tt.Press(ui.Point{X: 150, Y: 100}, 0)
+	tt.Frame()
+	first := outside()
+	tt.Advance(48 * time.Millisecond)
+	mid := outside()
+	for range 10 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	end := outside()
+	if !(before <= first && first < mid && mid <= end && end > before+50) {
+		t.Errorf("the pixel left of the glass goes %d, %d, %d, %d as it is pressed", before, first, mid, end)
+	}
+	if tt.FrameRequested() {
+		t.Error("grown, the glass asks for frames")
+	}
+}
+
+// Panes close together merge into one surface; far apart, they do not.
+// The glass follows the panes as they lay out anew.
+func TestGroupMergesNearPanes(t *testing.T) {
+	gap := ui.NewSignal(float32(8))
+	width := ui.NewSignal(float32(80))
+	view := func() {
+		ui.Box().Style(filled(style.RGB(0, 0, 0))).Children(func() {
+			g := NewGroup(Group{Radius: 22})
+			g.Style(style.Dynamic(func() style.Attr { return style.Of(style.Gap(gap.Get()), style.Width(300)) })).Children(func() {
+				g.Pane(ui.Box().Style(style.Dynamic(func() style.Attr {
+					return style.Of(style.Width(width.Get()), style.Height(44))
+				})))
+				g.Pane(ui.Box().Style(style.Width(80), style.Height(44)))
+			})
+		})
+	}
+	tt := ui.NewTester(view, 320, 100)
+	tt.SetScale(2)
+	// The first pane ends at 80, the second starts at 88: their gap's
+	// middle is 84, which the glass bridges.
+	if p := pixelAt(tt.Image(), 168, 44); p[0] < 30 {
+		t.Errorf("the gap between close panes is %v, not glass", p)
+	}
+	// Far apart, nothing bridges the gap.
+	gap.Set(40)
+	tt.Frame()
+	if p := pixelAt(tt.Image(), 200, 44); p[0] > 10 {
+		t.Errorf("the gap between far panes is %v, not the background", p)
+	}
+	// The first pane grows over where the gap was: the glass follows.
+	width.Set(116)
+	tt.Frame()
+	if p := pixelAt(tt.Image(), 200, 44); p[0] < 30 {
+		t.Errorf("the first pane, grown, is %v there, not glass", p)
+	}
+	// A negative Merge keeps close panes apart.
+	tt2 := ui.NewTester(func() {
+		ui.Box().Style(filled(style.RGB(0, 0, 0))).Children(func() {
+			g := NewGroup(Group{Radius: 22, Merge: -1})
+			g.Style(style.Gap(8)).Children(func() {
+				g.Pane(ui.Box().Style(style.Width(80), style.Height(44)))
+				g.Pane(ui.Box().Style(style.Width(80), style.Height(44)))
+			})
+		})
+	}, 320, 100)
+	tt2.SetScale(2)
+	if p := pixelAt(tt2.Image(), 168, 44); p[0] > 10 {
+		t.Errorf("the gap between unmerged panes is %v, not the background", p)
 	}
 }

@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -17,15 +19,14 @@ import (
 // as WebKit's aria-errormessage), which it names only while invalid.
 func TestAccessDescribedByErrorMessageSearch(t *testing.T) {
 	var frames atomic.Int32
-	var bad atomic.Bool
-	bad.Store(true)
-	view := func(c *ui.Context) {
-		frames.Add(1)
-		var query string
-		ui.Column(c).Fill().Padding(20).Gap(10).Children(func() {
-			hint := ui.Text(c, "Titles only")
-			msg := ui.Text(c, "Type a word")
-			ui.TextInput(c, &query).Label("Find").Search().DescribedBy(hint).Invalid(bad.Load()).ErrorMessage(msg)
+	query := ui.NewSignal("")
+	bad := ui.NewSignal(true)
+	view := func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20), style.Gap(10)).Draw(countFrames(&frames)).Children(func() {
+			hint := ui.Text("Titles only")
+			msg := ui.Text("Type a word")
+			ui.TextInput(query).Label("Find").Access(func(n *platform.AccessNode) { n.States |= platform.AccessSearch }).
+				DescribedBy(hint).Invalid(bad).ErrorMessage(msg)
 		})
 	}
 	w := newWindow(t, mygo.WindowOptions{Title: "Relations", Width: 400, Height: 300, Content: ui.View(view)})
@@ -41,8 +42,7 @@ func TestAccessDescribedByErrorMessageSearch(t *testing.T) {
 			return ok && (named || c.attr == "AXSubrole") && strings.Contains(v, c.want)
 		})
 	}
-	bad.Store(false)
-	w.Invalidate()
+	mygo.RunOnMain(func() { bad.Set(false) })
 	eventually(t, "the valid field", func() bool {
 		v, _, named, ok := axAttribute(w, "Find", "AXErrorMessageElements")
 		help, _, _, _ := axAttribute(w, "Find", "AXHelp")

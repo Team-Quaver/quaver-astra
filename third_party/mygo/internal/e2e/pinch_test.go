@@ -8,33 +8,28 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-// A touchpad's pinch over an element of native UI comes to it as
-// InputZoom, with the scale and where the pointer is over the element.
+// A touchpad's pinch over an element of native UI comes to it (OnPinch),
+// with the scale and where the pointer is over the element, and not to
+// the element around it.
 func TestPinchZooms(t *testing.T) {
 	type zoom struct{ x, y, scale float32 }
 	var got atomic.Pointer[zoom]
 	var drawn atomic.Bool
 	var missed atomic.Pointer[zoom] // a pinch outside the element
-	view := func(c *ui.Context) {
-		ui.Box(c).Fill().HandleInput(func(ev ui.InputEvent) bool {
-			if ev.Kind == ui.InputZoom {
-				missed.Store(&zoom{ev.X, ev.Y, ev.Scale})
-			}
-			return false
+	view := func() {
+		ui.Box().Style(fill).OnPinch(func(p ui.Pinch) {
+			missed.Store(&zoom{p.X, p.Y, p.Scale})
 		}).Children(func() {
-			ui.Box(c).Absolute().Left(40).Top(30).Size(200, 120).HandleInput(func(ev ui.InputEvent) bool {
-				if ev.Kind != ui.InputZoom {
-					return false
-				}
-				z := zoom{ev.X, ev.Y, ev.Scale}
-				if p := got.Load(); p != nil {
-					z.scale *= p.scale
+			ui.Box().Style(style.Position(style.Absolute), style.Left(40), style.Top(30), style.Width(200), style.Height(120)).OnPinch(func(p ui.Pinch) {
+				z := zoom{p.X, p.Y, p.Scale}
+				if last := got.Load(); last != nil {
+					z.scale *= last.scale
 				}
 				got.Store(&z)
-				return true
 			}).Draw(func(*ui.Painter, ui.Rect) { drawn.Store(true) })
 		})
 	}

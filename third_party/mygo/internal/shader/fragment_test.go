@@ -131,6 +131,36 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	}
 }
 
+// A held uint index built from an untyped shift and a multi-assigned uint
+// constant both declare uint temporaries, as GLSL ES requires.
+func TestHeldUintIndex(t *testing.T) {
+	src := `package main
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	var a [8]int
+	u := uint(1)
+	i := uint(0)
+	i, a[(1<<u)+i] = 3, int(pos.x)
+	return vec4(float(i), float(a[2]), float(a[5]), 1)
+}
+`
+	p, err := shader.CompileFragment([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := glsl.Fragment(p, "shaderFragment", glsl.Options{FlipY: "flipY"})
+	for _, want := range []string{
+		"uint l5 = 0u;",
+		"uint l7 = 0u;",
+		"l5 = 3u;",
+		"l7 = ((1u) << (l3)) + (l4);",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in\n%s", want, got)
+		}
+	}
+}
+
 // Redeclaring a function MyGo declares for shaders is an error at the
 // shader's declaration, not in MyGo's source after it.
 func TestRedeclaredBridge(t *testing.T) {

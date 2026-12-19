@@ -64,6 +64,10 @@ type sessionSong struct {
 	Interval  float64         `json:"interval,omitempty"`
 	SongID    int64           `json:"songId,omitempty"`
 	SongType  int64           `json:"songType,omitempty"`
+	// MediaMid 必须随存档走：高档位取流用它拼文件名，很多歌它与 mid 不同源
+	// （ZHU《Take My Soul》：media_mid=003WHNKV1CpO4Y / mid=004GecVY3pnHa3）。
+	// 丢了它，重启后重挂流就会拿错误的文件名去请求，无损静默降档。
+	MediaMid string `json:"mediaMid,omitempty"`
 
 	// 微云网盘条目：恢复会话后仍能按原 file_id 取流、按 key 读封面/歌词。
 	CloudFileID   string `json:"cloudFileId,omitempty"`
@@ -95,6 +99,7 @@ func songToSession(s Song) sessionSong {
 		Mid: s.Mid, Name: s.Name, Title: s.Title, Subtitle: s.Subtitle,
 		Artists: s.Artists, Album: s.Album, AlbumPmid: s.AlbumPmid,
 		AlbumMid: s.AlbumMid, Interval: s.Interval, SongID: s.SongID, SongType: s.SongType,
+		MediaMid:    s.MediaMid,
 		CloudFileID: s.CloudFileID, CloudKey: s.CloudKey, CloudName: s.CloudName,
 		CloudHasCover: s.CloudHasCover,
 	}
@@ -112,6 +117,7 @@ func sessionToSong(ss sessionSong) Song {
 		Mid: ss.Mid, Name: ss.Name, Title: ss.Title, Subtitle: ss.Subtitle,
 		Artists: ss.Artists, Album: ss.Album, AlbumPmid: ss.AlbumPmid,
 		AlbumMid: ss.AlbumMid, Interval: ss.Interval, SongID: ss.SongID, SongType: ss.SongType,
+		MediaMid:    ss.MediaMid,
 		CloudFileID: ss.CloudFileID, CloudKey: ss.CloudKey, CloudName: ss.CloudName,
 		CloudHasCover: ss.CloudHasCover,
 	}

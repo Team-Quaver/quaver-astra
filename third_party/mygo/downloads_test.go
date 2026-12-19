@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo/internal/fake"
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/wait"
+	"github.com/egoist/mygo/ui"
 )
 
 func TestDownloadEvents(t *testing.T) {
@@ -133,8 +134,6 @@ func TestDownloadProgressAndControl(t *testing.T) {
 	}
 }
 
-// Controls made in a listener whose event another listener prevents, or
-// made by a page that never got to download, control nothing.
 func TestDownloadControlPrevented(t *testing.T) {
 	dir := t.TempDir()
 	App.SetPath(PathDownloads, dir)
@@ -156,9 +155,6 @@ func TestDownloadControlPrevented(t *testing.T) {
 	}
 }
 
-// A handler that panics while a download is served from it fails the
-// download, before it started or with part of the file written, which is
-// removed. The app goes on.
 func TestDownloadSchemePanic(t *testing.T) {
 	dir := t.TempDir()
 	App.SetPath(PathDownloads, dir)
@@ -197,8 +193,6 @@ func TestDownloadSchemePanic(t *testing.T) {
 	}
 }
 
-// slowScheme serves size bytes in paced chunks from proto, so a download
-// of it is still running when its first progress arrives.
 func slowScheme(t *testing.T, proto string, size int) {
 	t.Helper()
 	if err := Protocol.HandleFunc(proto, func(w http.ResponseWriter, r *http.Request) {
@@ -249,9 +243,6 @@ func TestSchemeDownloadCanceled(t *testing.T) {
 	}
 }
 
-// startPausedSchemeDownload starts a paced scheme download and pauses it
-// on its first progress, so its handler is blocked in Write, and returns
-// the window and the channel that closes when the handler returns.
 func startPausedSchemeDownload(t *testing.T) (*Window, *fake.Window, chan struct{}) {
 	t.Helper()
 	dir := t.TempDir()
@@ -311,57 +302,6 @@ func TestSchemeDownloadPausedUserClose(t *testing.T) {
 	wait.For(t, "the handler to return", closed)
 }
 
-// A handler tells the page whose download it serves, as it does for the
-// page's other requests: that of a window, or of a web view in one.
-func TestDownloadSchemeCaller(t *testing.T) {
-	dir := t.TempDir()
-	App.SetPath(PathDownloads, dir)
-	defer App.SetPath(PathDownloads, "")
-	w, fw := testWindow(t, WindowOptions{})
-	show := true
-	host, v, _, fv := webViewWindow(t, &show)
-	type caller struct {
-		win  *Window
-		page *Page
-	}
-	asked := make(chan caller, 1)
-	if err := Protocol.HandleFunc("dlcaller", func(w http.ResponseWriter, r *http.Request) {
-		asked <- caller{CallerWindow(r.Context()), CallerPage(r.Context())}
-		w.Write([]byte("ok"))
-	}); err != nil {
-		t.Fatal(err)
-	}
-	defer Protocol.Unhandle("dlcaller")
-	for _, tt := range []struct {
-		name string
-		fw   *fake.Window
-		want caller
-	}{
-		{"window", fw, caller{w, w.Page()}},
-		{"web view", fv.Window, caller{host, v.Page()}},
-	} {
-		done := make(chan *Download, 1)
-		off := tt.want.page.OnDownloadDone(func(d *Download) { done <- d })
-		onMain(func() { tt.fw.H.SchemeDownload("dlcaller://localhost/a.txt") })
-		select {
-		case d := <-done:
-			if d.Err != nil {
-				t.Errorf("%s: %v", tt.name, d.Err)
-			}
-			if got := <-asked; got != tt.want {
-				t.Errorf("%s: the handler was asked by %v, want %v", tt.name, got, tt.want)
-			}
-		case <-time.After(wait.Guard):
-			t.Fatalf("%s: the download did not finish", tt.name)
-		}
-		off()
-	}
-}
-
-// Controls the listener kept, used later from outside it (a button, say),
-// reach a scheme download's writer: Pause holds the handler, Resume lets
-// it finish whole, and a Cancel of another one ends it with
-// ErrDownloadCanceled.
 func TestSchemeDownloadControlsLater(t *testing.T) {
 	dir := t.TempDir()
 	App.SetPath(PathDownloads, dir)
@@ -423,8 +363,6 @@ func TestSchemeDownloadControlsLater(t *testing.T) {
 	}
 }
 
-// An OnProgress from the OnWillDownload listener, before the backend
-// keeps the download, has the engine watch it once it does.
 func TestDownloadWatchedFromListener(t *testing.T) {
 	dir := t.TempDir()
 	App.SetPath(PathDownloads, dir)
@@ -458,36 +396,6 @@ func TestDownloadWatchedFromListener(t *testing.T) {
 	onMain(func() { fw.H.DownloadFinished("https://x/w", path, nil) })
 }
 
-// A web view's download is the web view's engine's: its controls reach
-// that, not the page of the window it shows in.
-func TestWebViewDownloadControls(t *testing.T) {
-	dir := t.TempDir()
-	App.SetPath(PathDownloads, dir)
-	defer App.SetPath(PathDownloads, "")
-	show := true
-	host, v, _, fv := webViewWindow(t, &show)
-	var c *DownloadControl
-	defer v.Page().OnWillDownload(func(e *DownloadEvent) { c = ControlDownload(e) })()
-	path := onMainValue(func() string { return fv.H.DownloadStarted("https://x/v", "v.bin") })
-	if c == nil {
-		t.Fatal("the web view's page heard of no download")
-	}
-	c.Cancel()
-	controls := func(fw *fake.Window) []string {
-		return onMainValue(func() []string { return append([]string(nil), fw.DownloadControls...) })
-	}
-	if got, want := controls(fv.Window), []string{"cancel https://x/v " + path}; !slices.Equal(got, want) {
-		t.Errorf("the web view's controls = %v, want %v", got, want)
-	}
-	if got := controls(onMainValue(func() *fake.Window { return host.native.(*fake.Window) })); len(got) != 0 {
-		t.Errorf("the host window's controls = %v, want none", got)
-	}
-}
-
-// A listener that runs the event loop, as a save dialog does, may hear of
-// other downloads before it returns: each keeps its own controls, and an
-// engine's download started there is not taken for the scheme download
-// being announced.
 func TestDownloadControlsNested(t *testing.T) {
 	dir := t.TempDir()
 	App.SetPath(PathDownloads, dir)
@@ -547,5 +455,78 @@ func TestDownloadControlsNested(t *testing.T) {
 	inner.Cancel() // ended: nothing to cancel
 	if d := wait.For(t, "the engine's download to end", done); !errors.Is(d.Err, ErrDownloadCanceled) || errors.Unwrap(d.Err) != nil {
 		t.Errorf("Err = %v, want ErrDownloadCanceled itself (platform's equals it)", d.Err)
+	}
+}
+
+// A handler tells the page whose download it serves, as it does for the
+// page's other requests: that of a window, or of a web view in one.
+func TestDownloadSchemeCaller(t *testing.T) {
+	dir := t.TempDir()
+	App.SetPath(PathDownloads, dir)
+	defer App.SetPath(PathDownloads, "")
+	w, fw := testWindow(t, WindowOptions{})
+	show := ui.NewSignal(true)
+	host, v, _, fv := webViewWindow(t, show)
+	type caller struct {
+		win  *Window
+		page *Page
+	}
+	asked := make(chan caller, 1)
+	if err := Protocol.HandleFunc("dlcaller", func(w http.ResponseWriter, r *http.Request) {
+		asked <- caller{CallerWindow(r.Context()), CallerPage(r.Context())}
+		w.Write([]byte("ok"))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer Protocol.Unhandle("dlcaller")
+	for _, tt := range []struct {
+		name string
+		fw   *fake.Window
+		want caller
+	}{
+		{"window", fw, caller{w, w.Page()}},
+		{"web view", fv.Window, caller{host, v.Page()}},
+	} {
+		done := make(chan *Download, 1)
+		off := tt.want.page.OnDownloadDone(func(d *Download) { done <- d })
+		onMain(func() { tt.fw.H.SchemeDownload("dlcaller://localhost/a.txt") })
+		select {
+		case d := <-done:
+			if d.Err != nil {
+				t.Errorf("%s: %v", tt.name, d.Err)
+			}
+			if got := wait.For(t, tt.name+"'s ask", asked); got != tt.want {
+				t.Errorf("%s: the handler was asked by %v, want %v", tt.name, got, tt.want)
+			}
+		case <-time.After(wait.Guard):
+			t.Fatalf("%s: the download did not finish", tt.name)
+		}
+		off()
+	}
+}
+
+// A web view's download is the web view's engine's: its controls reach
+// that, not the page of the window it shows in.
+func TestWebViewDownloadControls(t *testing.T) {
+	dir := t.TempDir()
+	App.SetPath(PathDownloads, dir)
+	defer App.SetPath(PathDownloads, "")
+	show := ui.NewSignal(true)
+	host, v, _, fv := webViewWindow(t, show)
+	var c *DownloadControl
+	defer v.Page().OnWillDownload(func(e *DownloadEvent) { c = ControlDownload(e) })()
+	path := onMainValue(func() string { return fv.H.DownloadStarted("https://x/v", "v.bin") })
+	if c == nil {
+		t.Fatal("the web view's page heard of no download")
+	}
+	c.Cancel()
+	controls := func(fw *fake.Window) []string {
+		return onMainValue(func() []string { return append([]string(nil), fw.DownloadControls...) })
+	}
+	if got, want := controls(fv.Window), []string{"cancel https://x/v " + path}; !slices.Equal(got, want) {
+		t.Errorf("the web view's controls = %v, want %v", got, want)
+	}
+	if got := controls(onMainValue(func() *fake.Window { return host.native.(*fake.Window) })); len(got) != 0 {
+		t.Errorf("the host window's controls = %v, want none", got)
 	}
 }

@@ -5,6 +5,7 @@ package mygo
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -185,4 +186,102 @@ func TestSecretsUnsupported(t *testing.T) {
 	if err := Secrets.Set("k", []byte("v")); !errors.Is(err, errors.ErrUnsupported) {
 		t.Errorf("Set without a store = %v, want errors.ErrUnsupported", err)
 	}
+}
+
+// TestSecretOptions checks that Set stores a secret as its options say,
+// a presence of this device only, and that Get asks for a presence with
+// the app's prompt.
+func TestSecretOptions(t *testing.T) {
+	t.Cleanup(func() {
+		Secrets.Delete("plain")
+		Secrets.Delete("device")
+		Secrets.Delete("bound")
+		fb.OnSecretPrompt(nil)
+	})
+	for _, c := range []struct {
+		key  string
+		opts []SecretOptions
+		want platform.SecretOptions
+	}{
+		{"plain", nil, platform.SecretOptions{}},
+		{"device", []SecretOptions{{ThisDeviceOnly: true}}, platform.SecretOptions{ThisDeviceOnly: true}},
+		{"bound", []SecretOptions{{Presence: SecretPresenceBiometry}}, platform.SecretOptions{ThisDeviceOnly: true, Presence: platform.SecretPresenceBiometry}},
+	} {
+		if err := Secrets.Set(c.key, []byte(c.key), c.opts...); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := fb.StoredSecretOptions(appID(), c.key); !ok || got != c.want {
+			t.Errorf("%s stored with %+v, want %+v", c.key, got, c.want)
+		}
+	}
+
+	var prompts []string
+	fb.OnSecretPrompt(func(service, account, prompt string) error {
+		prompts = append(prompts, account+": "+prompt)
+		return nil
+	})
+	if v, err := Secrets.Prompt("Sign in").Get("plain"); err != nil || string(v) != "plain" {
+		t.Errorf("Get of a plain secret = %q, %v", v, err)
+	}
+	if v, err := Secrets.Prompt("Sign in").Get("bound"); err != nil || string(v) != "bound" {
+		t.Errorf("Get of a bound secret = %q, %v", v, err)
+	}
+	if v, err := Secrets.Get("bound"); err != nil || string(v) != "bound" {
+		t.Errorf("Get without a prompt = %q, %v", v, err)
+	}
+	if want := []string{"bound: Sign in", "bound: "}; !slices.Equal(prompts, want) {
+		t.Errorf("prompts = %q, want %q", prompts, want)
+	}
+
+	// Setting it again replaces its options too.
+	if err := Secrets.Set("bound", []byte("plain now")); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := fb.StoredSecretOptions(appID(), "bound"); got != (platform.SecretOptions{}) {
+		t.Errorf("after a plain Set the secret has %+v", got)
+	}
+
+	if err := Secrets.Set("odd", []byte("x"), SecretOptions{Presence: 7}); err == nil {
+		t.Error("Set with an unknown presence succeeded")
+	}
+	if _, ok := fb.StoredSecret(appID(), "odd"); ok {
+		t.Error("a secret with an unknown presence was stored")
+	}
+	// Prompt and Service go together.
+	if s := Secrets.Prompt("p").Service("svc"); s.prompt != "p" || s.service != "svc" {
+		t.Errorf("Prompt then Service = %+v", s)
+	}
+}
+
+// TestSecretPromptErrors checks that the user's cancel and an item that
+// can't be read anymore come back as the errors an app tells apart.
+func TestSecretPromptErrors(t *testing.T) {
+	t.Cleanup(func() {
+		Secrets.Delete("bound")
+		fb.OnSecretPrompt(nil)
+	})
+	if err := Secrets.Set("bound", []byte("x"), SecretOptions{Presence: SecretPresenceUser}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []error{ErrSecretCanceled, ErrSecretInvalidated} {
+		fb.OnSecretPrompt(func(string, string, string) error { return want })
+		if v, err := Secrets.Get("bound"); err != want || v != nil {
+			t.Errorf("Get = %q, %v; want %v", v, err, want)
+		}
+	}
+	// A presence the store can't keep is errors.ErrUnsupported.
+	fb.SetSecretError(platform.Unsupported("no presence here"))
+	t.Cleanup(func() { fb.SetSecretError(nil) })
+	if err := Secrets.Set("bound", []byte("x"), SecretOptions{Presence: SecretPresenceUser}); !errors.Is(err, errors.ErrUnsupported) {
+		t.Errorf("Set = %v, want errors.ErrUnsupported", err)
+	}
+}
+
+func TestSecretsSetTwoOptions(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("Set with two options values did not panic")
+		}
+	}()
+	Secrets.Set("two", nil, SecretOptions{}, SecretOptions{})
 }

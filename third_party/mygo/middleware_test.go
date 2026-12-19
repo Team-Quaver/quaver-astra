@@ -292,25 +292,21 @@ func TestInterceptConcurrentWithCalls(t *testing.T) {
 	svc := bindMiddlewareService("mwConcurrent")
 	var wg sync.WaitGroup
 	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for range 20 {
 				w := &Window{}
 				handleCall(w, context.Background(), `{"id":1,"k":"tok","m":"mwConcurrent.Echo","a":["hi",3]}`, true)
 			}
-		}()
+		})
 	}
 	for range 4 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for range 20 {
 				Intercept(func(ctx context.Context, call CallInfo, next func(context.Context) (any, error)) (any, error) {
 					return next(ctx)
 				})
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	svc.mu.Lock()

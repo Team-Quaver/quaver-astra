@@ -339,17 +339,18 @@ func (g *goGen) method(it *Interface, m *Method) {
 		if len(funcs) > 0 {
 			funcList = "[]uint64{" + strings.Join(funcs, ", ") + "}"
 		}
-		prepare := "func() (*_native.Encoder, []uint64) {\n"
+		var prepare strings.Builder
+		prepare.WriteString("func() (*_native.Encoder, []uint64) {\n")
 		for _, s := range pre {
-			prepare += s + "\n"
+			prepare.WriteString(s + "\n")
 		}
-		prepare += encode + "return " + args + ", " + funcList + "\n}"
+		prepare.WriteString(encode + "return " + args + ", " + funcList + "\n}")
 		T := g.w.goType(ref{m.Result, g.m})
 		dec := g.w.goDec(ref{m.Result, g.m})
 		if m.Result.Kind == InterfaceType {
 			dec = wrapName(m.Result) + "(" + dec + ")"
 		}
-		expr := fmt.Sprintf("_native.Stream(_ctx, _x.NativeObject(), %q, %s, %s, func(_d *_native.Decoder) %s { return %s }%s)", sym, flags, prepare, T, dec, prefixComma(keep))
+		expr := fmt.Sprintf("_native.Stream(_ctx, _x.NativeObject(), %q, %s, %s, func(_d *_native.Decoder) %s { return %s }%s)", sym, flags, prepare.String(), T, dec, prefixComma(keep))
 		if m.Stream == 1 {
 			expr = "_native.Seq(" + expr + ")"
 		}

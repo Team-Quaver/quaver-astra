@@ -13,8 +13,10 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync/atomic"
 	"unicode/utf16"
 	"unicode/utf8"
+	"unsafe"
 )
 
 // ChunkBytes is the most bytes a leaf holds.
@@ -27,6 +29,57 @@ type Node struct {
 	text        string // only leaves own bytes
 	sum         Summary
 	height      int
+	// newlines, of a leaf, is where its line feeds are (*lineIndex), made
+	// the first time a line is looked for in it (lines): a leaf never
+	// changes, and versions of a text share it.
+	newlines unsafe.Pointer
+}
+
+// lineIndex is where the line feeds of a leaf are: at bytes and at runes.
+type lineIndex struct{ bytes, runes []uint16 }
+
+// lines returns where the line feeds of leaf n are, in bytes and runes.
+func (n *Node) lines() *lineIndex {
+	if p := atomic.LoadPointer(&n.newlines); p != nil {
+		return (*lineIndex)(p)
+	}
+	x := &lineIndex{bytes: make([]uint16, 0, n.sum.Lines), runes: make([]uint16, 0, n.sum.Lines)}
+	runes := 0
+	for i := 0; i < len(n.text); {
+		k := strings.IndexByte(n.text[i:], '\n')
+		if k < 0 {
+			break
+		}
+		runes += utf8.RuneCountInString(n.text[i : i+k])
+		x.bytes = append(x.bytes, uint16(i+k))
+		x.runes = append(x.runes, uint16(runes))
+		runes++
+		i += k + 1
+	}
+	atomic.StorePointer(&n.newlines, unsafe.Pointer(x))
+	return x
+}
+
+// LineStartRunes returns the rune line starts at, as Prefix of LineStart
+// counts it, without counting the runes before it in its chunk.
+func LineStartRunes(n *Node, line int) int {
+	if line <= 0 {
+		return 0
+	}
+	if line > Sum(n).Lines {
+		return Sum(n).Runes
+	}
+	runes := 0
+	for n.left != nil {
+		if line <= n.left.sum.Lines {
+			n = n.left
+		} else {
+			line -= n.left.sum.Lines
+			runes += n.left.sum.Runes
+			n = n.right
+		}
+	}
+	return runes + int(n.lines().runes[line-1]) + 1
 }
 
 // Summary counts a text: its bytes, runes, UTF-16 units and newlines.
@@ -53,38 +106,42 @@ func height(n *Node) int {
 
 // Summarize counts s.
 func Summarize(s string) Summary {
-	n := CountRunes(s)
-	return Summary{len(s), n, unitsForRunes(s, n), strings.Count(s, "\n")}
+	n, extra := len(s), 0
+	if !isASCII(s) {
+		// Count runes and supplementary characters in the same pass.
+		n = 0
+		for _, r := range s {
+			n++
+			if r > 0xffff {
+				extra++
+			}
+		}
+	}
+	return Summary{len(s), n, n + extra, strings.Count(s, "\n")}
 }
 
 // CountRunes counts the runes of s, ASCII eight bytes at a time, as most
 // code and logs are.
 func CountRunes(s string) int {
-	all := s
+	if isASCII(s) {
+		return len(s)
+	}
+	return utf8.RuneCountInString(s)
+}
+
+func isASCII(s string) bool {
 	for len(s) >= 8 {
 		if binary.LittleEndian.Uint64([]byte(s))&0x8080808080808080 != 0 {
-			return utf8.RuneCountInString(all)
+			return false
 		}
 		s = s[8:]
 	}
 	for i := range len(s) {
 		if s[i] >= utf8.RuneSelf {
-			return utf8.RuneCountInString(all)
+			return false
 		}
 	}
-	return len(all)
-}
-
-func unitsForRunes(s string, n int) int {
-	if n == len(s) {
-		return n
-	}
-	for _, r := range s {
-		if r > 0xffff {
-			n++
-		}
-	}
-	return n
+	return true
 }
 
 func leaf(s string) *Node {
@@ -149,10 +206,16 @@ func Join(a, b *Node) *Node {
 func Build(s string) *Node {
 	var leaves []*Node
 	for start := 0; start < len(s); {
-		end := start
-		for end < len(s) && end-start < ChunkBytes {
-			_, n := utf8.DecodeRuneInString(s[end:])
-			end += n
+		end := start + min(ChunkBytes, len(s)-start)
+		if end < len(s) && !utf8.RuneStart(s[end]) {
+			// Only a rune starting in the preceding three bytes can cross
+			// the cut. Decode forward to keep malformed bytes one byte each.
+			cut := end
+			end -= utf8.UTFMax - 1
+			for end < cut {
+				_, n := utf8.DecodeRuneInString(s[end:])
+				end += n
+			}
 		}
 		leaves = append(leaves, leaf(s[start:end]))
 		start = end
@@ -356,8 +419,8 @@ func LineStart(n *Node, line int) int {
 		}
 	}
 	from := 0
-	for range line {
-		from += strings.IndexByte(n.text[from:], '\n') + 1
+	if line > 0 {
+		from = int(n.lines().bytes[line-1]) + 1
 	}
 	return offset + from
 }

@@ -1,0 +1,83 @@
+// The window's edges glowing while the assistant works: its outline
+// stroked inside the edge with a conic gradient of the glow's colors,
+// as a crisp line and lines blurred over it, a layer each, as the SwiftUI
+// recreation of Apple Intelligence's glow stacks them
+// (jacobamobin/AppleIntelligenceGlowEffect).
+
+// Stops are the gradient's stops around the window, from its right
+// clockwise: each a color in Oklab, in which SwiftUI blends a gradient's
+// colors, and where it lies, from 0 to 1, in order.
+var Stops [8]vec4
+
+// Corner is the radius of the window's corners, and Opacity how much the
+// edges glow.
+var Corner float
+var Opacity float
+
+// covered returns how much a line along the edge, width wide inside it and
+// blurred to a standard deviation of sigma, covers a pixel d deep inside
+// the edge: a Gaussian's cumulative distribution, approximated by a
+// logistic curve, across the line's two sides.
+func covered(d, width, sigma float) float {
+	if sigma == 0 {
+		return clamp(width-d+0.5, 0, 1) * clamp(d+0.5, 0, 1)
+	}
+	return 1/(1+exp(-1.702*(width-d)/sigma)) - 1/(1+exp(1.702*d/sigma))
+}
+
+// encode returns a linear sRGB value encoded.
+func encode(v float) float {
+	v = clamp(v, 0, 1)
+	if v <= 0.0031308 {
+		return v * 12.92
+	}
+	return 1.055*pow(v, 1/2.4) - 0.055
+}
+
+// srgb returns Oklab's color lab in sRGB.
+func srgb(lab vec3) vec3 {
+	l := lab.x + 0.3963377774*lab.y + 0.2158037573*lab.z
+	m := lab.x - 0.1055613458*lab.y - 0.0638541728*lab.z
+	s := lab.x - 0.0894841775*lab.y - 1.2914855480*lab.z
+	l, m, s = l*l*l, m*m*m, s*s*s
+	return vec3(encode(4.0767416621*l-3.3077115913*m+0.2309699292*s),
+		encode(-1.2684380046*l+2.6097574011*m-0.3413193965*s),
+		encode(-0.0041960863*l-0.7034186147*m+1.7076147010*s))
+}
+
+// gradient returns the gradient's color at, in turns from the right
+// clockwise, in Oklab.
+func gradient(at float) vec3 {
+	at = fract(at + 1)
+	lab := Stops[0].xyz
+	for i := 1; i < 8; i++ {
+		a := Stops[i-1]
+		b := Stops[i]
+		if at >= a.w && at <= b.w {
+			lab = mix(a.xyz, b.xyz, (at-a.w)/max(b.w-a.w, 0.000001))
+		}
+	}
+	return lab
+}
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	size := rectSize()
+	p := pos - 0.5*size
+	d := -roundRect(p, 0.5*size, Corner)
+	// The layers, each the line's width and its blur (SwiftUI's radius,
+	// whose standard deviation is 0.95 of it): what shows through them
+	// all.
+	clear := (1 - covered(d, 6, 0)) * (1 - covered(d, 9, 0.95*4)) *
+		(1 - covered(d, 11, 0.95*12)) * (1 - covered(d, 15, 0.95*15))
+	alpha := (1 - clear) * Opacity
+	if alpha <= 0 {
+		return vec4(0)
+	}
+	// The colors where the pixel lies around the window, averaged over
+	// an arc about as long as the layers' blur, which blends them along
+	// the edges as blurring the layers does.
+	at := atan2(p.y, p.x) / 6.2831853
+	da := 8 / max(length(p), 1) / 6.2831853
+	lab := (gradient(at-2*da) + 4*gradient(at-da) + 6*gradient(at) + 4*gradient(at+da) + gradient(at+2*da)) / 16
+	return vec4(srgb(lab)*alpha, alpha)
+}

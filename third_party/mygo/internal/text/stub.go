@@ -2,7 +2,6 @@ package text
 
 import (
 	"errors"
-	"math"
 
 	"github.com/egoist/mygo/internal/scene"
 )
@@ -48,7 +47,7 @@ func (e *stubEngine) decorate(decoRange) []Stroke { return nil }
 
 func (e *stubEngine) join() bool { return false }
 
-func (e *stubEngine) baseline(y float32) float32 { return float32(math.Round(float64(y))) }
+func (e *stubEngine) baseline(y float32) float32 { return nearest(y) }
 
 func (e *stubEngine) appFamilies() []FontFamily { return nil }
 

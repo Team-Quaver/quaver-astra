@@ -14,8 +14,9 @@ import (
 // secrets keeps secrets as generic credentials of the Credential Manager,
 // as keytar does: the target is "service/account", the user name the
 // account, and they persist like keytar's, roaming with the user's profile
-// on a domain. The system encrypts them for the user (DPAPI). The
-// functions may be called from any thread.
+// on a domain, but for those of this device only, which stay on this
+// computer. The system encrypts them for the user (DPAPI). The functions
+// may be called from any thread.
 type secrets struct{}
 
 var (
@@ -27,6 +28,7 @@ var (
 
 const (
 	credTypeGeneric       = 1
+	credPersistLocal      = 2
 	credPersistEnterprise = 3
 	errorNotFound         = syscall.Errno(1168)
 )
@@ -56,11 +58,24 @@ func credErr(op string, err error) error {
 	return fmt.Errorf("credential manager: %s: %w", op, err)
 }
 
-func (secrets) SetSecret(service, account string, secret []byte) error {
+// errNoPresence is what storing a secret with a presence fails with: the
+// Credential Manager asks no one before it gives a credential out.
+var errNoPresence = platform.Unsupported("credential manager: no credential is kept for the user's presence")
+
+// SetSecret keeps a secret of this device only on this computer, where it
+// doesn't roam with the user's profile.
+func (secrets) SetSecret(service, account string, secret []byte, options platform.SecretOptions) error {
+	if options.Presence != platform.SecretPresenceNone {
+		return errNoPresence
+	}
+	persist := uint32(credPersistEnterprise)
+	if options.ThisDeviceOnly {
+		persist = credPersistLocal
+	}
 	c := credential{
 		Type:               credTypeGeneric,
 		TargetName:         credTarget(service, account),
-		Persist:            credPersistEnterprise,
+		Persist:            persist,
 		UserName:           u16(account),
 		CredentialBlobSize: uint32(len(secret)),
 	}
@@ -73,17 +88,26 @@ func (secrets) SetSecret(service, account string, secret []byte) error {
 	return nil
 }
 
-func (secrets) Secret(service, account string) ([]byte, error) {
+func (secrets) Secret(service, account, _ string) ([]byte, error) {
 	var p uintptr
 	if r, _, err := procCredReadW.Call(uintptr(unsafe.Pointer(credTarget(service, account))), credTypeGeneric, 0, uintptr(unsafe.Pointer(&p))); r == 0 {
 		return nil, credErr("read", err)
 	}
 	defer procCredFree.Call(p)
-	c := (*credential)(native(p))
+	return credSecret((*credential)(native(p))), nil
+}
+
+// credSecret returns a copy of a credential's secret, and zeroes the
+// credential's, which CredReadW allocated for the caller, before CredFree
+// frees it.
+func credSecret(c *credential) []byte {
 	if c.CredentialBlobSize == 0 || c.CredentialBlob == nil {
-		return []byte{}, nil
+		return []byte{}
 	}
-	return append([]byte(nil), unsafe.Slice(c.CredentialBlob, c.CredentialBlobSize)...), nil
+	blob := unsafe.Slice(c.CredentialBlob, c.CredentialBlobSize)
+	secret := append([]byte(nil), blob...)
+	clear(blob)
+	return secret
 }
 
 func (secrets) DeleteSecret(service, account string) error {

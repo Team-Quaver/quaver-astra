@@ -55,6 +55,9 @@ func TestCommunicationIntent(t *testing.T) {
 			t.Fatal("preparing communication changed the ordinary fallback")
 		}
 		b := new(Backend)
+		if NotificationSendersSupported(b) {
+			t.Fatal("a plain Go test executable must not report communication sender support")
+		}
 		if b.addCommunicationNotification(n, content, func(error) { t.Fatal("unentitled donation completed") }) || len(b.notifyPreparing) != 0 {
 			t.Fatal("an unentitled process started donating a communication")
 		}

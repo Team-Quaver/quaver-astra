@@ -4,6 +4,7 @@ import (
 	"math"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -13,14 +14,28 @@ import (
 func TestInput(t *testing.T) {
 	a := newApp()
 	tt := ui.NewTester(a.view, 1200, 760)
+	// On the CPU, which a Tester draws on, the scene stands still from
+	// the frame that found it there.
+	tt.Frame()
+	if !tt.HasText("Gargantua") || tt.Animating() {
+		t.Fatalf("the first frame: %v, animating %v on the CPU", tt.Texts(), tt.Animating())
+	}
 	if !tt.HasText("Drag to orbit · Scroll to zoom") {
 		t.Fatal("no hint")
 	}
 	yaw, pitch := a.cam.yaw, a.cam.pitch
-	tt.Press(500, 300)
-	tt.Move(560, 330)
-	tt.Move(620, 360)
-	tt.Release(620, 360)
+	tt.Press(ui.Point{X: 500, Y: 300}, 0)
+	tt.MoveTo(ui.Point{X: 560, Y: 330})
+	tt.Frame()
+	if tt.Cursor() != s.CursorGrabbing {
+		t.Errorf("cursor %v while dragging", tt.Cursor())
+	}
+	tt.MoveTo(ui.Point{X: 620, Y: 360})
+	tt.Release(ui.Point{X: 620, Y: 360})
+	tt.Frame()
+	if tt.Cursor() != s.CursorGrab {
+		t.Errorf("cursor %v after the drag", tt.Cursor())
+	}
 	if want := yaw - 120*0.005; math.Abs(a.cam.yaw-want) > 0.05 {
 		t.Errorf("yaw %.3f after dragging 120 DIPs right, want about %.3f", a.cam.yaw, want)
 	}
@@ -30,12 +45,12 @@ func TestInput(t *testing.T) {
 	for range 10 {
 		a.step(0.1, false)
 	}
-	if a.hint != 0 {
-		t.Errorf("hint %.2f after moving the camera, want faded", a.hint)
+	if a.hint.Peek() != 0 {
+		t.Errorf("hint %.2f after moving the camera, want faded", a.hint.Peek())
 	}
 
 	for range 40 {
-		tt.Scroll(600, 380, 0, -200)
+		tt.Scroll(ui.Point{X: 600, Y: 380}, 0, -200)
 	}
 	if a.cam.dist != near {
 		t.Errorf("distance %.2f after scrolling in a long way, want %d", a.cam.dist, near)

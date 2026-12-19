@@ -1,7 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
+	"os"
 	"os/exec"
 	"runtime"
 	"strconv"
@@ -11,18 +14,95 @@ import (
 	"github.com/egoist/mygo/internal/webview2"
 )
 
+type doctorStatus string
+
+const (
+	doctorPass doctorStatus = "pass"
+	doctorFail doctorStatus = "fail"
+	doctorWarn doctorStatus = "warn"
+	doctorSkip doctorStatus = "skip"
+)
+
+type doctorCheck struct {
+	Name   string       `json:"name"`
+	Status doctorStatus `json:"status"`
+	Detail string       `json:"detail"`
+}
+
+type doctorReport struct {
+	SchemaVersion int           `json:"schemaVersion"`
+	Platform      string        `json:"platform"`
+	Arch          string        `json:"arch"`
+	OK            bool          `json:"ok"`
+	Checks        []doctorCheck `json:"checks"`
+}
+
 func runDoctor(args []string) error {
-	flags := newFlags("doctor", "", "Checks the tools and system libraries MyGo needs.")
+	flags := newFlags("doctor", "[flags]", "Checks the tools and system libraries MyGo needs.")
+	asJSON := flags.Bool("json", false, "print the report as JSON")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	ok := true
-	check := func(name string, good bool, detail string) {
-		mark := "\033[32m✓\033[0m"
-		if !good {
-			mark, ok = "\033[31m✗\033[0m", false
+	return reportDoctor(os.Stdout, *asJSON, probeDoctor)
+}
+
+// reportDoctor streams text checks as they finish, or writes one JSON
+// document after all checks. Both formats return an error for a failed
+// requirement, after writing its result.
+func reportDoctor(out io.Writer, asJSON bool, probe func(func(doctorCheck))) error {
+	report := doctorReport{SchemaVersion: 1, Platform: runtime.GOOS, Arch: runtime.GOARCH, OK: true, Checks: []doctorCheck{}}
+	var writeErr error
+	probe(func(c doctorCheck) {
+		if c.Status == doctorFail {
+			report.OK = false
 		}
-		fmt.Printf("%s %-10s %s\n", mark, name, detail)
+		if asJSON {
+			report.Checks = append(report.Checks, c)
+			return
+		}
+		if writeErr == nil {
+			writeErr = c.print(out)
+		}
+	})
+	if asJSON {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(report); err != nil {
+			return err
+		}
+	} else if writeErr != nil {
+		return writeErr
+	}
+	if !report.OK {
+		return fmt.Errorf("some checks failed")
+	}
+	return nil
+}
+
+func (c doctorCheck) print(out io.Writer) error {
+	mark := "-"
+	switch c.Status {
+	case doctorPass:
+		mark = "\033[32m✓\033[0m"
+	case doctorFail:
+		mark = "\033[31m✗\033[0m"
+	case doctorWarn:
+		mark = "\033[33m!\033[0m"
+	}
+	_, err := fmt.Fprintf(out, "%s %-10s %s\n", mark, c.Name, c.Detail)
+	return err
+}
+
+func probeDoctor(emit func(doctorCheck)) {
+	check := func(name string, good bool, detail string) {
+		status := doctorFail
+		if good {
+			status = doctorPass
+		}
+		emit(doctorCheck{name, status, detail})
+	}
+	skip := func(name, detail string) {
+		emit(doctorCheck{name, doctorSkip, detail})
 	}
 
 	goOut, err := exec.Command("go", "version").Output()
@@ -30,7 +110,7 @@ func runDoctor(args []string) error {
 	if bunOut, err := exec.Command("bun", "--version").Output(); err == nil {
 		check("bun", true, strings.TrimSpace(string(bunOut)))
 	} else {
-		fmt.Println("- bun        not found (optional, used by the frontend template: https://bun.sh)")
+		skip("bun", "not found (optional, used by the frontend template: https://bun.sh)")
 	}
 
 	switch runtime.GOOS {
@@ -44,16 +124,23 @@ func runDoctor(args []string) error {
 			out, _ := exec.Command("sh", "-c", "ldconfig -p 2>/dev/null | grep -o '"+pattern+"' | sort -u").Output()
 			return strings.TrimSpace(string(out))
 		}
-		gtk := libs(`libgtk-3\.so\.0`)
-		check("gtk", gtk != "", or(gtk, "GTK 3 not found: install libgtk-3-0 (Debian/Ubuntu) or gtk3 (Fedora)"))
+		gtk := libs(`libgtk-4\.so\.1`)
+		check("gtk", gtk != "", or(gtk, "GTK 4 not found: install libgtk-4-1 (Debian/Ubuntu) or gtk4 (Fedora, Arch Linux); MyGo needs GTK 4.14 or later"))
+		// Native UI draws with Vulkan where a driver has it, else on the
+		// CPU.
+		if vk := libs(`libvulkan\.so\.1`); vk != "" {
+			check("vulkan", true, vk)
+		} else {
+			skip("vulkan", "not found (optional: native UI draws on the CPU without it; install libvulkan1 and mesa-vulkan-drivers)")
+		}
 		// Only web pages need WebKitGTK: not the project in the current
 		// directory when it says it shows none.
 		if c, err := loadConfig("."); err == nil && !c.Linux.webView() {
-			fmt.Printf("- %-10s not needed (linux.webview is false)\n", "webkit")
+			skip("webkit", "not needed (linux.webview is false)")
 			break
 		}
-		webkit := libs(`libwebkit2gtk-4\.[01]\.so[.0-9]*`)
-		check("webkit", webkit != "", or(webkit, "WebKitGTK not found: install libwebkit2gtk-4.1-0 (Debian/Ubuntu) or webkit2gtk4.1 (Fedora)"))
+		webkit := libs(`libwebkitgtk-6\.0\.so\.4`)
+		check("webkit", webkit != "", or(webkit, "WebKitGTK 6.0 not found: install libwebkitgtk-6.0-4 (Debian/Ubuntu), webkitgtk6.0 (Fedora) or webkitgtk-6.0 (Arch Linux)"))
 	case "windows":
 		// The runtime a window showing a web page gets, not the install
 		// EdgeUpdate registers, which outlives its files.
@@ -69,9 +156,9 @@ func runDoctor(args []string) error {
 	// Tools of optional mygo build features.
 	optional := func(name, feature string, found bool, detail string) {
 		if found {
-			fmt.Printf("\033[32m✓\033[0m %-10s %s\n", name, detail)
+			emit(doctorCheck{name, doctorPass, detail})
 		} else {
-			fmt.Printf("- %-10s not found (optional: %s)\n", name, feature)
+			skip(name, "not found (optional: "+feature+")")
 		}
 	}
 	tool := func(name string) string {
@@ -81,7 +168,7 @@ func runDoctor(args []string) error {
 	if compiler := makensis(); compiler != "" || runtime.GOOS != "windows" {
 		optional("makensis", "the Windows installer, https://nsis.sourceforge.io", compiler != "", compiler)
 	} else {
-		fmt.Printf("- %-10s not found (mygo build downloads NSIS %s for the Windows installer, unless -skip-installer)\n", "makensis", nsis.Release.Version)
+		skip("makensis", fmt.Sprintf("not found (mygo build downloads NSIS %s for the Windows installer, unless -skip-installer)", nsis.Release.Version))
 	}
 	if runtime.GOOS == "windows" {
 		st := signtool()
@@ -108,19 +195,19 @@ func runDoctor(args []string) error {
 	}
 
 	// Phones: what is missing only warns, as desktop apps need none of it.
-	if runtime.GOOS == "darwin" {
-		for _, l := range iosDoctorLines(probeIOS()) {
-			l.print()
+	mobile := func(lines []doctorLine) {
+		for _, l := range lines {
+			status := doctorWarn
+			if l.good {
+				status = doctorPass
+			}
+			emit(doctorCheck{l.name, status, l.detail})
 		}
 	}
-	for _, l := range androidDoctorLines(probeAndroid()) {
-		l.print()
+	if runtime.GOOS == "darwin" {
+		mobile(iosDoctorLines(probeIOS()))
 	}
-
-	if !ok {
-		return fmt.Errorf("some checks failed")
-	}
-	return nil
+	mobile(androidDoctorLines(probeAndroid()))
 }
 
 func or(s, fallback string) string {

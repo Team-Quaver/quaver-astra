@@ -80,6 +80,28 @@ func TestUIATreeUpdate(t *testing.T) {
 	}
 }
 
+// A tree with the elements of the last under the same parents, as typing
+// changes only a field's value, updates the elements in place: the same
+// elements, with the new nodes, and their links.
+func TestUIATreeSameShape(t *testing.T) {
+	tree := newTestTree(t, false)
+	tree.update(accessTree(2, 3))
+	row := tree.nodes[3]
+	frame := accessTree(2, 3)
+	frame.Nodes[3].Label = "changed"
+	frame.Focus = 3
+	tree.update(frame)
+	if tree.nodes[3] != row || row.n.Label != "changed" {
+		t.Fatalf("the row is %p with %q, want %p with changed", tree.nodes[3], tree.nodes[3].n.Label, row)
+	}
+	if tree.focus != 3 {
+		t.Errorf("the focus is %d, want 3", tree.focus)
+	}
+	if got := ids(tree.nodes[1].children); !slices.Equal(got, []uint64{2, 3}) || row.parent != tree.nodes[1] {
+		t.Fatalf("the list's children %v", got)
+	}
+}
+
 // The nodes with the announcer are let go of once the elements have them,
 // as the strings of a tree that shrank would be kept past its length.
 func TestUIATreeAnnouncer(t *testing.T) {
@@ -579,5 +601,38 @@ func TestUIARelationsOrientationSearch(t *testing.T) {
 		if tree.nodes[id].property(uiaOrientationProperty, &v); v != want {
 			t.Errorf("node %d's orientation %+v, want %+v", id, v, want)
 		}
+	}
+}
+
+func TestChildChangesLarge(t *testing.T) {
+	old := make([]*uiaElement, 100)
+	for i := range old {
+		old[i] = new(uiaElement)
+	}
+	now := slices.Clone(old)
+	now[2] = new(uiaElement)
+	added, removed := childChanges(old, now, nil, nil)
+	if !slices.Equal(added, now[2:3]) || !slices.Equal(removed, old[2:3]) {
+		t.Fatal("single replacement")
+	}
+	slices.Reverse(now)
+	now[1] = new(uiaElement)
+	added, removed = childChanges(old, now, added, removed)
+	if !slices.Equal(added, []*uiaElement{now[1], now[97]}) || !slices.Equal(removed, []*uiaElement{old[2], old[98]}) {
+		t.Fatal("changes out of order")
+	}
+}
+
+func BenchmarkChildReplacement(b *testing.B) {
+	old := make([]*uiaElement, 10000)
+	for i := range old {
+		old[i] = new(uiaElement)
+	}
+	now := slices.Clone(old)
+	now[2] = new(uiaElement)
+	var added, removed []*uiaElement
+	b.ReportAllocs()
+	for b.Loop() {
+		added, removed = childChanges(old, now, added, removed)
 	}
 }

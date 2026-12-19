@@ -4,6 +4,7 @@ package mygo
 
 import (
 	"errors"
+	"slices"
 	"testing"
 )
 
@@ -42,4 +43,33 @@ func TestDeviceOnDesktop(t *testing.T) {
 	// A window without a navigation bar takes no buttons.
 	w, _ := testWindow(t, WindowOptions{})
 	SetBarItems(w, BarItem{Title: "Probe"})
+}
+
+// Shared text stays intact. Only a separate web link or a whole URL fills
+// URL, and an empty share or a removed listener delivers nothing.
+func TestOnOpenShare(t *testing.T) {
+	var got []IncomingShare
+	off := App.OnOpenShare(func(s IncomingShare) { got = append(got, s) })
+	defer off()
+	onMain(func() {
+		openShare("", "")
+		openShare("  ", "content://provider/file")
+		openShare("  https://example.com/a%20b  ", "")
+		openShare("https://example.com/a and more", "")
+		openShare("title", "http://example.org")
+		openShare("", "https://example.org")
+		openShare("https://", "")
+		off()
+		openShare("another", "")
+	})
+	want := []IncomingShare{
+		{Text: "  https://example.com/a%20b  ", URL: "https://example.com/a%20b"},
+		{Text: "https://example.com/a and more"},
+		{Text: "title", URL: "http://example.org"},
+		{URL: "https://example.org"},
+		{Text: "https://"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("shares = %+v, want %+v", got, want)
+	}
 }

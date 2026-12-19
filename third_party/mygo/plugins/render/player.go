@@ -11,14 +11,18 @@ import (
 
 // NewPlayer returns a player of the composition, for ui.Video to show in
 // a window, as a preview of the video while it is made: its frames are
-// the video's, built at their times and drawn on the CPU on a goroutine
-// of the player's, a few ahead as they come due, and a seek builds the
+// the video's, made at their times and drawn on the CPU on a goroutine
+// of the player's, a few ahead as they come due, and a seek makes the
 // frames before the one it goes to without drawing them. Play, Pause,
 // Seek and SetLoop control it as any video's; it plays no sound.
 //
+// The composition's view shares the signals' graph with the windows: its
+// frames are made on the main thread, between the windows' (see
+// ui.Recorder), and drawn on the player's goroutine.
+//
 //	player, err := render.NewPlayer(comp)
 //	...
-//	ui.Video(c, player).FillWidth()
+//	ui.Video(player).Style(s.Width(s.Fill))
 func NewPlayer(comp Composition) (*ui.VideoPlayer, error) {
 	if err := comp.validate(); err != nil {
 		return nil, err
@@ -34,12 +38,12 @@ type compDecoder struct {
 	s    *session
 	r    cpuDrawer
 	img  *image.RGBA
-	// next is the frame Next draws, which the session builds next.
+	// next is the frame Next draws, which the session makes next.
 	next int
 }
 
 // reset starts again from the first frame, with a session of its own:
-// what ui animates goes on from the frames built before.
+// what ui animates goes on from the frames made before.
 func (d *compDecoder) reset() {
 	if d.s != nil {
 		d.s.rec.Close()
@@ -75,7 +79,7 @@ func (d *compDecoder) Rewind() error {
 	return nil
 }
 
-// Seek goes to the frame showing at t, building those before it.
+// Seek goes to the frame showing at t, making those before it.
 func (d *compDecoder) Seek(t time.Duration) (time.Duration, error) {
 	target := min(int(int64(t)*d.s.num/(d.s.den*int64(time.Second))), d.comp.Frames-1)
 	target = max(target, 0)

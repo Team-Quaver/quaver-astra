@@ -13,7 +13,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/updater"
-	updaternative "github.com/egoist/mygo/plugins/updater/native"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -55,7 +55,7 @@ func (a *App) initUpdate() {
 // GitHub Release 客户端：AppImage、便携目录与 Windows zip 原地替换，系统包
 // 交给 apt/oma、zypper/dnf 或 pacman；插件负责窗口、提醒和下载进度。
 func (a *App) EnableUpdater() {
-	mygo.Use(updaternative.New(updater.Options{
+	mygo.Use(updater.New(updater.Options{
 		Icon:      AppIconPNG(),
 		Language:  "zh-Hans",
 		ImageBase: "https://raw.githubusercontent.com/" + update.Repo + "/main/",
@@ -129,14 +129,32 @@ func (a *App) updaterCheck(ctx context.Context) (*updater.Release, error) {
 	}, nil
 }
 
+// downloadTarget 为更新产物准备一个不可预测的临时落点。用随机 0700 目录而
+// 不是固定文件名，避免共享 /tmp 里被预置符号链接；同时保留原始产物文件名，
+// 因为 dnf/apt/zypper/pacman 依赖 .rpm/.deb/.pkg.tar.* 后缀识别本地包。
+func downloadTarget(assetName string) (string, func(), error) {
+	dir, err := os.MkdirTemp("", "quaver-astra-update-*")
+	if err != nil {
+		return "", nil, err
+	}
+	cleanup := func() { _ = os.RemoveAll(dir) }
+	base := filepath.Base(strings.TrimSpace(assetName))
+	if base == "" || base == "." || base == ".." || strings.ContainsAny(base, `/\`) {
+		base = "update.bin"
+	}
+	return filepath.Join(dir, base), cleanup, nil
+}
+
 // installUpdate 下载当前平台的发行产物并交给原有安装器原地替换。
 func (a *App) installUpdate(ctx context.Context, rel *update.Release, asset update.Asset, progress func(downloaded, total int64)) error {
 	if a.Upd == nil {
 		return errors.New("更新客户端未初始化")
 	}
-	dst := filepath.Join(os.TempDir(), "quaver-astra-update-"+filepath.Base(asset.Name))
-	_ = os.Remove(dst)
-	defer os.Remove(dst)
+	dst, cleanup, err := downloadTarget(asset.Name)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
 	if err := a.Upd.Download(ctx, asset, dst, progress); err != nil {
 		return err
 	}
@@ -181,45 +199,45 @@ func updateStatusText(available string, lastCheck time.Time, installed string) s
 }
 
 // settingsUpdate 是「关于」里的更新区块：渠道、自动检查、状态与入口。
-func (a *App) settingsUpdate(c *ui.Context, t *ui.Theme) {
+func (a *App) settingsUpdate(t *ui.Theme) {
 	st := &a.upd
-	ui.Text(c, "更新").FontSize(fz(14)).FontWeight(700)
+	ui.Text("更新").Style(style.FontSize(fz(14)), style.FontWeight(700))
 
-	ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-		ui.Text(c, "当前版本").FontSize(fz(13)).TextColor(t.TextMuted)
-		ui.Text(c, a.Version).FontSize(fz(13)).FontWeight(600)
-		ui.Spacer(c)
-		ui.Text(c, "安装形态："+st.form.String()).FontSize(fz(11.5)).TextColor(t.TextMuted)
+	ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+		ui.Text("当前版本").Style(style.FontSize(fz(13)), style.TextColor(t.TextMuted))
+		ui.Text(a.Version).Style(style.FontSize(fz(13)), style.FontWeight(600))
+		ui.Spacer()
+		ui.Text("安装形态："+st.form.String()).Style(style.FontSize(fz(11.5)), style.TextColor(t.TextMuted))
 	})
 
 	// 渠道切换：稳定版 / 快照版。切换后立即按新渠道重新检查。
 	ch := a.updateChannel()
-	ui.Text(c, "更新渠道").FontSize(fz(13)).TextColor(t.TextMuted)
-	ui.Row(c).Gap(8).Children(func() {
+	ui.Text("更新渠道").Style(style.FontSize(fz(13)), style.TextColor(t.TextMuted))
+	ui.Row().Style(style.Gap(8)).Children(func() {
 		for _, opt := range []update.Channel{update.Stable, update.Snapshot} {
-			btn := ui.ButtonBase(c).Padding(8, 14).Radius(8).Border(1, t.Border).Transition(hoverFade)
-			btn.Children(func() { ui.Text(c, opt.Label()).FontSize(fz(12.5)) })
+			btn := ui.ButtonBase().Style(style.Padding(8, 14), style.Radius(8), style.BorderWidth(1), style.BorderColor(t.Border)).Style(hoverFade, style.Hover(style.Background(t.SurfaceHover)))
+			btn.Children(func() { ui.Text(opt.Label()).Style(style.FontSize(fz(12.5))) })
 			if ch == opt {
-				btn.Background(t.Accent.Alpha(0.14))
-				btn.TextColor(t.Accent)
-			} else if btn.Hovered() {
-				btn.Background(t.SurfaceHover)
+				btn.Style(style.Background(t.Accent.Alpha(0.14)))
+				btn.Style(style.TextColor(t.Accent))
 			}
-			if btn.Clicked() && ch != opt {
-				a.Conf.Set(updateChannelKey, string(opt))
-				st.available = ""
-				st.lastCheck = time.Time{}
-				if st.ready {
-					updater.CheckForUpdates()
+			btn.OnClick(func() {
+				if ch != opt {
+					a.Conf.Set(updateChannelKey, string(opt))
+					st.available = ""
+					st.lastCheck = time.Time{}
+					if st.ready {
+						updater.CheckForUpdates()
+					}
+					a.invalidate()
 				}
-				a.invalidate()
-			}
+			})
 		}
 	})
-	ui.Text(c, "稳定版取 GitHub 最新正式 Release；快照版取最近一次 push 构建的预发布版本，可能不稳定。").
-		FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(2)
+	ui.Text("稳定版取 GitHub 最新正式 Release；快照版取最近一次 push 构建的预发布版本，可能不稳定。").
+		Style(style.FontSize(fz(11.5)), style.TextColor(t.TextMuted), style.MaxLines(2))
 
-	a.prefRow(c, "启动时自动检查更新", func() bool {
+	a.prefRow("启动时自动检查更新", func() bool {
 		return st.autoCheck
 	}, func(v bool) {
 		a.Conf.Set(updateAutoCheckKey, v)
@@ -230,45 +248,45 @@ func (a *App) settingsUpdate(c *ui.Context, t *ui.Theme) {
 		a.invalidate()
 	})
 
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(10).Children(func() {
-		check := ui.Button(c, "检查更新")
-		if check.Clicked() && st.ready {
-			updater.CheckForUpdates()
-		}
-		if st.available != "" {
-			btn := ui.PrimaryButton(c, "查看更新")
-			if btn.Clicked() && st.ready {
+	ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
+		check := ui.Button("检查更新")
+		check.OnClick(func() {
+			if st.ready {
 				updater.CheckForUpdates()
 			}
+		})
+		if st.available != "" {
+			btn := ui.PrimaryButton("查看更新")
+			btn.OnClick(func() {
+				if st.ready {
+					updater.CheckForUpdates()
+				}
+			})
 		}
 		if !st.selfUpdatable() {
-			if ui.Button(c, "打开发行页").Clicked() {
+			ui.Button("打开发行页").OnClick(func() {
 				a.openReleasePage()
-			}
+			})
 		}
 	})
 
-	ui.Text(c, a.updateStatusText()).FontSize(fz(12)).TextColor(a.updateStatusColor(t)).MaxLines(3)
+	ui.Text(a.updateStatusText()).Style(style.FontSize(fz(12)), style.TextColor(a.updateStatusColor(t)), style.MaxLines(3))
 
-	if st.available != "" {
-		ui.Text(c, "更新窗口会显示 Release Notes；Markdown 与图片会按原格式渲染。").
-			FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(2)
-	}
 	if st.form == update.FormSystemPackage && st.pkg != update.PackageNone {
-		ui.Text(c, "系统包更新会通过 pkexec 提权，使用 "+st.pkg.ManagerHint()+" 安装下载的更新包。").
-			FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(2)
+		ui.Text("系统包更新会通过 pkexec 提权，使用 "+st.pkg.ManagerHint()+" 安装下载的更新包。").
+			Style(style.FontSize(fz(11.5)), style.TextColor(t.TextMuted), style.MaxLines(2))
 	}
 	if !st.selfUpdatable() {
-		ui.Text(c, "当前为"+st.form.String()+"安装，请通过包管理器或手动下载更新。").
-			FontSize(fz(11.5)).TextColor(t.TextMuted).MaxLines(2)
+		ui.Text("当前为"+st.form.String()+"安装，请通过包管理器或手动下载更新。").
+			Style(style.FontSize(fz(11.5)), style.TextColor(t.TextMuted), style.MaxLines(2))
 	}
 }
 
-func (a *App) updateStatusColor(t *ui.Theme) ui.Color {
+func (a *App) updateStatusColor(t *ui.Theme) style.Color {
 	st := &a.upd
 	switch {
 	case st.installed != "":
-		return ui.Hex("#2ea043")
+		return style.Hex("#2ea043")
 	case st.available != "":
 		return t.Accent
 	default:

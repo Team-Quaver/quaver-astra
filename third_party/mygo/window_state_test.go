@@ -638,3 +638,23 @@ func TestPrintToPDFOptions(t *testing.T) {
 		t.Errorf("options = %+v, want %+v", got, want)
 	}
 }
+
+// After the event loop has stopped, PrintToPDF fails with
+// errLoopStopped instead of waiting forever for a print that will
+// never start.
+func TestPrintToPDFAfterShutdown(t *testing.T) {
+	w, _ := testWindow(t, WindowOptions{})
+	loop.mu.Lock()
+	loop.closed = true
+	loop.mu.Unlock()
+	defer func() {
+		loop.mu.Lock()
+		loop.closed = false
+		loop.mu.Unlock()
+	}()
+	done := make(chan error, 1)
+	go func() { _, err := w.Page().PrintToPDF(PDFOptions{}); done <- err }()
+	if err := wait.For(t, "PrintToPDF to return", done); !errors.Is(err, errLoopStopped) {
+		t.Errorf("PrintToPDF after shutdown = %v, want %v", err, errLoopStopped)
+	}
+}

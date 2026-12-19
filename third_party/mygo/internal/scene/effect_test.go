@@ -224,8 +224,8 @@ func TestSDRoundRect(t *testing.T) {
 // its transform says.
 func TestBackdropImageSample(t *testing.T) {
 	b := &BackdropImage{
-		Backdrop: Backdrop{Area: image.Rect(0, 0, 4, 4), Down: 1},
-		W:        4, H: 4,
+		Area: image.Rect(0, 0, 4, 4), Down: 1,
+		W: 4, H: 4,
 		Pix: make([]float32, 4*4*4),
 	}
 	set := func(x, y int, r, g, bl float32) {

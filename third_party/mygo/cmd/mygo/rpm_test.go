@@ -33,7 +33,7 @@ func rpmQuery(t *testing.T, rpm, file string, args ...string) string {
 func rpmRequirements(t *testing.T, rpm, file string) []string {
 	t.Helper()
 	var depends []string
-	for _, dep := range strings.Split(strings.TrimSpace(rpmQuery(t, rpm, file, "-qp", "--requires")), "\n") {
+	for dep := range strings.SplitSeq(strings.TrimSpace(rpmQuery(t, rpm, file, "-qp", "--requires")), "\n") {
 		if !strings.HasPrefix(dep, "rpmlib(") {
 			depends = append(depends, dep)
 		}
@@ -87,26 +87,26 @@ func TestRpmDepends(t *testing.T) {
 				arch:    "amd64",
 				webview: nil,
 				deb:     nil,
-				want:    []string{"libgtk-3.so.0()(64bit)", "libwebkit2gtk-4.1.so.0()(64bit)"},
+				want:    []string{"libgtk-4.so.1()(64bit)", "(gtk4 >= 4.14 or libgtk-4-1 >= 4.14)", "libwebkitgtk-6.0.so.4()(64bit)"},
 			},
 			{
 				arch:    "386",
 				webview: new(false),
 				deb:     nil,
-				want:    []string{"libgtk-3.so.0"},
+				want:    []string{"libgtk-4.so.1", "(gtk4 >= 4.14 or libgtk-4-1 >= 4.14)"},
 			},
 			{
 				arch:        "amd64",
 				webview:     new(false),
-				deb:         []string{"libnotify4", "libasound2t64 (>= 1.2)", "libfoo1 | libsecret-1-0:any", "libgtk-3-0", "libfoo2", "curl"},
-				want:        []string{"libgtk-3.so.0()(64bit)", "libnotify.so.4()(64bit)", "libasound.so.2()(64bit)", "libsecret-1.so.0()(64bit)", "curl"},
+				deb:         []string{"libnotify4", "libasound2t64 (>= 1.2)", "libfoo1 | libsecret-1-0:any", "libgtk-4-1", "libfoo2", "curl"},
+				want:        []string{"libgtk-4.so.1()(64bit)", "(gtk4 >= 4.14 or libgtk-4-1 >= 4.14)", "libnotify.so.4()(64bit)", "libasound.so.2()(64bit)", "libsecret-1.so.0()(64bit)", "curl"},
 				wantUnknown: []string{"libfoo2"},
 			},
 			{
 				arch:        "arm",
 				webview:     new(false),
 				deb:         []string{"libnotify4", "curl", "unknown-pkg"},
-				want:        []string{"libgtk-3.so.0", "libnotify.so.4", "curl"},
+				want:        []string{"libgtk-4.so.1", "(gtk4 >= 4.14 or libgtk-4-1 >= 4.14)", "libnotify.so.4", "curl"},
 				wantUnknown: []string{"unknown-pkg"},
 			},
 			{
@@ -114,7 +114,7 @@ func TestRpmDepends(t *testing.T) {
 				webview: new(false),
 				deb:     []string{"libglib2.0-0t64", "libglib2.0-0", "ffmpeg", "libayatana-appindicator3-1"},
 				want: []string{
-					"libgtk-3.so.0()(64bit)", "libglib-2.0.so.0()(64bit)",
+					"libgtk-4.so.1()(64bit)", "(gtk4 >= 4.14 or libgtk-4-1 >= 4.14)", "libglib-2.0.so.0()(64bit)",
 					"libgio-2.0.so.0()(64bit)", "libgobject-2.0.so.0()(64bit)",
 					"libgmodule-2.0.so.0()(64bit)", "libgthread-2.0.so.0()(64bit)",
 					"/usr/bin/ffmpeg", "libayatana-appindicator3.so.1()(64bit)",
@@ -125,7 +125,7 @@ func TestRpmDepends(t *testing.T) {
 				webview: new(false),
 				deb:     []string{"libglib2.0-0", "ffmpeg"},
 				want: []string{
-					"libgtk-3.so.0", "libglib-2.0.so.0", "libgio-2.0.so.0",
+					"libgtk-4.so.1", "(gtk4 >= 4.14 or libgtk-4-1 >= 4.14)", "libglib-2.0.so.0", "libgio-2.0.so.0",
 					"libgobject-2.0.so.0", "libgmodule-2.0.so.0", "libgthread-2.0.so.0",
 					"/usr/bin/ffmpeg",
 				},
@@ -138,7 +138,7 @@ func TestRpmDepends(t *testing.T) {
 					"gstreamer1.0-plugins-bad", "gstreamer1.0-plugins-ugly",
 					"gstreamer1.0-libav", "gstreamer1.0-plugins-base",
 				},
-				want: []string{"libgtk-3.so.0()(64bit)"},
+				want: []string{"libgtk-4.so.1()(64bit)", "(gtk4 >= 4.14 or libgtk-4-1 >= 4.14)"},
 				wantUnknown: []string{
 					"gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good",
 					"gstreamer1.0-plugins-bad", "gstreamer1.0-plugins-ugly",
@@ -161,13 +161,14 @@ func TestRpmDepends(t *testing.T) {
 			rpm     []string
 			want    []string
 		}{
-			{"amd64", nil, nil, []string{"libgtk-3.so.0()(64bit)", "libwebkit2gtk-4.1.so.0()(64bit)"}},
-			{"arm64", new(true), nil, []string{"libgtk-3.so.0()(64bit)", "libwebkit2gtk-4.1.so.0()(64bit)"}},
-			{"riscv64", new(false), nil, []string{"libgtk-3.so.0()(64bit)"}},
-			{"386", nil, nil, []string{"libgtk-3.so.0", "libwebkit2gtk-4.1.so.0"}},
-			{"arm", new(false), nil, []string{"libgtk-3.so.0"}},
-			{"amd64", new(false), []string{"libnotify >= 0.8", "libasound.so.2()(64bit)"}, []string{"libgtk-3.so.0()(64bit)", "libnotify >= 0.8", "libasound.so.2()(64bit)"}},
-			{"amd64", new(false), []string{"ffmpeg", "gstreamer1-plugins-base"}, []string{"libgtk-3.so.0()(64bit)", "ffmpeg", "gstreamer1-plugins-base"}},
+			{"amd64", nil, nil, []string{"libgtk-4.so.1()(64bit)", "(gtk4 >= 4.14 or libgtk-4-1 >= 4.14)", "libwebkitgtk-6.0.so.4()(64bit)"}},
+			{"arm64", new(true), nil, []string{"libgtk-4.so.1()(64bit)", "(gtk4 >= 4.14 or libgtk-4-1 >= 4.14)", "libwebkitgtk-6.0.so.4()(64bit)"}},
+			{"loong64", new(false), nil, []string{"libgtk-4.so.1()(64bit)", "(gtk4 >= 4.14 or libgtk-4-1 >= 4.14)"}},
+			{"riscv64", new(false), nil, []string{"libgtk-4.so.1()(64bit)", "(gtk4 >= 4.14 or libgtk-4-1 >= 4.14)"}},
+			{"386", nil, nil, []string{"libgtk-4.so.1", "(gtk4 >= 4.14 or libgtk-4-1 >= 4.14)", "libwebkitgtk-6.0.so.4"}},
+			{"arm", new(false), nil, []string{"libgtk-4.so.1", "(gtk4 >= 4.14 or libgtk-4-1 >= 4.14)"}},
+			{"amd64", new(false), []string{"libnotify >= 0.8", "libasound.so.2()(64bit)"}, []string{"libgtk-4.so.1()(64bit)", "(gtk4 >= 4.14 or libgtk-4-1 >= 4.14)", "libnotify >= 0.8", "libasound.so.2()(64bit)"}},
+			{"amd64", new(false), []string{"ffmpeg", "gstreamer1-plugins-base"}, []string{"libgtk-4.so.1()(64bit)", "(gtk4 >= 4.14 or libgtk-4-1 >= 4.14)", "ffmpeg", "gstreamer1-plugins-base"}},
 		} {
 			l := Linux{WebView: tc.webview, Depends: linuxDepends{RPM: tc.rpm, legacy: false}}
 			got, unknown := l.rpmDepends(tc.arch)
@@ -186,12 +187,13 @@ func TestRPMMetadata(t *testing.T) {
 		{"arm64", "aarch64"},
 		{"386", "i386"},
 		{"arm", "armv7hl"},
+		{"loong64", "loongarch64"},
 		{"riscv64", "riscv64"},
 	} {
 		c := &Config{Name: "My App", Version: "1.0.0", License: "MIT"}
 		c.Linux.WebView = new(false)
 		dir := t.TempDir()
-		written, err := writeRpm(c, dir, "my-app", tc.goarch, nil)
+		written, err := writeRpm(c, dir, "my-app", tc.goarch, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -215,7 +217,7 @@ func TestRPMLegacyDepends(t *testing.T) {
 		Deb:    []string{"libglib2.0-0", "ffmpeg", "libayatana-appindicator3-1"},
 		legacy: true,
 	}
-	written, err := writeRpm(c, t.TempDir(), "my-app", "amd64", nil)
+	written, err := writeRpm(c, t.TempDir(), "my-app", "amd64", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +226,7 @@ func TestRPMLegacyDepends(t *testing.T) {
 		t.Skip("no rpm to read the package")
 	}
 	want := []string{
-		"libgtk-3.so.0()(64bit)", "libglib-2.0.so.0()(64bit)",
+		"libgtk-4.so.1()(64bit)", "(gtk4 >= 4.14 or libgtk-4-1 >= 4.14)", "libglib-2.0.so.0()(64bit)",
 		"libgio-2.0.so.0()(64bit)", "libgobject-2.0.so.0()(64bit)",
 		"libgmodule-2.0.so.0()(64bit)", "libgthread-2.0.so.0()(64bit)",
 		"/usr/bin/ffmpeg", "libayatana-appindicator3.so.1()(64bit)",
@@ -281,11 +283,11 @@ func TestRPM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deb, err := writeDeb(c, stage, "note-pad", "amd64", app)
+	deb, err := writeDeb(c, stage, "note-pad", "amd64", app, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	written, err := writeRpm(c, stage, "note-pad", "amd64", app)
+	written, err := writeRpm(c, stage, "note-pad", "amd64", app, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,10 +304,17 @@ func TestRPM(t *testing.T) {
 		t.Errorf("RPM fields %q, want %q", fields, wantFields)
 	}
 	depends := rpmRequirements(t, rpm, written)
-	wantDepends := []string{"libgtk-3.so.0()(64bit)", "libwebkit2gtk-4.1.so.0()(64bit)", "libnotify >= 0.8"}
+	wantDepends := []string{"libgtk-4.so.1()(64bit)", "(gtk4 >= 4.14 or libgtk-4-1 >= 4.14)", "libwebkitgtk-6.0.so.4()(64bit)", "libnotify >= 0.8"}
 	slices.Sort(wantDepends)
 	if !slices.Equal(depends, wantDepends) {
 		t.Errorf("Requires %q, want %q", depends, wantDepends)
+	}
+	recommends := rpmQuery(t, rpm, written, "-qp", "--recommends")
+	if !strings.Contains(recommends, "libsecret-1.so.0()(64bit)") {
+		t.Errorf("Recommends %q, want libsecret-1.so.0()(64bit)", recommends)
+	}
+	if strings.Contains(recommends, "appindicator") {
+		t.Errorf("Recommends %q: tray icons need no AppIndicator library", recommends)
 	}
 	if out := rpmQuery(t, rpm, written, "-K"); !strings.Contains(strings.ToLower(out), "digests ok") {
 		t.Errorf("RPM digests: %s", out)
@@ -334,7 +343,7 @@ func TestRPM(t *testing.T) {
 	})
 	files := map[string]string{}
 	entries := rpmQuery(t, rpm, written, "-qp", "--qf", "[%{FILENAMES}\t%{FILEMODES:octal}\t%{FILELINKTOS}\t%{FILEDIGESTS}\t%{FILEUSERNAME}\t%{FILEGROUPNAME}\n]")
-	for _, line := range strings.Split(strings.TrimSuffix(entries, "\n"), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSuffix(entries, "\n"), "\n") {
 		name, attrs, _ := strings.Cut(line, "\t")
 		files[name] = attrs
 	}

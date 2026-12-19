@@ -1,407 +1,381 @@
 package ui
 
 import (
+	"slices"
 	"strconv"
 	"time"
+
+	"github.com/egoist/mygo/style"
 )
 
-const (
-	// toastTime is how long a toast shows unless it says, and
-	// actionToastTime one of ToastAction, which the user needs time to
-	// reach.
-	toastTime       = 2500 * time.Millisecond
-	actionToastTime = 8 * time.Second
-	// toastFillAlpha leaves the toast's fill a little translucent, so the
-	// window shows through; its text stays opaque.
-	toastFillAlpha = 0.92
-	// toastLimit is how many toasts show at once, the newest; older ones
-	// wait hidden, their time running, as with Base UI's limit.
-	toastLimit = 3
-)
-
-// Toast is a toast that AddToast shows, and that the view builds with
-// ToastViewportBase to give toasts a look of its own.
+// Toast is a message shown near the bottom of the window for a while, as
+// the outcome of what the user just did (Context.AddToast).
 type Toast struct {
 	// ID names the toast: adding one with the ID of a toast showing
-	// changes that toast, which shows anew. AddToast makes one up when it
-	// is empty.
+	// changes that toast, where it is, which shows anew. One is made up
+	// when empty.
 	ID string
-	// Title and Description are what the toast says, which screen readers
-	// read out as it shows.
+	// Title and Description are what it says.
 	Title, Description string
-	// Type tells what kind of toast it is, as "error" or "success", for
-	// the look to tell.
+	// Type is what kind of toast it is, as "error", which shows in the
+	// theme's Danger color.
 	Type string
-	// Timeout is how long the toast shows: 2.5 seconds when zero, until it
-	// is closed when negative. The time stops while the pointer rests on
-	// the toasts or the keyboard focus is in them, and runs on while the
-	// window is in the background or hidden: a toast whose time is over by
-	// the time the window shows again closes before it shows.
+	// Timeout is how long it shows: 4 seconds when zero, until closed
+	// when negative.
 	Timeout time.Duration
-	// Action labels a button that runs OnAction, as Undo after deleting,
-	// and closes the toast.
+	// Action labels a button running OnAction, which closes the toast.
 	Action   string
 	OnAction func()
-	// OnClose runs as the toast closes: its time is over, or the user, its
-	// action or CloseToast closed it.
+	// OnClose runs as it closes: its time over, or its action or
+	// CloseToast closed it.
 	OnClose func()
-	// Data holds what else the look of the toast needs.
-	Data any
 }
 
-// life is how long the toast shows, 0 until it is closed.
-func (t *Toast) life() time.Duration {
-	switch {
-	case t.Timeout < 0:
-		return 0
-	case t.Timeout == 0:
-		return toastTime
-	}
-	return t.Timeout
-}
+// toastTimeout is how long a toast shows unless it says otherwise, and
+// toastsShown how many show at once, the newest.
+const (
+	toastTimeout = 4 * time.Second
+	toastsShown  = 3
+)
 
-// toast is a toast the window holds, under key, added as the n-th: it
-// showed for spent, and since at while the time of the toasts runs.
-type toast struct {
-	Toast
-	key   uint64
-	n     uint64
-	spent time.Duration
-	at    time.Time
-}
-
-// Toast shows message near the bottom of the window for a few seconds, as
-// the outcome of what the user just did:
+// Toast shows message near the bottom of the window for a few seconds. A
+// message already showing shows anew; others stack above it, the newest
+// three showing while older ones wait hidden, their time running. Their
+// time stops while the pointer rests on them or the focus is in them.
 //
-//	if ui.Button(c, "Save").Clicked() {
+//	ui.Button("Save").OnClick(func() {
 //		app.save()
 //		c.Toast("Saved")
-//	}
-//
-// A message already showing shows anew; others stack above it, three at
-// most. It shows for as long as the pointer rests on it. Screen readers
-// read it out. It is AddToast with message as the ID and the title.
-func (c *context) Toast(message string) {
+//	})
+func (c *Context) Toast(message string) {
 	c.AddToast(Toast{ID: message, Title: message})
 }
 
-// ToastAction shows message as Toast does, for longer, with a button of
-// label that runs action, as Undo after deleting, and closes the toast;
-// Tab reaches the button. action runs on the main thread, as the view
-// does, which builds the frame again after it.
-//
-//	app.trash(note)
-//	c.ToastAction("Note deleted", "Undo", func() { app.restore(note) })
-func (c *context) ToastAction(message, label string, action func()) {
-	c.AddToast(Toast{ID: message, Title: message, Timeout: actionToastTime, Action: label, OnAction: action})
+// ToastAction shows message with a button labeled label, which runs
+// action and closes the toast, for longer than Toast: as Undo after
+// deleting.
+func (c *Context) ToastAction(message, label string, action func()) {
+	c.AddToast(Toast{ID: message, Title: message, Action: label, OnAction: action, Timeout: 2 * toastTimeout})
 }
 
-// AddToast shows t near the bottom of the window, as Toast does, and
-// returns its ID, to close it with CloseToast:
-//
-//	id := c.AddToast(ui.Toast{Title: "Uploading", Timeout: -1})
-//	// ...
-//	c.CloseToast(id)
-//
-// Adding a toast with the ID of one showing changes that toast, which
-// shows anew. Toasts show with the theme's look, unless the view builds
-// them with ToastViewportBase.
-func (c *context) AddToast(t Toast) string {
-	rt := c.rt
-	rt.nextToast++
+// AddToast shows t, and returns its ID.
+func (c *Context) AddToast(t Toast) string {
+	ts := c.toaster()
 	if t.ID == "" {
-		t.ID = "toast-" + strconv.FormatUint(rt.nextToast, 10)
+		ts.made++
+		t.ID = "toast-" + strconv.Itoa(ts.made)
 	}
-	ts := toast{Toast: t, key: rt.nextToast, n: rt.nextToast, at: c.now}
-	if i := rt.toastIndex(t.ID); i >= 0 {
-		ts.key = rt.toasts[i].key
-		rt.toasts[i] = ts
-	} else {
-		rt.toasts = append(rt.toasts, ts)
-	}
-	// Nothing else tells screen readers: the focus stays.
-	c.Announce(t.Title)
-	c.Announce(t.Description)
-	rt.requestFrame()
+	ts.add(t)
 	return t.ID
 }
 
-// CloseToast closes the toast with id, or every toast when id is empty,
-// and runs their OnClose.
-func (c *context) CloseToast(id string) {
-	rt := c.rt
-	var closed []func()
-	kept := rt.toasts[:0]
-	for _, ts := range rt.toasts {
-		if id != "" && ts.ID != id {
-			kept = append(kept, ts)
-		} else if ts.OnClose != nil {
-			closed = append(closed, ts.OnClose)
-		}
-	}
-	clear(rt.toasts[len(kept):])
-	rt.toasts = kept
-	rt.consumed = true
-	rt.requestFrame()
-	for _, fn := range closed {
-		fn()
-	}
-}
-
-func (rt *engine) toastIndex(id string) int {
-	for i := range rt.toasts {
-		if rt.toasts[i].ID == id {
-			return i
-		}
-	}
-	return -1
-}
-
-// toastAge returns how long ts has shown.
-func (rt *engine) toastAge(ts *toast, now time.Time) time.Duration {
-	if rt.toastsPaused {
-		return ts.spent
-	}
-	return ts.spent + now.Sub(ts.at)
-}
-
-// pauseToasts stops the time of the toasts, or lets it run again, while
-// held, as the pointer rests on them.
-func (rt *engine) pauseToasts(held bool, now time.Time) {
-	if held == rt.toastsPaused {
+// CloseToast closes the toast of ID id, or every toast for "".
+func (c *Context) CloseToast(id string) {
+	ts, _ := c.e.toasts.(*toaster)
+	if ts == nil {
 		return
 	}
-	for i := range rt.toasts {
-		ts := &rt.toasts[i]
-		if held {
-			ts.spent += now.Sub(ts.at)
-		} else {
-			ts.at = now
+	for _, en := range slices.Clone(ts.list.Peek()) {
+		if id == "" || en.ID == id {
+			ts.close(en)
 		}
 	}
-	rt.toastsPaused = held
 }
 
-// ToastViewportBase builds the window's toasts without a look, in place of
-// the theme's: fn styles viewport, a column covering the window that the
-// pointer goes through, which holds them at its bottom, and builds each of
-// toasts with ToastBase, giving it the look of its Type and Data. toasts
-// are those showing, the newest three, oldest first. Call it once in the
-// view, wherever. Toasts in the bottom right corner:
+// toaster keeps the window's toasts, shown in a layer over the window.
+type toaster struct {
+	c    *Context
+	list *Signal[[]*toastEntry]
+	l    layer
+	made int
+	// hover says the pointer is in the toasts, which stops their time,
+	// as the focus in one of them does (toastEntry.focused).
+	hover bool
+	// viewport and toast make the toasts' look (ToastViewportBase), nil
+	// for the theme's.
+	viewport func(v Element)
+	toast    func(t ToastParts)
+}
+
+// toastEntry is a toast showing, or waiting to show, and its time.
+type toastEntry struct {
+	Toast
+	left   time.Duration
+	since  time.Time
+	cancel func()
+	// focused says the focus is on one of its buttons.
+	focused bool
+}
+
+func (c *Context) toaster() *toaster {
+	e := c.e
+	if ts, ok := e.toasts.(*toaster); ok {
+		return ts
+	}
+	ts := &toaster{c: c, list: NewSignalFunc[[]*toastEntry](nil, nil)}
+	ts.l = layer{flags: layerFill | layerTop}
+	e.toasts = ts
+	ts.push()
+	return ts
+}
+
+// push shows the toasts' layer.
+func (ts *toaster) push() {
+	ts.c.pushLayer(&ts.l, func(root Element) {
+		if ts.viewport != nil {
+			root.Children(func() {
+				v := Column().OnHover(func(in bool) {
+					ts.hover = in
+					ts.timers()
+				})
+				each := ts.custom
+				if ts.toast == nil {
+					// The theme's toasts, placed by the app (ToastViewport).
+					each = ts.row
+					v.baseStyle(toastColumn())
+				}
+				ts.viewport(v)
+				v.Children(func() { For(ts.shown, func(t *toastEntry) *toastEntry { return t }, each) })
+			})
+			return
+		}
+		root.baseStyle(style.Justify(style.End), style.Align(style.Center), style.Padding(16))
+		Column().Style(toastColumn()).OnHover(func(in bool) {
+			ts.hover = in
+			ts.timers()
+		}).Children(func() {
+			For(ts.shown, func(t *toastEntry) *toastEntry { return t }, ts.row)
+		})
+	})
+}
+
+// toastColumn is the look of the column of the theme's toasts.
+func toastColumn() style.Attr { return style.Of(style.Gap(8), style.Align(style.Center)) }
+
+// shown returns the toasts that show: the newest.
+func (ts *toaster) shown() []*toastEntry {
+	l := ts.list.Get()
+	return l[max(len(l)-toastsShown, 0):]
+}
+
+// ToastViewportBase shows the window's toasts (Context.Toast, AddToast)
+// without a look, in place of the theme's: viewport gets the column
+// holding them in a layer over the window, to style and place, and toast
+// makes each toast that shows, the newest three, oldest first, filling
+// its parts. Call it in the view, before the toasts show; their time
+// stops while the pointer is over the viewport or the focus is on an
+// ActionButton or a CloseButton.
 //
-//	ui.ToastViewportBase(c, func(viewport ui.Element, toasts []ui.Toast) {
-//		viewport.Padding(16).AlignItems(ui.End).Gap(8)
-//		for _, t := range toasts {
-//			toast := ui.ToastBase(c, t)
-//			toast.Root.Row().Gap(12).Padding(10, 14).Radius(8).Background(surface)
-//			toast.Root.Children(func() {
-//				ui.Text(c, t.Title).Grow(1)
-//				toast.CloseButton().Label("Close").Children(func() { ui.Icon(c, x) })
-//			})
+//	ui.ToastViewportBase(func(v ui.Element) {
+//		v.Style(s.Position(s.Absolute), s.Top(12), s.Right(12), s.Gap(8))
+//	}, func(t ui.ToastParts) {
+//		t.Root.Style(s.Padding(10), s.Radius(10), s.Background(s.Palette.Surface))
+//		ui.Text(t.Title)
+//		if t.Action != "" {
+//			t.ActionButton().Children(func() { ui.Text(t.Action) })
 //		}
 //	})
+func ToastViewportBase(viewport func(v Element), toast func(t ToastParts)) {
+	if toast == nil {
+		panic("ui: ToastViewportBase without a toast: ToastViewport places the theme's")
+	}
+	toastViewport(viewport, toast)
+}
+
+// ToastViewport places the window's toasts (Context.Toast, AddToast), in
+// the theme's look: viewport gets the column holding them, in a layer over
+// the window, to place as the app wants rather than near the bottom, as in
+// the middle of the window or at its top. Call it in the view, before the
+// toasts show.
 //
-// The time of the toasts stops while the pointer rests on viewport or the
-// keyboard focus is in it with the window's, and runs on while the window
-// is in the background. viewport stays while no toast shows, for the
-// last one to go with an exit transition. It returns viewport.
-func coreToastViewportBase(c *context, fn func(viewport *node, toasts []Toast)) *node {
-	return toastViewport(c, true, fn)
+//	ui.ToastViewport(func(v ui.Element) { v.Style(s.Margin(s.AutoMargin)) }) // in the middle
+//	ui.ToastViewport(func(v ui.Element) {
+//		v.Style(s.AlignSelf(s.Center), s.Margin(16, 0, 0, 0)) // at the top
+//	})
+func ToastViewport(viewport func(v Element)) { toastViewport(viewport, nil) }
+
+func toastViewport(viewport func(v Element), toast func(t ToastParts)) {
+	c := cur()
+	e := c.e
+	if ts, ok := e.toasts.(*toaster); ok {
+		ts.viewport, ts.toast = viewport, toast
+		e.popLayer(&ts.l)
+		ts.push()
+		return
+	}
+	ts := &toaster{c: c, list: NewSignalFunc[[]*toastEntry](nil, nil), viewport: viewport, toast: toast}
+	ts.l = layer{flags: layerFill | layerTop}
+	e.toasts = ts
+	ts.push()
 }
 
-// toastViewportKey keys the toasts' viewport among what the overlay holds.
-const toastViewportKey = "mygo.toasts"
+// ToastParts are a toast as ToastViewportBase's toast makes it: what it
+// says, and its parts.
+type ToastParts struct {
+	Toast
+	// Root is the toast's element, which toast fills: assistive
+	// technology sees it as a status, named by its Title. Escape, while
+	// the focus is in it, closes it.
+	Root Element
+	ts   *toaster
+	en   *toastEntry
+}
 
-// toastViewport is ToastViewportBase, which builds no viewport while no
-// toast shows unless keep.
-func toastViewport(c *context, keep bool, fn func(viewport *node, toasts []Toast)) *node {
-	rt := c.rt
-	if rt.toastFrame == rt.frame && rt.toastPass == rt.pass {
-		return nil
-	}
-	rt.toastFrame, rt.toastPass = rt.frame, rt.pass
-	now := c.now
-	// The toasts whose time is over close.
-	var ended []func()
-	kept := rt.toasts[:0]
-	for _, ts := range rt.toasts {
-		if life := ts.life(); life > 0 && rt.toastAge(&ts, now) >= life {
-			if ts.OnClose != nil {
-				ended = append(ended, ts.OnClose)
-			}
-			continue
+// ActionButton makes a ButtonBase running the toast's OnAction and closing
+// it, named by its Action.
+func (t ToastParts) ActionButton() Element {
+	b := t.button().Label(t.Action)
+	b.OnClick(func() {
+		t.ts.close(t.en)
+		if t.OnAction != nil {
+			t.OnAction()
 		}
-		kept = append(kept, ts)
-	}
-	clear(rt.toasts[len(kept):])
-	rt.toasts = kept
-	for _, fn := range ended {
-		fn()
-	}
-	if len(rt.toasts) == 0 {
-		rt.toastsPaused = false
-		if !keep {
-			return nil
-		}
-	}
-	list := rt.toastList[:0]
-	for _, ts := range rt.toasts[max(0, len(rt.toasts)-toastLimit):] {
-		list = append(list, ts.Toast)
-	}
-	rt.toastList = list
-	var viewport *node
-	coreOverlay(c, func() {
-		// Keyed, as an element of the engine's own: in the place of the
-		// overlay's first child, it would take the identity, and so the
-		// hover and the focus, of what a dialog that just closed built
-		// there, and stop the toasts' time as if the pointer rested on
-		// them, until the pointer moved.
-		viewport = coreColumn(c).Key(toastViewportKey).Absolute().Left(0).Top(0).Right(0).Bottom(0).Justify(End).PassThrough()
-		// The keyboard focus in the toasts holds them only while the
-		// window has it: left there as the window goes to the background,
-		// it would hold them until the user came back.
-		rt.pauseToasts(viewport.Hovered() || viewport.FocusWithin() && rt.windowFocus(), now)
-		viewport.Children(func() { fn(viewport, list) })
 	})
-	// A frame closes the toast whose time is over next.
-	var next time.Duration
-	for i := range rt.toasts {
-		ts := &rt.toasts[i]
-		if life := ts.life(); life > 0 && !rt.toastsPaused {
-			if left := life - rt.toastAge(ts, now); next == 0 || left < next {
-				next = left
-			}
-		}
-	}
-	if next > 0 {
-		c.After(next)
-	}
-	return viewport
-}
-
-// ToastParts are the parts of a toast without a look, which ToastBase
-// makes.
-type toastParts struct {
-	// Root is the toast, which assistive technology sees as a status, and
-	// which Escape closes while the keyboard focus is in it. Give it
-	// children.
-	Root      *node
-	c         *context
-	id        string
-	age, left time.Duration
-	// stopped tells that the time of the toast stops.
-	stopped bool
-}
-
-// ToastBase creates the toast t without a look, in the viewport of
-// ToastViewportBase.
-func coreToastBase(c *context, t Toast) toastParts {
-	rt := c.rt
-	p := toastParts{c: c, id: t.ID}
-	var key any = t.ID
-	if i := rt.toastIndex(t.ID); i >= 0 {
-		ts := &rt.toasts[i]
-		key, p.age, p.stopped = ts.key, rt.toastAge(ts, c.now), rt.toastsPaused
-		if life := ts.life(); life > 0 {
-			p.left = life - p.age
-		}
-	}
-	p.Root = coreBox(c).Key(key).Role(RoleStatus)
-	// It takes the pointer, which stops the time resting on it.
-	p.Root.flags |= flagHover
-	if p.Root.Shortcut(0, KeyEscape) {
-		c.CloseToast(t.ID)
-	}
-	return p
-}
-
-// Left returns how long the toast shows still, to count down, or 0 for one
-// that shows until it is closed. It does not move while the time of the
-// toasts stops; ask for frames with Context.AnimationFrame to draw it
-// moving.
-func (p toastParts) Left() time.Duration { return p.left }
-
-// ActionButton creates a button without a look, as ButtonBase does, that
-// runs the toast's OnAction and closes it, unless OnAction added a toast
-// with its ID. Give it children, as the toast's Action.
-func (p toastParts) ActionButton() *node {
-	b := coreButtonBase(p.c)
-	if b.Clicked() {
-		rt := p.c.rt
-		if i := rt.toastIndex(p.id); i >= 0 {
-			n := rt.toasts[i].n
-			if action := rt.toasts[i].OnAction; action != nil {
-				action()
-			}
-			if i := rt.toastIndex(p.id); i >= 0 && rt.toasts[i].n != n {
-				// The action showed this one, as of a retry that failed
-				// again.
-				rt.consumed = true
-				return b
-			}
-		}
-		p.c.CloseToast(p.id)
-	}
 	return b
 }
 
-// CloseButton creates a button without a look, as ButtonBase does, that
-// closes the toast. Give it children, and a Label when they are not text.
-func (p toastParts) CloseButton() *node {
-	b := coreButtonBase(p.c)
-	if b.Clicked() {
-		p.c.CloseToast(p.id)
-	}
-	return b
+// CloseButton makes a ButtonBase closing the toast, which Label names.
+func (t ToastParts) CloseButton() Element {
+	return t.button().OnClick(t.Dismiss)
 }
 
-// buildToasts builds the toasts with the theme's look, unless the view
-// built them with ToastViewportBase.
-func (rt *engine) buildToasts(c *context) {
-	t := c.theme
-	fill, text := t.inverse()
-	toastViewport(c, false, func(viewport *node, toasts []Toast) {
-		viewport.Bottom(t.Space(6)).AlignItems(Center).Gap(t.Space(2))
-		for _, ts := range toasts {
-			p := coreToastBase(c, ts)
-			box := p.Root.Row().AlignItems(Center).Gap(t.Space(4)).Padding(t.Space(2.5), t.Space(4)).Radius(t.Space(2)).MaxWidth(c.w - t.Space(12)).
-				Background(fill.Alpha(toastFillAlpha)).TextColor(text)
-			box.Shadow(0, 6, 20, 0, RGBA(0, 0, 0, 0.25))
-			// It fades in, and out at the end.
-			const fade = 200 * time.Millisecond
-			opacity := float32(1)
-			switch {
-			case p.stopped:
-			case p.age < fade:
-				opacity = float32(p.age) / float32(fade)
-				c.AnimationFrame()
-			case p.left > 0 && p.left < fade:
-				opacity = float32(p.left) / float32(fade)
-				c.AnimationFrame()
-			case p.left > 0:
-				c.After(p.left - fade)
+// Dismiss closes the toast.
+func (t ToastParts) Dismiss() { t.ts.close(t.en) }
+
+// button makes a button of the toast, whose focus stops its time.
+func (t ToastParts) button() Element {
+	ts := t.ts
+	en := t.en
+	return ButtonBase().OnFocus(func(in bool) {
+		en.focused = in
+		ts.timers()
+	})
+}
+
+// custom makes a toast of ToastViewportBase.
+func (ts *toaster) custom(t *toastEntry) {
+	root := Column().Role(RoleStatus).Label(t.Title)
+	root.OnKey(func(k KeyEvent) bool {
+		if k.Key == KeyEscape && k.Mods == 0 {
+			ts.close(t)
+			return true
+		}
+		return false
+	})
+	root.Children(func() { ts.toast(ToastParts{Toast: t.Toast, Root: root, ts: ts, en: t}) })
+}
+
+// row makes a toast.
+func (ts *toaster) row(t *toastEntry) {
+	var errorLook style.Attr
+	if t.Type == "error" {
+		errorLook = style.Of(style.Background(style.Palette.Danger), style.TextColor(style.Palette.AccentText))
+	}
+	Row().Style(style.Direction(style.Horizontal), style.Align(style.Center), style.Gap(12), style.Padding(8, 14), style.Radius(8), style.MaxWidth(480),
+		style.Background(style.Palette.Inverse), style.TextColor(style.Palette.InverseText),
+		style.Shadow(style.BoxShadow{Y: 4, Blur: 16, Color: style.RGBA(0, 0, 0, 0.2)}), errorLook).Role(RoleStatus).Label(t.Title).Children(func() {
+		Column().Style(style.Grow(1), style.Gap(2)).Children(func() {
+			Text(t.Title).Style(style.FontWeight(style.Medium))
+			if t.Description != "" {
+				Text(t.Description).Style(style.Opacity(0.75))
 			}
-			box.Opacity(opacity)
-			box.Children(func() {
-				if ts.Description == "" {
-					coreText(c, ts.Title)
-				} else {
-					coreColumn(c).Shrink(1).Gap(t.Space(0.5)).Children(func() {
-						coreText(c, ts.Title).FontWeight(600)
-						coreText(c, ts.Description).TextColor(text.Alpha(0.75))
-					})
+		})
+		if t.Action != "" {
+			b := Button(t.Action).Style(
+				style.Background(style.RGBA(255, 255, 255, 0.15)), style.BorderColor(style.RGBA(255, 255, 255, 0.3)), style.TextColor(style.Palette.InverseText),
+				style.Hover(style.Background(style.RGBA(255, 255, 255, 0.25))), style.Pressed(style.Background(style.RGBA(255, 255, 255, 0.3))),
+			)
+			b.OnClick(func() {
+				ts.close(t)
+				if t.OnAction != nil {
+					t.OnAction()
 				}
-				if ts.Action == "" {
-					return
+			})
+			b.OnFocus(func(in bool) {
+				t.focused = in
+				ts.timers()
+			})
+			b.OnKey(func(k KeyEvent) bool {
+				if k.Key == KeyEscape && k.Mods == 0 {
+					ts.close(t)
+					return true
 				}
-				b := p.ActionButton().Padding(t.Space(1), t.Space(2.5)).Radius(t.Radius).TextColor(t.Accent.Mix(text, 0.35)).FontWeight(600)
-				b.styleFn = func(b *node) {
-					if b.Hovered() {
-						b.bg = text.Alpha(0.12)
-					}
-				}
-				b.Children(func() { coreText(c, ts.Action) })
+				return false
 			})
 		}
 	})
+}
+
+// add shows t, in place of the toast with its ID.
+func (ts *toaster) add(t Toast) {
+	list := slices.Clone(ts.list.Peek())
+	en := &toastEntry{Toast: t, left: t.Timeout}
+	if en.left == 0 {
+		en.left = toastTimeout
+	}
+	if i := slices.IndexFunc(list, func(o *toastEntry) bool { return o.ID == t.ID }); i >= 0 {
+		// Changed where it is, its time anew.
+		if list[i].cancel != nil {
+			list[i].cancel()
+		}
+		list[i] = en
+	} else {
+		list = append(list, en)
+	}
+	ts.list.Set(list)
+	ts.timers()
+	// Screen readers read it out, as ARIA's status role, after what they
+	// are reading.
+	say := t.Title
+	if t.Description != "" {
+		say += ". " + t.Description
+	}
+	ts.c.Announce(say)
+}
+
+// close closes a toast.
+func (ts *toaster) close(en *toastEntry) {
+	list := ts.list.Peek()
+	i := slices.Index(list, en)
+	if i < 0 {
+		return
+	}
+	if en.cancel != nil {
+		en.cancel()
+		en.cancel = nil
+	}
+	ts.list.Set(slices.Delete(slices.Clone(list), i, i+1))
+	if en.OnClose != nil {
+		en.OnClose()
+	}
+	ts.timers()
+}
+
+// timers runs the toasts' time, or stops it while the pointer or the
+// focus is in them.
+func (ts *toaster) timers() {
+	e := ts.c.e
+	now := e.clock()
+	list := ts.list.Peek()
+	// The focus in the toast it closed, as it went, no longer counts:
+	// in another, it does.
+	paused := ts.hover || slices.ContainsFunc(list, func(en *toastEntry) bool { return en.focused })
+	for _, en := range list {
+		if en.left < 0 {
+			continue
+		}
+		switch {
+		case paused && en.cancel != nil:
+			en.cancel()
+			en.cancel = nil
+			// What was due as it paused is left due, not without end.
+			en.left = max(en.left-now.Sub(en.since), 0)
+		case !paused && en.cancel == nil:
+			en.since = now
+			en.cancel = e.schedule(en.left, func() {
+				en.cancel = nil
+				ts.close(en)
+			})
+		}
+	}
 }

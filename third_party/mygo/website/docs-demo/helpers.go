@@ -1,6 +1,9 @@
 package main
 
-import "github.com/egoist/mygo/ui"
+import (
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
 // icon is a Lucide-style icon of 24×24 strokes in the text's color.
 func icon(shapes string) *ui.SVG {
@@ -22,8 +25,28 @@ var (
 	iconGear   = icon(`<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3 15.4H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9.3A1.7 1.7 0 0 0 10.4 5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>`)
 )
 
+// statusStyle is the look of what a demo did last.
+var statusStyle = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+
 // status shows what a demo did last, in muted text under it: a demo's
-// "Saved", "Chose Pear".
-func status(c *ui.Context, text string) {
-	ui.Text(c, text).FontSize(12).TextColor(c.Theme().TextMuted)
+// "Saved", "Chose Pear". It takes a string, or a function, signal or memo
+// giving one, which it follows.
+func status[V ui.StringValue](text V) ui.Element {
+	return ui.Text(text).Style(statusStyle)
 }
+
+// Common looks of the demos.
+var (
+	row     = s.Of(s.Direction(s.Horizontal), s.Gap(8), s.Align(s.Center))
+	column  = s.Gap(8)
+	grow    = s.Grow(1)
+	muted   = s.TextColor(s.Palette.TextMuted)
+	small   = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+	bold    = s.FontWeight(s.Bold)
+	noWrap  = s.NoWrap(true)
+	stretch = s.AlignSelf(s.Stretch)
+	framed  = s.Of(s.AlignSelf(s.Stretch), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(8), s.Overflow(s.Clip))
+	icon16  = s.Of(s.Width(16), s.Height(16), s.NoShrink(true))
+)
+
+func inc(n int) int { return n + 1 }

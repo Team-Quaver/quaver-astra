@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package e2e
 
@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -63,28 +64,8 @@ func TestPageColorSchemePortal(t *testing.T) {
 	}
 	env := append(os.Environ(), "DBUS_SESSION_BUS_ADDRESS="+strings.TrimSpace(address))
 
-	var portalErr bytes.Buffer
-	portal := exec.CommandContext(t.Context(), os.Args[0])
-	portal.Env = append(env, "MYGO_E2E_FAKE_PORTAL=1")
-	portal.Stderr = &portalErr
-	portalIn, err := portal.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	portalOut, err := portal.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := portal.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { portalIn.Close(); portal.Wait() }()
-	// It says ready once it owns the portal's name.
-	if line, err := bufio.NewReader(portalOut).ReadString('\n'); line != "ready\n" {
-		portalIn.Close()
-		portal.Wait()
-		t.Fatalf("the fake portal: %q, %v\n%s", line, err, portalErr.String())
-	}
+	portalIn, stopPortal := startFakePortal(t, env)
+	defer func() { stopPortal() }()
 
 	// The app asks for the portal's changes on its output, which the test
 	// passes on. The helper's waits have their guard, after which it fails
@@ -105,12 +86,48 @@ func TestPageColorSchemePortal(t *testing.T) {
 		line := lines.Text()
 		log.WriteString(line + "\n")
 		if scheme, ok := strings.CutPrefix(line, "portal: "); ok {
+			if scheme == "restart" {
+				stopPortal()
+				portalIn, stopPortal = startFakePortal(t, env)
+				continue
+			}
 			fmt.Fprintln(portalIn, scheme)
 		}
 	}
 	if err := app.Wait(); err != nil {
-		t.Errorf("%v:\n%s\nthe fake portal:\n%s", err, log.String(), portalErr.String())
+		t.Errorf("%v:\n%s", err, log.String())
 	}
+}
+
+func startFakePortal(t *testing.T, env []string) (io.WriteCloser, func()) {
+	t.Helper()
+	var stderr bytes.Buffer
+	portal := exec.CommandContext(t.Context(), os.Args[0])
+	portal.Env = append(env, "MYGO_E2E_FAKE_PORTAL=1")
+	portal.Stderr = &stderr
+	in, err := portal.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := portal.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := portal.Start(); err != nil {
+		t.Fatal(err)
+	}
+	stop := func() {
+		in.Close()
+		if err := portal.Wait(); err != nil {
+			t.Errorf("the fake portal: %v\n%s", err, stderr.String())
+		}
+	}
+	// It says ready once it owns the portal's name.
+	if line, err := bufio.NewReader(out).ReadString('\n'); line != "ready\n" {
+		stop()
+		t.Fatalf("the fake portal: %q, %v\n%s", line, err, stderr.String())
+	}
+	return in, stop
 }
 
 // TestPageColorSchemePortalApp is TestPageColorSchemePortal's app, which
@@ -143,6 +160,15 @@ func TestPageColorSchemePortalApp(t *testing.T) {
 	expect("a dark desktop", true)
 	setPortal(2)
 	expect("a light desktop", false)
+	// Each new portal starts dark, without emitting SettingChanged.
+	n := updates.Load()
+	fmt.Println("portal: restart")
+	eventually(t, "the new portal's dark preference", func() bool {
+		return updates.Load() > n && mygo.Theme.IsDark()
+	})
+	expect("after the portal restarts", true)
+	setPortal(2)
+	expect("a change from the new portal", false)
 	setPortal(1)
 	expect("a dark desktop again", true)
 	// Without a preference, GTK's theme decides: Adwaita is light.
@@ -160,6 +186,21 @@ func TestPageColorSchemePortalApp(t *testing.T) {
 	expect("ThemeDark on a light desktop", true)
 	mygo.Theme.SetSource(mygo.ThemeSystem)
 	expect("ThemeSystem on a light desktop", false)
+
+	// The tray follows the new desktop even if the app stays light.
+	mygo.Theme.SetSource(mygo.ThemeLight)
+	tray, err := mygo.NewTray(mygo.TrayOptions{Icon: squarePNG()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tray.Destroy()
+	var dark atomic.Bool
+	defer tray.OnAppearanceChange(func() { dark.Store(tray.Dark()) })()
+	fmt.Println("portal: restart")
+	eventually(t, "the tray to follow the new portal", dark.Load)
+	expect("ThemeLight after the portal restarts", false)
+	mygo.Theme.SetSource(mygo.ThemeSystem)
+	expect("following the new portal again", true)
 }
 
 // fakePortal serves the settings portal's color scheme on the session bus

@@ -45,6 +45,7 @@ var (
 	msgSize            func(obj id, sel objc.SEL) NSSize
 	msgSetSize         func(obj id, sel objc.SEL, s NSSize)
 	msgSuperSetSize    func(sup uintptr, sel objc.SEL, s NSSize)
+	msgSuperFloat      func(sup uintptr, sel objc.SEL) float64
 	msgSuperPoint      func(sup uintptr, sel objc.SEL, p NSPoint) id
 	msgPoint           func(obj id, sel objc.SEL) NSPoint
 	msgSetPoint        func(obj id, sel objc.SEL, p NSPoint)
@@ -109,7 +110,6 @@ func load() {
 		libCF = mustDlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
 		libCG = mustDlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
 		libAppKit = mustDlopen("/System/Library/Frameworks/AppKit.framework/AppKit")
-		libWebKit = mustDlopen("/System/Library/Frameworks/WebKit.framework/WebKit")
 		libCarbon = mustDlopen("/System/Library/Frameworks/Carbon.framework/Carbon")
 		libCoreServices = mustDlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices")
 		// Optional frameworks, loaded so their classes are registered.
@@ -214,6 +214,9 @@ func class(name string) id {
 	if ok {
 		return c
 	}
+	if webKitClass(name) {
+		openWebKit()
+	}
 	c = id(objc.GetClass(name))
 	if c == 0 {
 		panic("mygo: Objective-C class " + name + " not found")
@@ -225,7 +228,15 @@ func class(name string) id {
 }
 
 // hasClass reports whether a class exists (for APIs of newer macOS versions).
-func hasClass(name string) bool { return objc.GetClass(name) != 0 }
+func hasClass(name string) bool {
+	if webKitClass(name) {
+		if !webViewBuilt {
+			return false
+		}
+		openWebKit()
+	}
+	return objc.GetClass(name) != 0
+}
 
 // send sends a message whose arguments are integers or pointers. Go
 // pointers converted in the call, as in uintptr(unsafe.Pointer(&x)), are
@@ -324,8 +335,11 @@ func sendSuperPoint(self id, className string, s objc.SEL, p NSPoint) id {
 	return msgSuperPoint(superOf(self, className, &pin), s, p)
 }
 
+// respondsTo reports whether obj answers selector. It answers false for
+// "", which is what a private selector of spi.go is in a build for the Mac
+// App Store (spi_appstore.go).
 func respondsTo(obj id, selector string) bool {
-	return obj != 0 && sendBool(obj, "respondsToSelector:", uintptr(sel(selector)))
+	return obj != 0 && selector != "" && sendBool(obj, "respondsToSelector:", uintptr(sel(selector)))
 }
 
 func boolArg(b bool) uintptr {

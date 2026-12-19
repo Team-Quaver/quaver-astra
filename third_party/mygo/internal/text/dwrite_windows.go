@@ -143,6 +143,8 @@ const (
 	faceGetMetrics            = 8
 	faceGetDesignGlyphMetrics = 10
 	faceGetGlyphIndices       = 11
+	faceTryGetFontTable       = 12
+	faceReleaseFontTable      = 13
 	// IDWriteFontFace2
 	face2IsColorFont                 = 30
 	face2GetRecommendedRenderingMode = 34
@@ -235,6 +237,7 @@ const (
 	renderingModeDownsampled      = 7 // DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC_DOWNSAMPLED
 	measuringModeNatural          = 0
 	gridFitModeDefault            = 0
+	gridFitModeDisabled           = 1
 	antialiasModeClearType        = 0
 	antialiasModeGrayscale        = 1
 	outlineThresholdAntialiased   = 0
@@ -414,7 +417,10 @@ type dwrite struct {
 	han     []uint16
 	hanRead bool
 
-	exists  map[string]bool // whether the system has a family
+	exists map[string]bool // whether the system has a family
+	// picks are the families of family lists (family), until the app
+	// registers a font.
+	picks   map[string]familyPick
 	formats map[formatKey]uintptr
 	// fallbacks are the font fallbacks of family lists, 0 for a list of
 	// one family.
@@ -423,8 +429,8 @@ type dwrite struct {
 	// fonts are the Fonts of faces at sizes, which hold a reference to
 	// their face until they are unreachable (nativeFonts).
 	fonts map[fontKey]*Font
-	// numbers holds what text formats shape numbers into (shapeNumber).
-	numbers map[formatKey]*numberFont
+	// ascii holds what text formats shape short printable ASCII into.
+	ascii map[formatKey]*asciiFont
 	// wholes are the texts wrapping lately, shaped into one line, wrapFonts
 	// what wrapping them keeps for text formats (wrapWhole), textSeed seeds
 	// the hashes of their keys, and frame counts the frames.
@@ -526,11 +532,12 @@ func newDWrite() (*dwrite, error) {
 	}
 	e := &dwrite{
 		exists:    map[string]bool{},
+		picks:     map[string]familyPick{},
 		formats:   map[formatKey]uintptr{},
 		fallbacks: map[string]uintptr{},
 		faces:     map[faceKey]dwFace{},
 		fonts:     map[fontKey]*Font{},
-		numbers:   map[formatKey]*numberFont{},
+		ascii:     map[formatKey]*asciiFont{},
 		wholes:    map[wholeKey]*keptWhole{},
 		wrapFonts: map[formatKey]*wrapFont{},
 		textSeed:  maphash.MakeSeed(),
@@ -637,9 +644,27 @@ func (e *dwrite) hasSystem(family string) bool {
 	return ok
 }
 
+// familyPick is the family a list draws with, and whether it is the app's.
+type familyPick struct {
+	name   string
+	custom bool
+}
+
 // family returns the first family of a list the app or the system has,
 // and whether it is the app's.
 func (e *dwrite) family(list string) (string, bool) {
+	if p, ok := e.picks[list]; ok {
+		return p.name, p.custom
+	}
+	name, custom := e.pickFamily(list)
+	if len(e.picks) >= 256 {
+		clear(e.picks)
+	}
+	e.picks[list] = familyPick{name, custom}
+	return name, custom
+}
+
+func (e *dwrite) pickFamily(list string) (string, bool) {
 	for _, f := range familyList(list) {
 		if g := generic(f); g != "" {
 			for _, name := range dwGeneric[g] {
@@ -1029,7 +1054,7 @@ func collect(run *dwGlyphRun, desc *dwGlyphRunDescription) {
 }
 
 func (e *dwrite) shape(text []rune, style Style, spans []Span, width float32, rtl, wholeWords bool) []shapedLine {
-	if lines := e.shapeNumber(text, style, spans, width, rtl); lines != nil {
+	if lines := e.shapeASCII(text, style, spans, width, rtl); lines != nil {
 		return lines
 	}
 	if wrapsFromWhole(text, style, spans, width, rtl, wholeWords) {
@@ -1365,6 +1390,9 @@ func (e *dwrite) typeset(objects *layoutObjects, layout uintptr, style Style, sp
 		}
 		if sp.Italic {
 			call(layout, layoutSetFontStyle, fontStyleItalic, r)
+		} else if sp.Upright {
+			// Upright in an italic text: the format's style is italic.
+			call(layout, layoutSetFontStyle, fontStyleNormal, r)
 		}
 		if sp.Size > 0 {
 			method[func(this uintptr, size float32, r uintptr) uintptr](layout, layoutSetFontSize)(layout, sp.Size, r)
@@ -1422,12 +1450,12 @@ func (e *dwrite) weightAxes(layout uintptr, style Style, spans []Span, text []ru
 	for _, sp := range spans {
 		to := max(from, min(sp.End, len(text)))
 		sg := base
-		if sp.Family != "" || sp.Weight > 0 || sp.Italic {
+		if sp.Family != "" || sp.Weight > 0 || sp.Italic || sp.Upright {
 			list := cmp.Or(sp.Family, style.Family)
 			if sp.Weight > 0 {
 				sg.weight = min(sp.Weight, 999)
 			}
-			sg.face = faceOf(list, sg.weight, style.Italic || sp.Italic)
+			sg.face = faceOf(list, sg.weight, sp.style(style).Italic)
 		}
 		sg.from, sg.to = from, to
 		add(sg)
@@ -1684,7 +1712,7 @@ func (e *dwrite) decorate(r decoRange) []Stroke {
 		x0, x1 := r.span(i, j)
 		var top, thick float32
 		if r.d == Underline {
-			top = float32(math.Round(float64(base))) + float32(math.Round(float64(-f.underlineTop*s)))
+			top = e.baseline(base) + float32(math.Round(float64(-f.underlineTop*s)))
 			thick = f.underlineThick * s
 		} else {
 			top = base - f.strikeTop*s
@@ -1700,9 +1728,42 @@ func (e *dwrite) decorate(r decoRange) []Stroke {
 func eighths(v float32) float32 { return float32(math.Ceil(float64(v)*8-0.5)) / 8 }
 
 // baseline is the nearest whole pixel, where DirectWrite snaps baselines.
-func (e *dwrite) baseline(y float32) float32 { return float32(math.Round(float64(y))) }
+func (e *dwrite) baseline(y float32) float32 { return nearest(y) }
 
 func (e *dwrite) glyph(f *Font, id uint32, scale, dx float32, _ Shade, subpixel bool) bitmap {
+	return e.hinted(f, id, scale, dx, subpixel, true)
+}
+
+// usesIntegerPPEM reads bit 3 of the flags in the OpenType head table.
+// Glyph rasterization holds the System lock, so each Font checks it once.
+func (f *Font) usesIntegerPPEM() bool {
+	if !f.checkedPPEM {
+		f.checkedPPEM = true
+		const headTag = 'h' | 'e'<<8 | 'a'<<16 | 'd'<<24
+		var data *[18]byte
+		var size, exists uint32
+		var tableContext uintptr
+		if !failed(call(f.native, faceTryGetFontTable, headTag, uintptr(unsafe.Pointer(&data)),
+			uintptr(unsafe.Pointer(&size)), uintptr(unsafe.Pointer(&tableContext)), uintptr(unsafe.Pointer(&exists)))) && exists != 0 {
+			f.integerPPEM = data != nil && size >= 18 && data[17]&(1<<3) != 0
+			call(f.native, faceReleaseFontTable, tableContext)
+		}
+	}
+	return f.integerPPEM
+}
+
+// unhintedGlyph draws glyphs for scaled text without fitting to the
+// pixel grid. For fonts such as Segoe UI, DirectWrite still rounds the
+// pixels per em. Rasterize at roughly twice the requested size and
+// downsample by the exact ratio. The extra resolution keeps pixel
+// coverage when the glyph falls between pixels (#2713).
+func (e *dwrite) unhintedGlyph(f *Font, id uint32, scale, dx float32, _ Shade, subpixel bool) bitmap {
+	return e.hinted(f, id, scale, dx, subpixel, false)
+}
+
+// hinted is glyph, grid fitted as DirectWrite recommends if hint, else
+// not at all (with IDWriteFactory2, from Windows 8.1).
+func (e *dwrite) hinted(f *Font, id uint32, scale, dx float32, subpixel, hint bool) bitmap {
 	e.settings()
 	index := uint16(id)
 	var advance float32
@@ -1716,6 +1777,16 @@ func (e *dwrite) glyph(f *Font, id uint32, scale, dx float32, _ Shade, subpixel 
 		}
 	}
 	mode, gridFit := e.mode(f, scale)
+	ratio := float64(1)
+	if !hint && mode != renderingModeAliased {
+		gridFit = gridFitModeDisabled
+		em := float64(run.fontEmSize)
+		if ppem := math.Round(2 * em); ppem >= 1 && f.usesIntegerPPEM() {
+			ratio = em / ppem
+			run.fontEmSize = float32(ppem)
+			dx /= float32(ratio)
+		}
+	}
 	subpixel = subpixel && e.clearType
 	a, r, ok := e.analyzeAs(&run, dx, 0, mode, gridFit, subpixel)
 	if !ok {
@@ -1728,13 +1799,74 @@ func (e *dwrite) glyph(f *Font, id uint32, scale, dx float32, _ Shade, subpixel 
 		if pix == nil {
 			return bitmap{}
 		}
-		return bitmap{left: int(r.left), top: int(r.top), w: w, h: h, pix: pix, subpixel: true}
+		return bitmap{left: int(r.left), top: int(r.top), w: w, h: h, pix: pix, subpixel: true}.scaleCoverage(ratio)
 	}
 	alpha := e.alpha(a, r)
 	if alpha == nil {
 		return bitmap{}
 	}
-	return bitmap{left: int(r.left), top: int(r.top), w: w, h: h, pix: alpha}
+	return bitmap{left: int(r.left), top: int(r.top), w: w, h: h, pix: alpha}.scaleCoverage(ratio)
+}
+
+// scaleCoverage resizes a mask around the glyph origin, counting the
+// fraction of each destination pixel covered by each source pixel.
+func (b bitmap) scaleCoverage(ratio float64) bitmap {
+	if ratio == 1 || b.w == 0 || b.h == 0 {
+		return b
+	}
+	left := int(math.Floor(float64(b.left) * ratio))
+	top := int(math.Floor(float64(b.top) * ratio))
+	right := int(math.Ceil(float64(b.left+b.w) * ratio))
+	bottom := int(math.Ceil(float64(b.top+b.h) * ratio))
+	w, h := right-left, bottom-top
+	channels := 1
+	if b.subpixel {
+		channels = 4
+	}
+	pix := make([]byte, w*h*channels)
+	xmin, ymin, xmax, ymax := w, h, 0, 0
+	for y := range h {
+		y0 := float64(top+y)/ratio - float64(b.top)
+		y1 := float64(top+y+1)/ratio - float64(b.top)
+		for x := range w {
+			x0 := float64(left+x)/ratio - float64(b.left)
+			x1 := float64(left+x+1)/ratio - float64(b.left)
+			var sum [4]float64
+			for sy := max(0, int(math.Floor(y0))); sy < min(b.h, int(math.Ceil(y1))); sy++ {
+				wy := min(y1, float64(sy+1)) - max(y0, float64(sy))
+				for sx := max(0, int(math.Floor(x0))); sx < min(b.w, int(math.Ceil(x1))); sx++ {
+					wx := min(x1, float64(sx+1)) - max(x0, float64(sx))
+					i := (sy*b.w + sx) * channels
+					for c := range channels {
+						sum[c] += float64(b.pix[i+c]) * wx * wy
+					}
+				}
+			}
+			i := (y*w + x) * channels
+			ink := byte(0)
+			for c := range channels {
+				a := byte(min(255, sum[c]*ratio*ratio+0.5))
+				pix[i+c] = a
+				ink |= a
+			}
+			if ink != 0 {
+				xmin, ymin = min(xmin, x), min(ymin, y)
+				xmax, ymax = max(xmax, x+1), max(ymax, y+1)
+			}
+		}
+	}
+	if xmin >= xmax {
+		return bitmap{}
+	}
+	// The analysis can include transparent padding. Off-grid resampling
+	// can add another empty row or column, so keep only the ink bounds.
+	row := (xmax - xmin) * channels
+	for y := ymin; y < ymax; y++ {
+		i := (y*w + xmin) * channels
+		copy(pix[(y-ymin)*row:], pix[i:i+row])
+	}
+	return bitmap{left: left + xmin, top: top + ymin, w: xmax - xmin, h: ymax - ymin,
+		pix: pix[:(ymax-ymin)*row], subpixel: b.subpixel}
 }
 
 // join: Direct2D draws the glyphs of a run from its glyph cache, each in
@@ -2093,6 +2225,8 @@ func (e *dwrite) register(data []byte, family string) error {
 	for _, name := range names {
 		e.aliases[strings.ToLower(name)] = name
 	}
+	// Lists may draw with the app's fonts now.
+	clear(e.picks)
 	if family != "" {
 		e.aliases[strings.ToLower(family)] = alias
 		// Listed under the name the app gave it, which is the one it uses.
@@ -2435,7 +2569,7 @@ func (e *dwrite) fontCount() int { return len(e.fonts) }
 // refers to them (releaseFonts).
 func (e *dwrite) forgetFonts() {
 	clear(e.fonts)
-	clear(e.numbers)
+	clear(e.ascii)
 	clear(e.wholes)
 	clear(e.wrapFonts)
 	e.dropScratch()

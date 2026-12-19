@@ -157,6 +157,12 @@ type AlbumRef struct {
 }
 
 // Song 对齐上游扁平 Song 结构（mid/name/title/subtitle/singer/album/interval/type）。
+// File 只取取流必需的字段：media_mid 与歌曲 mid 未必同源，高档位文件名必须
+// 用它拼，否则上游会按「没有这个文件」回退到低档位。
+//
+// MediaMid 是同一份数据的另一种落点：部分接口把它平铺在歌曲顶层而不是
+// file 下（上游 Quaver Music 的取链也是 `song.file?.media_mid ?? song.media_mid
+// ?? song.mid` 三级兜底）。取流一律走 MediaMidOf()，别直接读字段。
 type Song struct {
 	Mid      string      `json:"mid"`
 	ID       json.Number `json:"id"`
@@ -167,11 +173,24 @@ type Song struct {
 	Singer   []SingerRef `json:"singer"`
 	Album    *AlbumRef   `json:"album"`
 	Interval int         `json:"interval"`
+	File     *SongFile   `json:"file"`
+	MediaMid string      `json:"media_mid"`
+}
+
+// MediaMidOf 返回取流该用的 media_mid：file.media_mid 优先，顶层 media_mid
+// 兜底；两者都没有时留空，由后端退回歌曲 mid（拼出来的文件名上游多半不存在，
+// 但那已经是「这首歌确实没有 media_mid」的情形，不该在这里替后端猜）。
+func (s Song) MediaMidOf() string {
+	if s.File != nil && s.File.MediaMid != "" {
+		return s.File.MediaMid
+	}
+	return s.MediaMid
 }
 
 // SongFile 是歌曲详情里的可用文件大小表。某个档位大小为 0 表示该曲没有
 // 这一档；size_new 是臻品系列/OGG 高档位的数组（索引语义见 AvailableTiers）。
 type SongFile struct {
+	MediaMid   string  `json:"media_mid"`
 	Size96Ogg  int64   `json:"size_96ogg"`
 	Size192Ogg int64   `json:"size_192ogg"`
 	Size128MP3 int64   `json:"size_128mp3"`
@@ -674,7 +693,7 @@ type QRCode struct {
 	Img        string `json:"img"` // data URL
 }
 
-// QRStatus /login/qrcode/{channel}/status：event 1=已扫 2=待确认 3=过期 4=拒绝，done=完成。
+// QRStatus /login/qrcode/{channel}/status：event 1=等待扫码 2=已扫码待确认 3=过期 4=拒绝，done=完成。
 type QRStatus struct {
 	Event int    `json:"event"`
 	Done  bool   `json:"done"`
@@ -1080,14 +1099,83 @@ func (c *Client) SonglistFav(id int64, fav bool) error {
 	return err
 }
 
-// SonglistAddSong 加歌到自建歌单。songType 是写侧枚举（读侧 type - 1）。
+// SonglistCreated 是新建歌单的结果。后端把上游 result.tid / result.dirId /
+// result.dirName 归一成 ok/id/dirid/name。
+type SonglistCreated struct {
+	OK    bool   `json:"ok"`
+	ID    int64  `json:"id"`
+	DirID int64  `json:"dirid"`
+	Title string `json:"name"`
+}
+
+// SonglistCreate 新建自建歌单，返回新歌单的 tid / dirid（后续加歌要用 dirid）。
+func (c *Client) SonglistCreate(name string) (SonglistCreated, error) {
+	var out SonglistCreated
+	err := c.postJSONInto("/songlist/create", map[string]any{"name": name}, &out)
+	if err != nil {
+		return out, err
+	}
+	if !out.OK {
+		return out, fmt.Errorf("新建歌单失败：后端未接受")
+	}
+	return out, nil
+}
+
+// SonglistRenamed 是重命名自建歌单的结果。后端归一成 ok/tid/dirid/name/verified；
+// verified 表示写后已从编辑页读回并校验名称与其他字段未被改动。
+type SonglistRenamed struct {
+	OK       bool   `json:"ok"`
+	ID       int64  `json:"tid"`
+	DirID    int64  `json:"dirid"`
+	Title    string `json:"name"`
+	Verified bool   `json:"verified"`
+}
+
+// SonglistRename 重命名自建歌单。tid 是歌单 ID（不是 dirid）；后端只改名称，
+// 其余编辑页字段由 Typhoeus-go 读回后原样回送。写后无法确认时后端会报错且不重试。
+func (c *Client) SonglistRename(tid int64, name string) (SonglistRenamed, error) {
+	var out SonglistRenamed
+	err := c.postJSONInto("/songlist/rename", map[string]any{"tid": tid, "name": name}, &out)
+	if err != nil {
+		return out, err
+	}
+	if !out.OK {
+		return out, fmt.Errorf("重命名歌单失败：后端未接受")
+	}
+	if !out.Verified {
+		return out, fmt.Errorf("重命名歌单失败：结果未被确认")
+	}
+	return out, nil
+}
+
+// SonglistDelete 删除自建歌单。dirid 不是 tid：传歌单列表里的目录 ID。
+func (c *Client) SonglistDelete(dirid int64) error {
+	raw, err := c.do(http.MethodDelete, "/songlist/"+strconv.FormatInt(dirid, 10), nil)
+	if err != nil {
+		return err
+	}
+	var out struct {
+		OK bool `json:"ok"`
+	}
+	if err := decode(raw, &out); err != nil {
+		return err
+	}
+	if !out.OK {
+		return fmt.Errorf("删除歌单失败：后端未接受")
+	}
+	return nil
+}
+
+// SonglistAddSong 加歌到自建歌单。songType 是读侧 Song.type 原值；
+// 写侧枚举转换由 Typhoeus-go 的 SDK 统一完成，调用方不做偏移。
 func (c *Client) SonglistAddSong(dirid, tid, songID, songType int64) error {
 	body := map[string]any{"song_id": songID, "song_type": songType, "tid": tid}
 	_, err := c.postJSON("/songlist/"+strconv.FormatInt(dirid, 10)+"/songs", body)
 	return err
 }
 
-// SonglistDelSong 从自建歌单移除歌曲。songType 是写侧枚举（读侧 type - 1）。
+// SonglistDelSong 从自建歌单移除歌曲。songType 是读侧 Song.type 原值；
+// 写侧枚举转换由 Typhoeus-go 的 SDK 统一完成，调用方不做偏移。
 func (c *Client) SonglistDelSong(dirid, tid, songID, songType int64) error {
 	b, err := json.Marshal(map[string]any{"song_id": songID, "song_type": songType, "tid": tid})
 	if err != nil {
@@ -1098,24 +1186,10 @@ func (c *Client) SonglistDelSong(dirid, tid, songID, songType int64) error {
 }
 
 // SonglistReorderSong 是重排请求中的一首歌。SongType 用读侧 Song.SongType 原值；
-// 写侧映射由 SonglistWriteType 统一完成。
+// 写侧映射由 Typhoeus-go 的 SDK（modules.ToSonglistWriteType）统一完成。
 type SonglistReorderSong struct {
 	SongID   int64 `json:"song_id"`
 	SongType int64 `json:"song_type"`
-}
-
-// SonglistWriteType 把读侧 Song.type 映射成歌单写接口的 songType。
-// 依据上游 QQ 音乐客户端的两阶段映射：0/1 → 0；5/111/112/113 原样透传；
-// 其余 → 1。不能用简单的 -1：特殊类型按偏移发出去时上游会静默空操作。
-func SonglistWriteType(songType int64) int64 {
-	switch songType {
-	case 0, 1:
-		return 0
-	case 5, 111, 112, 113:
-		return songType
-	default:
-		return 1
-	}
 }
 
 // SonglistReorder 按给定顺序全量重排歌单（我喜欢 dirid=201，自建歌单传自己的 dirid）。
@@ -1147,9 +1221,10 @@ func (c *Client) SonglistFavCheck() ([]int64, error) {
 	return out.IDs, err
 }
 
-// SongLike 收藏/取消收藏。songType 是读侧枚举，写侧要减一（这里由调用方换算）。
-func (c *Client) SongLike(songID int64, writeType int64, like bool) error {
-	body := map[string]any{"song_id": songID, "song_type": writeType}
+// SongLike 收藏/取消收藏。songType 是读侧 Song.type 原值；
+// 写侧枚举转换由 Typhoeus-go 的 SDK 统一完成，调用方不做偏移。
+func (c *Client) SongLike(songID int64, songType int64, like bool) error {
+	body := map[string]any{"song_id": songID, "song_type": songType}
 	path := "/song/unlike"
 	if like {
 		path = "/song/like"

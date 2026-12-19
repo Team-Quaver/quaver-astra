@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
@@ -75,10 +76,15 @@ func TestThumbBar(t *testing.T) {
 	}
 
 	// A skipped window loses its taskbar button, and a restored one gets the
-	// toolbar again when Explorer reports the new button.
-	w.SetSkipTaskbar(true)
-	w.SetSkipTaskbar(false)
-	eventually(t, "the shell has the toolbar again", live)
+	// toolbar again: on the new button Explorer reports, or on the one it
+	// kept, which it does now and then when the window comes back at once,
+	// reporting none (11 in 100 toggles on a CI runner). Toggling many
+	// times meets both.
+	for i := range 30 {
+		w.SetSkipTaskbar(true)
+		w.SetSkipTaskbar(false)
+		eventually(t, fmt.Sprintf("the shell has the toolbar again (toggle %d)", i), live)
+	}
 	w.SetProgressBar(mygo.ProgressBar{State: mygo.ProgressNormal, Value: 0.5})
 	if err := w.SetThumbBar([]mygo.ThumbButton{
 		{ToolTip: "First!!", Click: click(10)},

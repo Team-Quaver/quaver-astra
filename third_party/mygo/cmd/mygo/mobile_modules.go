@@ -204,7 +204,10 @@ func makeWritable(dir string) error {
 // androidModules returns the Gradle property that adds the Kotlin of the
 // app's native modules to its build (mygoNativeModules): for each its
 // project's name, its directory and the projects of the modules it uses.
-func androidModules(mods []*phoneModule) string {
+// The Kotlin of a module in the module cache is copied first into dir,
+// the host's Gradle project, whose path stays the same between builds, as
+// Gradle keys the C a module builds by its directory.
+func androidModules(mods []*phoneModule, dir string) (string, error) {
 	names := map[*phoneModule]string{}
 	used := map[string]bool{}
 	var entries []string
@@ -219,9 +222,22 @@ func androidModules(mods []*phoneModule) string {
 		for _, d := range p.deps {
 			deps = append(deps, names[d])
 		}
-		entries = append(entries, name+"|"+filepath.ToSlash(filepath.Join(p.m.Dir, "kotlin"))+"|"+strings.Join(deps, " "))
+		src := filepath.Join(p.m.Dir, "kotlin")
+		if !p.local {
+			// The module cache is read-only, and Gradle 9 refuses a project
+			// directory it can't write to.
+			dst := filepath.Join(dir, "modules", name)
+			if err := copyPath(src, dst); err != nil {
+				return "", err
+			}
+			if err := makeWritable(dst); err != nil {
+				return "", err
+			}
+			src = dst
+		}
+		entries = append(entries, name+"|"+filepath.ToSlash(src)+"|"+strings.Join(deps, " "))
 	}
-	return strings.Join(entries, ",")
+	return strings.Join(entries, ","), nil
 }
 
 // hashModules hashes the Kotlin of the modules, which is in the APK, not

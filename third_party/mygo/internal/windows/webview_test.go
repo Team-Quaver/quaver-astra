@@ -52,16 +52,18 @@ func TestUnhandledKey(t *testing.T) {
 // TestAsksAgain checks which web views of a surface its timer asks WebView2
 // for again after a creation failed: those whose creation failed, not one
 // WebView2 is creating, which would get a second controller, nor one that
-// has its controller or gave up.
+// has its controller or gave up, nor content the app gives (EmbedView),
+// which has no WebView2.
 func TestAsksAgain(t *testing.T) {
 	for name, c := range map[string]struct {
 		w    window
 		want bool
 	}{
-		"its creation failed": {window{webViewFails: 1}, true},
-		"being created":       {window{creating: true}, false},
-		"created":             {window{controller: 1}, false},
-		"gave up":             {window{webViewFails: webViewAttempts, webViewErr: errors.New("busy")}, false},
+		"its creation failed":   {window{webViewFails: 1}, true},
+		"being created":         {window{creating: true}, false},
+		"created":               {window{controller: 1}, false},
+		"gave up":               {window{webViewFails: webViewAttempts, webViewErr: errors.New("busy")}, false},
+		"the app's (EmbedView)": {window{foreign: true, content: 1}, false},
 	} {
 		if got := c.w.asksAgain(); got != c.want {
 			t.Errorf("a web view %s: asked again %v, want %v", name, got, c.want)

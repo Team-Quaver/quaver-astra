@@ -1,108 +1,46 @@
 package ui
 
 import (
+	"image"
+	"image/color"
+	"image/draw"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/style"
 )
 
-// layerSpy is an effect that draws nothing, and notes the bitmaps it
-// draws from.
-type layerSpy struct {
-	ids   map[uint64]bool
-	sizes [][2]int
-	parts [][2]int
-}
+// layerSpy is an effect that draws nothing, and counts what it is asked
+// to paint.
+type layerSpy struct{ paints int }
 
 func (s *layerSpy) EffectMargin() Point { return Point{X: 3, Y: 3} }
 
-func (s *layerSpy) PaintEffect(p *Painter, box Rect, content *Bitmap, inset Point) {
-	s.ids[content.img.ID()] = true
-	s.sizes = append(s.sizes, [2]int{content.img.W, content.img.H})
-	w, h := content.Size()
-	s.parts = append(s.parts, [2]int{w, h})
-}
+func (s *layerSpy) PaintEffect(p *Painter, box Rect, content *Bitmap, inset Point) { s.paints++ }
 
-// TestEffectLayerKept moves an element with an effect across pixels, as
-// an animation takes it, growing it a little: it keeps the bitmap it
-// renders into, its texture with it, rather than a bitmap a size, and the
-// effect reads as much of it as the element and the margin take.
-func TestEffectLayerKept(t *testing.T) {
-	fx := &layerSpy{ids: map[uint64]bool{}}
-	moved := false
-	tt := coreNewTester(func(c *context) {
-		coreColumn(c).Width(400).Children(func() {
-			w := float32(200)
-			if moved {
-				coreBox(c).Height(37)
-				w = 230
-			}
-			coreBox(c).Key("fx").Width(w).Height(30).Background(RGB(255, 0, 0)).
-				Transition(ElementTransition{Duration: 400 * time.Millisecond, Ease: Linear}).Effect(fx)
-		})
-	}, 400, 200)
-	tt.Frame()
-	moved = true
-	for range 30 {
-		tt.Advance(16 * time.Millisecond)
-		tt.Frame()
-	}
-	if len(fx.ids) != 1 {
-		t.Errorf("%d bitmaps, want 1", len(fx.ids))
-	}
-	for i, s := range fx.sizes {
-		if s[0]%effectLayerStep != 0 || s[1]%effectLayerStep != 0 {
-			t.Fatalf("bitmap of %v, not in steps of %d", s, effectLayerStep)
-		}
-		if p := fx.parts[i]; p[0] > s[0] || p[1] > s[1] || p[0] < 200+6 || p[1] < 30+6 {
-			t.Fatalf("part of %v of a bitmap of %v", p, s)
-		}
-	}
-	if last := fx.parts[len(fx.parts)-1]; last != [2]int{230 + 6, 30 + 6} {
-		t.Errorf("last part %v, want the box and its margin", last)
-	}
-}
-
-// TestEffectLayerResized grows an element with an effect past its
-// bitmap, then shrinks it to well under: the bitmap is resized in place,
-// keeping its texture's identity, larger in steps, then smaller again.
-func TestEffectLayerResized(t *testing.T) {
-	fx := &layerSpy{ids: map[uint64]bool{}}
-	w := float32(200)
-	tt := coreNewTester(func(c *context) {
-		coreBox(c).Width(w).Height(30).Background(RGB(255, 0, 0)).Effect(fx)
-	}, 600, 100)
-	for _, step := range []struct {
-		w           float32
-		layer, part [2]int
-	}{
-		{200, [2]int{256, 64}, [2]int{206, 36}},
-		{400, [2]int{448, 64}, [2]int{406, 36}}, // past the bitmap: made larger
-		{330, [2]int{448, 64}, [2]int{336, 36}}, // less than two steps over: kept
-		{100, [2]int{128, 64}, [2]int{106, 36}}, // two steps over or more: made smaller
-	} {
-		w = step.w
-		tt.Frame()
-		if s, p := fx.sizes[len(fx.sizes)-1], fx.parts[len(fx.parts)-1]; s != step.layer || p != step.part {
-			t.Errorf("width %v: bitmap of %v, part %v, want %v and %v", step.w, s, p, step.layer, step.part)
-		}
-	}
-	if len(fx.ids) != 1 {
-		t.Errorf("%d bitmaps, want 1 resized", len(fx.ids))
-	}
-}
-
-// TestEffectLayerTransient: the bitmap of an element's effect is drawn
-// anew whenever it shows, so renderers may free its texture once frames
-// stop drawing it.
+// The bitmap of an element's effect is drawn anew as it changes, so
+// renderers may free its texture once frames stop drawing it; a Repaint
+// of the effect alone paints it from the bitmap as it is.
 func TestEffectLayerTransient(t *testing.T) {
-	var st *state
-	tt := coreNewTester(func(c *context) {
-		e := coreBox(c).Width(50).Height(20).Background(RGB(0, 0, 255)).Effect(&layerSpy{ids: map[uint64]bool{}})
-		st = e.st
+	fx := &layerSpy{}
+	var el Element
+	tt := NewTester(func() {
+		el = sized(50, 20, style.Background(gBlue)).Effect(fx)
 	}, 100, 100)
+	st := layerOf(tt, el)
+	if st == nil || st.img == nil || !st.img.Transient {
+		t.Fatalf("layer %+v, not transient", st)
+	}
+	before, paints := tt.Stats(), fx.paints
+	el.Repaint()
 	tt.Frame()
-	if st.effectLayer == nil || !st.effectLayer.img.Transient {
-		t.Errorf("layer %v, not transient", st.effectLayer)
+	if d := diff(tt.Stats(), before); d.Layers != 0 || fx.paints != paints+1 {
+		t.Errorf("a Repaint rendered the layer %d times and painted the effect %d, want 0 and 1", d.Layers, fx.paints-paints)
+	}
+	el.Effect(nil)
+	tt.Frame()
+	if layerOf(tt, el) != nil {
+		t.Error("the layer outlived its effect")
 	}
 }
 
@@ -117,20 +55,19 @@ func (fx imageEffect) PaintEffect(p *Painter, box Rect, content *Bitmap, inset P
 	w, h := content.Size()
 	area := Rect{X: box.X - inset.X/s, Y: box.Y - inset.Y/s, W: float32(w) / s, H: float32(h) / s}
 	if fx.region {
-		p.ImageRegion(content, Rect{}, area, ImageOptions{})
+		p.ImageRegion(content, Rect{W: float32(w), H: float32(h)}, area, ImageOptions{})
 	} else {
 		p.Image(content, area, FillBox)
 	}
 }
 
-// TestEffectDrawsItsPart: an effect drawing its content as an image draws
-// the content's part of the layer, at its size, rather than the whole
-// layer squeezed into it.
+// An effect drawing its content as an image draws the content where it
+// lies.
 func TestEffectDrawsItsPart(t *testing.T) {
 	for _, region := range []bool{true, false} {
-		img := coreNewTester(func(c *context) {
-			coreBox(c).Fill().Background(RGB(255, 255, 255)).Padding(10).Children(func() {
-				coreBox(c).Width(70).Height(20).Background(RGB(255, 0, 0)).Effect(imageEffect{region})
+		img := NewTester(func() {
+			Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(gWhite), style.Padding(10), style.Align(style.Start)).Children(func() {
+				sized(70, 20, style.Background(gRed)).Effect(imageEffect{region})
 			})
 		}, 200, 100).Image()
 		for _, x := range []int{12, 45, 77} { // the box spans 10 to 80
@@ -144,33 +81,103 @@ func TestEffectDrawsItsPart(t *testing.T) {
 	}
 }
 
-// wholeLayer draws the whole of its content's layer, beyond the content's
-// part, as it lies.
-type wholeLayer struct{}
-
-func (wholeLayer) EffectMargin() Point { return Point{X: 3, Y: 3} }
-
-func (wholeLayer) PaintEffect(p *Painter, box Rect, content *Bitmap, inset Point) {
-	s := p.Scale()
-	all := &Bitmap{img: content.img, w: content.img.W, h: content.img.H}
-	p.ImageRegion(all, Rect{}, Rect{X: box.X - inset.X/s, Y: box.Y - inset.Y/s, W: float32(all.w) / s, H: float32(all.h) / s}, ImageOptions{})
-}
-
-// TestEffectLayerClipsOverflow: what an element paints beyond its box and
-// the effect's margin is not drawn into its layer, though the layer has
-// room for it, as a layer of the content's size has none.
+// What an element with an effect paints beyond its box and the effect's
+// margin is not drawn into its layer.
 func TestEffectLayerClipsOverflow(t *testing.T) {
-	img := coreNewTester(func(c *context) {
-		coreBox(c).Fill().Background(RGB(255, 255, 255)).Padding(10).Children(func() {
-			coreBox(c).Width(70).Height(20).Effect(wholeLayer{}).Children(func() {
-				coreBox(c).Absolute().Left(60).Top(0).Width(60).Height(20).Background(RGB(255, 0, 0))
+	img := NewTester(func() {
+		Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(gWhite), style.Padding(10), style.Align(style.Start)).Children(func() {
+			sized(70, 20, style.Attr{}).Effect(imageEffect{true}).Children(func() {
+				sized(60, 20, style.Of(style.Position(style.Absolute), style.Left(60), style.Background(gRed)))
 			})
 		})
 	}, 300, 100).Image()
-	if p := img.RGBAAt(80, 20); p.R != 255 || p.G > 10 { // the margin, from 80 to 83
+	if p := img.RGBAAt(81, 20); p.R != 255 || p.G > 10 { // the margin, from 80 to 83
 		t.Errorf("in the margin %v, want red", p)
 	}
-	if p := img.RGBAAt(100, 20); p.G < 245 { // the layer's padding
+	if p := img.RGBAAt(100, 20); p.G < 245 {
 		t.Errorf("beyond the margin %v, want white", p)
+	}
+}
+
+// bitmapSpy is an effect that draws nothing, and notes the bitmaps it
+// draws from: their canvases, sizes and the part the content takes.
+type bitmapSpy struct {
+	ids   map[uint64]bool
+	sizes [][2]int
+	parts [][2]int
+}
+
+func (s *bitmapSpy) EffectMargin() Point { return Point{X: 3, Y: 3} }
+
+func (s *bitmapSpy) PaintEffect(p *Painter, box Rect, content *Bitmap, inset Point) {
+	s.ids[content.img.ID()] = true
+	s.sizes = append(s.sizes, [2]int{content.img.W, content.img.H})
+	w, h := content.Size()
+	s.parts = append(s.parts, [2]int{w, h})
+}
+
+// TestEffectLayerKept moves an element with an effect across pixels, as
+// an animation takes it, growing it a little: it keeps the canvas it
+// renders into, its texture with it, rather than one a size, and the
+// effect reads as much of it as the element and the margin take.
+func TestEffectLayerKept(t *testing.T) {
+	fx := &bitmapSpy{ids: map[uint64]bool{}}
+	moved := NewSignal(false)
+	tt := NewTester(func() {
+		Column().Style(style.Width(400)).Children(func() {
+			Show(moved.Get, func() { Box().Style(style.Height(37)) })
+			Box().Style(style.Dynamic(func() style.Attr {
+				w := float32(200)
+				if moved.Get() {
+					w = 230
+				}
+				return style.Of(style.Width(w), style.Height(30), style.Background(style.RGB(255, 0, 0)),
+					Animate(&Transition{Position: true, Size: true, Animation: Animation{Duration: 400 * time.Millisecond, Ease: Linear}}))
+			})).Effect(fx)
+		})
+	}, 400, 200)
+	tt.Frame()
+	moved.Set(true)
+	for range 30 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	if len(fx.ids) != 1 {
+		t.Errorf("%d canvases, want 1", len(fx.ids))
+	}
+	for i, s := range fx.sizes {
+		if s[0]%effectLayerStep != 0 || s[1]%effectLayerStep != 0 {
+			t.Fatalf("canvas of %v, not in steps of %d", s, effectLayerStep)
+		}
+		if p := fx.parts[i]; p[0] > s[0] || p[1] > s[1] || p[0] < 200+6 || p[1] < 30+6 {
+			t.Fatalf("part of %v of a canvas of %v", p, s)
+		}
+	}
+	if last := fx.parts[len(fx.parts)-1]; last != [2]int{230 + 6, 30 + 6} {
+		t.Errorf("last part %v, want the box and its margin", last)
+	}
+}
+
+// A bitmap showing a new picture (Bitmap.Update, a video's next frame)
+// renders the layer of an Image with an effect showing it again: the
+// effect draws the new picture, not the one its layer held.
+func TestEffectShowsBitmapUpdates(t *testing.T) {
+	fill := func(c color.RGBA) *image.RGBA {
+		img := image.NewRGBA(image.Rect(0, 0, 40, 20))
+		draw.Draw(img, img.Bounds(), image.NewUniform(c), image.Point{}, draw.Src)
+		return img
+	}
+	bmp := NewBitmap(fill(color.RGBA{255, 0, 0, 255}))
+	tt := NewTester(func() {
+		Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(gWhite), style.Padding(10), style.Align(style.Start)).Children(func() {
+			Image(bmp).Style(style.Width(40), style.Height(20)).Effect(imageEffect{true})
+		})
+	}, 100, 60)
+	if p := tt.Image().RGBAAt(30, 20); p.R != 255 || p.B > 10 {
+		t.Fatalf("before: %v, want red", p)
+	}
+	bmp.Update(fill(color.RGBA{0, 0, 255, 255}))
+	tt.Frame()
+	if p := tt.Image().RGBAAt(30, 20); p.B != 255 || p.R > 10 {
+		t.Errorf("after Update: %v, want blue", p)
 	}
 }

@@ -3,12 +3,13 @@ package sfsymbols
 import (
 	"math"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // SymbolElement is the element Symbol makes: a ui.Element, with the
 // symbol's own modifiers. Each returns the element, so they chain as
-// SwiftUI's do, and the ui.Element's own methods (Margin, Tooltip, ...)
+// SwiftUI's do, and the ui.Element's own methods (Label, Tooltip, ...)
 // are there too.
 type SymbolElement struct {
 	ui.Element
@@ -18,7 +19,7 @@ type SymbolElement struct {
 // symbol is what a SymbolElement draws, read when it paints.
 type symbol struct {
 	name     string
-	color    ui.Color
+	color    style.Color
 	weight   Weight
 	fill     bool
 	natural  bool
@@ -29,35 +30,42 @@ type symbol struct {
 // Image(systemName:): at the theme's font size and in its text color,
 // drawn sharp at the display's scale, and named for assistive technology.
 //
-//	sfsymbols.Symbol(c, "gearshape")
-//	sfsymbols.Symbol(c, "trash").Size(20).Color(t.Accent).Weight(sfsymbols.Semibold).Fill()
-//	sfsymbols.Symbol(c, "sparkles").Fallback(sparkles) // an SVG where the system has none
+//	sfsymbols.Symbol("gearshape")
+//	sfsymbols.Symbol("trash").Size(20).Color(s.Palette.Accent).Weight(sfsymbols.Semibold).Fill()
+//	sfsymbols.Symbol("sparkles").Fallback(sparkles) // an SVG where the system has none
 //
 // Where the system has no symbol of that name, on another OS or a macOS
 // without it, it draws its Fallback, or nothing, at the same size.
-func Symbol(c *ui.Context, name string) SymbolElement {
-	t := c.Theme()
-	s := &symbol{name: name, color: t.Text}
-	size := t.FontSize
+func Symbol(name string) SymbolElement {
+	c := ui.Current()
+	s := &symbol{name: name, color: style.Palette.Text}
+	size := c.Theme().FontSize
 	if size <= 0 {
 		size = 13
 	}
-	e := ui.Box(c).Size(size, size).Shrink(0).Role(ui.RoleImage).Label(name)
+	e := ui.Box().BaseStyle(box(size)).Role(ui.RoleImage).Label(name)
 	e.Draw(s.paint)
 	return SymbolElement{Element: e, s: s}
 }
 
-// Size sets the symbol's box, size DIPs square.
+// box is the style of a symbol size DIPs square.
+func box(size float32) style.Attr {
+	return style.Of(style.Width(size), style.Height(size), style.NoShrink(true))
+}
+
+// Size sets the symbol's box, size DIPs square. Call it before Style,
+// whose sizes it would replace.
 func (e SymbolElement) Size(size float32) SymbolElement {
-	e.Element.Size(size, size)
+	e.Element.BaseStyle(box(size))
 	return e
 }
 
 // Color draws the symbol in col rather than the theme's text color, as
-// SwiftUI's foregroundStyle.
-func (e SymbolElement) Color(col ui.Color) SymbolElement {
+// SwiftUI's foregroundStyle: a color of style.Palette follows the theme.
+func (e SymbolElement) Color(col style.Color) SymbolElement {
 	if e.s != nil {
 		e.s.color = col
+		e.Repaint()
 	}
 	return e
 }
@@ -66,6 +74,7 @@ func (e SymbolElement) Color(col ui.Color) SymbolElement {
 func (e SymbolElement) Weight(w Weight) SymbolElement {
 	if e.s != nil {
 		e.s.weight = w
+		e.Repaint()
 	}
 	return e
 }
@@ -76,6 +85,7 @@ func (e SymbolElement) Weight(w Weight) SymbolElement {
 func (e SymbolElement) Fill() SymbolElement {
 	if e.s != nil {
 		e.s.fill = true
+		e.Repaint()
 	}
 	return e
 }
@@ -85,6 +95,7 @@ func (e SymbolElement) Fill() SymbolElement {
 func (e SymbolElement) Natural() SymbolElement {
 	if e.s != nil {
 		e.s.natural = true
+		e.Repaint()
 	}
 	return e
 }
@@ -94,6 +105,7 @@ func (e SymbolElement) Natural() SymbolElement {
 func (e SymbolElement) Fallback(svg *ui.SVG) SymbolElement {
 	if e.s != nil {
 		e.s.fallback = svg
+		e.Repaint()
 	}
 	return e
 }
@@ -110,13 +122,16 @@ func (s *symbol) paint(p *ui.Painter, r ui.Rect) {
 	}
 	px := int(math.Ceil(float64(side * scale)))
 	o := Options{Natural: s.natural, Weight: s.weight}
+	// The bitmap is tinted in the color as the theme shows it: a change
+	// of the theme paints it again, in the new one's.
+	col := p.Theme().Resolve(s.color)
 	if s.fill {
-		if src, ok := Image(s.name+".fill", px, s.color, o); ok {
+		if src, ok := Image(s.name+".fill", px, col, o); ok {
 			p.Image(src, box, ui.Contain)
 			return
 		}
 	}
-	if src, ok := Image(s.name, px, s.color, o); ok {
+	if src, ok := Image(s.name, px, col, o); ok {
 		p.Image(src, box, ui.Contain)
 		return
 	}

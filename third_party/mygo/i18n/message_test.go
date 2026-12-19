@@ -61,8 +61,7 @@ func TestMessageFixtures(t *testing.T) {
 	}
 	for _, s := range f.Errors {
 		_, err := ParseMessage(s)
-		var syntax *SyntaxError
-		if !errors.As(err, &syntax) {
+		if _, ok := errors.AsType[*SyntaxError](err); !ok {
 			t.Errorf("ParseMessage(%q) = %v, want a SyntaxError", s, err)
 		}
 	}

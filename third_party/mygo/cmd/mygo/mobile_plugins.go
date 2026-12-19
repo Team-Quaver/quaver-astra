@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -207,9 +208,7 @@ func (ps mobilePlugins) entitlements() map[string]any {
 	out := map[string]any{}
 	for _, p := range ps {
 		if p.IOS != nil {
-			for k, v := range p.IOS.Entitlements {
-				out[k] = v
-			}
+			maps.Copy(out, p.IOS.Entitlements)
 		}
 	}
 	return out

@@ -9,7 +9,11 @@ Go's syntax, and draws them on whichever GPU renderer draws the window
 the same pixels within rounding.
 
 ```go
-import "github.com/egoist/mygo/ui/shader"
+import (
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/shader"
+)
 
 var waves = shader.MustCompile(`package main
 
@@ -21,7 +25,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 }
 `)
 
-ui.Box(c).Fill().Draw(func(p *ui.Painter, r ui.Rect) {
+ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
 	waves.Draw(p, r, shader.Options{
 		Uniforms: map[string]any{"Time": p.Now().Sub(start).Seconds()},
 	})
@@ -43,13 +47,14 @@ whatever text, paths and icons a function paints, in a box of your own:
 var circle ui.Path
 circle.Circle(60, 60, 50)
 
-ui.Box(c).Fill().Draw(func(p *ui.Painter, r ui.Rect) {
-	opts := shader.Options{Uniforms: map[string]any{"Time": t}}
+ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
+	opts := shader.Options{Uniforms: map[string]any{"Time": p.Now().Sub(start).Seconds()}}
 	waves.FillPath(p, &circle, opts)
 	waves.Text(p, 140, 40, "Hello", 48, opts)
 	waves.Fill(p, ui.Rect{X: 140, Y: 100, W: 200, H: 40}, opts, func() {
-		p.RichText(140, 100, 200, ui.Span{Text: "and more", Size: 24, Weight: 700})
-		p.Icon(star, ui.Rect{X: 300, Y: 100, W: 24, H: 24}, ui.RGB(0, 0, 0))
+		l := p.ShapeText("and more", s.Of(s.FontSize(24), s.FontWeight(s.Bold)), 200)
+		p.Text(l, 140, 100, s.RGB(0, 0, 0))
+		p.Icon(star, ui.Rect{X: 300, Y: 100, W: 24, H: 24}, s.RGB(0, 0, 0))
 	})
 })
 ```
@@ -73,13 +78,13 @@ that its shader reads:
 var dots = shader.MustCompile(`package main
 
 func Fragment(dst vec4, pos vec2) vec4 {
-	c := vec4(instanceData(0), instanceData(1), instanceData(2), 1)
-	d := length(pos-rectSize()/2) / (rectSize().x / 2)
-	return c * (1 - smoothstep(instanceData(3), 1, d))
+c := vec4(instanceData(0), instanceData(1), instanceData(2), 1)
+d := length(pos-rectSize()/2) / (rectSize().x / 2)
+return c * (1 - smoothstep(instanceData(3), 1, d))
 }
 `)
 
-ui.Box(c).Fill().Draw(func(p *ui.Painter, r ui.Rect) {
+ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
 	rects := make([]ui.Rect, 0, len(particles))
 	data := make([]float32, 0, 4*len(particles))
 	for _, pt := range particles {
@@ -95,10 +100,7 @@ its corner, `rectSize()` returns its size, `Options.Radius` rounds it, and
 the options' uniforms and images are the same for all. In the shader,
 `instanceData(i)` returns float `i` of the quad's own, from
 `Data[index*Stride:]`, and `instanceIndex()` its index in `Rects`; both
-are 0 for `Draw`. A link of a node editor becomes one quad around its
-curve's box, with its four control points as data, its shader computing
-the distance to the curve; a note, a stroke's segment or a particle, one
-quad each.
+are 0 for `Draw`.
 
 The GPU renderers draw them with one instanced draw (Metal, Direct3D 11,
 OpenGL and WebGL 2 alike), the data traveling in each quad's instance;
@@ -128,33 +130,46 @@ func LayerEffect(pos vec2) vec4
 `Element.Effect` takes the shader's `Effect`:
 
 ```go
-var wave = shader.MustCompile(`package main
+var (
+	wave = shader.MustCompile(`package main
 
 var Time float
 
 func DistortionEffect(pos vec2) vec2 {
-	return pos + vec2(0, 6*sin(pos.x/12+Time))
+return pos + vec2(0, 6*sin(pos.x/12+Time))
 }
 `)
+	timeVar = wave.Uniform("Time")
+)
 
-ui.Text(c, "Wavy").FontSize(24).Effect(wave.Effect(shader.Options{
-	Uniforms:        map[string]any{"Time": t},
+values := wave.NewValues()
+var label ui.Element
+ui.Text("Wavy").Style(s.FontSize(24)).Ref(&label).Effect(wave.Effect(shader.Options{
+	Values:          values,
 	MaxSampleOffset: ui.Point{Y: 6},
 }))
+
+// Changing a uniform and calling Repaint repaints the effect alone,
+// without rendering the element's content layer again.
+ui.Effect(func() {
+	values.Float(timeVar, phase.Get())
+	label.Repaint()
+})
 ```
 
-The element and its children, with their shadows and what their `Draw`
-callbacks paint, render into a bitmap on the GPU every frame the element
-paints, and the effect draws over it in place of the element. `pos` runs
-from the corner of the element's box, whose size `rectSize()` returns. A
-`LayerEffect` reads the content with `layerAt(p)`, its pixel at `p`, or
-`layerSample(p)`, blended between pixels, `p` in DIPs as `pos` is; a
-`DistortionEffect` reads it with `layerSample`. Content reads as
-transparent beyond what renders: `Options.MaxSampleOffset` renders that
-much more around the box, for an effect that reads or moves pixels that
-far, and the effect draws over it all. The element stays where it is for
-clicks, focus and accessibility: only what shows changes. An effect's
-shader reads images 0 to 2 of its own; image 3 is the content.
+The element and its children render into a layer on the GPU only when
+the element's style, children or size change; a change of the effect's
+own uniforms through `Values` with `Repaint` paints the effect alone.
+`pos` runs from the corner of the element's box, whose size `rectSize()`
+returns. A `LayerEffect` reads the content with `layerAt(p)`, its pixel
+at `p`, or `layerSample(p)`, blended between pixels, `p` in DIPs as
+`pos` is; a `DistortionEffect` reads it with `layerSample`. Content
+reads as transparent beyond what renders: `Options.MaxSampleOffset`
+renders that much more around the box, for an effect that reads or moves
+pixels that far, and the effect draws over it all. The element stays
+where it is for clicks, focus and accessibility: only what shows
+changes. An effect's shader reads images 0 to 2 of its own; image 3 is
+the content.
 
 ## The backdrop
 
@@ -171,15 +186,15 @@ var frost = shader.MustCompile(`package main
 var Tint vec4
 
 func Fragment(dst vec4, pos vec2) vec4 {
-	b := backdropSample(pos)
-	return mix(b, Tint, Tint.a)
+b := backdropSample(pos)
+return mix(b, Tint, Tint.a)
 }
 `)
 
-ui.Box(c).Fill().Draw(func(p *ui.Painter, r ui.Rect) {
+ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
 	frost.Draw(p, r, shader.Options{
 		BackdropBlur: 12,
-		Uniforms:     map[string]any{"Tint": ui.RGBA(255, 255, 255, 0.3)},
+		Uniforms:     map[string]any{"Tint": s.RGBA(255, 255, 255, 0.3)},
 		Radius:       16,
 	})
 })
@@ -201,9 +216,9 @@ alpha):
 func Fragment(dst vec4, pos vec2) vec4
 ```
 
-`dst` is the pixel's center in pixels of the window, or of the canvas
-drawn into, and `pos` the same point in DIPs from the rectangle's top
-left corner. `Fragment` may take `dst` alone, or nothing.
+`dst` is the pixel's center in pixels of the window, and `pos` the same
+point in DIPs from the rectangle's top left corner. `Fragment` may take
+`dst` alone, or nothing.
 
 The language is [Ebitengine's Kage](https://ebitengine.org/en/documents/shader.html),
 whose compiler MyGo's is forked from: Go's syntax, with these types:
@@ -240,8 +255,12 @@ how a value changes to the next pixel on the GPU, and zero on the CPU.
 Exported variables at the package level are uniforms: values the app sets
 for each draw in `Options.Uniforms`, by name. A number sets a scalar; a
 slice or an array of numbers sets a vector, a matrix (by columns) or an
-array (elements in order); a `ui.Color` sets a `vec4`, its components from
-0 to 1. A uniform the options leave out is zero.
+array (elements in order); a `style.Color` (`s.RGBA`, `s.Palette.Accent`)
+sets a `vec3` or `vec4`, resolved in the window's theme with components
+from 0 to 1, not premultiplied; a color beyond sRGB (`s.Oklch`, `s.P3`)
+has components beyond 0 to 1 (extended sRGB) where the window draws a
+wide gamut, and its nearest sRGB color elsewhere. A uniform the options
+leave out is zero.
 
 ```go
 var Taps [6]vec4 // x, y, when, how hard
@@ -257,8 +276,7 @@ fx.Draw(p, r, shader.Options{Uniforms: map[string]any{"Taps": taps, "Count": len
 ```
 
 For values set every frame, `Values` sets them by variables looked up
-once, with no map, no conversions and no allocation each draw, as
-Flutter's `FragmentShader` and Skia's `SkRuntimeShaderBuilder` hold them:
+once, with no map, no conversions and no allocation each draw:
 
 ```go
 var (
@@ -267,7 +285,7 @@ var (
 	values  = waves.NewValues()
 )
 
-values.Float(timeVar, float32(t)).Color(tintVar, theme.Accent)
+values.Float(timeVar, float32(t)).Color(tintVar, s.Palette.Accent)
 waves.Draw(p, r, shader.Options{Values: values})
 ```
 
@@ -277,16 +295,10 @@ arrays) and panics for another, as for too many numbers; drawing copies
 the values, so one `Values` serves every draw. `Options.Uniforms` then
 sets the names it holds over them.
 
-A color (`Values.Color`, or a `ui.Color` in `Options.Uniforms`) sets a
-`vec3` or `vec4` to its components from 0 to 1, not premultiplied, in
-sRGB; where the window draws a wide gamut, a color outside sRGB, as
-`ui.Oklch` makes, reaches the shader in extended sRGB (components below 0
-or above 1), as the window's own colors do.
-
 ## Images
 
-A shader reads up to four images, `Options.Images`: bitmaps, or canvases'
-(`Canvas.Bitmap`), in their pixels from their top left corners:
+A shader reads up to four `*ui.Bitmap` images from `Options.Images`, in
+their pixels from their top left corners:
 
 | Function | |
 | --- | --- |
@@ -300,8 +312,8 @@ DIP.
 
 A shader drawing into a [canvas](drawing.md#canvases) makes the input of
 another, as the passes of an effect do: one computes a field at a few
-samples into a small canvas, the next reads it, sampled, at every pixel of
-the window.
+samples into a small canvas, the next reads it (`Canvas.Bitmap`),
+sampled, at every pixel of the window:
 
 ```go
 field := ui.NewCanvas(cols, rows)
@@ -320,30 +332,20 @@ box.Draw(func(p *ui.Painter, r ui.Rect) {
 shaders once, as package variables with `MustCompile`. `Compile` takes
 about a millisecond: it checks the shader and translates it into the
 GPU's language (Metal, HLSL or GLSL), which the GPU's driver then
-compiles, as SwiftUI's `Shader.compile(as:)` has it done ahead of use.
-On macOS, `Compile` starts that on a goroutine of its own: Metal's
-library and pipeline take about 0.2 s together the first time the app
-runs on the Mac, and the renderers of every window draw with them,
-waiting only for what is left; a shader compiled as a package variable
-is ready long before its first frame, and Metal keeps both on disk, so
-later launches have them at once. Linux's Mesa
-drivers keep theirs on disk too (in `~/.cache/mesa_shader_cache`): from
-a tenth to a third of a second on the CPU's llvmpipe, the first time,
-and a few milliseconds after. On Windows, Direct3D's compiler takes from
-a tenth of a second for a short shader to a second for one of a few
-hundred lines, so `Compile` starts it on a goroutine of its own: the
-renderers of every window share the code, waiting on their first draw
-only for what is left, and it stays in the user's cache directory
-(`MyGo\ShaderCache`) for later launches. A shader costs
-little to draw on a GPU, whatever it computes per pixel; on the CPU (the
-renderer of last resort, and `ui.Tester`) it runs interpreted, a few
-microseconds a pixel: seconds for a window. A shader covering much of the
-window can ask `p.Accelerated()`, which is false there and where the GPU's
-renderer draws on the CPU (WARP, llvmpipe, SwiftShader), and draw less,
-or nothing:
+compiles. On macOS and Windows, `Compile` starts that compilation on a
+goroutine of its own so package-level shaders are ready before the first
+frame, and both platforms (and Mesa on Linux) cache compiled pipelines on
+disk for later launches.
+
+A shader costs little to draw on a GPU, whatever it computes per pixel;
+on the CPU (the software renderer and `ui.Tester`) it runs interpreted, a
+few microseconds a pixel: seconds for a window. A shader covering much of
+the window can ask `p.Accelerated()`, which is false there and where the
+GPU's renderer draws on the CPU (WARP, llvmpipe, SwiftShader), and draw
+less, or nothing:
 
 ```go
-ui.Box(c).Fill().Draw(func(p *ui.Painter, r ui.Rect) {
+ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
 	if !p.Accelerated() {
 		return // a backdrop, which the window does without
 	}
@@ -351,5 +353,4 @@ ui.Box(c).Fill().Draw(func(p *ui.Painter, r ui.Rect) {
 })
 ```
 
-`Draw` panics on a uniform set to a value that is
-not a number.
+`Draw` panics on a uniform set to a value that is not a number.

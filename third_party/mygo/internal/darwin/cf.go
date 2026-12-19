@@ -38,6 +38,10 @@ var (
 	unregisterEventHotKey     func(ref uintptr) int32
 	installEventHandler       func(target, handler uintptr, numTypes uint32, list *eventTypeSpec, userData uintptr, outRef *uintptr) int32
 	getEventParameter         func(event uintptr, name, typ uint32, outType uintptr, size uintptr, outSize uintptr, data unsafe.Pointer) int32
+
+	// Text input sources: an ASCII field puts back the user's as it leaves.
+	tisCopyCurrentKeyboardInputSource func() uintptr
+	tisSelectInputSource              func(source uintptr) int32
 )
 
 // Called by address on every Signal, like the hot functions of objc.go.
@@ -85,6 +89,8 @@ func loadCF() {
 	purego.RegisterLibFunc(&unregisterEventHotKey, libCarbon, "UnregisterEventHotKey")
 	purego.RegisterLibFunc(&installEventHandler, libCarbon, "InstallEventHandler")
 	purego.RegisterLibFunc(&getEventParameter, libCarbon, "GetEventParameter")
+	purego.RegisterLibFunc(&tisCopyCurrentKeyboardInputSource, libCarbon, "TISCopyCurrentKeyboardInputSource")
+	purego.RegisterLibFunc(&tisSelectInputSource, libCarbon, "TISSelectInputSource")
 }
 
 // constString reads an exported NSString constant such as

@@ -6,6 +6,7 @@ import (
 	"image"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -14,7 +15,7 @@ import (
 // says so rather than drawing nothing.
 func TestImage(t *testing.T) {
 	for _, name := range []string{"xmark", "gearshape", "sidebar.leading", "terminal"} {
-		src, ok := Image(name, 48, ui.Hex("#ffffff"), Options{})
+		src, ok := Image(name, 48, style.Hex("#ffffff"), Options{})
 		if !ok {
 			t.Fatalf("%s: the system draws no such symbol", name)
 		}
@@ -22,7 +23,7 @@ func TestImage(t *testing.T) {
 			t.Fatalf("%s: %dx%d pixels, want 48x48", name, w, h)
 		}
 	}
-	if _, ok := Image("no.symbol.of.that.name", 48, ui.Hex("#ffffff"), Options{}); ok {
+	if _, ok := Image("no.symbol.of.that.name", 48, style.Hex("#ffffff"), Options{}); ok {
 		t.Fatal("a name the system has not drew as a symbol")
 	}
 }
@@ -43,7 +44,7 @@ func TestCoverage(t *testing.T) {
 	if lit == 0 || lit == 64*64 {
 		t.Fatalf("%d of %d pixels lit", lit, 64*64)
 	}
-	col := ui.RGBA(0xff, 0x40, 0x20, 0.5)
+	col := style.RGBA(0xff, 0x40, 0x20, 0.5)
 	tinted := tint(coverage, col)
 	for i := range 64 * 64 {
 		a, r := tinted.Pix[i*4+3], tinted.Pix[i*4+0]
@@ -158,7 +159,7 @@ func TestAvailable(t *testing.T) {
 	if !Available() {
 		t.Skip("no AppKit here")
 	}
-	if _, ok := Image("gearshape", 8, ui.Hex("#000000"), Options{}); !ok {
+	if _, ok := Image("gearshape", 8, style.Hex("#000000"), Options{}); !ok {
 		t.Fatal("gearshape not drawn though symbols are available")
 	}
 }
@@ -166,15 +167,15 @@ func TestAvailable(t *testing.T) {
 // TestCacheBounded checks that a color animated over many frames keeps the
 // caches at their limits, and draws the symbol's shape once.
 func TestCacheBounded(t *testing.T) {
-	first, ok := Image("gearshape", 24, ui.RGB(0, 0, 0), Options{})
+	first, ok := Image("gearshape", 24, style.RGB(0, 0, 0), Options{})
 	if !ok {
 		t.Fatal("gearshape drew nothing")
 	}
-	if again, _ := Image("gearshape", 24, ui.RGB(0, 0, 0), Options{}); again != first {
+	if again, _ := Image("gearshape", 24, style.RGB(0, 0, 0), Options{}); again != first {
 		t.Error("the same symbol, size and color drew again")
 	}
 	for i := range tintLimit + 100 {
-		Image("gearshape", 24, ui.RGB(uint8(i), uint8(i>>8), 0), Options{})
+		Image("gearshape", 24, style.RGB(uint8(i), uint8(i>>8), 0), Options{})
 	}
 	mu.Lock()
 	n, s := tinted.len(), shapes.len()
@@ -209,10 +210,10 @@ func TestWeight(t *testing.T) {
 // TestFillVariant checks that a filled variant draws, and that a name
 // missing once answers from the cache.
 func TestFillVariant(t *testing.T) {
-	if _, ok := Image("trash.fill", 32, ui.RGB(0, 0, 0), Options{}); !ok {
+	if _, ok := Image("trash.fill", 32, style.RGB(0, 0, 0), Options{}); !ok {
 		t.Fatal("trash.fill drew nothing")
 	}
-	if _, ok := Image("gearshape.nope", 32, ui.RGB(0, 0, 0), Options{}); ok {
+	if _, ok := Image("gearshape.nope", 32, style.RGB(0, 0, 0), Options{}); ok {
 		t.Fatal("a missing name drew")
 	}
 	mu.Lock()
@@ -226,9 +227,9 @@ func TestFillVariant(t *testing.T) {
 // TestSymbolDraws checks that a Symbol paints the system's symbol in its
 // color.
 func TestSymbolDraws(t *testing.T) {
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.RGB(255, 255, 255)).Children(func() {
-			Symbol(c, "square.fill").Size(30).Color(ui.RGB(0, 0, 255))
+	tt := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(255, 255, 255))).Children(func() {
+			Symbol("square.fill").Size(30).Color(style.RGB(0, 0, 255))
 		})
 	}, 40, 40)
 	tt.Frame()
@@ -261,7 +262,7 @@ func TestNames(t *testing.T) {
 		}
 	}
 	for _, n := range list[:50] {
-		if _, ok := Image(n, 16, ui.RGB(0, 0, 0), Options{}); !ok {
+		if _, ok := Image(n, 16, style.RGB(0, 0, 0), Options{}); !ok {
 			t.Errorf("listed %s does not draw", n)
 		}
 	}

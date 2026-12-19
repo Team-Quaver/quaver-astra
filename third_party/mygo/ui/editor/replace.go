@@ -3,8 +3,8 @@ package editor
 import (
 	"slices"
 	"sort"
-	"strconv"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -20,14 +20,14 @@ type Replacement struct {
 	// else the color of the text it replaces. With neither Text nor
 	// Content, the range shows nothing.
 	Text  string
-	Color ui.Color
+	Color style.Color
 	// Content builds what shows in place of the range, in place of Text:
 	// e is the element the editor places there, Width DIPs wide (a square
 	// as high as a row when 0) and as high as a row, to style and fill as
 	// the editor's parts are (RenderFindBar), and r the replacement as the
 	// edits since it was set moved it. A press on it goes to the text, as
 	// on the range's nearer end, unless Interactive.
-	Content func(c *ui.Context, e ui.Element, r Replacement)
+	Content func(e ui.Element, r Replacement)
 	Width   float32
 	// Interactive keeps the presses on Content's element for what is in
 	// it, as a check box's, rather than the text's, the wheel still
@@ -385,62 +385,6 @@ func (ed *editor) placeReplacements(y0, y1 float64, dst []placed) []placed {
 	return dst
 }
 
-// buildElements builds the elements of the replacements and the blocks
-// in view, in a box over the text that clips them to it.
-func (ed *editor) buildElements(c *ui.Context) {
-	v := &ed.view
-	ed.placed, ed.built = ed.placed[:0], ed.built[:0]
-	if v.contents == 0 && len(v.blocks) == 0 || ed.r.W <= 0 && !ed.o.fitContent {
-		return
-	}
-	y0, y1 := ed.buildRange()
-	ed.placed = ed.placeReplacements(y0, y1, ed.placed)
-	ed.placed = ed.placeBlocks(y0, y1, ed.placed)
-	ed.placedScroll = [2]float64{ed.scrollY, float64(ed.scrollX)}
-	if len(ed.placed) == 0 {
-		return
-	}
-	h := float32(ed.viewH)
-	if ed.o.fitContent {
-		h = float32(v.heights.total())
-	}
-	ui.Box(c).Key("code elements").Absolute().Left(ed.gutterW).Top(0).
-		Width(max(0, ed.laidW-ed.gutterW)).Height(h).Clip().PassThrough().Children(func() {
-		for _, p := range ed.placed {
-			if p.block {
-				ed.buildBlock(c, p)
-				continue
-			}
-			r, ok := v.replacementAt(p.start)
-			if !ok {
-				continue
-			}
-			e := ui.Box(c).Key("replacement "+strconv.Itoa(p.start)).Absolute().
-				Left(ed.textX-ed.gutterW+p.rect.X-ed.scrollX).Top(float32(float64(p.rect.Y)-ed.scrollY)).
-				Size(p.rect.W, p.rect.H)
-			ed.describeElement(e, r.Label, r.Interactive)
-			r.Content(c, e, r)
-		}
-	})
-}
-
-// describeElement gives an element of the app's over the text its role
-// and name, and keeps the presses on it from the text when interactive.
-func (ed *editor) describeElement(e ui.Element, label string, interactive bool) {
-	if label != "" {
-		// A picture of what the text says, or what holds the controls
-		// that act on it; Content can say otherwise.
-		role := ui.RoleImage
-		if interactive {
-			role = ui.RoleGroup
-		}
-		e.Role(role).Label(label)
-	}
-	if interactive {
-		e.Cursor(ui.CursorDefault).KeepFocus().HandleInput(ed.wheelOnly)
-	}
-}
-
 // replacementAt returns the replacement starting at off.
 func (v *view) replacementAt(off int) (Replacement, bool) {
 	i := sort.Search(len(v.repls), func(i int) bool { return v.repls[i].Start >= off })
@@ -448,19 +392,4 @@ func (v *view) replacementAt(off int) (Replacement, bool) {
 		return v.repls[i], true
 	}
 	return Replacement{}, false
-}
-
-// elementsMoved reports whether the app's elements no longer match their
-// last placement, as after scrolling, resizing or measuring a block. The
-// caller schedules a build to place them again.
-func (ed *editor) elementsMoved() bool {
-	if ed.view.contents == 0 && len(ed.view.blocks) == 0 && len(ed.placed) == 0 {
-		return false
-	}
-	y0, y1 := ed.buildRange()
-	ed.placeScratch = ed.placeReplacements(y0, y1, ed.placeScratch[:0])
-	ed.placeScratch = ed.placeBlocks(y0, y1, ed.placeScratch)
-	moved := !slices.Equal(ed.placeScratch, ed.placed) ||
-		len(ed.placed) > 0 && ed.placedScroll != [2]float64{ed.scrollY, float64(ed.scrollX)}
-	return moved
 }

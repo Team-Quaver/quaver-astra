@@ -99,6 +99,25 @@ func TestFileAndURLRepresentations(t *testing.T) {
 	if files, _ := remote.Files(); len(files) != 0 {
 		t.Fatalf("remote paths %q", files)
 	}
+	okPath := filepath.Join(t.TempDir(), "ok.txt")
+	okData, err := FileData(okPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	okURLs, err := okData.URLs()
+	if err != nil || len(okURLs) != 1 {
+		t.Fatalf("ok URLs %q: %v", okURLs, err)
+	}
+	okURL := "FILE://LOCALHOST" + okURLs[0][len("file://"):]
+	mixed := New(NewItem(Bytes(URIList, []byte(
+		okURL+"\r\n"+
+			"file://user@localhost"+okURLs[0][len("file://"):]+"\r\n"+
+			okURLs[0]+"?x=1\r\n"+
+			okURLs[0]+"#h\r\n",
+	))))
+	if files, err := mixed.Files(); err != nil || !slices.Equal(files, []string{okPath}) {
+		t.Fatalf("hardened file URLs %q: %v", files, err)
+	}
 	if _, err := FileData("relative"); err == nil {
 		t.Fatal("relative file accepted")
 	}

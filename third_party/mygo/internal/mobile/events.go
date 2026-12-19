@@ -4,9 +4,13 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net/url"
+	"path"
 	"runtime"
 	"runtime/debug"
+	"strings"
 
+	"github.com/egoist/mygo/internal/mobile/share"
 	"github.com/egoist/mygo/internal/mobile/wire"
 	"github.com/egoist/mygo/internal/platform"
 )
@@ -16,6 +20,10 @@ import (
 func (b *Backend) handle(msg []byte) []byte {
 	r := wire.Reader{Buf: msg}
 	op := r.Uvarint()
+	if op == wire.EventOpenShare {
+		share.Handle(r.Buf)
+		return nil
+	}
 	var w wire.Writer
 	win := func(id int) *window { return b.windows[id] }
 	switch op {
@@ -79,12 +87,12 @@ func (b *Backend) handle(msg []byte) []byte {
 		var e wire.OpenURLsEvent
 		e.Decode(&r)
 		var urls, files []string
-		for _, u := range e.URLs {
-			if len(u) > 7 && u[:7] == "file://" {
-				files = append(files, u[7:])
-			} else {
-				urls = append(urls, u)
+		for _, raw := range e.URLs {
+			if path, ok := mobileFilePath(raw); ok {
+				files = append(files, path)
+				continue
 			}
+			urls = append(urls, raw)
 		}
 		if len(urls) > 0 {
 			b.h.OpenURLs(urls)
@@ -267,6 +275,18 @@ func (b *Backend) handle(msg []byte) []byte {
 		w.Buf = []byte{}
 	}
 	return w.Buf
+}
+
+// mobileFilePath decodes a local file URL from the host. Query strings and
+// fragments are URL metadata, so they do not belong in the filesystem path.
+func mobileFilePath(raw string) (string, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(u.Scheme, "file") ||
+		(u.Host != "" && !strings.EqualFold(u.Host, "localhost")) ||
+		u.User != nil || strings.ContainsRune(u.Path, 0) {
+		return "", false
+	}
+	return u.Path, path.IsAbs(u.Path)
 }
 
 // back handles Android's back for the window: its page goes back if it

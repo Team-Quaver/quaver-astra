@@ -3,8 +3,6 @@ package editor
 import (
 	"strings"
 	"testing"
-
-	"github.com/egoist/mygo/ui"
 )
 
 func TestTrailingInlayEllipsisStaysOnOneRow(t *testing.T) {
@@ -13,7 +11,7 @@ func TestTrailingInlayEllipsisStaysOnOneRow(t *testing.T) {
 		Offset: 3, Text: "  You, 2 months ago • a commit subject too long for this editor",
 		Trailing: true, Ellipsis: "…",
 	}})
-	tt := ui.NewTester(func(c *ui.Context) { View(c, st).Fill() }, 240, 120)
+	tt := newTester(func() { View(st).Style(fillStyle) }, 240, 120)
 	tt.Frame()
 	line := st.ed.view.line(0)
 	if len(line.rows) != 1 {
@@ -34,7 +32,7 @@ func TestTrailingInlayEllipsisMeasuresReplacementWidths(t *testing.T) {
 		Offset: 3, Text: "  You, 2 months ago • a commit subject too long for this editor",
 		Trailing: true, Ellipsis: "…",
 	}})
-	tt := ui.NewTester(func(c *ui.Context) { View(c, st).Fill() }, 240, 120)
+	tt := newTester(func() { View(st).Style(fillStyle) }, 240, 120)
 	tt.Frame()
 	line := st.ed.view.line(0)
 	if len(line.rows) != 1 {

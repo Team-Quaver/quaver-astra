@@ -5,20 +5,23 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/style"
 )
 
 // A card turned over in perspective around its center, near the foot of
-// a tall window, shows, and a clip it draws in turns with it at its own
+// a tall window, shows, and the clip it draws in turns with it at its own
 // size, not the window's (#1406): the window's origin is then behind the
-// viewer, past the turned plane's horizon.
+// viewer, past the turned plane's horizon. (Before 1.0 a painter turned
+// it with RotationX and Perspective; 3D is an element's Pose now.)
 func TestPainterTransformTurnsFarFromTheOrigin(t *testing.T) {
-	red := RGB(255, 0, 0)
+	red := style.RGB(255, 0, 0)
 	card := Rect{X: 24, Y: 612, W: 76, H: 76}
 	for _, deg := range []float32{-85, -75, 40} {
-		tt := coreNewTester(func(c *context) {
-			coreBox(c).Size(300, 800).Draw(func(p *Painter, r Rect) {
-				p.Transform(RotationX(deg).Then(Perspective(600)), 62, 650, func() {
-					p.Clip(card, 8, func() { p.Fill(Rect{X: 0, Y: 0, W: 300, H: 800}, red, 0) })
+		tt := NewTester(func() {
+			Box().Style(style.Width(300), style.Height(800)).Children(func() {
+				Box().Style(style.Position(style.Absolute), style.Left(card.X), style.Top(card.Y), style.Width(card.W), style.Height(card.H),
+					style.Radius(8), style.Overflow(style.Clip), style.Pose(style.Transform{RotateX: deg, Perspective: 600})).Children(func() {
+					Box().Style(style.Position(style.Absolute), style.Left(-card.X), style.Top(-card.Y), style.Width(300), style.Height(800), style.Background(red))
 				})
 			})
 		}, 300, 800)
@@ -29,7 +32,7 @@ func TestPainterTransformTurnsFarFromTheOrigin(t *testing.T) {
 			t.Errorf("%v°: the card shows above itself", deg)
 		}
 		clips := 0
-		for _, op := range tt.h.last.Ops {
+		for _, op := range tt.scene().Ops {
 			if op.Kind == scene.OpPushClip && op.Transform.Perspective() {
 				clips++
 				if b := op.Transform.Bounds(op.Rect); b.W > 2*card.W || b.H > card.H+1 {
@@ -44,17 +47,17 @@ func TestPainterTransformTurnsFarFromTheOrigin(t *testing.T) {
 }
 
 func TestPainterTransform(t *testing.T) {
-	red, blue := RGB(220, 20, 30), RGB(30, 60, 220)
-	tt := coreNewTester(func(c *context) {
-		coreBox(c).Size(200, 100).Draw(func(p *Painter, r Rect) {
+	red, blue := style.RGB(220, 20, 30), style.RGB(30, 60, 220)
+	tt := NewTester(func() {
+		Box().Style(style.Width(200), style.Height(100)).Draw(func(p *Painter, r Rect) {
 			// Moved right 50: a red square at 50..70.
-			p.Transform(Translation(50, 0), 0, 0, func() {
+			p.Transform(Translation(50, 0), func() {
 				p.Fill(Rect{X: r.X, Y: r.Y, W: 20, H: 20}, red, 0)
 			})
 			// A quarter turn around its center, nested in twice as large
 			// around the corner (100, 0).
-			p.Transform(Scaling(2, 2), r.X+100, r.Y, func() {
-				p.Transform(Rotation(90), r.X+110, r.Y+10, func() {
+			p.Transform(Scaling(2, 2).Around(r.X+100, r.Y), func() {
+				p.Transform(Rotation(90).Around(r.X+110, r.Y+10), func() {
 					p.Fill(Rect{X: r.X + 100, Y: r.Y + 5, W: 20, H: 10}, blue, 0)
 				})
 			})
@@ -82,18 +85,18 @@ func TestPainterTransform(t *testing.T) {
 // view is drawn.
 func TestPainterTransformCulls(t *testing.T) {
 	bm := NewBitmap(stripedImage(4, 4, 1, 0))
-	tt := coreNewTester(func(c *context) {
-		coreBox(c).Size(100, 100).Draw(func(p *Painter, r Rect) {
-			p.Transform(Translation(-1000, 0), 0, 0, func() {
-				p.ImageRegion(bm, Rect{}, Rect{X: r.X, Y: r.Y, W: 10, H: 10}, ImageOptions{})
+	tt := NewTester(func() {
+		Box().Style(style.Width(100), style.Height(100)).Draw(func(p *Painter, r Rect) {
+			p.Transform(Translation(-1000, 0), func() {
+				p.ImageRegion(bm, Rect{}, Rect{X: r.X, Y: r.Y, W: 10, H: 10})
 			})
-			p.Transform(Translation(1000, 0), 0, 0, func() {
-				p.ImageRegion(bm, Rect{}, Rect{X: r.X - 1000, Y: r.Y, W: 10, H: 10}, ImageOptions{})
+			p.Transform(Translation(1000, 0), func() {
+				p.ImageRegion(bm, Rect{}, Rect{X: r.X - 1000, Y: r.Y, W: 10, H: 10})
 			})
 		})
 	}, 100, 100)
 	images := 0
-	for _, op := range tt.h.last.Ops {
+	for _, op := range tt.scene().Ops {
 		if op.Image != nil {
 			images++
 		}
@@ -109,13 +112,15 @@ func TestPainterTransformCulls(t *testing.T) {
 // past it what the window shows; a painter's own transform likewise.
 func TestPainterVisibleTransformed(t *testing.T) {
 	var big, small, drawn Rect
-	coreNewTester(func(c *context) {
-		coreBox(c).Absolute().Left(0).Top(0).Size(200, 200).TransformOrigin(0, 0).Scale(2, 2).Draw(func(p *Painter, r Rect) {
+	NewTester(func() {
+		Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(200), style.Height(200),
+			style.Pose(style.Transform{Scale: 2, OriginX: style.Frac(0), OriginY: style.Frac(0)})).Draw(func(p *Painter, r Rect) {
 			big = p.Visible()
 		})
-		coreBox(c).Absolute().Left(0).Top(0).Size(200, 200).TransformOrigin(0, 0).Scale(0.5, 0.5).Draw(func(p *Painter, r Rect) {
+		Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(200), style.Height(200),
+			style.Pose(style.Transform{Scale: 0.5, OriginX: style.Frac(0), OriginY: style.Frac(0)})).Draw(func(p *Painter, r Rect) {
 			small = p.Visible()
-			p.Transform(Scaling(4, 4), 0, 0, func() { drawn = p.Visible() })
+			p.Transform(Scaling(4, 4), func() { drawn = p.Visible() })
 		})
 	}, 200, 200)
 	if want := (Rect{0, 0, 100, 100}); big != want {
@@ -130,31 +135,30 @@ func TestPainterVisibleTransformed(t *testing.T) {
 }
 
 // An op painted outside any Transform carries none, and one painted inside
-// carries the transform in device pixels: Painter.add leaves the first
-// alone and multiplies the second.
+// carries the transform in device pixels.
 func TestPainterOpsCarryTheTransformInPixels(t *testing.T) {
-	plain, moved := RGB(10, 20, 30), RGB(40, 50, 60)
-	tt := coreNewTester(func(c *context) {
-		coreBox(c).Size(100, 100).Draw(func(p *Painter, r Rect) {
+	plain, moved := style.RGB(10, 20, 30), style.RGB(40, 50, 60)
+	tt := NewTester(func() {
+		Box().Style(style.Width(100), style.Height(100)).Draw(func(p *Painter, r Rect) {
 			p.Fill(Rect{X: r.X, Y: r.Y, W: 10, H: 10}, plain, 0)
-			p.Transform(Translation(7, 3), 0, 0, func() {
+			p.Transform(Translation(7, 3), func() {
 				p.Fill(Rect{X: r.X, Y: r.Y, W: 10, H: 10}, moved, 0)
 			})
 		})
 	}, 100, 100)
 	tt.SetScale(2)
 	seen := 0
-	for _, op := range tt.h.last.Ops {
+	for _, op := range tt.scene().Ops {
 		if op.Kind != scene.OpFill {
 			continue
 		}
 		switch op.Color {
-		case plain.scene():
+		case sceneColor(plain):
 			seen++
 			if op.Transform.Set {
 				t.Errorf("a fill outside a transform carries %+v", op.Transform)
 			}
-		case moved.scene():
+		case sceneColor(moved):
 			seen++
 			if m := op.Transform; !m.Set || m.A != 1 || m.D != 1 || m.X != 14 || m.Y != 6 {
 				t.Errorf("a fill moved by (7, 3) DIPs at scale 2 carries %+v, want a move of (14, 6) pixels", m)

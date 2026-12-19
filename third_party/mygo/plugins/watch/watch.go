@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -98,9 +99,7 @@ type service struct {
 // absolute path to a directory or a file, after resolving its symlinks.
 func New(opts Options) mygo.Plugin {
 	roots := make(map[string]Root, len(opts.Roots))
-	for k, v := range opts.Roots {
-		roots[k] = v
-	}
+	maps.Copy(roots, opts.Roots)
 	opts.Roots = roots
 	if opts.MaxWatchesPerPage == 0 {
 		opts.MaxWatchesPerPage = 8

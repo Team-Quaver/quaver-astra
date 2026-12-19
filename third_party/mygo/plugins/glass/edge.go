@@ -1,6 +1,9 @@
 package glass
 
-import "github.com/egoist/mygo/ui"
+import (
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
 // ScrollEdge is the scroll edge effect of macOS 26 and later, a
 // ui.Material: what macOS draws over content scrolling under a bar of
@@ -9,7 +12,8 @@ import "github.com/egoist/mygo/ui"
 // with it, under the bar, as long as the bar and 10 DIPs more when soft,
 // as long as the bar when hard:
 //
-//	ui.Box(c).Absolute().Top(0).Left(0).Right(0).Height(74).PassThrough().Material(glass.ScrollEdge{})
+//	ui.Box().Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Height(74)).
+//		Material(glass.ScrollEdge{})
 //
 // Its looks are macOS 27's, measured from SwiftUI's: the soft edge fades
 // the content into its background, with no blur; the hard edge frosts it.
@@ -24,7 +28,7 @@ type ScrollEdge struct {
 	Bottom bool
 	// Background is what the content scrolls over, which the effect lays
 	// over it; unset, the theme's Background.
-	Background ui.Color
+	Background style.Color
 }
 
 // PaintMaterial paints the scroll edge over box, rounded by radii.
@@ -36,6 +40,9 @@ func (e ScrollEdge) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]float32) 
 	if bg.A == 0 {
 		bg = p.Theme().Background
 	}
+	// As the theme has it: a LightDark pair or a color of the palette
+	// holds no RGB of its own, and the hard edge reads it, toned.
+	bg = p.Theme().Resolve(bg)
 	if p.Preferences().ReduceTransparency {
 		// An opaque bar, in place of what would show through the edge.
 		bg.A = 255
@@ -64,9 +71,9 @@ func (e ScrollEdge) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]float32) 
 	p.Effect(blurEffect, box, radii, b, [5][4]float32{{}, {b, b, -1, 0}, p2, p3})
 	// The hairline along the other edge, outside it, half a DIP: black at
 	// 10% in light mode, white at 7% in dark mode.
-	line := ui.RGBA(0, 0, 0, 0.1)
+	line := style.RGBA(0, 0, 0, 0.1)
 	if p.Theme().Dark {
-		line = ui.RGBA(255, 255, 255, 0.07)
+		line = style.RGBA(255, 255, 255, 0.07)
 	}
 	h := max(0.5, 1/s)
 	line = line.Alpha(0.5 / h)
@@ -108,7 +115,7 @@ func toned(c [3]float32, saturation, offset float32) [3]float32 {
 	return c
 }
 
-// fillGradient fills box, rounded by radii, with g: as one rounded
+// fillGradient fills box, rounded by radii, with g: as a rounded
 // rectangle when its corners are alike, else as a path.
 func fillGradient(p *ui.Painter, box ui.Rect, radii [4]float32, g ui.LinearGradient) {
 	if radii[0] == radii[1] && radii[1] == radii[2] && radii[2] == radii[3] {

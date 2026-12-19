@@ -2,6 +2,7 @@ package svg
 
 import (
 	"math"
+	"slices"
 	"strings"
 )
 
@@ -62,16 +63,25 @@ type style struct {
 	markerStart, markerMid, markerEnd string
 
 	// Not inherited.
-	opacity     float64
-	display     bool
-	clipPath    string
-	mask        string
-	maskAlpha   bool
-	stopColor   paintSpec
-	stopOpacity float64
-	align       uint8 // alignment-baseline, which overrides baseline
-	overflow    bool  // overflow is visible
+	opacity         float64
+	display         bool
+	clipPath        string
+	mask            string
+	maskAlpha       bool
+	stopColor       paintSpec
+	stopOpacity     float64
+	align           uint8 // alignment-baseline, which overrides baseline
+	overflow        bool  // overflow is visible
+	transform       string
+	transformOrigin string
+	transformBox    uint8 // transform-box
 }
+
+// Values of transform-box.
+const (
+	transformBoxView uint8 = iota // view-box (initial for SVG)
+	transformBoxFill              // fill-box, content-box, border-box, stroke-box
+)
 
 // Values of text-anchor.
 const (
@@ -116,13 +126,13 @@ var properties = map[string]bool{
 	"font": true, "font-family": true, "font-size": true, "font-weight": true, "font-style": true,
 	"letter-spacing": true, "text-anchor": true, "dominant-baseline": true, "alignment-baseline": true,
 	"white-space": true, "marker": true, "marker-start": true, "marker-mid": true, "marker-end": true,
-	"overflow": true,
+	"overflow": true, "transform": true, "transform-origin": true, "transform-box": true,
 }
 
 // inherited reports whether a property is inherited.
 func inherited(name string) bool {
 	switch name {
-	case "opacity", "display", "clip-path", "mask", "mask-type", "stop-color", "stop-opacity", "alignment-baseline", "overflow":
+	case "opacity", "display", "clip-path", "mask", "mask-type", "stop-color", "stop-opacity", "alignment-baseline", "overflow", "transform", "transform-origin", "transform-box":
 		return false
 	}
 	return true
@@ -135,6 +145,7 @@ func computeStyle(e *elem, parent *style, vw, vh float64) style {
 	s.opacity, s.display, s.clipPath, s.mask, s.maskAlpha = 1, true, "", "", false
 	s.stopColor, s.stopOpacity = paintSpec{kind: specColor, color: black}, 1
 	s.align, s.overflow = baselineAuto, false
+	s.transform, s.transformOrigin, s.transformBox = "", "", transformBoxView
 	diag := math.Sqrt((vw*vw + vh*vh) / 2)
 	spacing := ""
 	for _, d := range e.props {
@@ -289,6 +300,21 @@ func computeStyle(e *elem, parent *style, vw, vh float64) style {
 			s.markerEnd = urlID(v)
 		case "overflow":
 			s.overflow = v == "visible" || v == "auto"
+		case "transform":
+			if _, ok := parseTransformBox(v, vw, vh, s.fontSize); ok {
+				s.transform = v
+			}
+		case "transform-origin":
+			if _, _, ok := parseTransformOrigin(v, box{0, 0, vw, vh}, s.fontSize); ok {
+				s.transformOrigin = v
+			}
+		case "transform-box":
+			switch strings.ToLower(v) {
+			case "view-box":
+				s.transformBox = transformBoxView
+			case "fill-box", "content-box", "border-box", "stroke-box":
+				s.transformBox = transformBoxFill
+			}
 		}
 	}
 	// In ems of the font size, which may come after it.
@@ -303,20 +329,41 @@ func computeStyle(e *elem, parent *style, vw, vh float64) style {
 func (s *style) font(v string, parent *style) {
 	f := strings.Fields(v)
 	for i, t := range f {
-		size, _, _ := strings.Cut(t, "/")
-		if n, ok := parseFontSize(size, parent.fontSize); ok {
-			s.fontSize = n
+		size, lineHeight, hasSlash := strings.Cut(t, "/")
+		if hasSlash && size == "" {
+			continue
+		}
+		if n, ok := parseShorthandFontSize(size, parent.fontSize); ok {
 			rest := f[i+1:]
-			if len(rest) > 0 && strings.HasPrefix(rest[0], "/") {
-				rest = rest[1:] // a line height after a space
+			if !hasSlash {
+				if len(rest) > 0 && rest[0] == "/" {
+					if len(rest) >= 2 {
+						rest = rest[2:] // "16px / 1.5 sans-serif"
+					} else {
+						rest = nil
+					}
+				} else if len(rest) > 0 && strings.HasPrefix(rest[0], "/") {
+					rest = rest[1:] // "16px /1.5 sans-serif"
+				}
+			} else if lineHeight == "" && len(rest) > 0 {
+				rest = rest[1:] // "16px/ 1.5 sans-serif"
 			}
+			if len(rest) == 0 {
+				return
+			}
+			s.fontSize = n
 			s.fontFamily = strings.Join(rest, " ")
 			s.italic, s.fontWeight = false, 400
 			for _, k := range f[:i] {
-				if k == "italic" || k == "oblique" {
+				lk := strings.ToLower(k)
+				switch {
+				case lk == "normal":
+				case lk == "italic" || lk == "oblique":
 					s.italic = true
-				} else if w, ok := parseWeight(k, parent.fontWeight); ok {
-					s.fontWeight = w
+				default:
+					if w, ok := parseWeight(lk, parent.fontWeight); ok {
+						s.fontWeight = w
+					}
 				}
 			}
 			return
@@ -324,10 +371,24 @@ func (s *style) font(v string, parent *style) {
 	}
 }
 
+// parseShorthandFontSize parses the font-size token of a CSS font shorthand:
+// keywords, zero, or a length/percentage with a unit. Non-zero unitless
+// numbers belong to font-weight (e.g. "600 18px sans-serif"), not font-size.
+func parseShorthandFontSize(v string, parent float64) (float64, bool) {
+	low := strings.ToLower(v)
+	if n, ok := parseNumber(low); ok {
+		if n == 0 {
+			return 0, true
+		}
+		return 0, false
+	}
+	return parseFontSize(low, parent)
+}
+
 // parseFontSize parses a font size: a length, a percentage or em of the
 // parent's, or a keyword.
 func parseFontSize(v string, parent float64) (float64, bool) {
-	switch v {
+	switch strings.ToLower(v) {
 	case "larger":
 		return parent * 1.2, true
 	case "smaller":
@@ -491,13 +552,19 @@ func (s *style) inherit(name string, p *style) {
 		s.markerEnd = p.markerEnd
 	case "overflow":
 		s.overflow = p.overflow
+	case "transform":
+		s.transform = p.transform
+	case "transform-origin":
+		s.transformOrigin = p.transformOrigin
+	case "transform-box":
+		s.transformBox = p.transformBox
 	}
 }
 
 // strokeFirst reports whether a paint-order paints the stroke before the
 // fill.
 func strokeFirst(v string) bool {
-	for _, f := range strings.Fields(v) {
+	for f := range strings.FieldsSeq(v) {
 		switch f {
 		case "stroke":
 			return true
@@ -630,10 +697,8 @@ func colorArgs(s string) []string {
 	if len(f) == 5 && f[3] == "/" {
 		return []string{f[0], f[1], f[2], f[4]}
 	}
-	for _, a := range f {
-		if a == "/" {
-			return nil
-		}
+	if slices.Contains(f, "/") {
+		return nil
 	}
 	return f
 }
@@ -736,12 +801,20 @@ func parseOpacity(v string, old float64) float64 {
 // parseLength parses a length: a number with an optional unit, in pixels,
 // or a percentage of base.
 func parseLength(v string, base float64) (float64, bool) {
+	return parseLengthEm(v, base, 16)
+}
+
+func parseLengthEm(v string, base, em float64) (float64, bool) {
 	p := scanner{s: strings.TrimSpace(v)}
 	n, ok := p.number()
 	if !ok {
 		return 0, false
 	}
-	switch strings.ToLower(p.s[p.i:]) {
+	return scaleLengthUnit(n, strings.ToLower(p.s[p.i:]), base, em)
+}
+
+func scaleLengthUnit(n float64, unit string, base, em float64) (float64, bool) {
+	switch unit {
 	case "", "px":
 		return n, true
 	case "%":
@@ -758,10 +831,12 @@ func parseLength(v string, base float64) (float64, bool) {
 		return n * 96 / 25.4, true
 	case "q":
 		return n * 96 / 101.6, true
-	case "em", "rem":
+	case "em":
+		return n * em, true
+	case "rem":
 		return n * 16, true
 	case "ex":
-		return n * 8, true
+		return n * em * 0.5, true
 	}
 	return 0, false
 }

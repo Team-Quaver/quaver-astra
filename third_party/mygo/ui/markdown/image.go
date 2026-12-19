@@ -3,25 +3,76 @@ package markdown
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
 	"github.com/egoist/mygo/internal/l10n"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
 )
 
-// imageEntry is an image loading or loaded.
+// imageEntry is an image loading or loaded, and the views showing it,
+// which follow it. set tells that SetImage gave it, which a load still
+// running doesn't replace.
 type imageEntry struct {
-	mu   sync.Mutex
-	src  ui.ImageSource
-	err  error
-	done bool
+	mu    sync.Mutex
+	src   ui.ImageSource
+	done  bool
+	set   bool
+	next  int
+	views map[int]func(ui.ImageSource)
+}
+
+// tell has the views showing e show src. Call it without e.mu held.
+func (e *imageEntry) tell(src ui.ImageSource) {
+	e.mu.Lock()
+	views := make([]func(ui.ImageSource), 0, len(e.views))
+	for _, v := range e.views {
+		views = append(views, v)
+	}
+	e.mu.Unlock()
+	for _, v := range views {
+		v(src)
+	}
+}
+
+// SetImage gives the views that share o the image at url, decoded by the
+// app, as one it fetched with its own authorization or keeps in a cache
+// of its own: a view made after shows it at once, even without
+// LoadImage, and one showing it or waiting for it shows it next. A load
+// LoadImage started for url doesn't replace it when it ends. A nil src
+// forgets the image, so that views made after load it again with
+// LoadImage. An empty url does nothing. Safe from any goroutine.
+func (o *Options) SetImage(url string, src ui.ImageSource) {
+	if url == "" {
+		return
+	}
+	if src == nil {
+		o.images.Delete(url)
+		return
+	}
+	v, loaded := o.images.LoadOrStore(url, &imageEntry{src: src, done: true, set: true})
+	if !loaded {
+		return
+	}
+	e := v.(*imageEntry)
+	e.mu.Lock()
+	e.src, e.done, e.set = src, true, true
+	e.mu.Unlock()
+	e.tell(src)
+}
+
+// imageRef is an image of a paragraph of images.
+type imageRef struct {
+	dest, alt, title string
+	pending          bool
 }
 
 // FileImages returns a LoadImage for the files of directory dir, which
-// paths without a scheme are relative to: PNG, JPEG, GIF, WebP, BMP and
-// SVG. Other addresses do not load.
+// paths without a scheme are relative to: PNG, JPEG, GIF and SVG. Other
+// addresses do not load.
 func FileImages(dir string) func(url string) (ui.ImageSource, error) {
 	return func(url string) (ui.ImageSource, error) {
 		if strings.Contains(url, "://") || strings.HasPrefix(url, "data:") {
@@ -42,69 +93,131 @@ func FileImages(dir string) func(url string) (ui.ImageSource, error) {
 	}
 }
 
-// image returns the image at url once loaded, starting to load it the
-// first time.
-func (st *viewState) image(c *ui.Context, url string) ui.ImageSource {
-	o := st.o
-	if o.LoadImage == nil || url == "" {
-		return nil
+// syncImages makes the images of a paragraph of images alone follow it.
+func (st *viewState) syncImages(r *blockRow, j int) {
+	in := st.doc.Inlines(j)
+	var refs []imageRef
+	for k := 0; k < len(in); k = in[k].Next {
+		n := &in[k]
+		if n.Kind == parser.Image {
+			refs = append(refs, imageRef{dest: n.Dest, alt: parser.PlainText(in[k+1 : n.Next]), title: n.Title, pending: n.Pending})
+		}
 	}
-	v, loaded := o.images.LoadOrStore(url, &imageEntry{})
-	e := v.(*imageEntry)
-	if !loaded {
-		load, services := o.LoadImage, c.Services()
-		go func() {
-			src, err := load(url)
-			e.mu.Lock()
-			e.src, e.err, e.done = src, err, true
-			e.mu.Unlock()
-			services.Invalidate()
-		}()
+	if r.imgs == nil {
+		r.imgs = ui.NewSignalFunc(refs, slices.Equal)
+		return
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.src
+	r.imgs.Set(refs)
 }
 
-// images builds a paragraph of images alone: each as large as it is, at
-// most as wide as the view, its description showing until it loads.
-func (st *viewState) images(c *ui.Context, i int) ui.Element {
-	th := &st.th
-	in := st.doc.Inlines(i)
-	row := ui.Row(c).Wrap().Gap(th.em(0.5)).AlignSelf(ui.Stretch)
-	return row.Children(func() {
-		for k := 0; k < len(in); k = in[k].Next {
-			n := &in[k]
-			if n.Kind != parser.Image {
-				continue
-			}
-			alt := parser.PlainText(in[k+1 : n.Next])
-			src := st.image(c, n.Dest)
-			if src == nil || n.Pending {
-				label := alt
-				if label == "" {
-					label = l10n.In(c.Locale()).Image()
-				}
-				ph := ui.Row(c).Padding(th.em(0.5), th.em(0.75)).Radius(th.em(0.3)).Background(th.CodeBackground)
-				ph.Role(ui.RoleImage).Label(alt)
-				ph.Children(func() { ui.Text(c, label).TextColor(th.Muted).FontSize(th.em(0.875)) })
-				continue
-			}
-			img := ui.Image(c, src).Radius(th.em(0.3)).MaxWidthPercent(100).Label(alt)
-			var w, h float32
-			switch s := src.(type) {
-			case *ui.Bitmap:
-				iw, ih := s.Size()
-				w, h = float32(iw), float32(ih)
-			case *ui.SVG:
-				w, h = s.Size()
-			}
-			if w > 0 && h > 0 {
-				img.AspectRatio(w / h)
-			}
-			if n.Title != "" {
-				img.Tooltip(n.Title)
-			}
+// image returns a signal of the image at url, nil until it loaded,
+// loading it the first time.
+func (st *viewState) image(c *ui.Context, url string) ui.Reader[ui.ImageSource] {
+	o := st.o
+	if url == "" {
+		return ui.NewSignal[ui.ImageSource](nil)
+	}
+	v, loaded := o.images.Load(url)
+	if !loaded {
+		if o.LoadImage == nil {
+			return ui.NewSignal[ui.ImageSource](nil)
 		}
+		v, loaded = o.images.LoadOrStore(url, &imageEntry{})
+	}
+	e := v.(*imageEntry)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := ui.NewSignal(e.src)
+	alive := true
+	if e.views == nil {
+		e.views = map[int]func(ui.ImageSource){}
+	}
+	id := e.next
+	e.next++
+	e.views[id] = func(src ui.ImageSource) {
+		c.Post(func() {
+			if alive {
+				out.Set(src)
+			}
+		})
+	}
+	ui.OnCleanup(func() {
+		alive = false
+		e.mu.Lock()
+		delete(e.views, id)
+		e.mu.Unlock()
 	})
+	if !loaded {
+		load := o.LoadImage
+		go func() {
+			src, _ := load(url)
+			e.mu.Lock()
+			if e.set {
+				// SetImage gave it meanwhile.
+				e.mu.Unlock()
+				return
+			}
+			e.src, e.done = src, true
+			e.mu.Unlock()
+			e.tell(src)
+		}()
+	}
+	return out
+}
+
+// images makes a paragraph of images alone: each as large as it is, at
+// most as wide as the view, its description showing until it loads.
+func (st *viewState) images(c *ui.Context, r *blockRow) {
+	th := &st.th
+	label := l10n.In(c.Locale()).Image()
+	ui.Column().Style(style.Gap(th.em(0.5)), style.Align(style.Start)).Children(func() {
+		ui.For(r.imgs, func(ref imageRef) imageRef { return ref }, func(ref imageRef) {
+			var src ui.Reader[ui.ImageSource]
+			if !ref.pending {
+				src = st.image(c, ref.dest)
+			}
+			ui.Show(func() bool { return src != nil && src.Get() != nil }, func() {
+				// It follows the image SetImage gives in its place.
+				shown := func() ui.ImageSource {
+					if v := src.Get(); v != nil {
+						return v
+					}
+					return src.Peek()
+				}
+				img := ui.Image(shown).Fit(ui.Contain)
+				img.Style(style.MaxWidth(style.Percent(100)), style.Radius(th.em(0.3)), style.Dynamic(func() style.Attr {
+					if w, h := imageSize(shown()); w > 0 && h > 0 {
+						// Narrowed to the view, it keeps its shape: its
+						// height follows its width, as CSS's height: auto.
+						return style.Of(style.Height(style.Auto), style.AspectRatio(w/h))
+					}
+					return style.Of()
+				})).Label(ref.alt)
+				if ref.title != "" {
+					img.Tooltip(ref.title)
+				}
+			}, func() {
+				text := ref.alt
+				if text == "" {
+					text = label
+				}
+				ui.Row().Style(style.Padding(th.em(0.5), th.em(0.75)), style.Radius(th.em(0.3)), style.Background(th.CodeBackground)).
+					Role(ui.RoleImage).Label(ref.alt).Children(func() {
+					ui.Text(text).Style(style.TextColor(th.Muted), style.FontSize(th.em(0.875)))
+				})
+			})
+		})
+	})
+}
+
+// imageSize returns the size of an image's picture, 0 when not known.
+func imageSize(src ui.ImageSource) (w, h float32) {
+	switch s := src.(type) {
+	case *ui.Bitmap:
+		iw, ih := s.Size()
+		return float32(iw), float32(ih)
+	case *ui.SVG:
+		return s.Size()
+	}
+	return 0, 0
 }

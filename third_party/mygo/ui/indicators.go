@@ -4,40 +4,211 @@ import (
 	"math"
 	"time"
 	"unicode"
+
+	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 )
 
-// Spinner creates an indicator of work of unknown length, as AppKit's
-// spinning progress indicator: spokes turning, as high as the font size,
-// in the theme's muted text color, or the color TextColor gives it, as one
-// on a chosen row of a list needs. Assistive technology sees a progress
-// indicator of unknown length; name it with Label.
-func coreSpinner(c *context) *node {
-	t := c.theme
-	size := t.FontSize * 1.25
-	e := coreBox(c).Size(size, size).Shrink(0).Role(RoleProgress).TextColor(t.TextMuted)
-	e.widget = "Spinner"
-	e.hasRange, e.accRange = true, [3]float64{0, 1, -1}
-	e.Draw(func(p *Painter, r Rect) {
-		// A spoke a twelfth of a turn on every twelfth of 0.9 s: it is
-		// painted again for the next, while it shows, without building the
-		// view.
-		const spokes, turn = 12, 900
-		ms := int(p.Now().UnixMilli() % turn)
-		lead := ms * spokes / turn
-		p.After(time.Duration((lead+1)*turn/spokes-ms) * time.Millisecond)
-		cx, cy := r.X+r.W/2, r.Y+r.H/2
-		in, out, w := r.W*0.22, r.W*0.46, r.W*0.09
-		for i := range spokes {
-			at := rotate(cx, cy, float32(i)*360/spokes)
-			// Fading behind the spoke leading.
-			age := (lead - i + spokes) % spokes
-			alpha := 1 - float32(age)/spokes*0.85
-			var path Path
-			path.MoveTo(at(0, -in)).LineTo(at(0, -out))
-			p.StrokePath(&path, w, e.ts.color.Alpha(alpha))
+// indicatorLooks are the looks of the widgets of this file, under the app's, made
+// as the first is.
+type indicatorLooks struct{ crumbsStyle, crumbStyle, crumbLastStyle, stepperStyle, stepperArrow, meterStyle, ratingStyle style.Attr }
+
+var indicatorLooksMade *indicatorLooks
+
+func indicatorLooksOf() *indicatorLooks {
+	return looks(&indicatorLooksMade, func() *indicatorLooks {
+		return &indicatorLooks{
+			crumbsStyle: style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Gap(2), style.MinWidth(0)),
+			crumbStyle: style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Padding(2, 6), themedRadius(6), style.MinWidth(24),
+				style.NoWrap(true), style.MaxLines(1), style.TextColor(style.Palette.TextMuted), style.Hover(style.Background(style.Palette.SurfaceHover))),
+			crumbLastStyle: style.Of(style.Direction(style.Horizontal), style.Align(style.Center), style.Padding(2, 6), style.MinWidth(24),
+				style.NoWrap(true), style.MaxLines(1), style.FontWeight(style.Medium)),
+			stepperStyle: style.Of(style.Width(20), themedRadius(6), style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Background(style.Palette.Surface),
+				style.Overflow(style.Clip), style.NoShrink(true)),
+			stepperArrow: style.Of(style.Height(14), style.Hover(style.Background(style.Palette.SurfaceHover)),
+				style.Pressed(style.Background(style.Palette.SurfacePressed))),
+			meterStyle:  style.Of(style.Height(8), style.MinWidth(80), style.Radius(4), style.Background(style.Palette.Border)),
+			ratingStyle: style.Of(style.Direction(style.Horizontal), style.Gap(2), style.NoShrink(true)),
 		}
 	})
-	return e
+}
+
+// crumbs is the widget of the last item of breadcrumbs: the current page.
+type crumbs struct{}
+
+func (crumbs) describe(n *platform.AccessNode) { n.Current = platform.CurrentPage }
+
+// Breadcrumbs returns a path of items, as Finder's path bar and AppKit's
+// path control, separated by chevrons: the items but the last are links,
+// which a click chooses, as Enter does, calling choose with its index.
+// items is a slice, or a function, signal or memo giving one, which the
+// path follows. Assistive technology sees links in a navigation landmark,
+// which Label names, and the last item as the current page.
+//
+//	ui.Breadcrumbs(app.path, func(i int) { app.open(app.path.Peek()[:i+1]) }).Label("Path")
+func Breadcrumbs[V ListValue[string]](items V, choose func(i int)) Element {
+	c := here()
+	el := c.add(kindBox).baseStyle(indicatorLooksOf().crumbsStyle).Role(RoleNavigation)
+	var read func() []string
+	switch x := any(items).(type) {
+	case []string:
+		read = func() []string { return x }
+	case func() []string:
+		read = x
+	case *Signal[[]string]:
+		read = x.Get
+	case *Memo[[]string]:
+		read = x.Get
+	default:
+		read, _ = asyncRead(x).(func() []string)
+	}
+	e := c.e
+	el.Children(func() {
+		Dynamic(func() {
+			list := read()
+			Untrack(func() struct{} {
+				for i, item := range list {
+					if i > 0 {
+						chevron(c, chevronRight).Style(style.TextColor(style.Palette.TextMuted))
+					}
+					if i == len(list)-1 {
+						last := c.add(kindBox).baseStyle(indicatorLooksOf().crumbLastStyle).Role(RoleText).Label(item)
+						e.x(last.id).widget = crumbs{}
+						last.Children(func() { Text(item) })
+						continue
+					}
+					b := c.add(kindBox).baseStyle(indicatorLooksOf().crumbStyle).Focusable().Role(RoleLink).Label(item)
+					b.OnClick(func() {
+						if choose != nil {
+							choose(i)
+						}
+					})
+					b.Children(func() { Text(item) })
+				}
+				return struct{}{}
+			})
+		})
+	})
+	return el
+}
+
+// Stepper returns a pair of arrows changing value by step between lo and
+// hi, as AppKit's stepper beside a field: a click on an arrow steps up or
+// down, as do Up and Down while the stepper has the focus, Home and End
+// to lo and hi. Assistive technology sees a spin button; name it with
+// Label.
+func Stepper(value *Signal[float64], lo, hi, step float64) Element {
+	c := cur()
+	e := c.e
+	el := c.add(kindBox).baseStyle(indicatorLooksOf().stepperStyle).Focusable().Role(RoleStepper).control().Step(step)
+	id := el.id
+	set := func(v float64) {
+		v = math.Max(lo, math.Min(hi, v))
+		if step > 0 {
+			v = math.Min(hi, lo+math.Round((v-lo)/step)*step)
+		}
+		setByUser(e, id, value, v)
+	}
+	el.OnKey(func(k KeyEvent) bool {
+		if k.Mods != 0 {
+			return false
+		}
+		switch e.lineKey(id, k.Key) {
+		case KeyUp, KeyRight:
+			set(value.Peek() + step)
+		case KeyDown, KeyLeft:
+			set(value.Peek() - step)
+		case KeyHome:
+			set(lo)
+		case KeyEnd:
+			set(hi)
+		default:
+			return false
+		}
+		return true
+	})
+	el.Children(func() {
+		for _, up := range []bool{true, false} {
+			label := "Decrement"
+			if up {
+				label = "Increment"
+			}
+			arrow := c.add(kindBox).baseStyle(indicatorLooksOf().stepperArrow).Label(label)
+			can := func() bool {
+				if up {
+					return value.Get() < hi
+				}
+				return value.Get() > lo
+			}
+			stepOnce := func() {
+				if up {
+					set(value.Peek() + step)
+				} else {
+					set(value.Peek() - step)
+				}
+			}
+			// A press steps at once, and again while it is held, after
+			// 400 ms every 80 ms, as AppKit's; assistive technology's
+			// press clicks it.
+			var stop func()
+			pressed := false
+			hold := func() {
+				if stop != nil {
+					stop()
+					stop = nil
+				}
+			}
+			var again func()
+			again = func() {
+				stepOnce()
+				stop = e.schedule(80*time.Millisecond, again)
+			}
+			arrow.OnPointer(func(p PointerEvent) {
+				switch p.Kind {
+				case PointerPress:
+					if p.Button != 0 {
+						return
+					}
+					pressed = true
+					e.setFocus(id, false)
+					stepOnce()
+					hold()
+					stop = e.schedule(400*time.Millisecond, again)
+				case PointerRelease, PointerCancel:
+					hold()
+					if n := e.n(arrow.id); p.Kind == PointerCancel || p.X < 0 || p.Y < 0 || p.X >= n.w || p.Y >= n.h {
+						pressed = false // no click follows
+					}
+				}
+			})
+			arrow.OnClick(func() {
+				if !pressed {
+					stepOnce()
+				}
+				pressed = false
+			})
+			OnCleanup(hold)
+			arrow.Draw(func(p *Painter, r Rect) {
+				dir, color := chevronDown, style.Palette.Text
+				if up {
+					dir = chevronUp
+				}
+				if !Untrack(can) {
+					color = style.Palette.TextMuted.Alpha(0.5)
+				}
+				s := min(r.W, r.H) * 0.8
+				p.Icon(navIcon(dir), Rect{r.X + (r.W-s)/2, r.Y + (r.H-s)/2, s, s}, color)
+			})
+			Effect(func() { can(); arrow.Repaint() })
+		}
+	})
+	Effect(func() {
+		v := value.Get()
+		x := e.x(id)
+		x.min, x.max, x.now = lo, hi, v
+		e.mark(id, dirtyAccess)
+	})
+	return el
 }
 
 // MeterLevels are the levels of a Meter from which its value shows it is
@@ -46,458 +217,194 @@ func coreSpinner(c *context) *node {
 // battery's. Their zero value shows the theme's Success color throughout.
 //
 // NormalColor, WarningColor and CriticalColor fill the bar in colors of
-// the app's own, as a storage bar in a neutral gray until it is almost
-// full, in place of the theme's Success, Warning and Danger: those left
-// zero (Transparent) keep the theme's. Levels without Warning or Critical
-// fill it in NormalColor throughout.
+// the app's own, in place of the theme's Success, Warning and Danger:
+// those left unset keep the theme's.
 type MeterLevels struct {
 	Warning, Critical float64
 
-	NormalColor, WarningColor, CriticalColor Color
+	NormalColor, WarningColor, CriticalColor style.Color
 }
 
-// Meter creates a bar showing value between lo and hi, as AppKit's level
+// color returns the color of value.
+func (l *MeterLevels) color(value float64) style.Color {
+	color := style.Palette.Success
+	if l == nil {
+		return color
+	}
+	if l.NormalColor.IsSet() {
+		color = l.NormalColor
+	}
+	or := func(c, d style.Color) style.Color {
+		if c.IsSet() {
+			return c
+		}
+		return d
+	}
+	low := l.Critical < l.Warning
+	switch {
+	case l.Warning == l.Critical:
+	case !low && value >= l.Critical, low && value <= l.Critical:
+		color = or(l.CriticalColor, style.Palette.Danger)
+	case !low && value >= l.Warning, low && value <= l.Warning:
+		color = or(l.WarningColor, style.Palette.Warning)
+	}
+	return color
+}
+
+// Meter returns a bar showing value between lo and hi, as AppKit's level
 // indicator and the web's meter: the theme's Success color, or Warning and
 // Danger from the levels given, nil for none, or the levels' own colors.
-// Background colors its track. Assistive technology sees a level
-// indicator of that value; name it with Label.
+// value is a number, or a function, signal or memo giving one, which the
+// bar follows, painting itself again and nothing else. Background colors
+// its track. Assistive technology sees a level indicator of that value;
+// name it with Label.
 //
-//	ui.Meter(c, app.disk.Used, 0, app.disk.Size, &ui.MeterLevels{Warning: 0.8 * size, Critical: 0.95 * size}).Label("Disk")
-func coreMeter(c *context, value, lo, hi float64, levels *MeterLevels) *node {
-	t := c.theme
-	rad := t.Space(1)
-	e := coreBox(c).Height(t.Space(2)).MinWidth(t.Space(20)).Radius(rad).Background(t.Border).Clip().Role(RoleMeter)
-	e.widget = "Meter"
-	e.hasRange, e.accRange = true, [3]float64{lo, hi, value}
-	color := t.Success
-	if l := levels; l != nil {
-		if l.NormalColor != Transparent {
-			color = l.NormalColor
+//	ui.Meter(app.used, 0, size, &ui.MeterLevels{Warning: 0.8 * size, Critical: 0.95 * size}).Label("Disk")
+func Meter[V FloatValue](value V, lo, hi float64, levels *MeterLevels) Element {
+	c := here()
+	el := c.add(kindBox).baseStyle(indicatorLooksOf().meterStyle).Role(RoleMeter)
+	e, id := c.e, el.id
+	var v float64
+	el.Draw(func(p *Painter, r Rect) {
+		f := float32(0)
+		if hi > lo {
+			f = float32(max(0, min((v-lo)/(hi-lo), 1)))
 		}
-		low := l.Critical < l.Warning
-		switch {
-		case l.Warning == l.Critical:
-		case !low && value >= l.Critical, low && value <= l.Critical:
-			color = orColor(l.CriticalColor, t.Danger)
-		case !low && value >= l.Warning, low && value <= l.Warning:
-			color = orColor(l.WarningColor, t.Warning)
+		if f > 0 {
+			// From its start: the right right to left.
+			x := r.X
+			if e.rtlAt(id) {
+				x = r.X + r.W*(1-f)
+			}
+			p.Fill(Rect{x, r.Y, r.W * f, r.H}, levels.color(v), min(r.H/2, e.style(id).Radius))
 		}
-	}
-	frac := fraction(value, lo, hi)
-	rtl := e.rtl()
-	e.Draw(func(p *Painter, r Rect) {
-		// From its start: the right right to left.
-		x := r.X
-		if rtl {
-			x = r.X + r.W*(1-frac)
-		}
-		p.Fill(Rect{x, r.Y, r.W * frac, r.H}, color, rad)
 	})
-	return e
+	bindFloat(value, func(f float64) {
+		if math.IsNaN(f) {
+			f = lo
+		}
+		v = f
+		x := e.x(id)
+		x.min, x.max, x.now = lo, hi, f
+		el.Repaint()
+		e.mark(id, dirtyAccess)
+	})
+	return el
 }
 
-// orColor returns c, or else when c is zero.
-func orColor(c, or Color) Color {
-	if c == Transparent {
-		return or
-	}
-	return c
-}
-
-// Rating creates a row of max stars, as AppKit's rating level indicator,
-// of which *value are filled: a click on a star sets it, a click on the
+// Rating returns a row of max stars, as AppKit's rating level indicator,
+// of which value are filled: a click on a star sets it, a click on the
 // star set clears it, and the arrows, Home and End change it while the
-// rating has the focus. Changed reports a new value. Assistive technology
-// sees a slider from 0 to max; name it with Label.
-func coreRating(c *context, value *int, max int) *node {
-	t := c.theme
-	e := coreRow(c).Gap(t.Space(0.5)).Focusable().Shrink(0).Role(RoleSlider)
-	e.widget = "Rating"
-	e.flags |= flagHover
+// rating has the focus. The stars the pointer would set show as it rests
+// on them. Assistive technology sees a slider from 0 to max; name it with
+// Label.
+func Rating(value *Signal[int], max int) Element {
+	c := cur()
+	e := c.e
+	el := c.add(kindBox).baseStyle(indicatorLooksOf().ratingStyle).Focusable().Role(RoleSlider).control().Step(1)
+	id := el.id
+	hover := NewSignal(-1)
 	set := func(v int) {
-		v = min(max, v)
 		if v < 0 {
 			v = 0
 		}
-		if v != *value {
-			*value = v
-			e.st.markChanged()
-			c.rt.consumed = true
-		}
+		setByUser(e, id, value, min(v, max))
 	}
-	e.afterInput(func() {
-		// The stars go from the right right to left, as the arrows do.
-		back, forth := e.arrows()
-		switch {
-		case e.Shortcut(0, forth), e.Shortcut(0, KeyUp):
-			set(*value + 1)
-		case e.Shortcut(0, back), e.Shortcut(0, KeyDown):
-			set(*value - 1)
-		case e.Shortcut(0, KeyHome):
+	el.OnKey(func(k KeyEvent) bool {
+		if k.Mods != 0 {
+			return false
+		}
+		switch e.lineKey(id, k.Key) {
+		case KeyRight, KeyUp:
+			set(value.Peek() + 1)
+		case KeyLeft, KeyDown:
+			set(value.Peek() - 1)
+		case KeyHome:
 			set(0)
-		case e.Shortcut(0, KeyEnd):
+		case KeyEnd:
 			set(max)
+		default:
+			return false
 		}
+		return true
 	})
-	e.hasRange, e.accRange, e.accStep = true, [3]float64{0, float64(max), float64(*value)}, 1
-	// The stars the pointer would set, shown as it rests on them.
-	hover := -1
-	e.Children(func() {
+	size := c.Theme().FontSize * 1.25
+	el.Children(func() {
 		for i := range max {
-			star := coreBox(c).Size(t.FontSize*1.25, t.FontSize*1.25).Shrink(0).Role(RoleNone)
-			star.flags |= flagClickable | flagHover
-			star.afterInput(func() {
-				if star.Clicked() {
-					if *value == i+1 {
-						set(0)
-					} else {
-						set(i + 1)
-					}
-					e.focus(false)
+			star := c.add(kindBox).baseStyle(style.Width(style.Length(size)), style.Height(style.Length(size)), style.NoShrink(true))
+			star.OnHover(func(in bool) {
+				if in {
+					hover.Set(i)
+				} else if hover.Peek() == i {
+					hover.Set(-1)
 				}
 			})
-			if star.Hovered() {
-				hover = i
-			}
-		}
-	})
-	k := 0
-	for ch := e.first; ch != nil; ch = ch.next {
-		i := k
-		k++
-		ch.Draw(func(p *Painter, r Rect) {
-			filled := i < *value
-			color := t.Warning
-			if hover >= 0 {
-				filled, color = i <= hover, t.Warning.Alpha(0.6)
-			}
-			path := starPath(r)
-			if filled {
-				p.FillPath(path, color)
-			} else {
-				p.StrokePath(path, 1.2, t.TextMuted)
-			}
-		})
-	}
-	e.DrawOver(func(p *Painter, r Rect) {
-		// Around the stars, which a row stretched leaves at its start.
-		if first, last := e.first, e.last; e.FocusVisible() && first != nil {
-			stars := union(Rect{first.x, first.y, first.w, first.h}, Rect{last.x, last.y, last.w, last.h})
-			p.focusRingOf(e, stars, [4]float32{t.Radius, t.Radius, t.Radius, t.Radius})
-		}
-	})
-	e.flags |= flagOwnRing
-	return e
-}
-
-// starPath returns a five-pointed star in r.
-func starPath(r Rect) *Path {
-	var path Path
-	cx, cy := r.X+r.W/2, r.Y+r.H/2+r.H*0.04
-	outer, inner := r.W*0.48, r.W*0.2
-	for i := range 10 {
-		rad := outer
-		if i%2 == 1 {
-			rad = inner
-		}
-		a := float64(i)*math.Pi/5 - math.Pi/2
-		x, y := cx+rad*float32(math.Cos(a)), cy+rad*float32(math.Sin(a))
-		if i == 0 {
-			path.MoveTo(x, y)
-		} else {
-			path.LineTo(x, y)
-		}
-	}
-	path.Close()
-	return &path
-}
-
-// Stepper creates a pair of arrows changing *value by step between lo and
-// hi, as AppKit's stepper beside a field: a click on an arrow steps up or
-// down, as do Up and Down while the stepper has the focus, and holding an
-// arrow keeps stepping. Changed reports a new value. Assistive technology
-// sees a spin button; name it with Label.
-func coreStepper(c *context, value *float64, lo, hi, step float64) *node {
-	t := c.theme
-	e := coreColumn(c).Focusable().Shrink(0).Width(t.Space(5)).Radius(t.Radius).Border(1, t.Border).Background(t.Surface).Clip().Role(RoleStepper)
-	e.widget = "Stepper"
-	e.flags |= flagOwnRing
-	set := func(v float64) {
-		v = snap(math.Max(lo, math.Min(hi, v)), lo, hi, step)
-		if v != *value {
-			*value = v
-			e.st.markChanged()
-			c.rt.consumed = true
-		}
-	}
-	e.afterInput(func() {
-		back, forth := e.arrows()
-		switch {
-		case e.Shortcut(0, KeyUp), e.Shortcut(0, forth):
-			set(*value + step)
-		case e.Shortcut(0, KeyDown), e.Shortcut(0, back):
-			set(*value - step)
-		case e.Shortcut(0, KeyHome):
-			set(lo)
-		case e.Shortcut(0, KeyEnd):
-			set(hi)
-		}
-
-	})
-	e.hasRange, e.accRange, e.accStep = true, [3]float64{lo, hi, *value}, step
-	e.Children(func() {
-		for _, up := range []bool{true, false} {
-			arrow := coreBox(c).Height(t.Space(3.5)).Role(RoleNone)
-			arrow.flags |= flagClickable | flagHover
-			can := up && *value < hi || !up && *value > lo
-			// A press steps at once, and again as it is held, faster
-			// after a while, as AppKit's.
-			arrow.afterInput(func() {
-				if arrow.Pressed() && can {
-					s := arrow.st
-					held := c.now.Sub(s.holdStart)
-					if s.holdStart.IsZero() || !s.holding {
-						s.holdStart, s.holding, s.holdSteps = c.now, true, 0
-						held = 0
-					}
-					due := 1
-					if held > 400*time.Millisecond {
-						due += int((held - 400*time.Millisecond) / (80 * time.Millisecond))
-					}
-					for s.holdSteps < due {
-						s.holdSteps++
-						if up {
-							set(*value + step)
-						} else {
-							set(*value - step)
-						}
-					}
-					e.focus(false)
-					c.After(80 * time.Millisecond)
+			star.OnClick(func() {
+				if value.Peek() == i+1 {
+					set(0)
 				} else {
-					arrow.st.holding = false
+					set(i + 1)
 				}
-
 			})
-			arrow.styleFn = func(a *node) {
-				if a.Pressed() {
-					a.bg = t.SurfacePressed
-				} else if a.Hovered() {
-					a.bg = t.SurfaceHover
+			star.Draw(func(p *Painter, r Rect) {
+				filled, color := i < value.Peek(), style.Palette.Warning
+				if h := hover.Peek(); h >= 0 {
+					filled, color = i <= h, style.Palette.Warning.Alpha(0.6)
 				}
-			}
-			arrow.Draw(func(p *Painter, r Rect) {
-				cx, cy, d := r.X+r.W/2, r.Y+r.H/2, r.H*0.22
-				var path Path
-				if up {
-					path.MoveTo(cx-d, cy+d/2).LineTo(cx, cy-d/2).LineTo(cx+d, cy+d/2)
+				if filled {
+					p.Icon(navIcon(starFilled), r, color)
 				} else {
-					path.MoveTo(cx-d, cy-d/2).LineTo(cx, cy+d/2).LineTo(cx+d, cy-d/2)
+					p.Icon(navIcon(starOutline), r, style.Palette.TextMuted)
 				}
-				color := t.Text
-				if !can {
-					color = t.TextMuted.Alpha(0.5)
-				}
-				p.StrokePath(&path, 1.5, color)
 			})
-		}
-	})
-	e.DrawOver(func(p *Painter, r Rect) {
-		if e.FocusVisible() {
-			p.focusRingOf(e, r, e.radius)
-		}
-	})
-	return e
-}
-
-// RangeSlider creates a slider of two knobs setting *low and *high between
-// lo and hi, as a price range: each knob takes the focus, which Tab moves
-// between, and the arrows, Home and End move it while it has the focus;
-// a press on the track moves the knob nearest to it. A step above 0 snaps
-// the values to lo and multiples of step from it, with tick marks. Changed
-// reports a new value. Assistive technology sees two sliders, named by
-// the RangeSlider's Label and "minimum" and "maximum".
-func coreRangeSlider(c *context, low, high *float64, lo, hi, step float64) *node {
-	t := c.theme
-	kw := t.Space(5)
-	e := coreBox(c).Height(t.Space(5)).MinWidth(t.Space(25)).PaddingX(kw / 2).Shrink(0).Role(RoleGroup)
-	e.widget = "RangeSlider"
-	// Pressed, not clicked: no button to assistive technology.
-	e.flags |= flagDraggable | flagHover
-	ticks := tickCount(lo, hi, step)
-	if ticks > 0 {
-		e.Height(t.Space(7))
-	}
-	*low, *high = math.Max(lo, math.Min(*low, *high)), math.Min(hi, math.Max(*low, *high))
-	set := func(v *float64, to float64, from, until float64) {
-		to = snap(math.Max(from, math.Min(until, to)), lo, hi, step)
-		if to != *v {
-			*v = to
-			e.st.markChanged()
-			c.rt.consumed = true
-		}
-	}
-	keyStep := step
-	if keyStep <= 0 {
-		keyStep = (hi - lo) / 100
-	}
-	// Which knob the pointer drags: the one nearest to where it pressed.
-	dragging := coreLocal(e, "knob", func() int { return -1 })
-	st := e.st
-	// Right to left, lo is at the right, as a Slider's.
-	rtl := e.rtl()
-	// at is the value under the pointer pressing p: the slider or a knob.
-	at := func(p *state) float64 {
-		x, _ := st.local(p.pointer(c.rt))
-		f := (x + st.x - st.cx) / max(st.cw, 1)
-		if rtl {
-			f = 1 - f
-		}
-		return lo + float64(max(0, min(1, f)))*(hi-lo)
-	}
-	down := st.pressedPrimary()
-	var knobs [2]*node
-	e.Children(func() {
-		for k, v := range []*float64{low, high} {
-			from, to := lo, *high
-			if k == 1 {
-				from, to = *low, hi
-			}
-			frac := fraction(*v, lo, hi)
-			knob := coreBox(c).Absolute().Top(0).Bottom(0).Width(kw).Focusable().FocusRing(false).Role(RoleSlider)
-			knob.StartPercent(frac * 100).MarginStart(-frac * kw)
-			knob.flags |= flagDraggable | flagHover
-			knob.hasRange, knob.accRange, knob.accStep = true, [3]float64{lo, hi, *v}, keyStep
-			// Named after the slider, as "Price minimum".
-			knob.label, knob.nameFrom, knob.nameJoin = []string{"minimum", "maximum"}[k], refTo(e), true
-			knob.afterInput(func() {
-				back, forth := knob.arrows()
+			// A star paints again only when its look changes.
+			look := NewMemo(func() int {
+				h := hover.Get()
 				switch {
-				case knob.Shortcut(0, back), knob.Shortcut(0, KeyDown):
-					set(v, *v-keyStep, from, to)
-				case knob.Shortcut(0, forth), knob.Shortcut(0, KeyUp):
-					set(v, *v+keyStep, from, to)
-				case knob.Shortcut(0, KeyHome):
-					set(v, from, from, to)
-				case knob.Shortcut(0, KeyEnd):
-					set(v, to, from, to)
+				case h >= 0 && i <= h:
+					return 2
+				case h >= 0:
+					return 0
+				case i < value.Get():
+					return 1
 				}
-
+				return 0
 			})
-			if knob.st.pressedPrimary() {
-				down = true
-				// Where the knobs meet, the way the pointer goes tells.
-				if *dragging < 0 && *low != *high {
-					*dragging = k
-				}
-			}
-			knobs[k] = knob
+			Effect(func() { look.Get(); star.Repaint() })
 		}
 	})
-	if !down {
-		*dragging = -1
-	}
-	e.afterInput(func() {
-		p := st
-		for _, knob := range knobs {
-			if knob.st.pressedPrimary() {
-				p = knob.st
-			}
-		}
-		if p.pressedPrimary() && !e.disabled() {
-			x := at(p)
-			if *dragging < 0 && p != st && *low == *high {
-				// The high knob covers the low one, which may be all that
-				// can move: the pointer drags the one on its way.
-				px, _ := p.local(p.pointer(c.rt))
-				by := float64((px-p.pressX)/max(st.cw, 1)) * (hi - lo)
-				if rtl {
-					by = -by
-				}
-				to := snap(math.Max(lo, math.Min(hi, *low+by)), lo, hi, step)
-				if to == *low {
-					return
-				}
-				*dragging = 0
-				if to > *low {
-					*dragging = 1
-				}
-			}
-			if *dragging < 0 {
-				// The nearest knob, the high one when they meet past it.
-				*dragging = 0
-				if math.Abs(x-*high) < math.Abs(x-*low) || x > *high {
-					*dragging = 1
-				}
-			}
-			if *dragging == 0 {
-				set(low, x, lo, *high)
-			} else {
-				set(high, x, *low, hi)
-			}
-			knobs[*dragging].focus(false)
-		}
-
+	Effect(func() {
+		v := value.Get()
+		x := e.x(id)
+		x.min, x.max, x.now = 0, float64(max), float64(v)
+		e.mark(id, dirtyAccess)
 	})
-	which := *dragging
-	if which < 0 && down && *low == *high {
-		// Pressed where the knobs meet, before the pointer picks one: the
-		// high one, on top, is held.
-		which = 1
-	}
-	held := e.Animate("held", b2f(which >= 0), 150*time.Millisecond)
-	e.Draw(func(p *Painter, r Rect) {
-		h := t.Space(1.5)
-		cy := r.Y + t.Space(2.5)
-		paintTicks(p, t, r, kw, ticks, cy+t.Space(2)+t.Space(1))
-		f0, f1 := fraction(*low, lo, hi), fraction(*high, lo, hi)
-		if rtl {
-			f0, f1 = 1-f0, 1-f1
-		}
-		x0 := r.X + kw/2 + (r.W-kw)*f0
-		x1 := r.X + kw/2 + (r.W-kw)*f1
-		p.Fill(Rect{r.X, cy - h/2, r.W, h}, t.Border, h/2)
-		p.Fill(Rect{min(x0, x1), cy - h/2, max(x0, x1) - min(x0, x1), h}, t.Accent, h/2)
-		for k, x := range []float32{x0, x1} {
-			g := float32(0)
-			if k == which {
-				g = held
-			}
-			paintKnob(p, t, knobRect(t, x, cy, g), g, knobs[k].FocusVisible())
-		}
-	})
-	return e
+	return el
 }
 
-// Avatar creates a picture of a person or a thing named name: the image,
+// Avatar returns a picture of a person or a thing named name: the image,
 // cropped to a circle, or the initials of name on a color it picks from
-// it, as high as twice the font size. Assistive technology sees an image
-// named name.
-func coreAvatar(c *context, name string, image *Bitmap) *node {
-	t := c.theme
-	size := t.FontSize * 2.25
-	e := coreBox(c).Size(size, size).Radius(size / 2).Clip().Shrink(0).Center().Role(RoleImage).Label(name)
-	e.widget = "Avatar"
+// it, as high as about twice the font size. Assistive technology sees an
+// image named name.
+func Avatar(name string, image *Bitmap) Element {
+	c := cur()
+	size := c.Theme().FontSize * 2.25
+	el := c.add(kindBox).baseStyle(style.Width(style.Length(size)), style.Height(style.Length(size)), style.Radius(size/2), style.Overflow(style.Clip),
+		style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).Role(RoleImage).Label(name)
 	if image != nil {
-		e.Children(func() { coreImage(c, image).Fit(Cover).Fill() })
-		return e
+		el.Children(func() { Image(image).Fit(Cover).Style(style.Width(style.Fill), style.Height(style.Fill)) })
+		return el
 	}
 	// The hue of the name's FNV-1a hash.
 	h := uint32(2166136261)
 	for i := 0; i < len(name); i++ {
 		h = (h ^ uint32(name[i])) * 16777619
 	}
-	hue := float64(h % 360)
-	e.Background(hslColor(hue, 0.45, 0.55)).TextColor(RGB(255, 255, 255))
-	// The initials of the last frame's name, unless it changed.
-	in := coreLocal(e, "initials", func() [2]string { return [2]string{} })
-	if in[0] != name || in[1] == "" && name != "" {
-		in[0], in[1] = name, initials(name)
-	}
-	e.Children(func() {
-		coreText(c, in[1]).FontWeight(600).FontSize(size * 0.4).SingleLine()
+	el.Style(style.Background(hslColor(float64(h%360), 0.45, 0.55)), style.TextColor(style.RGB(255, 255, 255)))
+	el.Children(func() {
+		Text(initials(name)).Style(style.FontWeight(style.Semibold), style.FontSize(size*0.4), style.NoWrap(true))
 	})
-	return e
+	return el
 }
 
 // initials returns the first letters of the first and last words of name.
@@ -526,7 +433,7 @@ func initials(name string) string {
 
 // hslColor returns the color of hue h in degrees, saturation s and
 // lightness l.
-func hslColor(h, s, l float64) Color {
+func hslColor(h, s, l float64) style.Color {
 	c := (1 - math.Abs(2*l-1)) * s
 	x := c * (1 - math.Abs(math.Mod(h/60, 2)-1))
 	m := l - c/2
@@ -545,5 +452,52 @@ func hslColor(h, s, l float64) Color {
 	default:
 		r, b = c, x
 	}
-	return RGB(uint8((r+m)*255), uint8((g+m)*255), uint8((b+m)*255))
+	return style.RGB(uint8((r+m)*255), uint8((g+m)*255), uint8((b+m)*255))
+}
+
+// Spinner returns an indicator of work of unknown length, as AppKit's
+// spinning progress indicator: spokes turning, as high as 1.25 times the
+// font size, in the theme's muted text color, or the s.TextColor it is
+// given. It paints a twelfth of a turn on every twelfth of 0.9 s,
+// while it shows, without running a binding or laying anything out. It
+// goes on turning while the desktop asks for less motion, as the system's
+// spinners do: it shows that something is going on. Assistive technology
+// sees a progress indicator of unknown length; name it with Label.
+func Spinner() Element {
+	c := cur()
+	e := c.e
+	size := c.Theme().FontSize * 1.25
+	el := c.add(kindBox).baseStyle(style.Width(size), style.Height(size), style.NoShrink(true), style.TextColor(style.Palette.TextMuted)).
+		Role(RoleProgress)
+	id := el.id
+	x := e.x(id)
+	x.min, x.max, x.now = 0, 1, -1
+	// next is the frame's time the spinner waits for, zero for none.
+	var next time.Time
+	el.Draw(func(p *Painter, r Rect) {
+		const spokes, turn = 12, 900
+		now := p.Now()
+		ms := int(now.UnixMilli() % turn)
+		lead := ms * spokes / turn
+		if due := now.Add(time.Duration((lead+1)*turn/spokes-ms) * time.Millisecond); !due.Equal(next) {
+			next = due
+			c.After(due.Sub(now), func() {
+				next = time.Time{}
+				el.Repaint()
+			})
+		}
+		ink := e.textStyleOf(id).color
+		cx, cy := r.X+r.W/2, r.Y+r.H/2
+		in, out, w := r.W*0.22, r.W*0.46, r.W*0.09
+		for i := range spokes {
+			s, co := math.Sincos(float64(i) * 2 * math.Pi / spokes)
+			sx, sy := float32(s), -float32(co)
+			// Fading behind the spoke leading.
+			age := (lead - i + spokes) % spokes
+			var path Path
+			path.MoveTo(cx+sx*in, cy+sy*in).LineTo(cx+sx*out, cy+sy*out)
+			p.StrokePath(&path, w, ink.Alpha(1-float32(age)/spokes*0.85))
+		}
+	})
+	return el
 }

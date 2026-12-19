@@ -1,10 +1,10 @@
 package ui
 
 import (
-	"slices"
 	"testing"
+	"time"
 
-	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 )
 
 // optionsMenuApp is a view with a menu button whose menu is drawn in the
@@ -12,27 +12,27 @@ import (
 // such button, and what their items did.
 type optionsMenuApp struct {
 	o, other         PopoverMenuButtonOptions
-	justify, align   Align
+	justify, align   style.Alignment
 	chosen           []string
-	disabled, hidden bool
+	disabled, hidden *Signal[bool]
 }
 
-func (a *optionsMenuApp) view(c *context) {
-	coreColumn(c).Fill().Padding(20).Gap(10).Justify(a.justify).AlignItems(a.align).Children(func() {
-		coreButton(c, "Edit")
-		if !a.hidden {
-			corePopoverMenuButton(c, "Actions", func(m *Menu) {
+func newOptionsMenuApp(o, other PopoverMenuButtonOptions, justify, align style.Alignment) *optionsMenuApp {
+	return &optionsMenuApp{o: o, other: other, justify: justify, align: align, disabled: NewSignal(false), hidden: NewSignal(false)}
+}
+
+func (a *optionsMenuApp) view() {
+	Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20), style.Gap(10), style.Justify(a.justify), style.Align(a.align)).Children(func() {
+		Button("Edit")
+		Show(func() bool { return !a.hidden.Get() }, func() {
+			PopoverMenuButton("Actions", func(m *Menu) {
 				for _, s := range []string{"Open", "Rename", "Delete"} {
-					if m.Item(s).Chosen() {
-						a.chosen = append(a.chosen, s)
-					}
+					m.Item(s).OnClick(func() { a.chosen = append(a.chosen, s) })
 				}
-			}, a.o).Disabled(a.disabled)
-		}
-		corePopoverMenuButton(c, "Other", func(m *Menu) {
-			if m.Item("Elsewhere").Chosen() {
-				a.chosen = append(a.chosen, "Elsewhere")
-			}
+			}, a.o).Disabled(a.disabled.Get)
+		})
+		PopoverMenuButton("Other", func(m *Menu) {
+			m.Item("Elsewhere").OnClick(func() { a.chosen = append(a.chosen, "Elsewhere") })
 		}, a.other)
 	})
 }
@@ -40,63 +40,56 @@ func (a *optionsMenuApp) view(c *context) {
 func TestPopoverMenuButtonPlacement(t *testing.T) {
 	tests := []struct {
 		name           string
-		at, self       Anchor
-		justify, align Align
+		place          Placement
+		justify, align style.Alignment
 		rtl            bool
 		// check says what is wrong with the menu's first item at open and
 		// its last at last, for the button at b, or "".
 		check func(open, last, b Rect) string
 	}{
-		{name: "below, at the end", at: AnchorBottomEnd, self: AnchorTopEnd, justify: Center, align: Center,
+		{name: "below, at the end", place: Placement{Align: style.End}, justify: style.Center, align: style.Center,
 			check: func(open, last, b Rect) string {
 				if open.Y < b.Y+b.H || open.X+open.W > b.X+b.W || open.X+open.W < b.X+b.W-20 {
 					return "not below the button, lined up with its end"
 				}
 				return ""
 			}},
-		{name: "above, at the start", at: AnchorTopStart, self: AnchorBottomStart, justify: Center, align: Center,
+		{name: "above, at the start", place: Placement{Side: SideTop, Offset: 8}, justify: style.Center, align: style.Center,
 			check: func(open, last, b Rect) string {
 				if last.Y+last.H > b.Y-8 || open.X < b.X || open.X > b.X+20 {
 					return "not above the button, apart from it, lined up with its start"
 				}
 				return ""
 			}},
-		{name: "above, at the end", at: AnchorTopEnd, self: AnchorBottomEnd, justify: Center, align: Center,
+		{name: "above, at the end", place: Placement{Side: SideTop, Align: style.End, Offset: 8}, justify: style.Center, align: style.Center,
 			check: func(open, last, b Rect) string {
 				if last.Y+last.H > b.Y-8 || open.X+open.W > b.X+b.W || open.X+open.W < b.X+b.W-20 {
 					return "not above the button, lined up with its end"
 				}
 				return ""
 			}},
-		{name: "after", at: AnchorTopEnd, self: AnchorTopStart, justify: Center, align: Start,
+		{name: "after", place: Placement{Side: SideRight, Offset: 8}, justify: style.Center, align: style.Start,
 			check: func(open, last, b Rect) string {
 				if open.X < b.X+b.W+8 || open.Y < b.Y || open.Y > b.Y+20 {
 					return "not after the button, apart from it, lined up with its top"
 				}
 				return ""
 			}},
-		{name: "above with no room above flips below", at: AnchorTopEnd, self: AnchorBottomEnd, justify: Start, align: End,
+		{name: "above with no room above flips below", place: Placement{Side: SideTop, Align: style.End}, justify: style.Start, align: style.End,
 			check: func(open, last, b Rect) string {
 				if open.Y < b.Y+b.H || open.X+open.W > b.X+b.W || open.X+open.W < b.X+b.W-20 {
 					return "not below the button, lined up with its end"
 				}
 				return ""
 			}},
-		{name: "at the end with no room before it flips to the start", at: AnchorBottomEnd, self: AnchorTopEnd, justify: Center, align: Start,
-			check: func(open, last, b Rect) string {
-				if open.Y < b.Y+b.H || open.X < b.X || open.X > b.X+20 {
-					return "not below the button, lined up with its start"
-				}
-				return ""
-			}},
-		{name: "at the end, right to left", at: AnchorBottomEnd, self: AnchorTopEnd, justify: Center, align: Center, rtl: true,
+		{name: "at the end, right to left", place: Placement{Align: style.End}, justify: style.Center, align: style.Center, rtl: true,
 			check: func(open, last, b Rect) string {
 				if open.Y < b.Y+b.H || open.X < b.X || open.X > b.X+20 {
 					return "not below the button, lined up with its left, its end"
 				}
 				return ""
 			}},
-		{name: "the default", justify: Center, align: Center,
+		{name: "the default", justify: style.Center, align: style.Center,
 			check: func(open, last, b Rect) string {
 				if open.Y < b.Y+b.H || open.Y > b.Y+b.H+20 || open.X < b.X || open.X > b.X+20 {
 					return "not below the button, lined up with its start"
@@ -106,23 +99,23 @@ func TestPopoverMenuButtonPlacement(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			a := &optionsMenuApp{o: PopoverMenuButtonOptions{At: tc.at, Self: tc.self}, justify: tc.justify, align: tc.align}
-			tt := coreNewTester(a.view, 500, 400)
-			tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
+			a := newOptionsMenuApp(PopoverMenuButtonOptions{Placement: tc.place}, PopoverMenuButtonOptions{}, tc.justify, tc.align)
+			tt := NewTester(a.view, 500, 400)
 			if tc.rtl {
 				tt.SetDirection(RightToLeft)
 			}
 			if err := tt.Click("Actions"); err != nil {
 				t.Fatal(err)
 			}
-			// The button's whole box: Find gives the text in it.
-			bb := accessNode(t, tt.h.access, platform.RoleMenuButton, "Actions").Bounds
-			b := Rect{float32(bb.X), float32(bb.Y), float32(bb.W), float32(bb.H)}
-			open, ok := tt.Find("Open")
+			// Where it rests, its Enter over.
+			tt.Advance(time.Second)
+			btn, ok := tt.AccessByRole(RoleMenuButton, "Actions")
 			if !ok {
-				t.Fatal("no menu")
+				t.Fatal("no menu button")
 			}
-			last, _ := tt.Find("Delete")
+			b := btn.Bounds
+			open := box(t, tt, "Open")
+			last := box(t, tt, "Delete")
 			if msg := tc.check(open, last, b); msg != "" {
 				t.Errorf("Open at %+v, Delete at %+v: %s at %+v", open, last, msg, b)
 			}
@@ -136,25 +129,28 @@ func TestPopoverMenuButtonPlacement(t *testing.T) {
 }
 
 func TestPopoverMenuButtonOpenState(t *testing.T) {
-	var open, other bool
-	a := &optionsMenuApp{o: PopoverMenuButtonOptions{Open: &open}, other: PopoverMenuButtonOptions{Open: &other}}
-	tt := coreNewTester(a.view, 400, 400)
-	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
+	open, other := NewSignal(false), NewSignal(false)
+	a := newOptionsMenuApp(PopoverMenuButtonOptions{Open: open}, PopoverMenuButtonOptions{Open: other}, 0, 0)
+	tt := NewTester(a.view, 400, 400)
 	tt.Click("Edit")
-	if tt.HasText("Open") || open {
+	if tt.HasText("Open") || open.Peek() {
 		t.Fatal("the menu shows before it is opened")
+	}
+	expanded := func() bool {
+		b, _ := tt.AccessByRole(RoleMenuButton, "Actions")
+		return b.Expanded
 	}
 
 	// The app opens it: it takes the focus, with no item highlighted.
-	open = true
+	open.Set(true)
 	tt.Frame()
-	if !tt.HasText("Open") || !open {
-		t.Fatalf("the app opened the menu, which does not show (open %v): texts %q", open, tt.Texts())
+	if !tt.HasText("Open") || !open.Peek() {
+		t.Fatalf("the app opened the menu, which does not show (open %v): texts %q", open.Peek(), tt.Texts())
 	}
-	if s := tt.rt.states[tt.rt.focused]; s == nil || s.role != RoleMenu {
+	if m, ok := tt.AccessByRole(RoleMenu, ""); !ok || !m.Focused {
 		t.Error("the focus is not on the menu the app opened")
 	}
-	if n := accessNode(t, tt.h.access, platform.RoleMenuButton, "Actions"); n.States&platform.AccessExpanded == 0 {
+	if !expanded() {
 		t.Error("the button is not expanded with its menu open")
 	}
 	tt.Key(0, KeyDown)
@@ -162,17 +158,17 @@ func TestPopoverMenuButtonOpenState(t *testing.T) {
 	if len(a.chosen) != 1 || a.chosen[0] != "Open" {
 		t.Errorf("chosen = %q, want Open, the first item, as Down moved to it", a.chosen)
 	}
-	if open || tt.HasText("Open") {
-		t.Errorf("choosing an item left open %v, the menu showing %v", open, tt.HasText("Open"))
+	if open.Peek() || tt.HasText("Open") {
+		t.Errorf("choosing an item left open %v, the menu showing %v", open.Peek(), tt.HasText("Open"))
 	}
 	if !tt.Focused("Edit") {
 		t.Error("the focus did not go back to Edit, which had it as the menu opened")
 	}
 
 	// The app closes it, as from an event in the background.
-	open = true
+	open.Set(true)
 	tt.Frame()
-	open = false
+	open.Set(false)
 	tt.Frame()
 	if tt.HasText("Open") {
 		t.Error("the app closed the menu, which still shows")
@@ -180,55 +176,55 @@ func TestPopoverMenuButtonOpenState(t *testing.T) {
 	if !tt.Focused("Edit") {
 		t.Error("the focus did not go back to Edit as the app closed the menu")
 	}
-	if n := accessNode(t, tt.h.access, platform.RoleMenuButton, "Actions"); n.States&platform.AccessExpanded != 0 {
+	if expanded() {
 		t.Error("the button is expanded with its menu closed")
 	}
 
 	// The user opens and closes it: open follows.
 	tt.Click("Actions")
-	if !open {
+	if !open.Peek() {
 		t.Error("open is false with the menu the user opened")
 	}
 	tt.Key(0, KeyEscape)
-	if open || tt.HasText("Open") {
-		t.Errorf("Escape left open %v, the menu showing %v", open, tt.HasText("Open"))
+	if open.Peek() || tt.HasText("Open") {
+		t.Errorf("Escape left open %v, the menu showing %v", open.Peek(), tt.HasText("Open"))
 	}
 	tt.Click("Actions")
 	tt.Click("Actions")
-	if open {
+	if open.Peek() {
 		t.Error("open is true once the button closed its menu")
 	}
 
 	// Another menu opening closes it.
-	open = true
+	open.Set(true)
 	tt.Frame()
-	other = true
+	other.Set(true)
 	tt.Frame()
-	if open || !other || tt.HasText("Open") || !tt.HasText("Elsewhere") {
-		t.Errorf("the other menu opening left open %v, other %v, texts %q", open, other, tt.Texts())
+	if open.Peek() || !other.Peek() || tt.HasText("Open") || !tt.HasText("Elsewhere") {
+		t.Errorf("the other menu opening left open %v, other %v, texts %q", open.Peek(), other.Peek(), tt.Texts())
 	}
-	other = false
+	other.Set(false)
 	tt.Frame()
 	if tt.HasText("Elsewhere") {
 		t.Error("the other menu still shows")
 	}
 
 	// A disabled button's does not open, and one that goes away closes.
-	a.disabled = true
+	a.disabled.Set(true)
 	tt.Frame()
-	open = true
+	open.Set(true)
 	tt.Frame()
-	if open || tt.HasText("Open") {
-		t.Errorf("a disabled button's menu opened: open %v", open)
+	if open.Peek() || tt.HasText("Open") {
+		t.Errorf("a disabled button's menu opened: open %v", open.Peek())
 	}
-	a.disabled = false
+	a.disabled.Set(false)
 	tt.Frame()
-	open = true
+	open.Set(true)
 	tt.Frame()
 	if !tt.HasText("Open") {
 		t.Fatal("the menu does not open again")
 	}
-	a.hidden = true
+	a.hidden.Set(true)
 	tt.Frame()
 	if tt.HasText("Open") {
 		t.Error("the menu shows without its button")
@@ -241,222 +237,265 @@ func TestPopoverMenuButtonOptionsCount(t *testing.T) {
 			t.Error("two options did not panic")
 		}
 	}()
-	tt := coreNewTester(func(c *context) {
-		coreButtonBase(c).Label("More").PopoverMenuButton(func(m *Menu) { m.Item("A") }, PopoverMenuButtonOptions{}, PopoverMenuButtonOptions{})
+	NewTester(func() {
+		Button("More").PopoverMenuButton(func(m *Menu) { m.Item("A") }, PopoverMenuButtonOptions{}, PopoverMenuButtonOptions{})
 	}, 200, 200)
-	tt.Frame()
 }
 
+// TestPopoverMenuButtonPanel: Panel styles the menu's panel and its
+// submenus' over the theme's look, which the items keep, painted.
 func TestPopoverMenuButtonPanel(t *testing.T) {
-	red := RGB(200, 30, 30)
-	wide := shadow{0, 18, 50, 0, RGBA(0, 0, 0, 0.45), false}
-	var styled bool
-	// panels are the panels the build styled, by widget and level: the
-	// menu's, then each submenu's.
-	var panels []*node
-	o := PopoverMenuButtonOptions{Panel: func(panel Element) {
-		n := panel.node()
-		panels = append(panels, n)
-		n.Background(red).Radius(12).NoShadow().Shadow(wide.x, wide.y, wide.blur, wide.spread, wide.color)
-	}}
-	var theme *Theme
-	tt := coreNewTester(func(c *context) {
-		theme = c.theme
-		var opts []PopoverMenuButtonOptions
-		if styled {
-			opts = append(opts, o)
-		}
-		coreColumn(c).Padding(20).Children(func() {
-			corePopoverMenuButton(c, "Actions", func(m *Menu) {
-				m.Item("Open")
-				m.Submenu("More", func(m *Menu) { m.Item("Elsewhere") })
-			}, opts...)
+	red := style.RGB(200, 30, 30)
+	styled := NewSignal(false)
+	tt := NewTester(func() {
+		Column().Style(style.Padding(20)).Children(func() {
+			Dynamic(func() {
+				var opts []PopoverMenuButtonOptions
+				if styled.Get() {
+					opts = append(opts, PopoverMenuButtonOptions{Panel: style.Of(style.Background(red), style.Radius(12))})
+				}
+				PopoverMenuButton("Actions", func(m *Menu) {
+					m.Item("Open")
+					m.Submenu("More", func(m *Menu) { m.Item("Elsewhere") })
+				}, opts...)
+			})
 		})
 	}, 400, 400)
-	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
-
-	// Without Panel, the menu keeps the theme's look.
-	tt.Click("Actions")
-	if len(panels) != 0 {
-		t.Fatalf("Panel ran %d times with no Panel set", len(panels))
+	theme := tt.e.theme
+	// panelPixel is the color of the menu's panel, beside the row of item.
+	panelPixel := func(item string) style.Color {
+		r := box(t, tt, item)
+		c := tt.Image().RGBAAt(int(r.X+r.W/2), int(r.Y+r.H+2))
+		return style.RGBA(c.R, c.G, c.B, float32(c.A)/255)
 	}
-	plain, ok := tt.Find("Open")
-	if !ok {
-		t.Fatal("no menu")
+
+	tt.Click("Actions")
+	tt.Advance(time.Second)
+	plain := box(t, tt, "Open")
+	if got := panelPixel("Open"); got != theme.Background {
+		t.Errorf("without Panel the panel paints %v, want the theme's %v", got, theme.Background)
 	}
 	tt.Key(0, KeyEscape)
 
-	styled = true
+	styled.Set(true)
+	tt.Frame()
 	tt.Click("Actions")
-	if len(panels) == 0 {
-		t.Fatal("Panel did not run for the menu that shows")
+	tt.Advance(time.Second) // past the fade in
+	if got := panelPixel("Open"); got != red {
+		t.Errorf("with Panel the panel paints %v, want %v", got, red)
 	}
-	menu := panels[len(panels)-1]
-	if menu.role != RoleMenu || menu.widget != "PopoverMenu" {
-		t.Errorf("Panel got role %v, widget %q, want the menu's panel", menu.role, menu.widget)
-	}
-	if menu.bg != red || menu.radius != [4]float32{12, 12, 12, 12} {
-		t.Errorf("panel background %v, radius %v: Panel's did not take the theme's place", menu.bg, menu.radius)
-	}
-	if len(menu.shadows) != 1 || menu.shadows[0] != wide {
-		t.Errorf("panel shadows %+v, want Panel's alone", menu.shadows)
-	}
-	if menu.borderC != theme.Border {
-		t.Errorf("panel border %v, want the theme's %v, which Panel left", menu.borderC, theme.Border)
-	}
-	// The items stay where the theme's panel put them, below the button.
-	if open, _ := tt.Find("Open"); open != plain {
+	// The items stay where the theme's panel put them.
+	if open := box(t, tt, "Open"); open != plain {
 		t.Errorf("Open at %+v with Panel, %+v without", open, plain)
 	}
-
 	// A submenu's panel is styled so too.
-	panels = panels[:0]
 	tt.Key(0, KeyDown)
 	tt.Key(0, KeyDown)
 	tt.Key(0, KeyRight)
 	if !tt.HasText("Elsewhere") {
 		t.Fatalf("the submenu did not open: texts %q", tt.Texts())
 	}
-	var subs int
-	for _, p := range panels {
-		if p.role == RoleMenu && p.bg == red && p.label == "More" {
-			subs++
-		}
-	}
-	if subs == 0 {
-		t.Error("Panel did not style the submenu's panel")
-	}
-
-	// Without Panel again, the theme's look comes back.
-	tt.Key(0, KeyEscape)
-	tt.Key(0, KeyEscape)
-	styled = false
-	panels = panels[:0]
-	tt.Click("Actions")
-	if len(panels) != 0 {
-		t.Errorf("Panel ran %d times once taken away", len(panels))
+	tt.Advance(time.Second)
+	if got := panelPixel("Elsewhere"); got != red {
+		t.Errorf("the submenu's panel paints %v, want %v", got, red)
 	}
 }
 
+// TestPopoverMenuButtonItem: Item styles the rows of the menu and of its
+// submenus.
 func TestPopoverMenuButtonItem(t *testing.T) {
-	var styled bool
-	// items are the labels of the rows the build styled.
-	var items []string
-	o := PopoverMenuButtonOptions{Item: func(item Element) {
-		n := item.node()
-		items = append(items, n.label)
-		n.Padding(1, 8)
-	}}
-	tt := coreNewTester(func(c *context) {
-		var opts []PopoverMenuButtonOptions
-		if styled {
-			opts = append(opts, o)
-		}
-		coreColumn(c).Padding(20).Children(func() {
-			corePopoverMenuButton(c, "Actions", func(m *Menu) {
-				m.Item("Open")
-				m.Submenu("More", func(m *Menu) { m.Item("Elsewhere") })
-			}, opts...)
+	styled := NewSignal(false)
+	tt := NewTester(func() {
+		Column().Style(style.Padding(20)).Children(func() {
+			Dynamic(func() {
+				var opts []PopoverMenuButtonOptions
+				if styled.Get() {
+					opts = append(opts, PopoverMenuButtonOptions{Item: style.Of(style.Padding(1, 8), style.MinHeight(0))})
+				}
+				PopoverMenuButton("Actions", func(m *Menu) {
+					m.Item("Open")
+					m.Submenu("More", func(m *Menu) { m.Item("Elsewhere") })
+				}, opts...)
+			})
 		})
 	}, 400, 400)
-	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
-
-	// Without Item, the rows keep the theme's look.
+	row := func(label string) Rect {
+		a, ok := tt.AccessByRole(RoleMenuItem, label)
+		if !ok {
+			t.Fatalf("no item %q: %q", label, tt.Texts())
+		}
+		return a.Bounds
+	}
 	tt.Click("Actions")
-	if len(items) != 0 {
-		t.Fatalf("Item ran %d times with no Item set", len(items))
-	}
-	plain, ok := tt.Find("Open")
-	if !ok {
-		t.Fatal("no menu")
-	}
+	plain := row("Open")
 	tt.Key(0, KeyEscape)
 
-	styled = true
+	styled.Set(true)
+	tt.Frame()
 	tt.Click("Actions")
-	if !slices.Contains(items, "Open") || !slices.Contains(items, "More") {
-		t.Fatalf("Item styled %q, want every row of the menu", items)
-	}
-	slim, _ := tt.Find("Open")
-	if slim.H >= plain.H {
+	if slim := row("Open"); slim.H >= plain.H {
 		t.Errorf("row %v high with Item's padding, %v with the theme's", slim.H, plain.H)
 	}
-
-	// A submenu's rows are styled so too.
-	items = items[:0]
 	tt.Key(0, KeyDown)
 	tt.Key(0, KeyDown)
 	tt.Key(0, KeyRight)
-	if !tt.HasText("Elsewhere") {
-		t.Fatalf("the submenu did not open: texts %q", tt.Texts())
-	}
-	if !slices.Contains(items, "Elsewhere") {
-		t.Errorf("Item styled %q, not the submenu's row", items)
+	if sub := row("Elsewhere"); sub.H >= plain.H {
+		t.Errorf("the submenu's row is %v high, not styled by Item (%v)", sub.H, plain.H)
 	}
 }
 
-// A context menu takes Panel and Item as a menu button's does (#1885).
-func TestPopoverMenuPanel(t *testing.T) {
-	red := RGB(200, 30, 30)
-	var panels, items []*node
-	o := PopoverMenuOptions{
-		Panel: func(panel Element) {
-			n := panel.node()
-			panels = append(panels, n)
-			n.Background(red).Radius(12)
-		},
-		Item: func(item Element) { items = append(items, item.node()) },
+// menuBounds returns the bounds of the elements of role r in the drawn
+// menus, in order.
+func menuBounds(tt *Tester, r AccessRole, name string) []Rect {
+	var rs []Rect
+	for _, a := range tt.AccessAll() {
+		if a.Role == r && (name == "" || a.Name == name) {
+			rs = append(rs, a.Bounds)
+		}
 	}
-	tt := coreNewTester(func(c *context) {
-		coreColumn(c).Padding(20).Children(func() {
-			coreText(c, "Message").PopoverMenu(func(m *Menu) {
-				m.Item("Copy")
-				m.Submenu("More", func(m *Menu) { m.Item("Elsewhere") })
+	return rs
+}
+
+// TestContextMenuItemStyle: a context menu drawn in the window styles its
+// rows with Menu.ItemStyle, as PopoverMenuOptions.Item did before 1.0,
+// and its submenus made after take it.
+func TestContextMenuItemStyle(t *testing.T) {
+	styled := NewSignal(false)
+	tt := NewTester(func() {
+		Box().Style(style.Width(200), style.Height(100)).Label("Area").PopoverMenu(func(m *Menu) {
+			if styled.Peek() {
+				m.ItemStyle(style.Padding(1, 8)).ItemStyle(style.MinHeight(0))
+			}
+			m.Item("Open")
+			m.Submenu("More", func(m *Menu) { m.Item("Elsewhere") })
+		})
+	}, 400, 400)
+	row := func(label string) Rect {
+		a, ok := tt.AccessByRole(RoleMenuItem, label)
+		if !ok {
+			t.Fatalf("no item %q: %q", label, tt.Texts())
+		}
+		return a.Bounds
+	}
+	tt.RightClick("Area")
+	plain := row("Open")
+	tt.Key(0, KeyEscape)
+
+	styled.Set(true)
+	tt.RightClick("Area")
+	// Both calls layer: under the theme's MinHeight, or with its
+	// padding, the row would be 24 or more.
+	slim := row("Open")
+	if slim.H >= plain.H {
+		t.Errorf("row %v high with ItemStyle, %v with the theme's", slim.H, plain.H)
+	}
+	tt.Key(0, KeyDown)
+	tt.Key(0, KeyDown)
+	tt.Key(0, KeyRight)
+	if sub := row("Elsewhere"); sub.H != slim.H {
+		t.Errorf("the submenu's row is %v high, not styled by ItemStyle (%v)", sub.H, slim.H)
+	}
+}
+
+// TestPopoverMenuButtonItemUnderMenu: a menu button's Item styles its
+// rows under the menu's own ItemStyle, as Panel does under Style.
+func TestPopoverMenuButtonItemUnderMenu(t *testing.T) {
+	o := PopoverMenuButtonOptions{Item: style.Of(style.Padding(1, 8), style.MinHeight(0))}
+	tt := NewTester(func() {
+		Column().Style(style.Padding(20), style.Gap(8), style.Align(style.Start)).Children(func() {
+			PopoverMenuButton("Options", func(m *Menu) { m.Item("Open") }, o)
+			PopoverMenuButton("Both", func(m *Menu) {
+				m.ItemStyle(style.Padding(3, 8))
+				m.Item("Open")
 			}, o)
 		})
 	}, 400, 400)
-	if err := tt.RightClick("Message"); err != nil {
-		t.Fatal(err)
-	}
-	if !tt.HasText("Copy") {
-		t.Fatalf("no menu: texts %q", tt.Texts())
-	}
-	if len(panels) == 0 {
-		t.Fatal("Panel did not run for the context menu")
-	}
-	menu := panels[len(panels)-1]
-	if menu.role != RoleMenu || menu.bg != red || menu.radius != [4]float32{12, 12, 12, 12} {
-		t.Errorf("panel role %v, background %v, radius %v: Panel's did not apply", menu.role, menu.bg, menu.radius)
-	}
-	if len(items) == 0 {
-		t.Error("Item did not run for the context menu's rows")
-	}
-	panels = panels[:0]
-	tt.Key(0, KeyDown)
-	tt.Key(0, KeyDown)
-	tt.Key(0, KeyRight)
-	if !tt.HasText("Elsewhere") {
-		t.Fatalf("the submenu did not open: texts %q", tt.Texts())
-	}
-	subs := 0
-	for _, p := range panels {
-		if p.role == RoleMenu && p.bg == red && p.label == "More" {
-			subs++
+	row := func(button string) float32 {
+		tt.Click(button)
+		a, ok := tt.AccessByRole(RoleMenuItem, "Open")
+		if !ok {
+			t.Fatalf("no item: %q", tt.Texts())
 		}
+		tt.Key(0, KeyEscape)
+		return a.Bounds.H
 	}
-	if subs == 0 {
-		t.Error("Panel did not style the submenu's panel")
+	// MinHeight(0) from Item, the padding of 3 from the menu's ItemStyle.
+	if item, both := row("Options"), row("Both"); both != item+4 {
+		t.Errorf("row %v high with ItemStyle over Item, %v with Item alone; want 4 more", both, item)
 	}
 }
 
-func TestPopoverMenuTwoOptions(t *testing.T) {
-	defer func() {
-		if recover() == nil {
-			t.Error("two options did not panic")
+// TestMenuSeparatorStyle: Menu.SeparatorStyle and
+// PopoverMenuButtonOptions.Separator style the line of a drawn menu's
+// separators, and of its submenus', over the theme's look.
+func TestMenuSeparatorStyle(t *testing.T) {
+	red := style.RGB(255, 0, 0)
+	tt := NewTester(func() {
+		Column().Style(style.Padding(20), style.Gap(8), style.Align(style.Start)).Children(func() {
+			Box().Style(style.Width(200), style.Height(60)).Label("Area").PopoverMenu(func(m *Menu) {
+				m.Item("Open")
+				m.Separator()
+				m.Item("Close")
+			})
+			Box().Style(style.Width(200), style.Height(60)).Label("Inset").PopoverMenu(func(m *Menu) {
+				m.SeparatorStyle(style.Margin(2, 12), style.Background(red))
+				m.Item("Open")
+				m.Separator()
+				m.Submenu("More", func(m *Menu) {
+					m.Item("A")
+					m.Separator()
+					m.Item("B")
+				})
+			})
+			PopoverMenuButton("Actions", func(m *Menu) {
+				m.Item("Open")
+				m.Separator()
+				m.Item("Close")
+			}, PopoverMenuButtonOptions{Separator: style.MarginX(12)})
+		})
+	}, 600, 600)
+	line := func() Rect {
+		rs := menuBounds(tt, RoleSeparator, "")
+		if len(rs) == 0 {
+			t.Fatalf("no separator: %q", tt.Texts())
 		}
-	}()
-	tt := coreNewTester(func(c *context) {
-		coreText(c, "Message").PopoverMenu(func(m *Menu) { m.Item("A") }, PopoverMenuOptions{}, PopoverMenuOptions{})
-	}, 200, 200)
-	tt.Frame()
+		return rs[len(rs)-1]
+	}
+	tt.RightClick("Area")
+	plain := line()
+	open, _ := tt.AccessByRole(RoleMenuItem, "Open")
+	if plain.H != 1 || plain.Y != open.Bounds.Y+open.Bounds.H+4 {
+		t.Errorf("the theme's separator is at %v, below a row at %v", plain, open.Bounds)
+	}
+	tt.Key(0, KeyEscape)
+
+	tt.RightClick("Inset")
+	inset := line()
+	open, _ = tt.AccessByRole(RoleMenuItem, "Open")
+	if inset.X != plain.X+12 || inset.W != plain.W-24 || inset.H != 1 || inset.Y != open.Bounds.Y+open.Bounds.H+2 {
+		t.Errorf("the styled separator is at %v, the theme's at %v", inset, plain)
+	}
+	tt.Advance(time.Second)
+	// The line snaps to whole pixels: sample its middle, as inset.Y has a
+	// fraction where the fonts' metrics do (Windows).
+	c := tt.Image().RGBAAt(int(inset.X+inset.W/2), int(inset.Y+inset.H/2))
+	if got := style.RGBA(c.R, c.G, c.B, float32(c.A)/255); got != red {
+		t.Errorf("the styled separator paints %v, want %v", got, red)
+	}
+	tt.Key(0, KeyDown)
+	tt.Key(0, KeyDown)
+	tt.Key(0, KeyRight)
+	if !tt.HasText("B") {
+		t.Fatalf("the submenu did not open: %q", tt.Texts())
+	}
+	if sub := line(); sub.W != plain.W-24 {
+		t.Errorf("the submenu's separator is %v wide, want %v", sub.W, plain.W-24)
+	}
+	tt.Key(0, KeyEscape)
+	tt.Key(0, KeyEscape)
+
+	tt.Click("Actions")
+	if b := line(); b.W != plain.W-24 || b.H != 1 {
+		t.Errorf("the menu button's separator is %v, want %v wide", b, plain.W-24)
+	}
 }

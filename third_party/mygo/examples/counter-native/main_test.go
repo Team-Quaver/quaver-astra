@@ -9,26 +9,28 @@ import (
 // The view runs without a window in tests, which click and press keys as a
 // user would.
 func TestCounter(t *testing.T) {
-	s := &counter{}
-	tt := ui.NewTester(s.view, 360, 260)
+	tt := ui.NewTester(counter, 360, 260)
 	for _, label := range []string{"Increment", "Increment", "Decrement"} {
 		if err := tt.Click(label); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if s.n != 1 || !tt.HasText("1") {
-		t.Errorf("count %d after the buttons, texts %q", s.n, tt.Texts())
+	if !tt.HasText("1") {
+		t.Errorf("texts %q after the buttons, want 1", tt.Texts())
 	}
 	tt.Key(0, ui.KeyUp)
 	tt.Key(0, ui.KeyUp)
 	tt.Key(0, ui.KeyDown)
-	if s.n != 2 {
-		t.Errorf("count %d after the arrow keys, want 2", s.n)
+	if !tt.HasText("2") {
+		t.Errorf("texts %q after the arrow keys, want 2", tt.Texts())
 	}
 	if err := tt.Click("Reset"); err != nil {
 		t.Fatal(err)
 	}
-	if s.n != 0 {
-		t.Errorf("count %d after Reset, want 0", s.n)
+	if !tt.HasText("0") {
+		t.Errorf("texts %q after Reset, want 0", tt.Texts())
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("signals read once, outside any binding, at %v", u)
 	}
 }

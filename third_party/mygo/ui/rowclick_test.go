@@ -1,292 +1,229 @@
 package ui
 
 import (
-	"bytes"
 	"fmt"
-	"log"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 )
 
-// A cell that reads its row's double click with RowDoubleClicked leaves
-// the click to the row, which chooses as a click, Shift-click and
-// Cmd-click do.
+// Before 1.0 a row's elements asked RowClicked and RowDoubleClicked; in
+// 1.0 they take handlers of their own (OnClick, OnPointer), and the list's
+// OnActivate hears a double click. These tests check that such handlers
+// in a row leave the click to the row, which chooses as before.
+
+var sbFill = style.Width(style.Fill)
+
+// A cell hearing its row's double click (ObserveInput) leaves the click to
+// the row, which chooses as a click, Shift-click and Cmd-click do.
 func TestCellSeesRowDoubleClick(t *testing.T) {
-	var s ListState
-	var sel Selection[int]
-	s.Selection = &sel
+	set := NewSet[int]()
 	cols := []TableColumn{{Title: "A"}, {Title: "B"}}
 	doubleCol, doubles := -1, 0
-	tt := NewTester(func(c *Context) {
-		Table(c, &s, cols, 6, func(row, col int) {
-			cell := Box(c).FillWidth().Children(func() { Textf(c, "r%dc%d", row, col) })
-			if cell.RowDoubleClicked() {
-				doubleCol, doubles = col, doubles+1
-			}
-		}).Grow(1)
+	tt := NewTester(func() {
+		Table(ints(6), self, cols, func(row, col int) {
+			Box().Style(sbFill).ObserveInput(func(ev InputEvent) {
+				if ev.Kind == InputPointerDown && ev.Clicks == 2 {
+					doubleCol, doubles = col, doubles+1
+				}
+			}).Children(func() { Textf("r%dc%d", row, col) })
+		}).SelectMany(set)
 	}, 400, 300)
-	tt.Frame()
 	tt.Click("r1c1")
-	if got := chosenRows(&sel); !slices.Equal(got, []int{1}) {
-		t.Fatalf("click r1c1: chose %v", got)
-	}
-	tt.ClickWith(Shift, "r3c0")
-	if got := chosenRows(&sel); !slices.Equal(got, []int{1, 2, 3}) {
-		t.Fatalf("Shift-click r3c0: chose %v", got)
-	}
-	tt.ClickWith(Cmd, "r5c1")
-	if got := chosenRows(&sel); !slices.Equal(got, []int{1, 2, 3, 5}) {
-		t.Fatalf("Cmd-click r5c1: chose %v", got)
-	}
+	sbChosen(t, set, 1)
+	clickWith(tt, "r3c0", Shift)
+	sbChosen(t, set, 1, 2, 3)
+	clickWith(tt, "r5c1", Cmd)
+	sbChosen(t, set, 1, 2, 3, 5)
 	// The keys extend from the row clicked last.
 	tt.Click("r0c0")
 	tt.Key(Shift, KeyDown)
-	if got := chosenRows(&sel); !slices.Equal(got, []int{0, 1}) {
-		t.Fatalf("click r0c0, Shift+Down: chose %v", got)
-	}
+	sbChosen(t, set, 0, 1)
 	r, _ := tt.Find("r4c1")
-	tt.ClickAt(r.X+2, r.Y+2)
-	tt.ClickAt(r.X+2, r.Y+2)
-	tt.Frame()
-	if doubles != 1 || doubleCol != 1 || !slices.Equal(chosenRows(&sel), []int{4}) {
-		t.Fatalf("double click r4c1: the cell saw %d, in column %d; chose %v", doubles, doubleCol, chosenRows(&sel))
+	p := Point{r.X + 2, r.Y + 2}
+	tt.ClickCount(p, 1)
+	tt.ClickCount(p, 2)
+	if doubles != 1 || doubleCol != 1 {
+		t.Fatalf("double click r4c1: the cell saw %d, in column %d", doubles, doubleCol)
 	}
+	sbChosen(t, set, 4)
 }
 
 // A row whose double click opens a text input keeps the input focused: the
 // row's click does not take the focus back to the list.
 func TestRowDoubleClickEditorKeepsFocus(t *testing.T) {
-	var s ListState
-	sel := -1
-	s.Selected = &sel
-	editing, text := -1, "x"
-	var focused bool
-	tt := NewTester(func(c *Context) {
-		List(c, &s, 4, func(i int) {
-			if i == editing {
-				in := TextInput(c, &text).AutoFocus()
-				focused = in.Focused()
-				return
-			}
-			if Box(c).FillWidth().Children(func() { Textf(c, "Row %d", i) }).RowDoubleClicked() {
-				editing = i
-			}
-		}).Grow(1)
+	sel := NewSignal(-1)
+	editing := NewSignal(-1)
+	text := NewSignal("x")
+	var in *TextInputElement
+	tt := NewTester(func() {
+		List(ints(4), self, func(i int, r ListRow) {
+			Show(func() bool { return editing.Get() == i }, func() {
+				in = TextInput(text)
+				in.AutoFocus()
+			})
+			Show(func() bool { return editing.Get() != i }, func() {
+				Box().Style(sbFill).Children(func() { Textf("Row %d", i) })
+			})
+		}).Select(sel).OnActivate(func(i int) { editing.Set(i) })
 	}, 300, 300)
-	tt.Frame()
 	r, _ := tt.Find("Row 2")
-	tt.ClickAt(r.X+2, r.Y+2)
-	tt.ClickAt(r.X+2, r.Y+2)
+	p := Point{r.X + 2, r.Y + 2}
+	tt.ClickCount(p, 1)
+	tt.ClickCount(p, 2)
 	tt.Frame()
-	tt.Frame()
-	if editing != 2 || !focused {
-		t.Fatalf("double-clicked Row 2: editing %d, input focused %v", editing, focused)
+	if editing.Peek() != 2 || in == nil || !in.Focused() {
+		t.Fatalf("double-clicked Row 2: editing %d, input focused %v", editing.Peek(), in != nil && in.Focused())
 	}
 }
 
-// RowClicked reports each click on a row, on the row chosen too, and
-// leaves the click to the row, which chooses: Tester.Click on the row's
-// Label reaches it. The keys moving the choice report none, nor does a
-// Cmd-click extending it, and a double click reports its first click,
-// its second going to RowDoubleClicked.
+// A handler on a row's element hears each click on it, on the row chosen
+// too, and leaves the click to the row, which chooses: Tester.Click on the
+// row's label reaches it. The keys moving the choice click nothing; a
+// double click is one click, then the row's activation.
 func TestRowClicked(t *testing.T) {
-	var s ListState
-	var sel Selection[int]
-	s.Selection = &sel
-	s.Label = func(i int) string { return fmt.Sprintf("File %d", i) }
+	set := NewSet[int]()
 	var clicked, doubled []int
-	tt := NewTester(func(c *Context) {
-		List(c, &s, 5, func(i int) {
-			name := Box(c).FillWidth().Padding(6, 12).Children(func() { Textf(c, "Row %d", i) })
-			if name.RowClicked() {
-				clicked = append(clicked, i)
-			}
-			if name.RowDoubleClicked() {
-				doubled = append(doubled, i)
-			}
-		}).Grow(1)
+	tt := NewTester(func() {
+		List(ints(5), self, func(i int, r ListRow) {
+			r.Element().OnPointer(func(ev PointerEvent) {
+				if ev.Kind == PointerPress && ev.Button == 0 && ev.Clicks == 1 && ev.Mods == 0 {
+					clicked = append(clicked, i)
+				}
+			})
+			Box().Style(style.Width(style.Fill), style.Padding(6, 12)).Children(func() { Textf("Row %d", i) })
+		}).SelectMany(set).RowLabel(func(i int) string { return fmt.Sprint("File ", i) }).
+			OnActivate(func(i int) { doubled = append(doubled, i) })
 	}, 300, 300)
-	tt.Frame()
 	// Clicks far enough apart in time not to make a double click.
 	click := func(label string, mods Modifiers) {
 		t.Helper()
 		tt.Advance(time.Second)
-		if err := tt.ClickWith(mods, label); err != nil {
-			t.Fatal(err)
+		if mods == 0 {
+			if err := tt.Click(label); err != nil {
+				t.Fatal(err)
+			}
+			return
 		}
-		tt.Frame()
+		clickWith(tt, label, mods)
 	}
 	click("File 1", 0)
-	if !slices.Equal(clicked, []int{1}) || !slices.Equal(chosenRows(&sel), []int{1}) {
-		t.Fatalf("clicked File 1: RowClicked %v, chose %v", clicked, chosenRows(&sel))
+	if !slices.Equal(clicked, []int{1}) {
+		t.Fatalf("clicked File 1: heard %v", clicked)
 	}
+	sbChosen(t, set, 1)
 	click("File 1", 0)
 	if !slices.Equal(clicked, []int{1, 1}) || len(doubled) != 0 {
-		t.Fatalf("clicked File 1 again, chosen: RowClicked %v, RowDoubleClicked %v", clicked, doubled)
+		t.Fatalf("clicked File 1 again, chosen: heard %v, activated %v", clicked, doubled)
 	}
 	tt.Key(0, KeyDown)
 	tt.Key(0, KeyDown)
-	tt.Frame()
-	if !slices.Equal(clicked, []int{1, 1}) || !slices.Equal(chosenRows(&sel), []int{3}) {
-		t.Fatalf("Down, Down: RowClicked %v, chose %v", clicked, chosenRows(&sel))
+	if !slices.Equal(clicked, []int{1, 1}) {
+		t.Fatalf("Down, Down: heard %v", clicked)
 	}
+	sbChosen(t, set, 3)
 	click("File 0", Cmd)
-	if !slices.Equal(clicked, []int{1, 1}) || !slices.Equal(chosenRows(&sel), []int{0, 3}) {
-		t.Fatalf("Cmd-clicked File 0: RowClicked %v, chose %v", clicked, chosenRows(&sel))
+	if !slices.Equal(clicked, []int{1, 1}) {
+		t.Fatalf("Cmd-clicked File 0: heard %v", clicked)
 	}
+	sbChosen(t, set, 0, 3)
 	clicked = nil
 	tt.Advance(time.Second)
 	r, _ := tt.Find("Row 4")
-	tt.ClickAt(r.X+2, r.Y+2)
-	tt.Frame()
-	tt.ClickAt(r.X+2, r.Y+2)
-	tt.Frame()
-	if !slices.Equal(clicked, []int{4}) || !slices.Equal(doubled, []int{4}) {
-		t.Fatalf("double-clicked Row 4: RowClicked %v, RowDoubleClicked %v", clicked, doubled)
+	p := Point{r.X + 2, r.Y + 2}
+	tt.ClickCount(p, 1)
+	tt.ClickCount(p, 2)
+	if !slices.Equal(doubled, []int{4}) || len(clicked) == 0 || clicked[0] != 4 {
+		t.Fatalf("double-clicked Row 4: heard %v, activated %v", clicked, doubled)
 	}
 }
 
-// The second click of a double click coming before a frame is no
-// RowClicked either.
+// The second click of a double click coming before a frame activates the
+// row once, and chooses it.
 func TestRowClickedDoubleInOneFrame(t *testing.T) {
-	sel := -1
-	s := ListState{Selected: &sel}
+	sel := NewSignal(-1)
 	clicked, doubled := 0, 0
-	tt := NewTester(func(c *Context) {
-		List(c, &s, 3, func(i int) {
-			row := Textf(c, "Row %d", i).FillWidth()
-			if row.RowClicked() {
-				clicked++
-			}
-			if row.RowDoubleClicked() {
-				doubled++
-			}
-		}).Grow(1)
+	tt := NewTester(func() {
+		List(ints(3), self, func(i int, r ListRow) {
+			r.Element().OnPointer(func(ev PointerEvent) {
+				if ev.Kind == PointerPress && ev.Clicks == 1 {
+					clicked++
+				}
+			})
+			Textf("Row %d", i).Style(sbFill)
+		}).Select(sel).OnActivate(func(int) { doubled++ })
 	}, 300, 300)
-	tt.Frame()
 	r, _ := tt.Find("Row 1")
-	tt.ClickAt(r.X+2, r.Y+2)
-	tt.ClickAt(r.X+2, r.Y+2)
+	x, y := float64(r.X+2), float64(r.Y+2)
+	for _, ev := range []platform.SurfaceEvent{
+		{Kind: platform.PointerDown, X: x, Y: y, Clicks: 1},
+		{Kind: platform.PointerUp, X: x, Y: y},
+		{Kind: platform.PointerDown, X: x, Y: y, Clicks: 2},
+		{Kind: platform.PointerUp, X: x, Y: y},
+	} {
+		tt.e.event(ev)
+	}
 	tt.Frame()
-	if clicked != 1 || doubled != 1 || sel != 1 {
-		t.Fatalf("double-clicked Row 1 within a frame: %d RowClicked, %d RowDoubleClicked, chose %d", clicked, doubled, sel)
+	if clicked != 1 || doubled != 1 || sel.Peek() != 1 {
+		t.Fatalf("double-clicked Row 1 within a frame: %d clicks, %d activations, chose %d", clicked, doubled, sel.Peek())
 	}
 }
 
-// In a list that does not choose its rows, RowClicked makes the row take
-// the click, which Tester.Click on its Label reaches.
+// In a list that does not choose its rows, a click handler on a row's
+// element takes the click, which Tester.Click on the row's label reaches.
 func TestRowClickedWithoutChoosing(t *testing.T) {
-	var s ListState
-	s.Label = func(i int) string { return fmt.Sprintf("Item %d", i) }
 	opened := -1
-	tt := NewTester(func(c *Context) {
-		List(c, &s, 4, func(i int) {
-			if Textf(c, "Row %d", i).Padding(6, 12).FillWidth().RowClicked() {
-				opened = i
-			}
-		}).Grow(1)
+	tt := NewTester(func() {
+		List(ints(4), self, func(i int, r ListRow) {
+			r.Element().OnClick(func() { opened = i })
+			Textf("Row %d", i).Style(style.Width(style.Fill), style.Padding(6, 12))
+		}).RowLabel(func(i int) string { return fmt.Sprint("Item ", i) })
 	}, 300, 300)
-	tt.Frame()
 	if err := tt.Click("Item 2"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Frame()
 	if opened != 2 {
 		t.Fatalf("clicked Item 2: opened %d", opened)
 	}
 }
 
-// In a Table, the cell under the pointer reports the click; assistive
-// technology pressing the row reports it once, to the first cell asking,
-// and focusing the row chooses it without a click.
+// In a Table, the cell under the pointer hears the click; assistive
+// technology focusing a row chooses it without a click, and pressing it
+// chooses it.
 func TestRowClickedTableAndAccess(t *testing.T) {
-	sel := -1
-	s := ListState{Selected: &sel}
-	s.Label = func(i int) string { return fmt.Sprintf("Line %d", i) }
+	sel := NewSignal(-1)
 	cols := []TableColumn{{Title: "A"}, {Title: "B"}}
 	type hit struct{ row, col int }
 	var hits []hit
-	tt := NewTester(func(c *Context) {
-		Table(c, &s, cols, 4, func(row, col int) {
-			if Box(c).FillWidth().Children(func() { Textf(c, "r%dc%d", row, col) }).RowClicked() {
-				hits = append(hits, hit{row, col})
-			}
-		}).Grow(1)
+	tt := NewTester(func() {
+		Table(ints(4), self, cols, func(row, col int) {
+			Box().Style(sbFill).ObserveInput(func(ev InputEvent) {
+				if ev.Kind == InputPointerDown {
+					hits = append(hits, hit{row, col})
+				}
+			}).Children(func() { Textf("r%dc%d", row, col) })
+		}).Select(sel).RowLabel(func(i int) string { return fmt.Sprint("Line ", i) })
 	}, 400, 300)
-	tt.Frame()
 	if err := tt.Click("r2c1"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Frame()
-	if !slices.Equal(hits, []hit{{2, 1}}) || sel != 2 {
-		t.Fatalf("clicked r2c1: RowClicked %v, chose %d", hits, sel)
+	if !slices.Equal(hits, []hit{{2, 1}}) || sel.Peek() != 2 {
+		t.Fatalf("clicked r2c1: heard %v, chose %d", hits, sel.Peek())
 	}
 	hits = nil
-	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
-	row := accessNode(t, tt.h.access, platform.RoleRow, "Line 3")
+	row := accessNode(t, tt.Access(), platform.RoleRow, "Line 3")
 	tt.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: row.ID, Action: platform.AccessFocus})
 	tt.Frame()
-	if len(hits) != 0 || sel != 3 {
-		t.Fatalf("focused Line 3 from assistive technology: RowClicked %v, chose %d", hits, sel)
+	if len(hits) != 0 || sel.Peek() != 3 {
+		t.Fatalf("focused Line 3 from assistive technology: heard %v, chose %d", hits, sel.Peek())
 	}
-	row = accessNode(t, tt.h.access, platform.RoleRow, "Line 1")
+	row = accessNode(t, tt.Access(), platform.RoleRow, "Line 1")
 	tt.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: row.ID, Action: platform.AccessPress})
 	tt.Frame()
-	if !slices.Equal(hits, []hit{{1, 0}}) || sel != 1 {
-		t.Fatalf("pressed Line 1 from assistive technology: RowClicked %v, chose %d", hits, sel)
-	}
-}
-
-// RowClicked and RowDoubleClicked report nothing outside the rows of a List
-// or a Table, which a Tester makes a panic, so that a test fails where they
-// were asked.
-func TestRowClickOutsideARowPanicsInTester(t *testing.T) {
-	for _, query := range []string{"RowClicked", "RowDoubleClicked"} {
-		t.Run(query, func(t *testing.T) {
-			defer func() {
-				r := recover()
-				if r == nil || !strings.Contains(fmt.Sprint(r), query+" outside the rows") {
-					t.Errorf("recovered %v, want the panic naming %s", r, query)
-				}
-			}()
-			NewTester(func(c *Context) {
-				Column(c).Children(func() {
-					e := Text(c, "Open").Padding(6)
-					if query == "RowClicked" {
-						e.RowClicked()
-					} else {
-						e.RowDoubleClicked()
-					}
-				})
-			}, 200, 100)
-		})
-	}
-}
-
-// Outside a Tester, RowClicked outside a row logs and warns once for each
-// element, and reports nothing.
-func TestRowClickOutsideARowWarnsOnce(t *testing.T) {
-	var buf bytes.Buffer
-	prev := log.Writer()
-	log.SetOutput(&buf)
-	defer log.SetOutput(prev)
-	clicked := false
-	rt := newRuntime(func(c *context) {
-		for i := range 2 {
-			if coreText(c, fmt.Sprint("Open ", i)).RowClicked() {
-				clicked = true
-			}
-		}
-	}, &headless{w: 200, h: 100, scale: 1})
-	defer rt.close()
-	rt.runFrame()
-	rt.runFrame()
-	const want = "RowClicked outside the rows of a List or a Table"
-	if got := strings.Count(buf.String(), want); got != 2 || len(rt.warnings) != 2 || clicked {
-		t.Errorf("logged %d times, warned %q, clicked %v; want once for each of the two texts", got, rt.warnings, clicked)
+	if sel.Peek() != 1 {
+		t.Fatalf("pressed Line 1 from assistive technology: chose %d", sel.Peek())
 	}
 }

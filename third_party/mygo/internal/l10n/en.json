@@ -8,6 +8,27 @@
   "@nextMonth": {
     "description": "Labels the button of a calendar that shows the next month."
   },
+  "selectedRange": "Selected range: {range}",
+  "@selectedRange": {
+    "description": "What screen readers read as the user picks a range of days in a calendar, as in \"Selected range: Oct 3 – 10, 2026\".",
+    "placeholders": {
+      "range": {
+        "type": "String"
+      }
+    }
+  },
+  "rangeStartPrompt": "Choose the first day of the range",
+  "@rangeStartPrompt": {
+    "description": "Describes the days of a range calendar to screen readers before a range is begun."
+  },
+  "rangeEndPrompt": "Choose the last day of the range",
+  "@rangeEndPrompt": {
+    "description": "Describes the days of a range calendar to screen readers once the first day of a range is picked."
+  },
+  "chooseDates": "Choose dates",
+  "@chooseDates": {
+    "description": "What a date range field shows while it has no range."
+  },
   "undo": "Undo",
   "@undo": {
     "description": "An item of the menu of a text field."
@@ -43,6 +64,23 @@
   "clear": "Clear",
   "@clear": {
     "description": "Labels the button that clears a search field."
+  },
+  "recordShortcut": "Record Shortcut",
+  "@recordShortcut": {
+    "description": "What a shortcut recorder, the field where the user sets a keyboard shortcut, shows while it holds none."
+  },
+  "pressShortcut": "Press Shortcut",
+  "@pressShortcut": {
+    "description": "What a shortcut recorder shows, and screen readers say, while it waits for the user to press the keys of a shortcut."
+  },
+  "shortcutUsedByMenu": "Used by “{item}”",
+  "@shortcutUsedByMenu": {
+    "description": "What a shortcut recorder shows when the shortcut pressed is the shortcut of an item of the app's menus, which it refuses, as in \"Used by “Quit”\". Short: it shows in the field.",
+    "placeholders": {
+      "item": {
+        "type": "String"
+      }
+    }
   },
   "removeToken": "Remove {token}",
   "@removeToken": {
@@ -659,6 +697,26 @@
   "@dayPeriod": {
     "description": "Names the part of a time field that says AM or PM to assistive technology, after the field's label."
   },
+  "hour": "Hour",
+  "@hour": {
+    "description": "Names the wheel of a phone's date or time picker that chooses the hour, to assistive technology."
+  },
+  "minute": "Minute",
+  "@minute": {
+    "description": "Names the wheel of a phone's date or time picker that chooses the minute, to assistive technology."
+  },
+  "month": "Month",
+  "@month": {
+    "description": "Names the wheel of a phone's date or time picker that chooses the month, to assistive technology."
+  },
+  "day": "Day",
+  "@day": {
+    "description": "Names the wheel of a phone's date or time picker that chooses the day of the month, to assistive technology."
+  },
+  "year": "Year",
+  "@year": {
+    "description": "Names the wheel of a phone's date or time picker that chooses the year, to assistive technology."
+  },
   "richText": "Rich text",
   "@richText": {
     "description": "Names a rich text editor to assistive technology when the app gives it no label."
@@ -963,6 +1021,24 @@
       }
     }
   },
+  "codeDigits": "{n}-digit code",
+  "@codeDigits": {
+    "description": "What a one-time code input of n boxes taking digits says while empty, and its name when the app gives none, as \"6-digit code\".",
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
+  "codeCharacters": "{n}-character code",
+  "@codeCharacters": {
+    "description": "What a one-time code input of n boxes taking letters and digits says while empty, and its name when the app gives none, as \"8-character code\".",
+    "placeholders": {
+      "n": {
+        "type": "int"
+      }
+    }
+  },
   "desktopShortcut": "Create a desktop shortcut",
   "@desktopShortcut": {
     "description": "Labels the check box on the finish page of an app's Windows installer, which puts a shortcut to the app on the desktop."
@@ -970,6 +1046,10 @@
   "selected": "selected",
   "@selected": {
     "description": "What VoiceOver reads after the name of a cell of a grid that is chosen, as a calendar's day picked, where it reads no chosen state of cells itself."
+  },
+  "listSeparator": ", ",
+  "@listSeparator": {
+    "description": "Joins the items of a list shown on one line, as the choices of a select that takes several: \"Bug, Docs, Feature\". Keep its spaces."
   },
   "permissionAccessibility": "Accessibility",
   "@permissionAccessibility": {

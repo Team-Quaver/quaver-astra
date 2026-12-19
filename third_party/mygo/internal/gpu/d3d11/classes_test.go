@@ -3,7 +3,9 @@
 package d3d11
 
 import (
+	"fmt"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,36 +32,93 @@ func drawClasses(t *testing.T, s *scene.Scene, set func(r *Renderer)) []byte {
 	return pix
 }
 
-// compareToGeneral fails when a channel of pix differs from the general
-// shader's by more than a level: compilers round a result at a tie either way.
-func compareToGeneral(t *testing.T, name string, pix, general []byte) {
-	t.Helper()
-	for i := range pix {
-		if d := int(pix[i]) - int(general[i]); d < -1 || d > 1 {
-			t.Fatalf("%s: byte %d is %d, and %d with the general shader", name, i, pix[i], general[i])
-		}
+// classIdentityCases are the scenes the shaders of classes must draw as
+// the general one does, as Metal's and Vulkan's tests have them.
+func classIdentityCases() []gputest.CullCase {
+	cases := []gputest.CullCase{{Name: "opaque scene", Scene: gputest.OpaqueScene(900, 700)},
+		{Name: "odd opaque scene", Scene: gputest.OpaqueScene(2049, 1031)},
+		{Name: "odd window fills", Scene: gputest.FillScene(2049, 1031)},
+		{Name: "reference scene", Scene: gputest.Scene()}, {Name: "transformed scene", Scene: gputest.TransformedScene()},
+		{Name: "perspective scene", Scene: gputest.PerspectiveScene()}, {Name: "axis clip scene", Scene: gputest.AxisClipScene()},
+		{Name: "continuous scene", Scene: gputest.ContinuousScene()},
+		{Name: "card", Scene: gputest.BorderedCardScene(false)},
+		{Name: "pixelated sprites", Scene: gputest.SpriteScene(320, 240, 1.5, 2, 30)},
+		{Name: "boxes", Scene: gputest.BoxesScene(640, 400, 120, false)},
+		{Name: "translated boxes", Scene: gputest.BoxesScene(640, 400, 120, true)},
+		{Name: "rows", Scene: gputest.RowsScene(640, 400, 30)}}
+	cases = append(cases, gputest.CullCases()...)
+	for _, c := range gputest.RingCases() {
+		cases = append(cases, gputest.CullCase{Name: "ring " + c.Name, Scene: c.Scene})
 	}
+	for i, c := range gputest.ShadowCases() {
+		cases = append(cases, gputest.CullCase{Name: fmt.Sprint("shadow case ", i), Scene: gputest.ShadowPanelScene(c)})
+	}
+	for _, c := range gputest.MaskedCases() {
+		cases = append(cases, gputest.CullCase{Name: c.Name, Scene: c.Scene})
+	}
+	n := len(cases)
+	for _, c := range cases[:n] {
+		cases = append(cases, gputest.CullCase{Name: c.Name + " (transformed)", Scene: gputest.Transformed(c.Scene)})
+	}
+	return cases
 }
 
-// TestClassesDrawAsTheGeneralShader draws scenes with the shaders of the
-// classes of their batches and with the general shader, and with each class
-// drawn by the shader holding them all, which tells kinds apart.
-func TestClassesDrawAsTheGeneralShader(t *testing.T) {
+// TestClassesDrawTheSamePixels draws every scene with the shader of each
+// batch's classes, small batches joined and apart (gpu.Builder.NoJoin),
+// with each class drawn by the shader holding them all, and with the
+// general shader. With WARP, which CI has, it requires the same bytes, as
+// Metal's and Vulkan's tests do. A GPU's driver compiles each shader on its
+// own and rounds them apart however strict the bytecode is (a VirtIO GPU's
+// differed by a level in 190 of these draws): there, a level apart.
+func TestClassesDrawTheSamePixels(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	for _, sc := range []struct {
+	probe, err := New(hiddenWindow(t, 16, 16))
+	if err != nil {
+		t.Skip("no Direct3D 11:", err)
+	}
+	exact := probe.Software()
+	probe.Release()
+	variants := []struct {
 		name string
-		s    *scene.Scene
-	}{{"scene", gputest.Scene()}, {"card", gputest.BorderedCardScene(false)}} {
-		general := drawClasses(t, sc.s, func(r *Renderer) { r.b.NoClasses = true })
-		compareToGeneral(t, sc.name, drawClasses(t, sc.s, func(r *Renderer) {}), general)
-		compareToGeneral(t, sc.name+" joined", drawClasses(t, sc.s, func(r *Renderer) {
+		set  func(r *Renderer)
+	}{
+		{"joined", func(r *Renderer) {}},
+		{"apart", func(r *Renderer) { r.b.NoJoin = true }},
+		{"all in one", func(r *Renderer) {
 			all := r.classPipeFor(classShaders[len(classShaders)-1].classes)
 			for c := gpu.ClassPlain; c < gpu.NumClasses; c++ {
 				r.classes[1<<c] = all
 			}
-		}), general)
+		}},
 	}
+	for _, c := range classIdentityCases() {
+		general := drawClasses(t, c.Scene, func(r *Renderer) { r.b.NoClasses = true })
+		for _, v := range variants {
+			pix := drawClasses(t, c.Scene, v.set)
+			if n, most, at := diffStats(pix, general, c.Scene.Width); n != 0 && (exact || most > 1) {
+				t.Errorf("%s, %s: %d bytes differ from the general shader's, by %d at most, at %v", c.Name, v.name, n, most, at)
+			}
+		}
+	}
+}
+
+// diffStats returns how many bytes of a differ from b, by how much at most,
+// and the pixels (x, y) and channels of the first few.
+func diffStats(a, b []byte, width int) (n, most int, at []string) {
+	for i := range a {
+		d := int(a[i]) - int(b[i])
+		if d == 0 {
+			continue
+		}
+		n++
+		most = max(most, d, -d)
+		if len(at) < 4 {
+			px := i / 4
+			at = append(at, fmt.Sprintf("(%d,%d)c%d %d/%d", px%width, px/width, i%4, a[i], b[i]))
+		}
+	}
+	return
 }
 
 // TestClassPipelines checks what batches draw with: only the shaders holding
@@ -232,17 +291,35 @@ func TestFrameThatWaitedDoesNotKeepNextOnesWaiting(t *testing.T) {
 	}
 }
 
-// TestDwmFlushedShared checks that waits for a refresh share the call under
+// TestDwmFlushShared checks that waits for a refresh share the call under
 // way: at most one thread waits, whatever frames come meanwhile.
-func TestDwmFlushedShared(t *testing.T) {
-	a, b := dwmFlushed(), dwmFlushed()
-	if a != b {
-		// The first may have returned at once: then the next is a new wait.
-		select {
-		case <-a:
-		default:
-			t.Fatal("two calls under way")
-		}
+func TestDwmFlushShared(t *testing.T) {
+	// A call to DwmFlush under way from another test returns first.
+	if done := inFlightFlush(); done != nil {
+		wait.For(t, "the window manager", done)
 	}
-	wait.For(t, "the window manager", a)
+	var calls atomic.Int32
+	returns := make(chan struct{})
+	defer func(f func()) { dwmFlushCall = f }(dwmFlushCall)
+	dwmFlushCall = func() {
+		calls.Add(1)
+		<-returns
+	}
+	a, b := newEvent(false), newEvent(false)
+	defer closeHandle(a)
+	defer closeHandle(b)
+	if !joinFlush(a) || !joinFlush(b) {
+		t.Fatal("no thread calls DwmFlush")
+	}
+	close(returns)
+	told := make(chan struct{})
+	go func() {
+		waitHandle(a, waitInfinite)
+		waitHandle(b, waitInfinite)
+		close(told)
+	}()
+	wait.For(t, "both waits told that the call returned", told)
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("%d calls to DwmFlush for two waits", n)
+	}
 }

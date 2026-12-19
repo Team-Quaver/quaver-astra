@@ -149,11 +149,14 @@ func (f *fakeApp) accept(t *testing.T, l net.Listener) {
 					}
 					json.Unmarshal(sc.Bytes(), &req)
 					res, perr := f.answer(req.Method, req.Params)
-					line, _ := json.Marshal(map[string]any{"id": req.ID, "result": res, "error": perr})
+					resp := map[string]any{"id": req.ID, "result": res}
 					if perr != nil {
-						line, _ = json.Marshal(map[string]any{"id": req.ID, "error": perr})
+						resp = map[string]any{"id": req.ID, "error": perr}
 					}
-					c.Write(append(line, '\n'))
+					// As the plugin writes it, without HTML's escapes.
+					enc := json.NewEncoder(c)
+					enc.SetEscapeHTML(false)
+					enc.Encode(resp)
 				}
 			}()
 		}
@@ -317,6 +320,26 @@ func TestWaitText(t *testing.T) {
 	c.fails(1, `timeout: window 1 does not show text "Saved" after 1ms`, "wait", "--text", "Saved", "--timeout", "1ms")
 	c.fails(1, `timeout: window 1 still shows text "Saving" after 1ms`, "wait", "--text", "Saving", "--gone", "--timeout", "1")
 	c.fails(2, "wait --gone needs", "wait", "--gone")
+}
+
+// TestEscapedKeys: a key is the same key however JSON writes it, as the
+// app, a session's file and a selector escape characters each their way.
+func TestEscapedKeys(t *testing.T) {
+	app := &fakeApp{nodes: []map[string]any{
+		{"id": "1", "role": "button", "label": "Team", "key": json.RawMessage(`"R&D"`), "actions": []string{"press"}},
+		{"id": "2", "role": "button", "label": "Coffee", "key": json.RawMessage(`"caf\u00e9"`), "actions": []string{"press"}},
+	}}
+	path := app.serve(t)
+	c := cli{t, t.TempDir()}
+	if out, code := c.run("open", "--socket", path); code != 0 {
+		t.Fatalf("open: exit %d: %s", code, out)
+	}
+	c.must("@e1 [button] \"Team\" key=\"R&D\"\n@e2 [button] \"Coffee\" key=\"café\"\n", "snapshot")
+	c.must("(no changes)\n", "diff")
+	for _, sel := range []string{"key=R&D", `key="R&D"`, `key="R\u0026D"`, "key=café"} {
+		c.must("ok\n", "press", sel)
+		c.must("ok\n", "wait", sel, "--timeout", "1")
+	}
 }
 
 // A condition can be met while a window keeps drawing. Waiting for it

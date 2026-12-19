@@ -1,0 +1,59 @@
+// Counter-native is a counter in native UI: a window MyGo draws itself from
+// Go, with no web page. The arrow keys count too.
+//
+//	go run ./examples/counter-native
+package main
+
+import (
+	"log"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+// counter is the state the window shows.
+type counter struct{ n int }
+
+// view builds the interface from the state, on the main thread, whenever the
+// window needs a frame.
+func (s *counter) view() {
+	// TODO(mygo 1.0): this handler changes s.n, which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+	ui.Shortcut(0, ui.KeyUp, func() {
+		s.n++
+	})
+	ui.Shortcut(0, ui.KeyDown, func() {
+		s.n--
+	})
+
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(16)).Children(func() {
+		ui.Textf("%d", s.n).Style(style.FontSize(56), style.FontWeight(style.Bold))
+		ui.Row().Style(style.Gap(8)).Children(func() {
+			ui.Button("−").Key("decrement").Label("Decrement").Style(style.Width(44)).OnClick(func() {
+				s.n--
+			})
+			ui.Button("Reset").Key("reset").Disabled(s.n == 0).OnClick(func() {
+				s.n = 0
+			})
+			ui.PrimaryButton("+").Key("increment").Label("Increment").Style(style.Width(44)).OnClick(func() {
+				s.n++
+			})
+		})
+		ui.Text("↑ and ↓ count too").Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+	})
+}
+
+func main() {
+	s := &counter{}
+	mygo.App.WhenReady(func() {
+		mygo.NewWindow(mygo.WindowOptions{
+			Title:   "Counter",
+			Width:   360,
+			Height:  260,
+			Content: ui.View(s.view),
+		})
+	})
+	if err := mygo.App.Run(); err != nil {
+		log.Fatal(err)
+	}
+}

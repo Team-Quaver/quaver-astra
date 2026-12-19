@@ -24,7 +24,7 @@ func TestCellWidthLiveGrid(t *testing.T) {
 	}
 	defer term.Close()
 	term.Feed([]byte("A中文B"))
-	tt := ui.NewTester(func(c *ui.Context) { View(c, term).Fill().AutoFocus() }, 640, 240)
+	tt := newTester(func() { show(term) }, 640, 240)
 	baseW, baseH := term.v.cellW, term.v.cellH
 	baseCols, baseRows := term.Size()
 	for _, width := range []float32{1.03, 1.5, 0.8, 1} {
@@ -86,7 +86,7 @@ func TestCellWidthKeepsFittedGlyphs(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer term.Close()
-		tt := ui.NewTester(func(c *ui.Context) { View(c, term).Fill() }, 400, 120)
+		tt := newTester(func() { View(term).Style(fill) }, 400, 120)
 		// Go Regular draws Ǆ wider than any of its ASCII glyphs.
 		term.Feed([]byte("Ǆ"))
 		tt.Frame()
@@ -123,7 +123,7 @@ func TestCellWidthShrinksToTheMiddle(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer term.Close()
-	tt := ui.NewTester(func(c *ui.Context) { View(c, term).Fill() }, 800, 200)
+	tt := newTester(func() { View(term).Style(fill) }, 800, 200)
 	// Go Regular draws the digraph Ǳ wider than any of its ASCII glyphs,
 	// and D and Z, which make it, each fit a cell.
 	term.Feed([]byte("\x1b[38;2;255;0;0mǱ DZ"))

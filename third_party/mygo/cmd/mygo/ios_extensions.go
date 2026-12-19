@@ -63,7 +63,9 @@ func extensionIdentifier(identifier, appID, id string) (string, error) {
 	return appID + "." + suffix, nil
 }
 
-// embedExtensions copies the extensions into the bundle's PlugIns.
+// embedExtensions copies the extensions into the bundle's PlugIns, without
+// the signature and profile they were built with: MyGo signs each with its
+// own profile, or leaves both out of an unsigned build.
 func embedExtensions(bundle string, exts []*iosExtension) error {
 	for _, e := range exts {
 		dst := filepath.Join(bundle, "PlugIns", e.name)
@@ -75,6 +77,11 @@ func embedExtensions(bundle string, exts []*iosExtension) error {
 		}
 		if err := copyResource(e.src, dst); err != nil {
 			return err
+		}
+		for _, stale := range []string{"_CodeSignature", "embedded.mobileprovision"} {
+			if err := os.RemoveAll(filepath.Join(dst, stale)); err != nil {
+				return err
+			}
 		}
 		if e.id != e.srcID {
 			if err := runQuiet("plutil", "-replace", "CFBundleIdentifier", "-string", e.id, filepath.Join(dst, "Info.plist")); err != nil {

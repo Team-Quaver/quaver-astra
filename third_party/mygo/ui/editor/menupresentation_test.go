@@ -1,7 +1,6 @@
 package editor
 
 import (
-	"slices"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -11,16 +10,17 @@ import (
 // menus (ui.Context.SetMenuPresentation).
 func TestCodeEditorMenuDrawnInTheWindow(t *testing.T) {
 	st := &State{Buffer: NewBuffer("hello world")}
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newTester(func() {
+		c := ui.Current()
 		c.SetMenuPresentation(ui.PopoverMenus)
-		View(c, st).Fill().AutoFocus()
+		focus(View(st).Style(fillStyle))
 	}, 600, 400)
 	tt.Frame()
-	tt.RightClickAt(300, 200)
-	if menu := tt.Menu(); !slices.Contains(menu, "Select All") || !tt.HasText("Select All") {
+	tt.RightClickAt(ui.Point{X: 300, Y: 200})
+	if menu := tt.Menu(); len(menu) != 0 || !tt.HasText("Select All") {
 		t.Fatalf("Menu() %q, drawn %v", menu, tt.HasText("Select All"))
 	}
-	if err := tt.ChooseMenuItem("Select All"); err != nil {
+	if err := tt.Click("Select All"); err != nil {
 		t.Fatal(err)
 	}
 	ct := &editorTest{t: t, st: st, tt: tt}

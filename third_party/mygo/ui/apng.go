@@ -85,12 +85,16 @@ func NewAPNGDecoder(data []byte) (VideoDecoder, error) {
 		rest = rest[12+n:]
 		switch kind {
 		case "IHDR":
-			if n != 13 {
+			if n != 13 || ihdr != nil {
 				return nil, errors.New("ui: a PNG of a bad header")
 			}
 			ihdr = chunk
 			w, h = int(binary.BigEndian.Uint32(chunk)), int(binary.BigEndian.Uint32(chunk[4:]))
-			if w <= 0 || h <= 0 || uint64(w)*uint64(h) > math.MaxInt/4 {
+			// The canvas is allocated at this size and retained for
+			// the decoder's life, before any frame decodes: cap it
+			// as decodeBitmapScaledPNG caps its allocation.
+			if w <= 0 || h <= 0 || uint64(w)*uint64(h) > math.MaxInt/4 ||
+				uint64(w)*uint64(h) > maxStreamPNGAllocation/4 {
 				return nil, errors.New("ui: a PNG of an invalid size")
 			}
 		case "PLTE", "tRNS":

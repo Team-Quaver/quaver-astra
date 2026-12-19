@@ -200,6 +200,13 @@ func TestScaffoldBuildsRustZig(t *testing.T) {
 			t.Logf("no %s", tool)
 			continue
 		}
+		if lang == "zig" && runtime.GOOS == "windows" && runtime.GOARCH == "arm64" {
+			// Zig 0.16's aarch64 build crashes there, and its x86_64 one,
+			// emulated, now and then never exits. Building for x86_64 as
+			// it does, it checks only what Windows on x86_64 does.
+			t.Log("no Zig that runs reliably on Windows on ARM")
+			continue
+		}
 		for _, src := range []string{"", string(clash)} {
 			dir := filepath.Join(t.TempDir(), "greeting")
 			if err := Scaffold(dir, "greeting", nil); err != nil {
@@ -314,5 +321,34 @@ func TestKotlinUpToDate(t *testing.T) {
 		if !strings.Contains(string(want), "package "+KotlinPackage(m.ImportPath)+"\n") || !strings.Contains(string(want), "object MygoModule") {
 			t.Errorf("%s: the Kotlin is not in its package, or has no MygoModule", dir)
 		}
+	}
+}
+
+func TestIsModuleCRLF(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "demo")
+	if err := Scaffold(dir, "demo", []string{"rust"}); err != nil {
+		t.Fatal(err)
+	}
+	gen := filepath.Join(dir, GeneratedGo("demo"))
+	data, err := os.ReadFile(gen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	crlf := strings.ReplaceAll(string(data), "\n", "\r\n")
+	if err := os.WriteFile(gen, []byte(crlf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !IsModule(dir) {
+		t.Fatal("IsModule returned false for CRLF-encoded generated Go file")
+	}
+	if _, err := Load(dir); err != nil {
+		t.Fatalf("Load failed for CRLF-encoded generated Go file: %v", err)
+	}
+	stale, err := Stale(dir)
+	if err != nil {
+		t.Fatalf("Stale failed for CRLF-encoded generated Go file: %v", err)
+	}
+	if len(stale) != 0 {
+		t.Fatalf("Stale reported %v for CRLF-encoded generated Go file", stale)
 	}
 }

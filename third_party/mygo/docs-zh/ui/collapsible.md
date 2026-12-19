@@ -2,35 +2,28 @@
 
 <!-- preview collapsible 220 -->
 
-`ui.Collapsible` 创建一个展开控件，类似 SwiftUI 的 `DisclosureGroup`：标签旁有一个箭头，单击或按 Enter、Space 可展开和折叠。`*bool` 为 true 时，传入的函数构建的内容显示在下方。展开时箭头旋转，内容逐渐展开显示。`Changed` 报告单击。
+`ui.Collapsible` 创建一个展开控件，类似 SwiftUI 的 `DisclosureGroup`：标签旁有一个箭头，单击或按 Enter、Space 可展开和折叠。`*ui.Signal[bool]` 为 true 时，下方显示传入的函数构建的内容。面板的元素在展开时创建，折叠时移除。
 
 ```go
-ui.Collapsible(c, "Advanced", &app.advanced, func() {
-	ui.Checkbox(c, &app.verbose, "Verbose logging")
-	ui.Checkbox(c, &app.experimental, "Experimental features")
+advanced := ui.NewSignal(false)
+verbose := ui.NewSignal(false)
+experimental := ui.NewSignal(false)
+
+ui.Collapsible("Advanced", advanced, func() {
+	ui.Checkbox(verbose, "Verbose logging")
+	ui.Checkbox(experimental, "Experimental features")
 })
 ```
 
-系统设置了减少动效时，内容会立即显示。
-
-若要在一个容器中放置多个可折叠分区，用[手风琴](accordion.md)。
-
-## 无外观
-
-`ui.CollapsibleBase` 是无外观的可折叠控件：`Trigger` 显示和隐藏 `Panel` 构建的内容，并用 `Progress` 让它展开和收起，后者从 0（关闭）到 1（打开），供你实现自己的外观和动效：
+若要在带边框的容器中上下排列多个分区，用[手风琴](accordion.md)。若要自己设计展开控件，`ui.CollapsibleBase(open)` 提供无外观的 `Trigger` 和 `Panel`：
 
 ```go
-p := ui.CollapsibleBase(c, &app.open)
-p.Trigger.Gap(6).Children(func() {
-	ui.Icon(c, chevron).Rotate(90 * p.Progress())
-	ui.Text(c, "Details")
-})
-p.Panel(func() {
-	ui.Text(c, app.details)
-})
+co := ui.CollapsibleBase(open)
+co.Trigger.Label("Details").Style(triggerStyle).Children(func() { ui.Text("Details") })
+co.Panel(func(panel ui.Element) { ui.Text("…") })
 ```
 
-见[自定义控件](custom-widgets.md)。
+内容展开和折叠时带有动效：在 200 ms 内展开或收起，并推动下方的内容（其 `Enter` 和 `Exit` 中的 `s.Collapse`）。桌面要求减少动效时，内容立即显示和隐藏。
 
 ## 辅助功能
 

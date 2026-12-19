@@ -88,6 +88,7 @@ func (o *Offscreen) Render(s *scene.Scene) (gpu time.Duration, err error) {
 		o.encoded = time.Since(start)
 		send(cb, "commit")
 		send(cb, "waitUntilCompleted")
+		r.finishOffscreenVideo()
 		if int(send(cb, "status")) == statusError {
 			err = fmt.Errorf("metal: the frame failed: %s", describe(send(cb, "error")))
 			return

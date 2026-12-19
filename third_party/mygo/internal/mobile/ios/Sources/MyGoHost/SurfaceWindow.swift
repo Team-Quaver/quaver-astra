@@ -6,8 +6,11 @@
 import UIKit
 import QuartzCore
 
-final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate {
+final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate, UIScribbleInteractionDelegate, UIGestureRecognizerDelegate {
     private var link: CADisplayLink?
+    private var frameWanted = false
+    private var idleTicks = 0
+    private var sheetScroll: UIPanGestureRecognizer?
     private var fingers: [ObjectIdentifier: Int] = [:]
     private var nextFinger = 1
 
@@ -53,7 +56,7 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
         drawHost.frame = bounds
         isMultipleTouchEnabled = true
         backgroundColor = .systemBackground
-        let l = CADisplayLink(target: self, selector: #selector(tick))
+        let l = CADisplayLink(target: self, selector: #selector(tick(_:)))
         l.preferredFrameRateRange = SurfaceWindow.displayRate
         l.isPaused = true
         l.add(to: .main, forMode: .common)
@@ -68,6 +71,50 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
         wheel.maximumNumberOfTouches = 0
         addGestureRecognizer(wheel)
         addInteraction(UIPointerInteraction(delegate: self))
+        // The window takes text (UITextInput), which iPadOS's Scribble writes
+        // into: an Apple Pencil would write there, not press the content.
+        addInteraction(UIScribbleInteraction(delegate: self))
+        // Coordinates vertical scrolls inside a native sheet with UIKit's
+        // sheet pan gesture: fails when the content does not take the drag
+        // so the sheet moves natively, and holds off the sheet when a
+        // ScrollView or vertical draggable inside native UI takes it.
+        let sp = UIPanGestureRecognizer(target: self, action: #selector(sheetScrolled(_:)))
+        sp.cancelsTouchesInView = false
+        sp.delaysTouchesBegan = false
+        sp.delaysTouchesEnded = false
+        sp.delegate = self
+        addGestureRecognizer(sp)
+        sheetScroll = sp
+    }
+
+    @objc private func sheetScrolled(_ g: UIPanGestureRecognizer) {}
+
+    override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+        guard g === sheetScroll, let pan = g as? UIPanGestureRecognizer else {
+            return super.gestureRecognizerShouldBegin(g)
+        }
+        guard let atLargest = Navigation.shared.sheetAtLargest(for: self) else { return false }
+        let v = pan.velocity(in: self)
+        if abs(v.x) > abs(v.y) { return true }
+        // Dragging up while not at the tallest detent expands the sheet first.
+        if v.y < 0 && !atLargest { return false }
+        let p = pan.location(in: self)
+        return Go.answer(Event.scrollsAt(id: id, x: Double(p.x), y: Double(p.y), dy: Double(v.y))) {
+            ScrollsAtReply(&$0).taken
+        } ?? false
+    }
+
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+        guard g === sheetScroll else { return false }
+        if other is UIScreenEdgePanGestureRecognizer { return false }
+        guard let ov = other.view, ov !== self, !ov.isDescendant(of: self) else { return false }
+        return Navigation.shared.sheetAtLargest(for: self) != nil
+    }
+
+    // Scribble writes only while native UI edits text: elsewhere the pen
+    // presses and draws as a pointer.
+    func scribbleInteraction(_ interaction: UIScribbleInteraction, shouldBeginAt location: CGPoint) -> Bool {
+        editing
     }
 
     @objc private func hovered(_ g: UIHoverGestureRecognizer) {
@@ -77,12 +124,18 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
         case .ended, .cancelled, .failed: phase = "cancel"
         default: phase = "move"
         }
-        Go.send(Event.touch(id: id, pointer: 0, phase: phase, kind: "mouse", x: Double(p.x), y: Double(p.y), pressure: 0, buttons: 0, time: CACurrentMediaTime()))
+        Go.send(Event.touch(id: id, pointer: 0, phase: phase, kind: "mouse", x: Double(p.x), y: Double(p.y), pressure: 0, buttons: 0, time: CACurrentMediaTime(), tiltX: 0, tiltY: 0, twist: 0))
     }
 
     private var wheelLast = CGPoint.zero
 
     @objc private func wheeled(_ g: UIPanGestureRecognizer) {
+        forwardWheel(g)
+    }
+
+    /// Forwards a wheel or trackpad pan gesture (from this view or an embedded
+    /// ScrollToContainer web view) to native UI as a scroll event.
+    func forwardWheel(_ g: UIPanGestureRecognizer) {
         if g.state == .began { wheelLast = .zero }
         let t = g.translation(in: self)
         let p = g.location(in: self)
@@ -130,10 +183,14 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
         super.close()
     }
 
-    func requestFrame() { link?.isPaused = false }
+    func requestFrame() {
+        frameWanted = true
+        idleTicks = 0
+        link?.isPaused = false
+    }
 
     /// The link's rate while the content asks for a frame each refresh.
-    private static let displayRate = CAFrameRateRange(minimum: 30, maximum: 120, preferred: 120)
+    private static let displayRate = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
 
     /// Has the link tick fps times a second while frames follow each other,
     /// or at the display's rate for 0: a ProMotion display then refreshes as
@@ -143,10 +200,25 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
         link?.preferredFrameRateRange = fps > 0 ? CAFrameRateRange(minimum: f, maximum: f, preferred: f) : SurfaceWindow.displayRate
     }
 
-    @objc private func tick() {
-        // One frame per request: Go asks again while it animates.
-        link?.isPaused = true
-        Go.send(Event.frame(id: id))
+    @objc private func tick(_ l: CADisplayLink) {
+        Host.shared.root.stepKeyboard(at: l.targetTimestamp)
+        // Keep the link unpaused across consecutive frames so ProMotion stays
+        // locked at 120 Hz while scrolling, dragging, or animating; pause on
+        // the first idle tick once no finger is touching, or after a brief
+        // grace period if a finger rests motionless on screen.
+        if !frameWanted {
+            if !fingers.isEmpty && idleTicks < 6 {
+                idleTicks += 1
+                return
+            }
+            idleTicks = 0
+            l.isPaused = true
+            return
+        }
+        idleTicks = 0
+        frameWanted = false
+        Go.send(Event.frame(id: id, time: l.targetTimestamp))
+        if Host.shared.root.isKeyboardAnimating { frameWanted = true }
     }
 
     // The views it holds, as web views: under its layer, whose frames are
@@ -233,25 +305,48 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
 
     // Fingers.
 
+    private func sendOne(_ touch: UITouch, sample: UITouch, _ phase: String) {
+        let key = ObjectIdentifier(touch)
+        var n = fingers[key]
+        if n == nil {
+            n = nextFinger
+            nextFinger += 1
+            fingers[key] = n
+        }
+        let p = sample.location(in: self)
+        let kind: String
+        switch sample.type {
+        case .pencil: kind = "pen"
+        case .indirectPointer: kind = "mouse"
+        default: kind = "touch"
+        }
+        // UITouch's force is up to maximumPossibleForce, the pressure 0 to 1.
+        let pressure = sample.maximumPossibleForce > 0 ? Double(sample.force / sample.maximumPossibleForce) : 0
+        let angles = penAngles(sample)
+        Go.send(Event.touch(id: id, pointer: n!, phase: phase, kind: kind, x: Double(p.x), y: Double(p.y),
+                            pressure: pressure, buttons: 1, time: sample.timestamp, tiltX: angles.tiltX, tiltY: angles.tiltY, twist: angles.twist))
+        if phase == "up" || phase == "cancel" { fingers[key] = nil }
+    }
+
+    // Converts UIKit's altitude and azimuth to the tilt angles of Pointer
+    // Events, and an Apple Pencil Pro's roll to their twist.
+    private func penAngles(_ sample: UITouch) -> (tiltX: Int, tiltY: Int, twist: Int) {
+        guard sample.type == .pencil else { return (0, 0, 0) }
+        let altitude = tan(sample.altitudeAngle)
+        let azimuth = sample.azimuthAngle(in: self)
+        let tiltX = Int((atan2(cos(azimuth), altitude) * 180 / .pi).rounded())
+        let tiltY = Int((atan2(sin(azimuth), altitude) * 180 / .pi).rounded())
+        var twist = 0
+        if #available(iOS 17.5, *) {
+            twist = Int((sample.rollAngle * 180 / .pi).rounded()) % 360
+            if twist < 0 { twist += 360 }
+        }
+        return (tiltX, tiltY, twist)
+    }
+
     private func send(_ touches: Set<UITouch>, _ phase: String) {
         for t in touches {
-            let key = ObjectIdentifier(t)
-            var n = fingers[key]
-            if n == nil {
-                n = nextFinger
-                nextFinger += 1
-                fingers[key] = n
-            }
-            let p = t.location(in: self)
-            let kind: String
-            switch t.type {
-            case .pencil: kind = "pen"
-            case .indirectPointer: kind = "mouse"
-            default: kind = "touch"
-            }
-            Go.send(Event.touch(id: id, pointer: n!, phase: phase, kind: kind, x: Double(p.x), y: Double(p.y),
-                                pressure: Double(t.force), buttons: 1, time: t.timestamp))
-            if phase == "up" || phase == "cancel" { fingers[key] = nil }
+            sendOne(t, sample: t, phase)
         }
     }
 
@@ -261,15 +356,39 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
         if let all = e?.allTouches {
             let live = Set(all.map { ObjectIdentifier($0) })
             for (key, n) in fingers where !live.contains(key) {
-                Go.send(Event.touch(id: id, pointer: n, phase: "cancel", kind: "touch", x: 0, y: 0, pressure: 0, buttons: 0, time: CACurrentMediaTime()))
+                Go.send(Event.touch(id: id, pointer: n, phase: "cancel", kind: "touch", x: 0, y: 0, pressure: 0, buttons: 0, time: CACurrentMediaTime(), tiltX: 0, tiltY: 0, twist: 0))
                 fingers[key] = nil
             }
         }
+        // A finger landing anywhere puts the edit menu away, as UIKit's text
+        // views do; one on the menu reaches the menu, not this view.
+        hideEditMenu()
         send(t, "down")
+        requestFrame()
     }
-    override func touchesMoved(_ t: Set<UITouch>, with e: UIEvent?) { send(t, "move") }
-    override func touchesEnded(_ t: Set<UITouch>, with e: UIEvent?) { send(t, "up") }
-    override func touchesCancelled(_ t: Set<UITouch>, with e: UIEvent?) { send(t, "cancel") }
+    override func touchesMoved(_ t: Set<UITouch>, with e: UIEvent?) {
+        for touch in t {
+            if let coalesced = e?.coalescedTouches(for: touch), coalesced.count > 1 {
+                for sample in coalesced {
+                    sendOne(touch, sample: sample, "move")
+                }
+            } else {
+                sendOne(touch, sample: touch, "move")
+            }
+        }
+        // Arm this refresh on the main thread so CADisplayLink.tick queues
+        // Event.frame behind these touches in the same VSync instead of
+        // waiting for Go's async RequestFrame round-trip.
+        requestFrame()
+    }
+    override func touchesEnded(_ t: Set<UITouch>, with e: UIEvent?) {
+        send(t, "up")
+        requestFrame()
+    }
+    override func touchesCancelled(_ t: Set<UITouch>, with e: UIEvent?) {
+        send(t, "cancel")
+        requestFrame()
+    }
 
     // A hardware keyboard's keys.
 
@@ -325,6 +444,12 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
 
     override var canBecomeFirstResponder: Bool { true }
 
+    /// No keyboard while nothing is edited: the view is the first responder
+    /// then only to show the edit menu of selected text (showMenu), which
+    /// would otherwise bring up a keyboard Go never asked for, and never closes.
+    private lazy var noKeyboard = UIView(frame: .zero)
+    override var inputView: UIView? { editing ? nil : noKeyboard }
+
     func setTextInput(_ c: SetTextInputCall) {
         let wasEditing = editing
         editing = c.active
@@ -340,11 +465,14 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
         apply(text: c.text, base: c.base, length: c.length, selStart: c.selStart, selEnd: c.selEnd, markStart: c.markStart, markEnd: c.markEnd)
         if selChanged { inputDelegate?.selectionDidChange(self) }
         if textChanged { inputDelegate?.textDidChange(self) }
-        if editing && (!isFirstResponder || c.show != shows) {
+        if editing && !isFirstResponder {
             becomeFirstResponder()
         } else if !editing && wasEditing && isFirstResponder {
             resignFirstResponder()
-        } else if editing && (traitsChanged || another) {
+        } else if editing && (c.show != shows || traitsChanged || another || !wasEditing) {
+            // Already the first responder, becomeFirstResponder does nothing:
+            // from the edit menu's, without a keyboard, to one, or a tap
+            // asking for the keyboard again, the input views are reloaded.
             reloadInputViews()
         }
         shows = c.show
@@ -359,6 +487,7 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
         case "phone": kb = .phonePad
         case "url": kb = .URL
         case "search": kb = .webSearch
+        case "ascii": kb = .asciiCapable
         default: kb = .default
         }
         let ret: UIReturnKeyType
@@ -431,9 +560,10 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
 
     var hasText: Bool { length > 0 }
 
-    func insertText(_ s: String) { edit(Event.textReplace(id: id, hasRange: false, start: 0, end: 0, text: s)) }
+    func insertText(_ s: String) { hideEditMenu(); edit(Event.textReplace(id: id, hasRange: false, start: 0, end: 0, text: s)) }
 
     func deleteBackward() {
+        hideEditMenu()
         if markStart >= 0 {
             edit(Event.textMark(id: id, hasRange: false, start: 0, end: 0, text: "", selStart: 0, selEnd: 0))
             return
@@ -458,6 +588,7 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
     var markedTextStyle: [NSAttributedString.Key: Any]?
 
     func setMarkedText(_ s: String?, selectedRange: NSRange) {
+        hideEditMenu()
         let m = s ?? ""
         edit(Event.textMark(id: id, hasRange: false, start: 0, end: 0, text: m, selStart: selectedRange.location,
                             selEnd: selectedRange.location + selectedRange.length))
@@ -478,6 +609,7 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
     }
 
     func replace(_ range: UITextRange, withText s: String) {
+        hideEditMenu()
         guard let r = range as? Range else { return }
         edit(Event.textReplace(id: id, hasRange: true, start: r.lo.i, end: r.hi.i, text: s))
     }
@@ -621,15 +753,25 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
         return i
     }()
 
+    /// Whether the edit menu shows, which nothing but this view puts away.
+    private var menuShown = false
+
+    func hideEditMenu() {
+        guard menuShown else { return }
+        menuShown = false
+        editMenu.dismissMenu()
+    }
+
     func showMenu(_ c: ShowMenuCall) {
         menuActions = c.actions
+        menuShown = true
         if !isFirstResponder { becomeFirstResponder() }
         let cfg = UIEditMenuConfiguration(identifier: nil, sourcePoint: CGPoint(x: c.x, y: c.y))
         cfg.preferredArrowDirection = .down
         editMenu.presentEditMenu(with: cfg)
     }
 
-    func hideMenu() { editMenu.dismissMenu() }
+    func hideMenu() { hideEditMenu() }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         switch action {
@@ -708,6 +850,7 @@ final class AccessElement: UIAccessibilityElement {
     // platform.AccessRole and its states, as Go numbers them.
     private enum Role: Int {
         case group = 0, text, button, link, checkBox, radio, toggle, slider, progress, textField, image
+        case popUpButton = 16, menuButton = 28
         case tab = 18, toggleButton = 31, menuItem = 40, heading = 43
     }
 
@@ -732,7 +875,7 @@ final class AccessElement: UIAccessibilityElement {
                 e.accessibilityFrameInContainerSpace = e.box
                 var traits: UIAccessibilityTraits = []
                 switch Role(rawValue: role) {
-                case .button, .toggleButton, .menuItem, .tab, .checkBox, .radio, .toggle: traits.insert(.button)
+                case .button, .popUpButton, .menuButton, .toggleButton, .menuItem, .tab, .checkBox, .radio, .toggle: traits.insert(.button)
                 case .link: traits.insert(.link)
                 case .slider: traits.insert(.adjustable)
                 case .image: traits.insert(.image)

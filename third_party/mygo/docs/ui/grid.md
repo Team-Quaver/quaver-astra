@@ -2,27 +2,39 @@
 
 <!-- preview grid 260 -->
 
-`ui.Grid` lays its children out in columns and rows, as CSS grid does: they
-fill its cells row by row, and it adds rows as they need them. `Columns(3)`
-makes three columns of equal width; `ColumnTracks` sets them one by one, as
-`ui.Fixed(220)` DIPs, `ui.Fr(1)`, a share of the room the others leave, or
-`ui.FitContent()`, as wide as their content:
+An element whose style sets `s.Columns` (or `s.Rows`) lays its children
+out in a grid, as CSS grid does: they fill its cells row by row, and it adds
+rows as they need them. `s.Repeat(3, s.Fr(1))` makes three columns of equal
+width; `s.Tracks` sets them one by one, as `s.Fixed(220)` DIPs, `s.Fr(1)`,
+a share of the room the others leave, or `s.FitContent()`, as wide as their
+content:
 
 ```go
-ui.Grid(c).Columns(3).Gap(12).Children(func() {
-	for _, p := range app.photos {
-		ui.Image(c, p).AspectRatio(1).Fit(ui.Cover).Radius(8)
-	}
+var (
+	photos = s.Of(s.Columns(s.Repeat(3, s.Fr(1))), s.Gap(12))
+	form   = s.Of(s.Columns(s.Tracks(s.FitContent(), s.Fr(1))), s.GapX(16), s.GapY(8))
+	title  = s.Of(s.FontWeight(s.Bold), s.ColumnSpan(-1)) // across every column
+	bioBox = s.RowSpan(2)
+)
+
+ui.Box().Style(photos).Children(func() {
+	ui.For(app.photos, func(p Photo) int { return p.ID }, func(p Photo) {
+		ui.Image(p.Thumb).Style(s.Height(96), s.Radius(8))
+	})
 })
 
-ui.Grid(c).ColumnTracks(ui.FitContent(), ui.Fr(1)).GapX(16).GapY(8).Children(func() {
-	ui.Text(c, "Name").Bold().ColumnSpan(-1) // across every column
-	ui.Text(c, "Email")
-	ui.TextInput(c, &app.email)
-	ui.Text(c, "Bio")
-	ui.TextArea(c, &app.bio).RowSpan(2)
+ui.Box().Style(form).Children(func() {
+	ui.Text("Profile").Style(title)
+	ui.Text("Email")
+	ui.TextInput(app.email).Label("Email")
+	ui.Text("Bio")
+	ui.TextArea(app.bio).Label("Bio").Style(bioBox)
 })
 ```
+
+The tracks are values: the same tracks make the same `s.TrackList`, so a
+style that returns `s.Repeat(n, s.Fr(1))` from a binding lays the grid out
+again only when `n` changes.
 
 ## Minimums
 
@@ -39,15 +51,10 @@ takes the room left but never gets narrower than its label's longest word,
 or its `MinWidth`.
 
 ```go
-ui.Grid(c).ColumnTracks(ui.Fr(1).Min(240), ui.Fixed(320)).Children(func() {
-	mainPane(c)
-	sideColumn(c)
-})
-
-ui.Grid(c).ColumnTracks(ui.Fr(1).MinContent(), ui.FitContent()).GapX(8).Children(func() {
-	ui.Text(c, app.title).MinWidth(120)
-	ui.Button(c, "Share")
-})
+var (
+	panes   = s.Columns(s.Tracks(s.Fr(1).Min(240), s.Fixed(320)))
+	toolbar = s.Of(s.Columns(s.Tracks(s.Fr(1).MinContent(), s.FitContent())), s.GapX(8))
+)
 ```
 
 A child spanning several `MinContent` tracks widens them in proportion
@@ -57,31 +64,57 @@ or `Fixed`, takes none of it.
 ## Placing children
 
 `ColumnSpan` and `RowSpan` make a child span tracks, a negative span every
-track to the last, and `ColumnStart` and `RowStart` put it in a given column
-and row, counting from 1. `RowTracks` and `Rows` set the first rows, which
-`Fr` makes share the grid's height. A cell of a table or a grid of your
-own that spans tracks tells screen readers it covers them too
-(`aria-colspan`, `aria-rowspan`): see
-[Grids](accessibility.md#grids).
+track to the last, and `ColumnStart` and `RowStart` put it in a given
+column and row, counting from 1. `Rows` sets the first rows, which `Fr`
+makes share the grid's height; the rows the grid adds fit their content.
+Children with `s.Position(s.Absolute)` are placed from the grid's edges, as
+in any element.
 
 ## Sizing children
 
-A child's percentages, as `FillWidth`, `WidthPercent` and `HeightPercent`,
-their `Percent` minimums and maximums, and `LeftPercent` and the like, are
-of its cell, the tracks it spans, not of the grid, as in CSS. A
-`ui.FitContent()` track sizes to such a child's content as if it had no
+A child's percentages, as `s.Width(s.Fill)` and `s.Percent(50)`, are of its
+cell, the tracks it spans, not of the grid, as in CSS. A
+`s.FitContent()` track sizes to such a child's content as if it had no
 size set, and the child then takes its share of the track.
 
 ## Aligning
 
 Children stretch to fill their cells unless `JustifyItems` (horizontally)
-and `AlignItems` (vertically) say otherwise, or `JustifySelf` and
-`AlignSelf` for one; automatic margins center them. `AlignItems(ui.Baseline)`
-lines up the first lines of text of the items of each row, as in a
-[row](layout.md#alignment). Tracks that fit their
-content share the room left over unless `Justify` or `AlignContent` place
-them instead.
+and `Align` (vertically) say otherwise, or `JustifySelf` and `AlignSelf`
+for one child. Tracks that fit their content share the room left over
+unless `Justify` (the columns) or `AlignContent` (the rows) place them
+instead: `s.Start`, `s.Center`, `s.End`, `s.SpaceBetween`…
 
-A grid builds all its children. For a grid of many items, built only as
+`s.Baseline`, as `Align` or `AlignSelf`, lines up the first lines of
+text of the children in a row, as in a flex row: the row is as high as
+that takes, and a child spanning several rows is placed at its start.
+
+A child's `Margin` keeps it clear of its cell's edges, and counts in the
+tracks that fit their content. Automatic margins (`s.AutoMargin`) take
+the room left in the cell before it is aligned, as CSS's: on both sides
+they center the child, on one they push it to the other.
+
+```go
+ui.Box().Style(s.Columns(s.Repeat(2, s.FitContent())), s.Align(s.Baseline), s.GapX(8)).Children(func() {
+	ui.Text("42").Style(s.FontSize(40))
+	ui.Text("points").Style(s.Margin(0, 0, 0, 4))
+})
+```
+
+## The grid's own size
+
+A grid without `s.Height` is as high as its rows, which fit their
+content, and `Fr` rows as their content asks. Measured in a row or a
+column, a grid takes the width it is given when it has `Fr` columns, as a
+child of `s.Width(s.Fill)` does, and its columns' width when they all fit
+their content or are `Fixed`.
+
+A change in a grid lays out what it must: the grid and the child that
+changed, which alone is measured again, unless the change moves the
+tracks (a column fitting its content grows, and the children beside it
+are measured at their new widths). The [inspector](inspector.md)'s
+layout overlay shows a grid's tracks, numbered, and its gaps.
+
+A grid makes all its children. For a grid of many items, made only as
 they show, use a [grid view](grid-view.md); for labels beside controls, a
 [form](form.md).

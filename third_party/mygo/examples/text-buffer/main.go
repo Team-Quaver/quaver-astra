@@ -1,4 +1,9 @@
-// A large editable document backed by indexed text chunks.
+// Text-buffer edits a document of 100,000 lines, kept in an indexed buffer
+// (a rope) of which the editor lays out and paints only the lines in view:
+// opening it, typing in it and scrolling through it cost what they do in a
+// short one.
+//
+//	go run ./examples/text-buffer
 package main
 
 import (
@@ -7,28 +12,48 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 )
 
-func document() *ui.TextBuffer {
+func document(lines int) string {
 	var source strings.Builder
-	for i := range 100000 {
+	for i := range lines {
 		fmt.Fprintf(&source, "Line %d: editable text, 😀, العربية, עברית\n", i+1)
 	}
-	return ui.NewTextBuffer(source.String())
+	return source.String()
+}
+
+var (
+	page  = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20), s.Gap(10))
+	title = s.Of(s.FontSize(22), s.FontWeight(s.Bold))
+	area  = s.Of(s.Grow(1), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.Radius(6), s.Overflow(s.Clip))
+)
+
+// view shows the buffer of st, and what it holds, which follows the edits.
+func view(st *editor.State) func() {
+	return func() {
+		ui.Column().Style(page).Children(func() {
+			ui.Text("Indexed text input").Style(title)
+			ui.Text(func() string {
+				v := st.Version()
+				return fmt.Sprintf("%d lines · %d bytes · version %d", st.Buffer.LineCount(), st.Buffer.Len(), v)
+			})
+			editor.View(st).Style(area).Label("Document").Focus()
+		})
+	}
+}
+
+func newState(lines int) *editor.State {
+	return &editor.State{Buffer: editor.NewBuffer(document(lines)), SoftWrap: true, LineNumbers: editor.LineNumbersOff}
 }
 
 func main() {
-	buffer := document()
+	st := newState(100000)
 	mygo.App.WhenReady(func() {
 		mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{{Role: mygo.RoleAppMenu}, {Role: mygo.RoleEditMenu}}))
-		mygo.NewWindow(mygo.WindowOptions{Title: "Indexed text buffer", Width: 900, Height: 650, Content: ui.View(func(c *ui.Context) {
-			ui.Column(c).Fill().Padding(20).Gap(10).Children(func() {
-				ui.Text(c, "Indexed text input").FontSize(22).Bold()
-				ui.Text(c, fmt.Sprintf("%d lines · %d runes · version %d", buffer.LineCount(), buffer.Len(), buffer.Version()))
-				ui.TextAreaBuffer(c, buffer).Fill().Font("monospace").Label("Document").AutoFocus()
-			})
-		})})
+		mygo.NewWindow(mygo.WindowOptions{Title: "Indexed text buffer", Width: 900, Height: 650, Content: ui.View(view(st))})
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)

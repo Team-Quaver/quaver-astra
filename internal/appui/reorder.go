@@ -142,8 +142,8 @@ func (a *App) reorderCreatedPlaylist(st *playlistState, id int64, rows []int, to
 // enableSongReorder 给歌单列表接上拖拽换序。liked/playlist 之外的调用方不传
 // reorder，列表保持原样（不可拖）。
 func (a *App) enableSongReorder(st *songListState, reorder func(rows []int, to int)) {
-	st.list.Reorder = reorder
-	st.list.Key = func(i int) any {
+	st.list.reorder = reorder
+	st.list.key = func(i int) any {
 		s := st.songs[i]
 		return struct {
 			SongID int64

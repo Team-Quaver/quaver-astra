@@ -16,13 +16,11 @@ func bgraToNV12(dst, src []byte, w, h int) {
 	pairs := h / 2
 	for k := range workers {
 		from, to := pairs*k/workers, pairs*(k+1)/workers
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for p := from; p < to; p++ {
 				nv12Rows(dst, src, w, h, p)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 }

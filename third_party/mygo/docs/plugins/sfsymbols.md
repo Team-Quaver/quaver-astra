@@ -9,16 +9,19 @@ JavaScript package, and nothing to `mygo.Use`.
 Show one as SwiftUI's `Image(systemName:)` does:
 
 ```go
-import "github.com/egoist/mygo/plugins/sfsymbols"
+import (
+	"github.com/egoist/mygo/plugins/sfsymbols"
+	s "github.com/egoist/mygo/style"
+)
 
-sfsymbols.Symbol(c, "gearshape")
-sfsymbols.Symbol(c, "trash").Size(20).Color(t.Accent).Weight(sfsymbols.Semibold).Fill()
-sfsymbols.Symbol(c, "sparkles").Fallback(sparklesSVG) // where the system has none
+sfsymbols.Symbol("gearshape")
+sfsymbols.Symbol("trash").Size(20).Color(s.Palette.Accent).Weight(sfsymbols.Semibold).Fill()
+sfsymbols.Symbol("sparkles").Fallback(sparklesSVG) // where the system has none
 ```
 
 ## Symbol
 
-`Symbol(c, name)` makes an element that shows the symbol at the theme's
+`Symbol(name)` makes an element that shows the symbol at the theme's
 font size, in its text color, drawn at the display's scale so it stays
 sharp, and named `name` for assistive technology. Its modifiers chain, as
 SwiftUI's:
@@ -32,9 +35,11 @@ SwiftUI's:
 | `.Natural()` | the size a symbol has beside others of one point size, rather than filling its box |
 | `.Fallback(svg)` | an SVG, in the symbol's color, where the system has no such symbol |
 
-A `SymbolElement` is a `ui.Element` too: `Margin`, `Tooltip` and the rest
-work on it. Where the system has no symbol of the name (on another OS, or
-an older macOS) it draws its fallback, or nothing, at the same size.
+A `SymbolElement` is a `ui.Element` too: `Style`, `Tooltip`, `Label` and
+the rest work on it (call `.Size` before `.Style`, as `.Size` sets the
+element's base style). Where the system has no symbol of the name (on
+another OS, or an older macOS) it draws its fallback, or nothing, at the
+same size.
 
 What it doesn't do, unlike SwiftUI: follow the text color of the element
 it is in (it takes the theme's, or `Color`), sit on the baseline of text

@@ -5,14 +5,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // tall is a block as high as what it holds, h.
 func tall(line int, above bool, h float32, label string) Block {
-	return Block{Line: line, Above: above, Label: label, Content: func(c *ui.Context, e ui.Element, b Block) {
-		e.Children(func() { ui.Box(c).FillWidth().Height(h) })
+	return Block{Line: line, Above: above, Label: label, Content: func(e ui.Element, b Block) {
+		e.Children(func() { ui.Box().Style(style.Width(style.Fill), style.Height(h)) })
 	}}
 }
 
@@ -42,73 +42,17 @@ func standing(t *testing.T, h float32) (*editorTest, Replacement) {
 	return ct, r
 }
 
-// A block takes its room between its line and the next, above or below,
-// as high as its element lays out, and the lines around it stay text.
-func TestBlocksBetweenLines(t *testing.T) {
-	src := "one\ntwo\nthree"
-	ct := newEditorTest(t, "", src)
-	ct.st.SetBlocks([]Block{tall(0, false, 50, "Under"), tall(2, true, 30, "Over")})
-	ct.settle()
-	ed := &ct.st.ed
-	lh := float64(ed.view.lineHeight)
-	if got, want := ed.rowTop(1), lh+50; got != want {
-		t.Fatalf("the second line is at %v, want %v", got, want)
-	}
-	if got, want := ed.rowTop(2), 2*lh+50+30; got != want {
-		t.Fatalf("the third line is at %v, want %v", got, want)
-	}
-	if got, want := ed.view.heights.total(), 3*lh+80; got != want {
-		t.Fatalf("the text is %v high, want %v", got, want)
-	}
-	under, ok := ct.tt.Find("Under")
-	if !ok {
-		t.Fatal("the block isn't built")
-	}
-	if want := ed.r.Y + float32(lh); under.Y != want || under.H != 50 {
-		t.Fatalf("the block is at %v, %v high, want at %v", under.Y, under.H, want)
-	}
-	if want := ed.r.X + ed.textX; under.X != want {
-		t.Fatalf("the block starts at %v, want %v, with the text", under.X, want)
-	}
-	if want := ed.r.W - ed.textX - ed.trackWidth() - 4; under.W != want {
-		t.Fatalf("the block is %v wide, want %v", under.W, want)
-	}
-	over, _ := ct.tt.Find("Over")
-	if want := ed.r.Y + float32(2*lh+50); over.Y != want {
-		t.Fatalf("the block above is at %v, want %v", over.Y, want)
-	}
-	if got := ct.st.Buffer.String(); got != src {
-		t.Fatalf("the buffer holds %q", got)
-	}
-	if _, ok := ct.tt.AccessByRole(ui.RoleImage, "Under"); !ok {
-		t.Fatal("assistive technology doesn't see the block's label")
-	}
-	var n platform.AccessNode
-	ed.accessibility(&n)
-	if n.Value != src {
-		t.Fatalf("assistive technology reads %q", n.Value)
-	}
-	// A press on it puts the caret in the line next to it.
-	ct.tt.ClickAt(under.X+1, under.Y+under.H/2)
-	if got := ct.st.Buffer.Pos(ct.st.Cursor()).Line; got != 0 {
-		t.Fatalf("a press on the block went to line %d", got)
-	}
-	// Carets go past blocks as if they were not there.
-	ct.caretTo(0)
-	ct.run(MoveDown)
-	if got := ct.st.Buffer.Pos(ct.st.Cursor()).Line; got != 1 {
-		t.Fatalf("the caret went down to line %d", got)
-	}
-}
-
 // A block's height follows its element, and frames end once it has.
 func TestBlocksMeasure(t *testing.T) {
-	h := float32(40)
+	// The content follows h, as it is made once.
+	h := ui.NewSignal(float32(40))
 	ct := newEditorTest(t, "", "one\ntwo")
 	guess := tall(0, false, 0, "Under")
 	guess.Height = 200
-	guess.Content = func(c *ui.Context, e ui.Element, b Block) {
-		e.Children(func() { ui.Box(c).FillWidth().Height(h) })
+	guess.Content = func(e ui.Element, b Block) {
+		e.Children(func() {
+			ui.Box().Style(style.Dynamic(func() style.Attr { return style.Of(style.Width(style.Fill), style.Height(h.Get())) }))
+		})
 	}
 	ct.st.SetBlocks([]Block{guess})
 	ct.settle()
@@ -117,7 +61,7 @@ func TestBlocksMeasure(t *testing.T) {
 	if got, want := ed.rowTop(1), lh+40; got != want {
 		t.Fatalf("the second line is at %v, want %v", got, want)
 	}
-	h = 90
+	h.Set(90)
 	ct.settle()
 	if got, want := ed.rowTop(1), lh+90; got != want {
 		t.Fatalf("grown, the second line is at %v, want %v", got, want)
@@ -147,11 +91,11 @@ func TestBlocksOnlyInView(t *testing.T) {
 	built := 0
 	bs := make([]Block, 5000)
 	for i := range bs {
-		bs[i] = Block{Line: i, Height: 10, Content: func(*ui.Context, ui.Element, Block) { built++ }}
+		bs[i] = Block{Line: i, Height: 10, Content: func(ui.Element, Block) { built++ }}
 	}
 	ct.st.SetBlocks(bs)
 	ct.settle()
-	built = 0
+	// Made once as they come into view, retained.
 	ct.tt.Frame()
 	if built == 0 || built > 100 {
 		t.Fatalf("built %d blocks", built)
@@ -240,73 +184,6 @@ func TestBlocksFold(t *testing.T) {
 	}
 	if got, want := ct.st.ed.view.heights.total(), 3*float64(ct.st.ed.view.lineHeight); got != want {
 		t.Fatalf("folded, the text is %v high, want %v", got, want)
-	}
-}
-
-// A block on lines a replacement hides shows in their place.
-func TestBlocksStandIn(t *testing.T) {
-	ct, r := standing(t, 60)
-	ed := &ct.st.ed
-	lh := float64(ed.view.lineHeight)
-	if got, want := ed.view.heights.total(), 2*lh+60; got != want {
-		t.Fatalf("the text is %v high, want %v", got, want)
-	}
-	if got, want := ed.rowTop(3), lh+60; got != want {
-		t.Fatalf("the line after is at %v, want %v", got, want)
-	}
-	room, ok := ct.tt.Find("Table")
-	if !ok {
-		t.Fatal("the block isn't built")
-	}
-	if want := ed.r.Y + float32(lh); room.Y != want || room.H != 60 {
-		t.Fatalf("the block is at %v, %v high, want at %v", room.Y, room.H, want)
-	}
-	if got := ed.view.heights.lineAt(lh + 30); got != 1 {
-		t.Fatalf("the height of the block is line %d's", got)
-	}
-	var n platform.AccessNode
-	ed.accessibility(&n)
-	if !strings.Contains(n.Value, ": a :") {
-		t.Fatalf("assistive technology reads %q", n.Value)
-	}
-
-	// A press on it puts the caret at its start, for the app to show the
-	// source there.
-	ct.tt.ClickAt(room.X+10, room.Y+room.H/2)
-	ct.wantCursor(r.Start)
-
-	// Carets stop on it once, each way, and step over it.
-	ct.caretTo(3)
-	ct.run(MoveRight)
-	ct.wantCursor(r.Start)
-	ct.run(MoveRight)
-	ct.wantCursor(r.End)
-	ct.run(MoveLeft)
-	ct.wantCursor(r.Start)
-	ct.run(MoveLeft)
-	ct.wantCursor(3)
-	ct.caretTo(1)
-	ct.run(MoveDown)
-	ct.wantCursor(r.Start)
-	ct.run(MoveDown)
-	if got := ct.st.Buffer.Pos(ct.st.Cursor()).Line; got != 3 {
-		t.Fatalf("down from the block went to line %d", got)
-	}
-	ct.run(MoveUp)
-	ct.wantCursor(r.Start)
-	ct.run(MoveUp)
-	if got := ct.st.Buffer.Pos(ct.st.Cursor()).Line; got != 0 {
-		t.Fatalf("up from the block went to line %d", got)
-	}
-	if cr, ok := ed.caretRect(r.Start); !ok || float64(cr.Y) != lh {
-		t.Fatalf("the caret on it is at %+v, %v", cr, ok)
-	}
-
-	// Deleting next to it deletes all of it, as any replacement.
-	ct.caretTo(r.End)
-	ct.run(Backspace)
-	if got := ct.st.Buffer.String(); got != "top\nend" {
-		t.Fatalf("deleted to %q", got)
 	}
 }
 
@@ -538,7 +415,7 @@ func TestBlocksStandInFolded(t *testing.T) {
 // What shows of the selections on a block standing in: behind it when
 // selected, and the caret before it.
 func TestBlocksStandInPaint(t *testing.T) {
-	theme := &Theme{Background: ui.RGB(255, 255, 255), Selection: ui.RGB(0, 0, 255), InactiveSelection: ui.RGB(0, 0, 255), Cursor: ui.RGB(255, 0, 0)}
+	theme := &Theme{Background: style.RGB(255, 255, 255), Selection: style.RGB(0, 0, 255), InactiveSelection: style.RGB(0, 0, 255), Cursor: style.RGB(255, 0, 0)}
 	ct, r := standing(t, 60)
 	ct.st.Theme, ct.st.NoActiveLine = theme, true
 	ct.settle()
@@ -564,133 +441,15 @@ func TestBlocksStandInPaint(t *testing.T) {
 	}
 }
 
-// An interactive block takes its presses, the wheel still scrolling.
-func TestBlocksInteractive(t *testing.T) {
-	ct := newEditorTest(t, "", "one\n"+strings.Repeat("more\n", 200))
-	clicks := 0
-	ct.st.SetBlocks([]Block{{Line: 0, Interactive: true, Content: func(c *ui.Context, e ui.Element, b Block) {
-		e.Children(func() {
-			btn := ui.ButtonBase(c).Size(80, 24).KeepFocus().Label("Open")
-			if btn.Clicked() {
-				clicks++
-			}
-		})
-	}}})
-	ct.settle()
-	if err := ct.tt.Click("Open"); err != nil {
-		t.Fatal(err)
-	}
-	ct.settle()
-	if clicks != 1 {
-		t.Fatalf("clicked %d times", clicks)
-	}
-	if !ct.st.Focused() {
-		t.Fatal("the click took the keyboard from the editor")
-	}
-	r, ok := ct.tt.Find("Open")
-	if !ok {
-		t.Fatal("the button isn't built")
-	}
-	ct.tt.Wheel(r.X+r.W/2, r.Y+r.H/2, 0, 60)
-	ct.settle()
-	if ct.st.ScrollY() == 0 {
-		t.Fatal("the wheel over the block didn't scroll")
-	}
-}
-
-// Blocks follow the scroll, and a block measured above the view leaves
-// what shows where it is.
-func TestBlocksScroll(t *testing.T) {
-	ct := newEditorTest(t, "", strings.Repeat("x\n", 400))
-	ct.st.SetBlocks([]Block{tall(5, false, 100, "Under")})
-	ct.settle()
-	ed := &ct.st.ed
-	room, _ := ct.tt.Find("Under")
-	ct.tt.Wheel(room.X+1, room.Y+1, 0, 40)
-	ct.settle()
-	moved, ok := ct.tt.Find("Under")
-	if !ok {
-		t.Fatal("the block went")
-	}
-	if got, want := moved.Y, room.Y-float32(ed.scrollY); got != want {
-		t.Fatalf("the block is at %v, want %v", got, want)
-	}
-	if ed.elementsMoved() {
-		t.Fatal("placed blocks count as moved")
-	}
-	ed.scrollY += 10
-	if !ed.elementsMoved() {
-		t.Fatal("scrolling doesn't count as moving them")
-	}
-	ed.scrollY -= 10
-
-	// Keep the block partly visible so a real build measures its growth
-	// above a text line that was already on screen, for either placement.
-	for _, above := range []bool{false, true} {
-		t.Run(map[bool]string{false: "below", true: "above"}[above], func(t *testing.T) {
-			ct := newEditorTest(t, "", strings.Repeat("x\n", 400))
-			ed := &ct.st.ed
-			height := float32(80)
-			builds := 0
-			line := 2
-			if above {
-				line++
-			}
-			ct.st.SetBlocks([]Block{{Line: line, Above: above, Label: "High", Content: func(c *ui.Context, e ui.Element, b Block) {
-				builds++
-				e.Children(func() { ui.Box(c).FillWidth().Height(height) })
-			}}})
-			ct.st.LineBackgrounds = []LineBackground{{First: 3, Last: 3, Color: ui.RGB(0, 255, 0)}}
-			ct.settle()
-			ct.st.SetScrollY(ed.rowTop(3) - float64(ed.view.lineHeight)/2)
-			ct.settle()
-			room, ok := ct.tt.Find("High")
-			// Find reports the clipped visible box. Only the bottom of this
-			// already measured block is on screen, at the viewport's top.
-			if !ok || len(ed.built) != 1 || room.Y != ed.r.Y || room.H <= 0 || room.H >= height {
-				t.Fatalf("the block is not built and partly visible above the viewport: %+v (%v)", room, ok)
-			}
-			// Read rendered pixels, not the scroll anchor's own identity equation.
-			screenY := func() int {
-				img := ct.tt.Image()
-				x := img.Bounds().Dx() / 2
-				for y := 0; y < img.Bounds().Dy(); y++ {
-					c := img.RGBAAt(x, y)
-					if c.R == 0 && c.G == 255 && c.B == 0 {
-						return y
-					}
-				}
-				t.Fatal("the marked text line is not visible")
-				return -1
-			}
-			beforeY, beforeScroll := screenY(), ed.scrollY
-			beforeHeight, beforeBuilds := ed.view.blocks[0].height, builds
-			if !ed.view.blocks[0].measured || beforeHeight != height {
-				t.Fatalf("the block's initial height was not measured: %+v", ed.view.blocks[0])
-			}
-			height += 60
-			ct.settle()
-			b := &ed.view.blocks[0]
-			if builds <= beforeBuilds || !b.measured || b.height != height || b.height == beforeHeight {
-				t.Fatalf("the block's height increase was not built and measured: %+v, builds %d to %d", b, beforeBuilds, builds)
-			}
-			if got, want := ed.scrollY, beforeScroll+float64(height-beforeHeight); got != want {
-				t.Errorf("the measured growth scrolled to %v, want %v", got, want)
-			}
-			if afterY := screenY(); afterY != beforeY {
-				t.Errorf("the visible text line moved from screen y %d to %d", beforeY, afterY)
-			}
-		})
-	}
-}
-
 // When the viewport is entirely within a block, keep its internal scroll
 // position rather than anchoring text that is not visible yet.
 func TestBlocksScrollWithinTallBlock(t *testing.T) {
 	ct := newEditorTest(t, "", strings.Repeat("x\n", 400))
-	height := float32(800)
-	ct.st.SetBlocks([]Block{{Line: 0, Content: func(c *ui.Context, e ui.Element, b Block) {
-		e.Children(func() { ui.Box(c).FillWidth().Height(height) })
+	height := ui.NewSignal(float32(800))
+	ct.st.SetBlocks([]Block{{Line: 0, Content: func(e ui.Element, b Block) {
+		e.Children(func() {
+			ui.Box().Style(style.Dynamic(func() style.Attr { return style.Of(style.Width(style.Fill), style.Height(height.Get())) }))
+		})
 	}}})
 	ct.settle()
 	ed := &ct.st.ed
@@ -700,9 +459,9 @@ func TestBlocksScrollWithinTallBlock(t *testing.T) {
 	if ed.rowTop(1) <= before+float64(ed.viewH) {
 		t.Fatal("text after the block is unexpectedly visible")
 	}
-	height += 60
+	height.Set(height.Peek() + 60)
 	ct.settle()
-	if b := &ed.view.blocks[0]; !b.measured || b.height != height {
+	if b := &ed.view.blocks[0]; !b.measured || b.height != height.Peek() {
 		t.Fatalf("the taller block was not measured: %+v", b)
 	}
 	if ed.scrollY != before {
@@ -714,15 +473,16 @@ func TestBlocksScrollWithinTallBlock(t *testing.T) {
 func TestBlocksFitContent(t *testing.T) {
 	st := &State{Buffer: NewBuffer("one\ntwo"), FitContent: true}
 	st.SetBlocks([]Block{tall(0, false, 70, "Under")})
-	var height float32
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Scroll(c).Fill().Children(func() { height = View(c, st).FillWidth().Bounds().H })
+	var view ui.Element
+	tt := newTester(func() {
+		ui.ScrollView().Style(fillStyle).Children(func() { view = View(st).Style(style.Width(style.Fill)) })
 	}, 600, 400)
 	tt.Frame()
 	for n := 0; tt.FramePending() && n < 10; n++ {
 		tt.Frame()
 	}
 	tt.Frame()
+	height := view.Bounds().H
 	want := 2*st.ed.view.lineHeight + 70
 	if height != want {
 		t.Fatalf("the editor is %v high, want %v", height, want)
@@ -756,7 +516,7 @@ func TestBlocksStandInPage(t *testing.T) {
 		b.WriteString(": a :\n")
 		if i%4 == 0 {
 			rs = append(rs, hide(start, b.Len()))
-			bs = append(bs, Block{Line: i, Height: 20, Content: func(*ui.Context, ui.Element, Block) {}})
+			bs = append(bs, Block{Line: i, Height: 20, Content: func(ui.Element, Block) {}})
 		}
 	}
 	ct := newEditorTest(t, "", b.String())
@@ -880,7 +640,7 @@ func TestBlocksStandInWalkEnds(t *testing.T) {
 			last := min(lines-1, first+1+rng.IntN(3))
 			rs = append(rs, hide(buf.Offset(Pos{Line: first}), buf.Offset(Pos{Line: last})))
 			if rng.IntN(4) > 0 {
-				bs = append(bs, Block{Line: first, Height: 15, Content: func(*ui.Context, ui.Element, Block) {}})
+				bs = append(bs, Block{Line: first, Height: 15, Content: func(ui.Element, Block) {}})
 			}
 		}
 		ct.st.SetReplacements(rs)

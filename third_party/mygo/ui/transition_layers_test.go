@@ -7,110 +7,77 @@ import (
 	"weak"
 
 	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/style"
 )
 
 // A leaving element paints into a layer of its own when what it holds
-// overlaps, and the layer is a buffer as large as the window. When its
-// exit ends, the copy of the element stays in the frame before, and with
-// it the pixels of the layer, for as long as the window draws no frame.
+// overlaps. When its exit ends, the layer's pixels are let go, though the
+// window draws no frame after.
 func TestExitTransitionReleasesGroupLayer(t *testing.T) {
-	t.Run("the copy", func(t *testing.T) {
-		show := true
-		// The copy of the page fades as it goes, and what the page holds
-		// overlaps: it paints into a layer of its own.
-		tt, now := clockTester(func(c *context) {
-			if !show {
-				return
-			}
-			coreBox(c).Key("page").Transition(ElementTransition{Exit: &Motion{}, Duration: 100 * time.Millisecond}).
-				Background(RGB(255, 255, 255)).Children(func() {
-				for range 5 {
-					coreRow(c).Padding(6, 12).Radius(12).Background(RGB(251, 235, 225)).Children(func() {
-						coreText(c, "the quick brown fox jumps over the lazy dog")
-					})
-				}
-			})
-		}, 200, 150)
-		show = false
-		tt.Frame()
-		// Halfway through the exit, the copy fades.
-		*now = now.Add(50 * time.Millisecond)
-		tt.Frame()
-		pixels := exitLayerPixels(tt, true)
-		if pixels.Value() == nil {
-			t.Fatal("the copy of the leaving element painted no layer")
-		}
-		// The exit ends.
-		*now = now.Add(100 * time.Millisecond)
-		tt.Frame()
-		if n := len(tt.rt.trans); n != 0 {
-			t.Errorf("%d transitions kept after the exit ended", n)
-		}
-		if !released(pixels) {
-			t.Error("the pixels of the exit's layer are still held")
-		}
-		runtime.KeepAlive(tt)
-	})
-	t.Run("what is inside it", func(t *testing.T) {
-		show := true
+	row := style.Of(style.Direction(style.Horizontal), style.Padding(6, 12), style.Radius(12), style.Background(style.RGB(251, 235, 225)))
+	for _, c := range []struct {
+		name      string
+		row, page style.Attr
+	}{
+		// The page fades as it goes, and what it holds overlaps: it
+		// paints into a layer of its own.
+		{"the page", row, style.Background(style.RGB(255, 255, 255))},
 		// The rows of the page fade on their own, and each holds a text
 		// over its own background: each paints into a layer of its own.
-		tt, now := clockTester(func(c *context) {
-			if !show {
-				return
-			}
-			coreBox(c).Key("page").Transition(ElementTransition{Exit: &Motion{}, Duration: 100 * time.Millisecond}).Children(func() {
-				for range 5 {
-					coreRow(c).Padding(6, 12).Radius(12).Opacity(0.5).Background(RGB(251, 235, 225)).Children(func() {
-						coreText(c, "the quick brown fox jumps over the lazy dog")
+		{"what is inside it", style.Of(row, style.Opacity(0.5)), style.Attr{}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			show := NewSignal(true)
+			page := c.page
+			page = style.Of(page, Animate(&Transition{Animation: lin100}))
+			page = style.Of(page, style.Exit(style.Opacity(0)))
+			tt := NewTester(func() {
+				Show(show, func() {
+					Column().Label("page").Style(page).Children(func() {
+						for range 5 {
+							Row().Style(c.row).Children(func() {
+								Text("the quick brown fox jumps over the lazy dog")
+							})
+						}
 					})
-				}
-			})
-		}, 200, 150)
-		show = false
-		tt.Frame()
-		*now = now.Add(50 * time.Millisecond)
-		tt.Frame()
-		pixels := exitLayerPixels(tt, false)
-		if pixels.Value() == nil {
-			t.Fatal("what is inside the copy painted no layer")
-		}
-		*now = now.Add(100 * time.Millisecond)
-		tt.Frame()
-		if !released(pixels) {
-			t.Error("the pixels of the exit's layer are still held")
-		}
-		runtime.KeepAlive(tt)
-	})
+				})
+			}, 200, 150)
+			id := tt.find("page")
+			show.Set(false)
+			tt.Frame()
+			tt.Advance(34 * time.Millisecond) // halfway through the exit
+			pixels := layerPixels(tt, id)
+			if pixels.Value() == nil {
+				t.Fatal("the leaving page painted no layer")
+			}
+			settle(tt)
+			if tt.e.n(id).flags&flagRemoved == 0 {
+				t.Fatal("the page did not go")
+			}
+			if !released(pixels) {
+				t.Error("the pixels of the exit's layer are still held")
+			}
+			runtime.KeepAlive(tt)
+		})
+	}
 }
 
-// exitLayerPixels returns a weak pointer to the pixels of the layer the
-// copy of a leaving element paints into, if it paints into one. Without
-// its own, the layer of what is inside the copy is looked for.
-func exitLayerPixels(tt *Tester, own bool) weak.Pointer[scene.Image] {
-	for _, r := range tt.rt.trans {
-		if r.ghost == nil {
-			continue
+// layerPixels returns a weak pointer to the pixels of the layer id, or
+// an element inside it, paints into.
+func layerPixels(tt *Tester, id nodeID) weak.Pointer[scene.Image] {
+	if x := tt.e.ext[id]; x != nil {
+		for _, st := range []*effectState{x.fading, effectOf(x)} {
+			if st != nil && st.img != nil {
+				return weak.Make(st.img)
+			}
 		}
-		if img := layerImage(r.ghost, own); img != nil {
-			return weak.Make(img)
+	}
+	for c := tt.e.n(id).first; c != 0; c = tt.e.n(c).next {
+		if p := layerPixels(tt, c); p.Value() != nil {
+			return p
 		}
 	}
 	return weak.Pointer[scene.Image]{}
-}
-
-// layerImage returns the image of the layer e painted into, or of the
-// layer of what is inside e, if any holds one.
-func layerImage(e *node, own bool) *scene.Image {
-	if own && e.st.effectLayer != nil {
-		return e.st.effectLayer.img
-	}
-	for c := e.first; c != nil; c = c.next {
-		if img := layerImage(c, true); img != nil {
-			return img
-		}
-	}
-	return nil
 }
 
 // released reports whether the pixels a weak pointer holds are gone.
@@ -118,4 +85,10 @@ func released(pixels weak.Pointer[scene.Image]) bool {
 	runtime.GC()
 	runtime.GC()
 	return pixels.Value() == nil
+}
+
+// effectOf returns the layer of an element's effect, if it has one.
+func effectOf(x *nodeExt) *effectState {
+	st, _ := x.fx.(*effectState)
+	return st
 }

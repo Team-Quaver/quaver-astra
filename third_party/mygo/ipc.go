@@ -508,6 +508,42 @@ func handleCall(w *Window, ctx context.Context, raw string, trusted bool) {
 	w.enqueue(encodeReply(m.ID, m.K, result, err), false)
 }
 
+// refuseCall answers a call from a page that may not call Go methods. It
+// reads only the call's id and token, which the bridge writes right after
+// its type, as {"t":"call","id":1,"k":"token",...: the rest, the
+// arguments above all, is never decoded, so a page cannot make the process
+// decode a call of any size it may not make. A call written otherwise is
+// dropped, which only a page's own script could do: the bridge never does.
+func refuseCall(w *Window, raw string) {
+	rest, ok := strings.CutPrefix(raw, `{"t":"call","id":`)
+	if !ok {
+		return
+	}
+	digits := 0
+	for digits < len(rest) && digits < 16 && '0' <= rest[digits] && rest[digits] <= '9' {
+		digits++
+	}
+	id, err := strconv.ParseInt(rest[:digits], 10, 64)
+	if err != nil {
+		return
+	}
+	rest, ok = strings.CutPrefix(rest[digits:], `,"k":"`)
+	if !ok {
+		return
+	}
+	// The bridge's token is letters and digits: one needing escapes is
+	// not the bridge's.
+	end := strings.IndexByte(rest[:min(len(rest), 64)], '"')
+	if end < 0 || strings.IndexByte(rest[:end], '\\') >= 0 {
+		return
+	}
+	err = errors.New("this page is not allowed to call Go methods (see PageOptions.TrustedOrigins)")
+	if w.untrusted {
+		err = errors.New("this page is untrusted (PageOptions.Untrusted) and may not call Go methods")
+	}
+	w.enqueue(encodeReply(id, rest[:end], nil, err), false)
+}
+
 var closeBrace = []byte("}")
 
 func encodeReply(id int64, token string, result any, err error) message {

@@ -106,41 +106,41 @@ func (b *Builder) planCull(s *scene.Scene) {
 		scissor: Scissor{0, 0, int32(s.Width), int32(s.Height)}, maskSlot: -1}
 	stack := append(b.planStack[:0], root)
 	haveOccluder := false
+	rp := &b.rp
+	if rp.recording {
+		if cap(rp.plan) < n {
+			rp.plan = make([]cullCache, n)
+		}
+		rp.plan = rp.plan[:n]
+		clear(rp.plan)
+	}
 	for i := range s.Ops {
 		op := &s.Ops[i]
 		cur := &stack[len(stack)-1]
 		switch op.Kind {
 		case scene.OpPushClip:
 			stack = append(stack, b.pushed(s, cur, op, i))
+			continue
 		case scene.OpPopClip:
 			if len(stack) > 1 {
 				stack = stack[:len(stack)-1]
 			}
-		case scene.OpEffect:
-			if int(op.Start) < len(s.Effects) && s.Effects[op.Start].Effect != nil && s.Effects[op.Start].Effect.Backdrop {
-				plan[i].barrier = true
-			}
-		case scene.OpFill:
-			if op.Rect.Empty() {
-				continue
-			}
-			plan[i].vis = visibleOf(cur.scissor, op.Transform.Bounds(op.Rect), cullMargin(op.Transform))
-			plan[i].occ = b.occluderOf(s, op, cur)
-			haveOccluder = haveOccluder || !plan[i].occ.Empty()
-		case scene.OpShadow:
-			if op.Rect.Empty() && !(op.Inset && !op.Cast.Empty()) {
-				continue
-			}
-			plan[i].vis = visibleOf(cur.scissor, op.Transform.Bounds(shadowSupport(op)), cullMargin(op.Transform))
-		case scene.OpHole, scene.OpImage:
-			if !op.Rect.Empty() {
-				plan[i].vis = visibleOf(cur.scissor, op.Transform.Bounds(op.Rect), cullMargin(op.Transform))
-			}
-		case scene.OpGlyphs:
-			// The run's quads are measured in the backward pass, when
-			// an occluder can hide them.
-			plan[i].vis = cur.scissor
+			continue
 		}
+		if rp.recording {
+			// An op as it was, within the same clip, can change and covers
+			// what it did (replay.go).
+			if c, ok := b.cachedPlan(i, cur); ok {
+				plan[i] = c.info
+				rp.plan[i] = *c
+			} else {
+				b.planOp(s, op, cur, &plan[i])
+				rp.plan[i] = cullCache{ok: true, clip: clipCtx{cur.rect, cur.radii, cur.scissor}, masked: cur.masked, info: plan[i]}
+			}
+		} else {
+			b.planOp(s, op, cur, &plan[i])
+		}
+		haveOccluder = haveOccluder || !plan[i].occ.Empty()
 	}
 	b.planStack = stack[:0]
 	if !haveOccluder {
@@ -161,7 +161,7 @@ func (b *Builder) planCull(s *scene.Scene) {
 		if count > 0 {
 			vis := pi.vis
 			if op.Kind == scene.OpGlyphs {
-				vis = glyphsVisible(s, op, pi.vis)
+				vis = b.glyphsVisibleCached(s, i, op, pi.vis)
 			}
 			if !vis.Empty() {
 				for k := 0; k < count; k++ {
@@ -194,6 +194,36 @@ func (b *Builder) planCull(s *scene.Scene) {
 	}
 }
 
+// planOp finds what op, a drawing op within cur, can change, what it
+// certainly covers, and whether it reads what was drawn before it.
+func (b *Builder) planOp(s *scene.Scene, op *scene.Op, cur *clip, p *cullInfo) {
+	switch op.Kind {
+	case scene.OpEffect:
+		if int(op.Start) < len(s.Effects) && s.Effects[op.Start].Effect != nil && s.Effects[op.Start].Effect.Backdrop {
+			p.barrier = true
+		}
+	case scene.OpFill:
+		if op.Rect.Empty() {
+			return
+		}
+		p.vis = visibleOf(cur.scissor, op.Transform.Bounds(op.Rect), cullMargin(op.Transform))
+		p.occ = b.occluderOf(s, op, cur)
+	case scene.OpShadow:
+		if op.Rect.Empty() && !(op.Inset && !op.Cast.Empty()) {
+			return
+		}
+		p.vis = visibleOf(cur.scissor, op.Transform.Bounds(shadowSupport(op)), cullMargin(op.Transform))
+	case scene.OpHole, scene.OpImage:
+		if !op.Rect.Empty() {
+			p.vis = visibleOf(cur.scissor, op.Transform.Bounds(op.Rect), cullMargin(op.Transform))
+		}
+	case scene.OpGlyphs:
+		// The run's quads are measured in the backward pass, when an
+		// occluder can hide them.
+		p.vis = cur.scissor
+	}
+}
+
 func (s Scissor) contains(o Scissor) bool {
 	return s.Left <= o.Left && s.Top <= o.Top && s.Right >= o.Right && s.Bottom >= o.Bottom
 }
@@ -214,6 +244,20 @@ func visibleOf(sc Scissor, bounds scene.Rect, margin float32) Scissor {
 	return Scissor{int32(x0), int32(y0), int32(x1), int32(y1)}
 }
 
+// glyphsVisibleCached is glyphsVisible of op i, which the last frame's
+// same op within the same clip found, kept for the next frame.
+func (b *Builder) glyphsVisibleCached(s *scene.Scene, i int, op *scene.Op, sc Scissor) Scissor {
+	rp := &b.rp
+	if !rp.recording || i >= len(rp.plan) || !rp.plan[i].ok {
+		return glyphsVisible(s, op, sc)
+	}
+	c := &rp.plan[i]
+	if !c.glyphsOK {
+		c.glyphs, c.glyphsOK = glyphsVisible(s, op, sc), true
+	}
+	return c.glyphs
+}
+
 // glyphsVisible returns what a run of glyphs, an OpGlyphs, can change: the
 // union of its glyphs' quads within the scissor rectangle sc of its clip.
 func glyphsVisible(s *scene.Scene, op *scene.Op, sc Scissor) Scissor {
@@ -223,10 +267,17 @@ func glyphsVisible(s *scene.Scene, op *scene.Op, sc Scissor) Scissor {
 	var u scene.Rect
 	first := true
 	margin := float32(0)
-	for _, g := range s.Glyphs[op.Start:op.End] {
-		m := op.Transform.Mul(g.Transform)
-		margin = max(margin, cullMargin(m))
-		r := m.Bounds(scene.Rect{X: float32(math.Round(float64(g.X))), Y: float32(math.Round(float64(g.Y))), W: float32(g.UW), H: float32(g.VH)})
+	for i := range s.Glyphs[op.Start:op.End] {
+		g := &s.Glyphs[int(op.Start)+i]
+		r := scene.Rect{X: float32(math.Round(float64(g.X))), Y: float32(math.Round(float64(g.Y))), W: float32(g.UW), H: float32(g.VH)}
+		if op.Transform.Set || g.Transform.Set {
+			m := op.Transform.Mul(g.Transform)
+			margin = max(margin, cullMargin(m))
+			r = m.Bounds(r)
+		} else {
+			// Untransformed, as most are: its quad, by cullMargin.
+			margin = max(margin, 1)
+		}
 		if first {
 			u, first = r, false
 			continue

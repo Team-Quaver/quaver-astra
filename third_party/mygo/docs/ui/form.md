@@ -2,40 +2,48 @@
 
 <!-- preview form 340 -->
 
-A `ui.Field` labels the control its function builds: the label names the
+A `ui.Field` labels the control its function makes: the label names the
 control for assistive technology, and a click on it focuses the control, or
 clicks a check box, a switch or a radio button. `Description` and `Error`
 add texts below the control, which assistive technology reads with it; an
 error also marks the control's value invalid, and a text input draws its
-border in the theme's `Danger` color. An empty error leaves the control
-valid:
+border in the theme's `Danger` color. Both take a string, or a function,
+signal or memo giving one, and an empty error leaves the control valid:
 
 ```go
-var invalid string
-if app.email != "" && !strings.Contains(app.email, "@") {
-	invalid = "Enter an email address."
-}
-ui.Field(c, "Email", func() {
-	ui.TextInput(c, &app.email)
-}).Description("For receipts.").Error(invalid)
+email := ui.NewSignal("")
+emailError := ui.NewMemo(func() string {
+	if v := email.Get(); v != "" && !strings.Contains(v, "@") {
+		return "Enter an email address."
+	}
+	return ""
+})
+
+ui.Field("Email", func() {
+	ui.TextInput(email)
+}).Description("For receipts.").Error(emailError)
 ```
 
-The control is the first element the function builds that takes the focus,
-or a group of them, such as a [radio group](radio.md).
+The control is the first element the function makes that takes the focus,
+or a group of them, such as a [time input](time-input.md) or a
+[list](list.md). `Control` returns it. A control that checks what is typed
+into it, as a [decimal input](decimal-input.md), shows its message below it
+too.
 
 ## Forms
 
 A field's label sits above its control, as on the web. In a `ui.Form`, the
 labels of its fields sit in a column of their own beside the controls, as in
-macOS's forms: aligned to the right, as wide as the widest, and level with
-the first line of text of their control, or centered on a control without
-text, such as a switch.
+macOS's forms: aligned to the end, as wide as the widest, and centered on
+their control. A field's description and error go below its control, in the
+controls' column. Fields that come and go (`ui.Show`) move the column as
+their labels do.
 
 ```go
-ui.Form(c, func() {
-	ui.Field(c, "Name", func() { ui.TextInput(c, &app.name) })
-	ui.Field(c, "Plan", func() { ui.Select(c, &app.plan, plans) })
-	ui.Field(c, "Sound", func() { ui.Switch(c, &app.sound) })
+ui.Form(func() {
+	ui.Field("Name", func() { ui.TextInput(name) })
+	ui.Field("Plan", func() { ui.Select(plan, plans) })
+	ui.Field("Sound", func() { ui.Switch(sound, "") })
 })
 ```
 
@@ -43,14 +51,15 @@ ui.Form(c, func() {
 
 A `ui.Fieldset` groups fields under a legend, which names the group; their
 labels line up with the form's others, and `Disabled` disables them all:
+what is inside a disabled element takes no presses, and Tab passes it.
 
 ```go
-ui.Form(c, func() {
-	ui.Field(c, "Name", func() { ui.TextInput(c, &app.name) })
-	ui.Fieldset(c, "Notifications", func() {
-		ui.Field(c, "Email", func() { ui.Checkbox(c, &app.mail, "Weekly summary") })
-		ui.Field(c, "Sound", func() { ui.Switch(c, &app.sound) })
-	}).Disabled(!app.signedIn)
+ui.Form(func() {
+	ui.Field("Name", func() { ui.TextInput(name) })
+	ui.Fieldset("Notifications", func() {
+		ui.Field("Email", func() { ui.Checkbox(mail, "Weekly summary") })
+		ui.Field("Sound", func() { ui.Switch(sound, "") })
+	}).Disabled(func() bool { return !signedIn.Get() })
 })
 ```
 
@@ -67,12 +76,12 @@ the control, or clicks a check box, a switch or a radio button, as a
 field's label does. The label can come before the control or after it:
 
 ```go
-caption := ui.Text(c, "Card number").TextColor(t.TextMuted)
-ui.TextInput(c, &app.card).LabelledBy(caption)
+caption := ui.Text("Card number").Style(muted)
+ui.TextInput(card).LabelledBy(caption)
 
-ui.Row(c).Gap(8).Children(func() {
-	agree := ui.Checkbox(c, &app.agree, "")
-	agree.LabelledBy(ui.Text(c, "I agree to the terms"))
+ui.Row().Style(s.Gap(8)).Children(func() {
+	agree := ui.Checkbox(agreed, "")
+	agree.LabelledBy(ui.Text("I agree to the terms"))
 })
 ```
 
@@ -83,21 +92,35 @@ from the field's `Description` and `Error`, reaches assistive technology
 with `DescribedBy` and `ErrorMessage`, as `aria-describedby` and
 `aria-errormessage`. `Invalid` marks a value as not valid without a
 message, as a required field the user left empty, whose message shows
-once the form is submitted:
+once the form is submitted; `Description` describes an element with a
+text that does not show:
 
 ```go
-hint := ui.Text(c, "As printed on the card").TextColor(t.TextMuted)
-ui.Field(c, "Name", func() {
-	ui.TextInput(c, &app.name).Invalid(app.nameTouched && app.name == "")
+hint := ui.Text("As printed on the card").Style(muted)
+ui.Field("Name", func() {
+	ui.TextInput(name).Invalid(func() bool { return touched.Get() && name.Get() == "" })
 }).DescribedBy(hint)
 ```
 
-On a field, they go to its control, as `Description` and `Error` do
-([Accessibility](accessibility.md#descriptions-and-errors)).
+On a field, they go to its control, as `Description` and `Error` do; on
+an element holding a control, as a [number input](number-input.md)'s row,
+to the control. Each source of invalidity counts apart: `Invalid(false)`
+leaves a field's `Error` and a control's own check of what is typed.
+
+## Style
+
+An invalid element shows its style's `Invalid` state, merged over the
+others, as a text input's `Danger` border:
+
+```go
+ui.TextInput(code).Invalid(bad).Style(
+	s.Invalid(s.BorderColor(s.Palette.Danger), s.Background(s.Palette.Surface)),
+)
+```
 
 ## Accessibility
 
 Assistive technology reads a control by its field's label, with the
-description and the error after it, and the value invalid while there is an
-error, or while `Invalid` says so; a fieldset is a group named by its
-legend.
+error first and the description after it, and the value invalid while
+there is an error, or while `Invalid` says so; a fieldset is a group named
+by its legend.

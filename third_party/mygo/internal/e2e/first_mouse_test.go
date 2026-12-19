@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -18,32 +19,33 @@ func TestConsumeActivationClick(t *testing.T) {
 		for _, enabled := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/%v", kind, enabled), func(t *testing.T) {
 				var clicks, pressesAtSecondClick, frames, nativeDowns, nativeUps atomic.Int32
-				var view *mygo.WebView
+				view := ui.NewSignal[*mygo.WebView](nil)
 				opts := mygo.WindowOptions{
 					Width: 300, Height: 200, X: 40, Y: 40,
 					ConsumeActivationClick: enabled,
 				}
 				if kind != "page" {
-					opts.Content = ui.View(func(c *ui.Context) {
-						frames.Add(1)
+					// The halves count the presses and releases that reach
+					// them, and their clicks.
+					observe := func(ev ui.PointerEvent) {
+						switch ev.Kind {
+						case ui.PointerPress:
+							nativeDowns.Add(1)
+						case ui.PointerRelease:
+							nativeUps.Add(1)
+						}
+					}
+					opts.Content = ui.View(func() {
+						root := ui.Box().Style(fill).Draw(countFrames(&frames))
 						if kind == "native" {
-							ui.Row(c).Fill().AlignItems(ui.Stretch).ObserveInput(func(ev ui.InputEvent) {
-								switch ev.Kind {
-								case ui.InputPointerDown:
-									nativeDowns.Add(1)
-								case ui.InputPointerUp:
-									nativeUps.Add(1)
-								}
-							}).Children(func() {
-								if ui.Box(c).Grow(1).Clicked() {
-									clicks.Add(1)
-								}
-								if ui.Box(c).Grow(1).Clicked() {
-									pressesAtSecondClick.Store(clicks.Add(1))
-								}
+							root.Children(func() {
+								ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch)).Children(func() {
+									ui.Box().Style(style.Grow(1)).OnPointer(observe).OnClick(func() { clicks.Add(1) })
+									ui.Box().Style(style.Grow(1)).OnPointer(observe).OnClick(func() { pressesAtSecondClick.Store(clicks.Add(1)) })
+								})
 							})
-						} else if view != nil {
-							ui.WebView(c, view).Fill()
+						} else {
+							root.Children(func() { webViewSlot(view, fill) })
 						}
 					})
 				}
@@ -54,14 +56,12 @@ func TestConsumeActivationClick(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					w.Update(func() {
-						frames.Store(0)
-						view = v
-					})
+					mygo.RunOnMain(func() { frames.Store(0); view.Set(v) })
 					page = v.Page()
 				}
 				if kind != "page" {
 					eventually(t, "the native frame built", func() bool { return frames.Load() > 0 })
+					shownOnScreen(t, w)
 				}
 				if page != nil {
 					page.LoadHTML(`<body style="margin:0;height:100vh"
@@ -72,7 +72,7 @@ func TestConsumeActivationClick(t *testing.T) {
 						<script>window.presses=0; window.ups=0; window.clicks=0; window.keys=0</script>`, "")
 					waitForPage(t, page, "window.presses === 0")
 				}
-				other := newWindow(t, mygo.WindowOptions{Width: 200, Height: 150, X: 400, Y: 40, Content: ui.View(func(c *ui.Context) { ui.Text(c, "Other") })})
+				other := newWindow(t, mygo.WindowOptions{Width: 200, Height: 150, X: 400, Y: 40, Content: ui.View(func() { ui.Text("Other") })})
 				other.Focus()
 				requireForeground(t, other)
 				eventually(t, "the other window focused", other.IsFocused)

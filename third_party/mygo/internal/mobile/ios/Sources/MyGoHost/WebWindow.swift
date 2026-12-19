@@ -1,6 +1,7 @@
 // Windows showing web pages, in a WKWebView.
 
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 import WebKit
 
 final class WebWindow: HostWindow, WKNavigationDelegate, WKUIDelegate {
@@ -11,6 +12,7 @@ final class WebWindow: HostWindow, WKNavigationDelegate, WKUIDelegate {
     /// (Navigation.Unasked).
     private var appLoad = false
     private var pinchZoom = false
+    private let scrollToContainer: Bool
     var userAgent = ""
 
     init(id: Int, _ c: CreateWindowCall) {
@@ -23,6 +25,7 @@ final class WebWindow: HostWindow, WKNavigationDelegate, WKUIDelegate {
         }
         config.userContentController.add(messages, name: "mygo")
         webView = WKWebView(frame: .zero, configuration: config)
+        scrollToContainer = c.scrollToContainer && c.parent != 0
         super.init(id: id)
         messages.window = self
         setScripts(c.scripts, c.scriptFlags)
@@ -34,6 +37,16 @@ final class WebWindow: HostWindow, WKNavigationDelegate, WKUIDelegate {
         webView.isInspectable = c.inspectable
         if !c.userAgent.isEmpty { webView.customUserAgent = c.userAgent }
         pinchZoom = c.pinchZoom
+        if scrollToContainer {
+            webView.scrollView.isScrollEnabled = false
+            webView.scrollView.bounces = false
+            webView.addGestureRecognizer(ScrollForwardRecognizer(window: self))
+            let wheel = UIPanGestureRecognizer(target: self, action: #selector(wheeled(_:)))
+            wheel.allowedScrollTypesMask = .all
+            wheel.allowedTouchTypes = []
+            wheel.maximumNumberOfTouches = 0
+            webView.addGestureRecognizer(wheel)
+        }
         addSubview(webView)
         observers = [
             webView.observe(\.title) { [weak self] _, _ in self?.reportState() },
@@ -126,6 +139,7 @@ final class WebWindow: HostWindow, WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         if !pinchZoom { webView.scrollView.pinchGestureRecognizer?.isEnabled = false }
+        if scrollToContainer { webView.scrollView.isScrollEnabled = false }
         Go.send(Event.navigationCommitted(id: id, url: webView.url?.absoluteString ?? ""))
     }
 
@@ -203,7 +217,134 @@ final class WebWindow: HostWindow, WKNavigationDelegate, WKUIDelegate {
         decisionHandler(allow ? .grant : .deny)
     }
 
+    @objc private func wheeled(_ g: UIPanGestureRecognizer) {
+        holder?.forwardWheel(g)
+    }
+
     fileprivate func message(_ text: String) { Go.send(Event.message(id: id, text: text)) }
+}
+
+/// Forwards single-finger vertical drags on a ScrollToContainer web view to
+/// its host SurfaceWindow so the surrounding native ui.ScrollView scrolls with
+/// native touch inertia and overscroll. Taps, long-press text selection,
+/// horizontal drags (code blocks, tables, edge back) and multi-touch pinches
+/// still go to WebKit.
+private final class ScrollForwardRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
+    private weak var webWindow: WebWindow?
+    private var forwarding = false
+    private var rejected = false
+    private var downSent = false
+    private var startPoint = CGPoint.zero
+    private var startTime: TimeInterval = 0
+    private weak var trackingTouch: UITouch?
+
+    init(window: WebWindow) {
+        webWindow = window
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = true
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+        delegate = self
+    }
+
+    private func cancelSurface(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard downSent else { return }
+        downSent = false
+        if !touches.isEmpty { webWindow?.holder?.touchesCancelled(touches, with: event) }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        guard touches.count == 1, (event.allTouches?.count ?? 1) <= 1, let surface = webWindow?.holder, let t = touches.first else {
+            cancelSurface(touches, with: event)
+            rejected = true
+            state = .failed
+            return
+        }
+        trackingTouch = t
+        startPoint = t.location(in: surface)
+        startTime = t.timestamp
+        forwarding = false
+        rejected = false
+        downSent = true
+        // Deliver down immediately so a touch arrests an active fling; if the
+        // gesture turns out to be a tap, horizontal drag or long press, we
+        // cancel it on the surface without clicking or flinging.
+        surface.touchesBegan(touches, with: event)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesMoved(touches, with: event)
+        if rejected { return }
+        guard (event.allTouches?.count ?? 1) <= 1, let surface = webWindow?.holder else {
+            cancelSurface(touches, with: event)
+            rejected = true
+            state = .failed
+            return
+        }
+        guard let t = trackingTouch ?? touches.first else { return }
+        if !forwarding {
+            // Holding still long enough starts text selection in WebKit.
+            if t.timestamp - startTime > 0.35 {
+                cancelSurface(touches, with: event)
+                rejected = true
+                state = .failed
+                return
+            }
+            let cur = t.location(in: surface)
+            let adx = abs(cur.x - startPoint.x)
+            let ady = abs(cur.y - startPoint.y)
+            if adx < 5 && ady < 5 { return }
+            // Leave horizontal scrolls (code blocks, tables, edge back) to WebKit / system.
+            if adx > ady * 1.15 {
+                cancelSurface(touches, with: event)
+                rejected = true
+                state = .failed
+                return
+            }
+            forwarding = true
+            state = .began
+            surface.touchesMoved(touches, with: event)
+            return
+        }
+        state = .changed
+        surface.touchesMoved(touches, with: event)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesEnded(touches, with: event)
+        if forwarding && downSent {
+            downSent = false
+            webWindow?.holder?.touchesEnded(touches, with: event)
+            state = .ended
+        } else {
+            cancelSurface(touches, with: event)
+            state = .failed
+        }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesCancelled(touches, with: event)
+        cancelSurface(touches, with: event)
+        state = forwarding ? .cancelled : .failed
+    }
+
+    override func reset() {
+        super.reset()
+        if downSent, let t = trackingTouch {
+            cancelSurface([t], with: nil)
+        }
+        forwarding = false
+        rejected = false
+        downSent = false
+        trackingTouch = nil
+    }
+
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        if other is UIScreenEdgePanGestureRecognizer { return false }
+        if other is UILongPressGestureRecognizer, other.state == .began || other.state == .changed { return false }
+        return !rejected
+    }
 }
 
 /// The handler of the bridge's messages, apart from the window, which

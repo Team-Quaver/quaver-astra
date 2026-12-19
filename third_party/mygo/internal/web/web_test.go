@@ -4,6 +4,7 @@ package web
 
 import (
 	"errors"
+	"image"
 	"io/fs"
 	"os"
 	"path"
@@ -208,6 +209,56 @@ func TestDevice(t *testing.T) {
 	}
 }
 
+func TestCoalescedPointerEvents(t *testing.T) {
+	makeSample := func(time float64) js.Value {
+		e := js.Global().Get("Object").New()
+		e.Set("timeStamp", time)
+		return e
+	}
+	samples := js.Global().Get("Array").New()
+	samples.Call("push", makeSample(10.25), makeSample(10.5), makeSample(10.75))
+	getSamples := js.FuncOf(func(js.Value, []js.Value) any { return samples })
+	defer getSamples.Release()
+	e := js.Global().Get("Object").New()
+	e.Set("getCoalescedEvents", getSamples)
+
+	got := coalescedPointerEvents(e)
+	if !got.Truthy() || got.Length() != 3 {
+		t.Fatalf("coalesced events = %v, want 3 samples", got)
+	}
+	for i, want := range []float64{10.25, 10.5, 10.75} {
+		if time := got.Index(i).Get("timeStamp").Float(); time != want {
+			t.Errorf("coalesced sample %d time = %v, want %v", i, time, want)
+		}
+	}
+	if got := coalescedPointerEvents(js.Global().Get("Object").New()); got.Truthy() {
+		t.Errorf("event without coalesced samples returned %v", got)
+	}
+}
+
+func TestPointerSample(t *testing.T) {
+	for _, tc := range []struct {
+		props map[string]any
+		want  platform.SurfaceEvent
+	}{
+		{map[string]any{"pointerType": "pen", "pressure": 0.75, "timeStamp": 10.25, "tiltX": -20, "tiltY": 15, "twist": 90},
+			platform.SurfaceEvent{Kind: platform.PointerMove, Pointer: platform.PointerPen, Pressure: 0.75, Time: 10.25, TiltX: -20, TiltY: 15, Twist: 90}},
+		{map[string]any{"pointerType": "mouse", "pressure": 0.5, "timeStamp": 11.5},
+			platform.SurfaceEvent{Kind: platform.PointerMove, Pointer: platform.PointerMouse, Pressure: 0.5, Time: 11.5}},
+		{map[string]any{}, platform.SurfaceEvent{Kind: platform.PointerMove}},
+	} {
+		e := js.Global().Get("Object").New()
+		for key, value := range tc.props {
+			e.Set(key, value)
+		}
+		got := pointerSample(platform.PointerMove, e)
+		if got.Kind != tc.want.Kind || got.Pointer != tc.want.Pointer || got.Pressure != tc.want.Pressure ||
+			got.Time != tc.want.Time || got.TiltX != tc.want.TiltX || got.TiltY != tc.want.TiltY || got.Twist != tc.want.Twist {
+			t.Errorf("pointer sample = %+v, want %+v", got, tc.want)
+		}
+	}
+}
+
 func TestContact(t *testing.T) {
 	// A PointerEvent's width and height, in CSS pixels: 1 by 1 where the
 	// browser does not tell the contact, as for a mouse, and an event of a
@@ -387,5 +438,89 @@ func TestErrorsAreUnsupported(t *testing.T) {
 	}
 	if want := "mygo: browsers do not support this"; got.Error() != want {
 		t.Errorf("Error() = %q, want %q", got.Error(), want)
+	}
+}
+
+// TestInputMode checks the textarea's inputmode, which chooses a phone's
+// The textarea asks the browser to fill in what the focused input holds,
+// as a one-time code from a message, and nothing while none takes text.
+func TestAutocomplete(t *testing.T) {
+	for _, tc := range []struct {
+		state platform.TextInputState
+		want  string
+	}{
+		{platform.TextInputState{}, "off"},
+		{platform.TextInputState{Traits: platform.TextTraits{Autofill: platform.AutofillOneTimeCode}}, "off"},
+		{platform.TextInputState{Active: true}, "off"},
+		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Autofill: platform.AutofillOneTimeCode}}, "one-time-code"},
+		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Autofill: platform.AutofillPassword}}, "current-password"},
+		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Autofill: platform.AutofillCreditCard}}, "cc-number"},
+	} {
+		if got := autocomplete(tc.state); got != tc.want {
+			t.Errorf("autocomplete(%+v) = %q, want %q", tc.state, got, tc.want)
+		}
+	}
+}
+
+// on-screen keyboard: none while nothing takes text, and the layout the
+// input asks for, as digits for a time field's hours.
+func TestInputMode(t *testing.T) {
+	for _, tc := range []struct {
+		state platform.TextInputState
+		want  string
+	}{
+		{platform.TextInputState{}, "none"},
+		{platform.TextInputState{Traits: platform.TextTraits{Keyboard: platform.KeyboardNumber}}, "none"},
+		{platform.TextInputState{Active: true}, "text"},
+		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Keyboard: platform.KeyboardNumber}}, "numeric"},
+		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Keyboard: platform.KeyboardDecimal}}, "decimal"},
+		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Keyboard: platform.KeyboardPhone}}, "tel"},
+		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Keyboard: platform.KeyboardEmail}}, "email"},
+		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Keyboard: platform.KeyboardURL}}, "url"},
+		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Keyboard: platform.KeyboardSearch}}, "search"},
+		{platform.TextInputState{Active: true, Traits: platform.TextTraits{Keyboard: platform.KeyboardASCII}}, "text"},
+	} {
+		if got := inputMode(tc.state); got != tc.want {
+			t.Errorf("inputMode(%+v) = %q, want %q", tc.state, got, tc.want)
+		}
+	}
+}
+
+// toStraightRGBA converts the pixels of a rectangle of a premultiplied
+// BGRA frame, and of the rectangle only, for PresentDamage.
+func TestToStraightRGBA(t *testing.T) {
+	const w, h = 4, 3
+	pix := make([]byte, 4*w*h)
+	for i := range w * h {
+		// B, G, R, A: pixel i is blue i, green 0x20, red 0x40, and
+		// half transparent from the third on.
+		a := byte(255)
+		if i >= 2 {
+			a = 128
+		}
+		pix[4*i], pix[4*i+1], pix[4*i+2], pix[4*i+3] = byte(i), 0x20, 0x40, a
+	}
+	r := image.Rect(1, 1, 3, 3) // pixels 5, 6, 9, 10
+	dst := make([]byte, 4*r.Dx()*r.Dy())
+	toStraightRGBA(dst, pix, 4*w, r)
+	for k, i := range []int{5, 6, 9, 10} {
+		want := []byte{unpremul(0x40, 128), unpremul(0x20, 128), unpremul(byte(i), 128), 128}
+		if got := dst[4*k : 4*k+4]; !slices.Equal(got, want) {
+			t.Errorf("pixel %d: got %v, want %v", i, got, want)
+		}
+	}
+	// Opaque pixels keep their values.
+	toStraightRGBA(dst[:8], pix, 4*w, image.Rect(0, 0, 2, 1))
+	if want := []byte{0x40, 0x20, 0, 255, 0x40, 0x20, 1, 255}; !slices.Equal(dst[:8], want) {
+		t.Errorf("opaque: got %v, want %v", dst[:8], want)
+	}
+}
+
+// TestMainBeforeInit checks that before Init only the goroutine main runs
+// on, which initializes packages, passes for the main thread: a test runs
+// on another (#3678).
+func TestMainBeforeInit(t *testing.T) {
+	if New().IsMainThread() {
+		t.Error("a goroutine other than main passes for the main thread before Init")
 	}
 }

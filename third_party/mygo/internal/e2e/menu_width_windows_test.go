@@ -17,9 +17,8 @@ import (
 // wider than it needs; the next, measured knowing that, are no wider.
 func TestContextMenuItemWidths(t *testing.T) {
 	var frames atomic.Int32
-	view := func(c *ui.Context) {
-		frames.Add(1)
-		ui.Box(c).Fill().ContextMenu(func(m *ui.Menu) {
+	view := func() {
+		ui.Box().Style(fill).Draw(countFrames(&frames)).ContextMenu(func(m *ui.Menu) {
 			m.Item("复制歌名和歌手")
 			m.Separator()
 			m.Item("查看歌手：房东的猫")

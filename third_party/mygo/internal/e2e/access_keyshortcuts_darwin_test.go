@@ -7,21 +7,22 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // TestAccessKeyShortcuts reads, as VoiceOver does, the keys that press a
 // toolbar's buttons (aria-keyshortcuts) in AXKeyShortcutsValue, as
 // WebKit's elements give them, written as the menus write them; a button
-// without names no such attribute.
+// without names no such attribute. The buttons tell their keys through
+// Access, written by ShortcutText.
 func TestAccessKeyShortcuts(t *testing.T) {
 	var frames atomic.Int32
-	view := func(c *ui.Context) {
-		frames.Add(1)
-		ui.Row(c).Role(ui.RoleToolbar).Label("Tools").Padding(20).Gap(10).Children(func() {
-			ui.Button(c, "Search").KeyShortcuts(ui.Cmd, ui.KeyK)
-			ui.Button(c, "Redo").KeyShortcuts(ui.Cmd|ui.Shift, ui.KeyZ).KeyShortcuts(ui.Cmd, ui.KeyY)
-			ui.Button(c, "Share")
+	view := func() {
+		ui.Row().Role(ui.RoleToolbar).Label("Tools").Style(style.Padding(20), style.Gap(10)).Draw(countFrames(&frames)).Children(func() {
+			ui.Button("Search").Access(keyShortcuts(ui.Cmd, ui.KeyK))
+			ui.Button("Redo").Access(keyShortcuts(ui.Cmd|ui.Shift, ui.KeyZ, ui.Cmd, ui.KeyY))
+			ui.Button("Share")
 		})
 	}
 	w := newWindow(t, mygo.WindowOptions{Title: "Key shortcuts", Width: 400, Height: 200, Content: ui.View(view)})

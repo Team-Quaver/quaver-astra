@@ -1,0 +1,18 @@
+[package]
+name = "bench-nsh"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+nsh-core = { git = "https://github.com/longbridge/nsh", rev = "0169f7a1deed5a0027dbb11385bddf151a8cc425" }
+nsh-base = { git = "https://github.com/longbridge/nsh", rev = "0169f7a1deed5a0027dbb11385bddf151a8cc425", default-features = false }
+nsh-platform-macos = { git = "https://github.com/longbridge/nsh", rev = "0169f7a1deed5a0027dbb11385bddf151a8cc425", default-features = false }
+
+# The smallest and fastest build Cargo makes.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true

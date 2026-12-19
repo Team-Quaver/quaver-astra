@@ -38,14 +38,15 @@ type classShader struct {
 // classDefines returns what classes.hlsl needs defined for the classes cl (a
 // bit, 1 << gpu.Class, for each), as gen.go compiles it.
 func classDefines(cl uint32) string {
-	s := fmt.Sprintf("#define CLASSES %d\n", cl)
+	var s strings.Builder
+	fmt.Fprintf(&s, "#define CLASSES %d\n", cl)
 	for _, c := range []struct {
 		name  string
 		class gpu.Class
 	}{{"PLAIN", gpu.ClassPlain}, {"FILL", gpu.ClassFill}, {"SHADOW", gpu.ClassShadow}, {"GLYPH", gpu.ClassGlyph}, {"SUBPIXEL", gpu.ClassSubpixel}, {"IMAGE", gpu.ClassImage}} {
-		s += fmt.Sprintf("#define %s %d\n", c.name, cl>>c.class&1)
+		fmt.Fprintf(&s, "#define %s %d\n", c.name, cl>>c.class&1)
 	}
-	return s
+	return s.String()
 }
 
 // compileClass compiles the shaders of the classes cl from their sources, for

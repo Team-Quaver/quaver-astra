@@ -111,10 +111,9 @@ func TestMacOSExtensionsRefused(t *testing.T) {
 	}
 }
 
-// An app without extensions is signed at once, with --deep, as it always
-// was. An app with extensions is signed from the inside out, its
-// extensions keeping their entitlements, and the app last without --deep,
-// which would sign them with the app's.
+// Nested code is signed before the app, so the app is signed without --deep
+// even when it has no extensions. With extensions, only the extensions need
+// a --deep pass of their own; Frameworks were already signed inside out.
 func TestAppCodesigning(t *testing.T) {
 	dir := t.TempDir()
 	app := filepath.Join(dir, "App.app")
@@ -139,23 +138,19 @@ func TestAppCodesigning(t *testing.T) {
 	}
 	const id = "Developer ID Application: X"
 	if got, want := calls(id, "e.plist"), []string{
-		"--force --deep --sign " + id + " --options runtime --timestamp --entitlements e.plist App.app",
+		"--force --sign " + id + " --options runtime --timestamp --entitlements e.plist App.app",
 	}; !slices.Equal(got, want) {
 		t.Errorf("without extensions:\n%s", strings.Join(got, "\n"))
 	}
 
 	writeFiles(t, app, map[string]string{"Contents/PlugIns/Share.appex/Contents/MacOS/Share": "extension"})
 	if got, want := calls(id, "e.plist"), []string{
-		"--force --sign " + id + " --options runtime --timestamp --preserve-metadata=entitlements --deep App.app/Contents/Frameworks/Core.framework",
-		"--force --sign " + id + " --options runtime --timestamp --preserve-metadata=entitlements --deep App.app/Contents/Frameworks/libmodule.dylib",
 		"--force --sign " + id + " --options runtime --timestamp --preserve-metadata=entitlements --deep App.app/Contents/PlugIns/Share.appex",
 		"--force --sign " + id + " --options runtime --timestamp --entitlements e.plist App.app",
 	}; !slices.Equal(got, want) {
 		t.Errorf("with extensions:\n%s", strings.Join(got, "\n"))
 	}
 	if got, want := calls("-", ""), []string{
-		"--force --sign - --preserve-metadata=entitlements --deep App.app/Contents/Frameworks/Core.framework",
-		"--force --sign - --preserve-metadata=entitlements --deep App.app/Contents/Frameworks/libmodule.dylib",
 		"--force --sign - --preserve-metadata=entitlements --deep App.app/Contents/PlugIns/Share.appex",
 		"--force --sign - App.app",
 	}; !slices.Equal(got, want) {
@@ -177,6 +172,7 @@ func TestAppCodesigning(t *testing.T) {
 // App Sandbox it was signed with, while the app gets its own entitlements
 // and its signature seals the extension.
 func TestSignMacOSExtensions(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("codesign"); err != nil || runtime.GOOS != "darwin" {
 		t.Skip("needs codesign")
 	}
@@ -210,12 +206,17 @@ func TestSignMacOSExtensions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A library, as native modules put in Contents/Frameworks.
-	if err := os.MkdirAll(filepath.Join(app, "Contents", "Frameworks"), 0o755); err != nil {
+	// A library, as native modules put in Contents/Frameworks. Leave it
+	// unsigned so signNestedCode signs it without the app's entitlements.
+	lib := filepath.Join(app, "Contents", "Frameworks", "libmodule.dylib")
+	if err := os.MkdirAll(filepath.Dir(lib), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := copyFile(exe, filepath.Join(app, "Contents", "Frameworks", "libmodule.dylib"), 0o755); err != nil {
+	if err := copyFile(exe, lib, 0o755); err != nil {
 		t.Fatal(err)
+	}
+	if out, err := exec.Command("codesign", "--remove-signature", lib).CombinedOutput(); err != nil {
+		t.Fatalf("remove the library signature: %v\n%s", err, out)
 	}
 
 	if err := codesign(c, app, "-", true); err != nil {
@@ -236,5 +237,10 @@ func TestSignMacOSExtensions(t *testing.T) {
 	}
 	if out := entitlements(app); !strings.Contains(out, "allow-jit") {
 		t.Errorf("the app lacks its entitlements:\n%s", out)
+	}
+	// The library was signed inside out, without the app's entitlements, and
+	// the app's own signature must not give it any.
+	if out := entitlements(lib); strings.Contains(out, "allow-jit") {
+		t.Errorf("the library took the app's entitlements:\n%s", out)
 	}
 }

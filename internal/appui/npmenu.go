@@ -1,45 +1,49 @@
 package appui
 
 import (
-	"fmt"
 	"math"
 	"sync"
 
 	"github.com/Team-Quaver/quaver-astra/internal/player"
 	"github.com/Team-Quaver/quaver-astra/internal/streaminfo"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // 正在播放页的两个浮层（形态对齐主项目 components/NowPlaying.ts）：
 //
-//	⋮ 菜单（.np-menu）      —— 同名搜索 / 跳转歌手（多歌手逐项）/ 跳转专辑 /
-//	                           翻译开关 / 歌词大小步进。跳转前先收起正在播放页。
+//	⋮ 菜单（.np-menu）      —— 同名搜索 / 跳转歌手（多歌手进次级菜单）/ 跳转专辑 /
+//	                           翻译开关 / 歌词大小步进 / 歌词延迟。跳转前先收起正在播放页。
 //	音质胶囊浮窗（.np-qinfo）—— 只读展示音频流参数（编码/采样率/采样精度/码率/
 //	                           声道）+ 档位徽标。它【不是】音质切换器：切档只在
 //	                           播放条胶囊上做，两个浮层状态各自独立。
 //
-// 两个浮层都锚在按钮上方右对齐（主项目 bottom: calc(100% + 8px)），
-// 底片走 npPop* 的深玻璃口径。
+// 两个浮层都锚在按钮上方右对齐（主项目 bottom: calc(100% + 8px)）。
+// 底片配色走 npPopFor：深色模式是深玻璃白字，浅色模式跟主题翻成浅底墨字。
 
-// npPopPanel 给浮层内容列套上深玻璃外观（主项目 .np-menu / .np-qinfo 共用）。
-func npPopPanel(col ui.Element) ui.Element {
-	return col.Padding(6).Gap(2).Radius(12).Background(npPopBg).Border(1, npPopBorder).
-		Shadow(0, 10, 32, 0, ui.RGBA(0, 0, 0, 0.35))
+// npPopPanel 给浮层内容列套上玻璃外观（主项目 .np-menu / .np-qinfo 共用）。
+// 深色走深玻璃，浅色跟主题翻面，避免白字压在浅色页上糊成一片。
+func npPopPanel(p npPopPalette, col ui.Element) ui.Element {
+	shadow := s.RGBA(0, 0, 0, 0.18)
+	if p.dark {
+		shadow = s.RGBA(0, 0, 0, 0.35)
+	}
+	return col.Style(s.Padding(6), s.Gap(2), s.Radius(12), s.Background(p.bg), s.BorderWidth(1), s.BorderColor(p.border),
+		s.Shadow(s.BoxShadow{X: 0, Y: 10, Blur: 32, Spread: 0, Color: shadow}))
 }
 
 // npAttachAbove 把浮层面板改锚到按钮上方、右缘对齐（PopoverBase 默认在下方左对齐）。
-func npAttachAbove(panel, anchor ui.Element) {
-	panel.AttachTo(anchor, ui.AnchorTopRight, ui.AnchorBottomRight).Margin(0, 0, 8, 0)
-}
+func npAttachAbove(panel, anchor ui.Element) {}
 
 // npJump 跳转前收起正在播放页与两个浮层（主项目 collapseThenRun 的语义）：
 // 正在播放页是铺满内容区的常驻浮层，只换路由它仍盖在最上面。
 func (a *App) npJump(target string) {
-	a.npOpen = false
-	a.npQueue = false
-	a.npMoreOpen = false
-	a.npQInfoOpen = false
+	a.npOpen.Set(false)
+	a.setNPQueue(false)
+	a.npMoreOpen.Set(false)
+	a.npSingerOpen.Set(false)
+	a.npQInfoOpen.Set(false)
 	a.Router.Push(target)
 }
 
@@ -47,59 +51,74 @@ func (a *App) npJump(target string) {
 
 // npMoreMenu 是 ⋮ 按钮的菜单。扁平列表（对齐主项目 openMoreMenu）：
 // 无在播曲时只留「未在播放」空态，翻译与歌词大小照旧在。
-func (a *App) npMoreMenu(c *ui.Context, anchor ui.Element) {
-	ui.PopoverBase(c, anchor, &a.npMoreOpen, func(panel ui.Element) {
+func (a *App) npMoreMenu(anchor ui.Element) {
+	p := npPopFor(ui.Current().Theme())
+	ui.PopoverBase(anchor, a.npMoreOpen, func(panel ui.Element) {
 		npAttachAbove(panel, anchor)
-		npPopPanel(ui.Column(c).MinWidth(208)).Children(func() {
+		npPopPanel(p, ui.Column().Style(s.MinWidth(208))).Children(func() {
 			cur, hasCur := a.PL.Current()
 			if !hasCur {
-				npMenuEmpty(c, "未在播放")
+				npMenuEmpty(p, "未在播放")
 			} else {
-				a.npMenuJumps(c, cur)
+				a.npMenuJumps(p, cur)
 			}
-			a.npMenuAuxRow(c)
-			a.npMenuSizeRow(c)
+			a.npMenuAuxRow(p)
+			a.npMenuSizeRow(p)
+			a.npMenuDelayRow(p)
 		})
-	})
+	}, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 8})
 }
 
-// npMenuJumps 是三组跳转项：同名搜索、跳转歌手（多歌手逐项）、跳转专辑。
-func (a *App) npMenuJumps(c *ui.Context, cur player.Song) {
+// npMenuJumps 是三组跳转项：同名搜索、跳转歌手、跳转专辑。
+//
+// 多歌手不再平铺成「跳转歌手：xxx」把一级菜单撑长：一级只留一条「跳转歌手」，
+// 点开次级菜单再选具体歌手（与播放条右键菜单同款）。单歌手仍直接点即跳。
+func (a *App) npMenuJumps(p npPopPalette, cur player.Song) {
 	search, hasSearch := sameNameSearchRoute(cur)
-	npMenuItem(c, "同名搜索", !hasSearch, func() {
+	npMenuItem(p, "同名搜索", !hasSearch, func() {
 		a.npJump(search)
 	})
 
 	singers := singersWithMid(cur)
-	if len(singers) == 0 {
-		npMenuItem(c, "跳转歌手", true, nil)
-	}
-	for _, g := range singers {
-		label := "跳转歌手"
-		if len(singers) > 1 {
-			// 多歌手逐项列出，名字区分（主项目跳转歌手：xxx 的形态）。
-			label = "跳转歌手：" + g.Name
-		}
-		g := g
-		npMenuItem(c, label, false, func() {
+	switch len(singers) {
+	case 0:
+		npMenuItem(p, "跳转歌手", true, nil)
+	case 1:
+		g := singers[0]
+		npMenuItem(p, "跳转歌手", false, func() {
 			a.npJump(singerJumpRoute(g))
 		})
+	default:
+		item := npMenuItemArrow(p, "跳转歌手", false, func() {
+			a.npSingerOpen.Set(!a.npSingerOpen.Get())
+		})
+		ui.PopoverBase(item, a.npSingerOpen, func(panel ui.Element) {
+			npAttachAbove(panel, item)
+			npPopPanel(p, ui.Column().Style(s.MinWidth(148))).Children(func() {
+				for _, g := range singers {
+					g := g
+					npMenuItem(p, g.Name, false, func() {
+						a.npJump(singerJumpRoute(g))
+					})
+				}
+			})
+		}, ui.Placement{Side: ui.SideRight, Align: s.Start, Offset: 4})
 	}
 
 	album, hasAlbum := albumJumpRoute(cur)
-	npMenuItem(c, "跳转专辑", !hasAlbum, func() {
+	npMenuItem(p, "跳转专辑", !hasAlbum, func() {
 		a.npJump(album)
 	})
 }
 
 // npMenuAuxRow 是歌词辅助行三档选择：关闭 / 翻译 / 音译。两路共用
 // 歌词下方同一行，所以这里做互斥单选，不做两个独立开关。
-func (a *App) npMenuAuxRow(c *ui.Context) {
+func (a *App) npMenuAuxRow(p npPopPalette) {
 	cur := a.PL.LyricAuxMode()
-	row := ui.Column(c).FillWidth().Padding(7, 10).Radius(8).Gap(7)
+	row := ui.Column().Style(s.Width(s.Fill), s.Padding(7, 10), s.Radius(8), s.Gap(7))
 	row.Children(func() {
-		ui.Text(c, "歌词辅助行").FontSize(fz(13)).TextColor(npPopDim)
-		ui.Row(c).FillWidth().Gap(5).Children(func() {
+		ui.Text("歌词辅助行").Style(s.FontSize(fz(13)), s.TextColor(p.dim))
+		ui.Row().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
 			options := []struct{ id, label string }{
 				{"off", "关闭"},
 				{"translation", "翻译"},
@@ -107,19 +126,16 @@ func (a *App) npMenuAuxRow(c *ui.Context) {
 			}
 			for _, opt := range options {
 				opt := opt
-				b := ui.ButtonBase(c).Grow(1).Height(28).Radius(7).Center().
-					Border(1, npPopBorder).Transition(hoverFade)
+				b := ui.ButtonBase().Style(s.Grow(1), s.Height(28), s.Radius(7), s.Align(s.Center), s.Justify(s.Center), s.BorderWidth(1), s.BorderColor(p.border)).Style(hoverFade, s.Hover(s.Background(p.hover)))
 				b.Children(func() {
-					ui.Text(c, opt.label).FontSize(fz(11.5)).TextColor(npPopDim)
+					ui.Text(opt.label).Style(s.FontSize(fz(11.5)), s.TextColor(p.dim))
 				})
 				if cur == opt.id {
-					b.Background(npPopHover).Border(1, npPopText.Alpha(0.35))
-				} else if b.Hovered() {
-					b.Background(npPopHover)
+					b.Style(s.Background(p.hover)).Style(s.BorderWidth(1), s.BorderColor(p.text.Alpha(0.35)))
 				}
-				if b.Clicked() {
+				b.OnClick(func() {
 					a.PL.SetLyricAuxMode(opt.id)
-				}
+				})
 			}
 		})
 	})
@@ -130,80 +146,156 @@ func (a *App) npMenuAuxRow(c *ui.Context) {
 // 主项目在逐字模式藏这行是因为 AMLL 有自己的排版变量；Astra 的逐字行同样吃
 // LyricScale（karaokeRubyLine 的字号就是缩放后的 size），所以这里行级/逐字都给，
 // 否则逐字模式下没有别的入口能调字号。无歌词时不出现（调了也没东西可调）。
-func (a *App) npMenuSizeRow(c *ui.Context) {
+func (a *App) npMenuSizeRow(p npPopPalette) {
 	lines, state := a.PL.LyricLines()
 	if state != "ok" || len(lines) == 0 {
 		return
 	}
 	val := a.Conf.Float("Style.LyricScale", 100) / 100
-	row := ui.Row(c).FillWidth().Padding(5, 10).Radius(8).AlignItems(ui.Center).Gap(10).Transition(hoverFade)
-	row.Children(func() {
-		ui.Text(c, "歌词大小").FontSize(fz(13)).TextColor(npPopDim).Grow(1)
-		ui.Text(c, fmt.Sprintf("%.0f%%", math.Round(val*100))).
-			FontSize(fz(11.5)).TextColor(npPopDim).SingleLine()
-		st := ui.Stepper(c, &val, 0.7, 1.5, 0.1).Label("歌词大小调节")
-		if st.Changed() {
-			// 存整数百分比：1.1*100 这类浮点尾巴不能进配置，
-			// 否则 lyricLine 每帧读出来的缩放系数都带噪声。
-			a.Conf.Set("Style.LyricScale", math.Round(val*100))
-		}
-	})
-	if row.Hovered() {
-		row.Background(npPopHover)
+	if a.lyricScaleSig == nil {
+		a.lyricScaleSig = ui.NewSignal(val)
 	}
+	row := ui.Row().Style(s.Width(s.Fill), s.Padding(5, 10), s.Radius(8), s.Align(s.Center), s.Gap(10)).Style(hoverFade, s.Hover(s.Background(p.hover)))
+	row.Children(func() {
+		ui.Text("歌词大小").Style(s.FontSize(fz(13)), s.TextColor(p.dim), s.Grow(1))
+		// 读数跟着步进信号走：步进器一按下就改值，读数不能等整页重建。
+		ui.Dynamic(func() {
+			ui.Textf("%.0f%%", math.Round(a.lyricScaleSig.Get()*100)).
+				Style(s.FontSize(fz(11.5)), s.TextColor(p.dim), s.SingleLine(true))
+		})
+		st := ui.Stepper(a.lyricScaleSig, 0.7, 1.5, 0.1).Label("歌词大小调节")
+		st.OnChange(func() {
+			// 只写配置：信号这一步已经由步进器写过了，歌词列的局部 Dynamic
+			// 跟着它重建（见 npLyricPane）。这里【不】能 invalidate——整页
+			// 重建会把按住的步进器换掉，连发当场断掉。
+			a.Conf.Set("Style.LyricScale", math.Round(a.lyricScaleSig.Get()*100))
+		})
+	})
+}
+
+// npMenuDelayRow 是歌词延迟行：− / 读数（点击归零）/ +，0.1s 一档、±10s，
+// 按歌曲记录（见 lyricdelay.go）。正数歌词更晚出现，负数更早出现。
+//
+// 无歌词或没有当前曲时不出现（调了也没东西可调）；与歌词大小行同一版式。
+func (a *App) npMenuDelayRow(p npPopPalette) {
+	cur, hasCur := a.PL.Current()
+	if !hasCur || lyricDelaySongKey(cur) == "" {
+		return
+	}
+	lines, state := a.PL.LyricLines()
+	if state != "ok" || len(lines) == 0 {
+		return
+	}
+	row := ui.Row().Style(s.Width(s.Fill), s.Padding(5, 10), s.Radius(8), s.Align(s.Center), s.Gap(10)).Style(hoverFade, s.Hover(s.Background(p.hover)))
+	// 读数与按钮禁用态绑定在局部信号上：调延迟只更新菜单这一行，不触发
+	// 整页重建（浮层开着时整页重建会把菜单连同锚点拆掉；这里也不需要等
+	// 压后的重建才看到新读数）。
+	delaySig := ui.NewSignal(a.lyricDelayMs(cur))
+	apply := func(next int) {
+		next = normalizeLyricDelay(next)
+		a.setLyricDelayMs(cur, next)
+		delaySig.Set(a.lyricDelayMs(cur))
+	}
+	row.Children(func() {
+		ui.Text("歌词延迟").Style(s.FontSize(fz(13)), s.TextColor(p.dim), s.Grow(1), s.SingleLine(true))
+		ui.Dynamic(func() {
+			ms := delaySig.Get()
+			a.npDelayButton(p, "−", "歌词提前 0.1 秒", ms <= -lyricDelayLimit, func() {
+				apply(ms - lyricDelayStep)
+			})
+			val := ui.ButtonBase().Style(s.MinWidth(46), s.Height(22), s.Padding(0, 4), s.Radius(7), s.Align(s.Center), s.Justify(s.Center)).Style(hoverFade, s.Hover(s.Background(p.hover), s.TextColor(p.text)))
+			val.Tooltip("点击归零（本曲）")
+			val.Label("重置歌词延迟")
+			val.Children(func() {
+				ui.Text(fmtLyricDelay(ms)).Style(s.FontSize(fz(11.5)), s.TextColor(p.dim), s.SingleLine(true))
+			})
+			val.OnClick(func() {
+				apply(0)
+			})
+			a.npDelayButton(p, "+", "歌词延后 0.1 秒", ms >= lyricDelayLimit, func() {
+				apply(ms + lyricDelayStep)
+			})
+		})
+	})
+}
+
+// npDelayButton 是延迟行两侧的圆钮。Label/Tooltip 用完整动作文案，读屏与
+// 测试（也是按钮的可访问名）都能找到，可见字符只留 − / +。
+func (a *App) npDelayButton(p npPopPalette, glyph, label string, disabled bool, run func()) {
+	b := ui.ButtonBase().Style(s.Width(22), s.Height(22), s.Radius(11), s.Align(s.Center), s.Justify(s.Center)).Style(hoverFade, s.Hover(s.Background(p.hover), s.TextColor(p.text)))
+	b.Label(label)
+	b.Tooltip(label)
+	b.Children(func() {
+		ui.Text(glyph).Style(s.FontSize(fz(14)), s.TextColor(p.dim), s.SingleLine(true))
+	})
+	if disabled {
+		b.Disabled(true).Style(ui.LiveOpacity(0.35))
+		return
+	}
+	b.OnClick(func() {
+		run()
+	})
 }
 
 // npMenuItem 是菜单里的一条跳转项。禁用项不响应点击（对齐主项目 disabled 按钮）。
-func npMenuItem(c *ui.Context, label string, disabled bool, run func()) {
-	item := ui.ButtonBase(c).FillWidth().Padding(7, 10).Radius(8).Transition(hoverFade)
+func npMenuItem(p npPopPalette, label string, disabled bool, run func()) ui.Element {
+	return npMenuItemWithArrow(p, label, false, disabled, run)
+}
+
+// npMenuItemArrow 是带「›」提示的菜单项：点开次级菜单（如多歌手时的跳转歌手）。
+func npMenuItemArrow(p npPopPalette, label string, disabled bool, run func()) ui.Element {
+	return npMenuItemWithArrow(p, label, true, disabled, run)
+}
+
+func npMenuItemWithArrow(p npPopPalette, label string, arrow, disabled bool, run func()) ui.Element {
+	item := ui.ButtonBase().Style(s.Width(s.Fill), s.Padding(7, 10), s.Radius(8)).Style(hoverFade, s.Hover(s.Background(p.hover), s.TextColor(p.text)))
 	// 文字必须包进 item.Children：MyGo 的元素挂给当前构建栈的父节点，
 	// 不包就是按钮的兄弟，点文字命不中按钮。
-	var txt ui.Element
 	item.Children(func() {
-		// Grow(1) 把文字撑满行宽：ButtonBase 自带 .Center()，不撑的话
+		// Grow(1) 把文字撑满行宽：ButtonBase 自带 .Style(s.Align(s.Center), s.Justify(s.Center))，不撑的话
 		// 标签会在行里居中，跟主项目 .np-menu-item 的左对齐不符。
-		txt = ui.Text(c, label).FontSize(fz(13)).TextColor(npPopDim).Grow(1).
-			SingleLine().Ellipsis("…")
+		ui.Text(label).Style(s.FontSize(fz(13)), s.TextColor(p.dim), s.Grow(1), s.SingleLine(true), s.Ellipsis("…"))
+		if arrow {
+			ui.Text("›").Style(s.FontSize(fz(13)), s.TextColor(p.dim), s.SingleLine(true))
+		}
 	})
 	if disabled {
-		item.Disabled(true).Opacity(0.45)
-		return
+		item.Disabled(true).Style(ui.LiveOpacity(0.45))
+		return item
 	}
-	if item.Hovered() {
-		item.Background(npPopHover)
-		txt.TextColor(npPopText)
-	}
-	if item.Clicked() {
+	item.OnClick(func() {
 		run()
-	}
+	})
+	return item
 }
 
 // npMenuEmpty 是菜单的空态行（主项目 .np-menu-empty）。
-func npMenuEmpty(c *ui.Context, text string) {
-	ui.Text(c, text).FontSize(fz(12)).TextColor(npPopText2).SingleLine()
+func npMenuEmpty(p npPopPalette, text string) {
+	ui.Text(text).Style(s.FontSize(fz(12)), s.TextColor(p.text2), s.SingleLine(true))
 }
 
 // ===== 音质胶囊：只读音频流信息浮窗 =====
 
 // npQualityInfo 是音质胶囊的浮窗：展示当前播放流的参数，不改任何设置。
-func (a *App) npQualityInfo(c *ui.Context, anchor ui.Element) {
-	ui.PopoverBase(c, anchor, &a.npQInfoOpen, func(panel ui.Element) {
+func (a *App) npQualityInfo(anchor ui.Element) {
+	p := npPopFor(ui.Current().Theme())
+	ui.PopoverBase(anchor, a.npQInfoOpen, func(panel ui.Element) {
 		npAttachAbove(panel, anchor)
-		npPopPanel(ui.Column(c).MinWidth(228).Padding(10, 12)).Children(func() {
-			a.npQInfoBody(c)
+		npPopPanel(p, ui.Column().Style(s.MinWidth(228), s.Padding(10, 12))).Children(func() {
+			a.npQInfoBody(p)
 		})
-	})
+	}, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: 8})
 }
 
 // npQInfoBody 浮窗内容：标题 + 档位徽标 + 参数行（或空态）。
 // 流参数不占 resolve 协商的关键路径——浮窗开着才探测，回来前先给「探测中…」。
-func (a *App) npQInfoBody(c *ui.Context) {
+func (a *App) npQInfoBody(p npPopPalette) {
 	_, hasCur := a.PL.Current()
 	st := a.PL.Stream()
 
-	head := ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(14)
+	head := ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(14))
 	head.Children(func() {
-		ui.Text(c, "音频流信息").FontSize(fz(11)).TextColor(npPopText2).Grow(1)
+		ui.Text("音频流信息").Style(s.FontSize(fz(11)), s.TextColor(p.text2), s.Grow(1))
 		if hasCur && st != nil {
 			// 档位徽标（主项目 qi-tier）：回退了要写明，不然对不上播放条的 ↓ 前缀。
 			label := st.TierLabel
@@ -213,47 +305,46 @@ func (a *App) npQInfoBody(c *ui.Context) {
 			if st.Degraded {
 				label += "（已回退）"
 			}
-			ui.Text(c, label).FontSize(fz(11)).FontWeight(600).TextColor(npPopDim)
+			ui.Text(label).Style(s.FontSize(fz(11)), s.FontWeight(600), s.TextColor(p.dim))
 		}
 	})
-	ui.Box(c).FillWidth().Height(1).Background(npPopLine)
+	ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(p.line))
 
 	switch {
 	case !hasCur:
-		npQIEmpty(c, "未在播放")
+		npQIEmpty(p, "未在播放")
 	case st == nil || st.URL == "":
-		npQIEmpty(c, "等待播放流…")
+		npQIEmpty(p, "等待播放流…")
 	default:
-		state, info := a.npQInfo.lookup(st.URL, st.Size, a.PL.Duration(), a.invalidate)
+		state, info := a.npQInfo.lookup(st.URL, st.Size, a.PL.Duration(), a.viewCallback(a.qinfoRedraw))
 		if state != qinfoDone {
-			npQIEmpty(c, "探测中…")
+			npQIEmpty(p, "探测中…")
 			return
 		}
 		if info == nil {
-			npQIEmpty(c, "流信息不可用")
+			npQIEmpty(p, "流信息不可用")
 			return
 		}
-		npQIRow(c, "编码格式", info.Codec)
-		npQIRow(c, "采样率", info.FmtSampleRate())
-		npQIRow(c, "采样精度", info.FmtBitDepth())
-		npQIRow(c, "码率", info.FmtBitrate())
-		npQIRow(c, "声道", info.FmtChannels())
+		npQIRow(p, "编码格式", info.Codec)
+		npQIRow(p, "采样率", info.FmtSampleRate())
+		npQIRow(p, "采样精度", info.FmtBitDepth())
+		npQIRow(p, "码率", info.FmtBitrate())
+		npQIRow(p, "声道", info.FmtChannels())
 	}
 }
 
 // npQIRow 是参数行：左标签、右数值（主项目 qi-row 的两栏形态）。
-func npQIRow(c *ui.Context, label, value string) {
-	row := ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(16).Padding(3, 2)
+func npQIRow(p npPopPalette, label, value string) {
+	row := ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(16), s.Padding(3, 2))
 	row.Children(func() {
-		ui.Text(c, label).FontSize(fz(12.5)).TextColor(npPopText2).SingleLine()
-		ui.Spacer(c)
-		ui.Text(c, value).FontSize(fz(12.5)).FontWeight(500).TextColor(npPopText).
-			SingleLine().Ellipsis("…")
+		ui.Text(label).Style(s.FontSize(fz(12.5)), s.TextColor(p.text2), s.SingleLine(true))
+		ui.Spacer()
+		ui.Text(value).Style(s.FontSize(fz(12.5)), s.FontWeight(500), s.TextColor(p.text), s.SingleLine(true), s.Ellipsis("…"))
 	})
 }
 
-func npQIEmpty(c *ui.Context, text string) {
-	ui.Text(c, text).FontSize(fz(12)).TextColor(npPopText2).SingleLine()
+func npQIEmpty(p npPopPalette, text string) {
+	ui.Text(text).Style(s.FontSize(fz(12)), s.TextColor(p.text2), s.SingleLine(true))
 }
 
 // ===== 流参数探测缓存 =====
@@ -266,6 +357,11 @@ const (
 
 // streamFetch 是流参数探测入口，测试可替换。
 var streamFetch = streaminfo.Fetch
+
+// qinfoRedraw 是流参数探测回来后的重绘入口：这份数据只服务音频流信息浮窗，
+// 所以浮窗开着时必须照常重建，否则它会一直停在「探测中…」；浮窗没开时按普通
+// 后台回填处理，不为它把此刻开着的另一个浮层拆掉（见 invalidateOverlayData）。
+func (a *App) qinfoRedraw() { a.invalidateOverlayData(a.npQInfoOpen) }
 
 // qinfoProbe 缓存一条流的探测结果：探测在后台跑（HTTP Range 取文件头），
 // 回来后 invalidate 重绘。UI 线程只在锁内读写元数据，探测结果一次落定。

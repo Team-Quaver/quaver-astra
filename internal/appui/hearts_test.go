@@ -64,6 +64,7 @@ func heartsTestApp(t *testing.T, route string) (*App, *ui.Tester) {
 		playlist:      map[int64]*playlistState{},
 		lastLyricLine: -2,
 	}
+	app.initSignals()
 	return app, ui.NewTester(app.View, testWinW, testWinH)
 }
 
@@ -113,12 +114,14 @@ func TestPlayerBarHeartReflectsLoved(t *testing.T) {
 	}
 
 	app.PL.PlayList([]player.Song{{Mid: "m1", Title: "稻香", Artists: "周杰伦", Interval: 239}}, 0)
+	app.invalidate()
 	tester.Frame()
 	if _, ok := tester.Find("取消收藏"); !ok {
 		t.Fatalf("播放条上正在播放的收藏曲应是实心红心；当前帧文本：%v", tester.Texts())
 	}
 
 	app.PL.PlayList([]player.Song{{Mid: "mX", Title: "没收藏的歌", Artists: "周杰伦", Interval: 200}}, 0)
+	app.invalidate()
 	tester.Frame()
 	if _, ok := tester.Find("收藏"); !ok {
 		t.Fatalf("播放条上未收藏的歌应有空心红心；当前帧文本：%v", tester.Texts())

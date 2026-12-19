@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -205,7 +206,7 @@ func TestDocumentSave(t *testing.T) {
 	<-writing
 	d.Set("four")
 	close(release)
-	if err := <-done; err != nil {
+	if err := wait.For(t, "the save to end", done); err != nil {
 		t.Fatal(err)
 	}
 	if readString(t, path) != "three" || !d.IsEdited() {
@@ -620,6 +621,40 @@ func TestDocumentReplaceAsks(t *testing.T) {
 	}
 }
 
+// TestDocumentRenameCase renames a document to its own name in other
+// case, which a disk that ignores case finds there already; a name
+// another file has is still refused.
+func TestDocumentRenameCase(t *testing.T) {
+	ds := testDocs(t, DocumentsOptions[string]{Autosave: AutosaveOff})
+	path := writeTemp(t, "note.txt", "x")
+	other := filepath.Join(filepath.Dir(path), "other.txt")
+	if err := os.WriteFile(other, []byte("y"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := ds.Open(path)
+	if err := d.Rename("note.txt"); err != nil || d.Path() != path {
+		t.Fatalf("rename to itself: %v, %s", err, d.Path())
+	}
+	if err := d.Rename("other.txt"); err == nil {
+		t.Fatal("renamed over another file")
+	}
+	if err := d.Rename("Note.txt"); err != nil {
+		t.Fatal(err)
+	}
+	renamed := filepath.Join(filepath.Dir(path), "Note.txt")
+	if d.Path() != renamed || readString(t, renamed) != "x" {
+		t.Fatalf("renamed to %s", d.Path())
+	}
+	entries, _ := os.ReadDir(filepath.Dir(path))
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if !slices.Contains(names, "Note.txt") || slices.Contains(names, "note.txt") {
+		t.Fatalf("folder holds %v", names)
+	}
+}
+
 // TestDocumentRenameToItself gives the dialog the document's own name
 // without its extension, which replaces nothing.
 func TestDocumentRenameToItself(t *testing.T) {
@@ -759,6 +794,65 @@ func TestDocumentLookFollowsRename(t *testing.T) {
 	})
 	if d.State().Deleted {
 		t.Error("deleted")
+	}
+}
+
+// TestDocumentSaveAfterRename renames a document between when a save of
+// it begins, with its path, and when that writes: the save goes to the
+// renamed file, and its old one stays gone.
+func TestDocumentSaveAfterRename(t *testing.T) {
+	gone := func(t *testing.T, path string) {
+		t.Helper()
+		if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s is back: %v", filepath.Base(path), err)
+		}
+	}
+	for _, op := range []writeOp{writeSave, writeAutosave, writeOverwrite} {
+		t.Run(fmt.Sprint("op ", op), func(t *testing.T) {
+			ds := testDocs(t, DocumentsOptions[string]{Autosave: AutosaveOff})
+			path := writeTemp(t, "old.txt", "one")
+			d, _ := ds.Open(path)
+			d.Set("two")
+			if err := d.Rename("new.txt"); err != nil {
+				t.Fatal(err)
+			}
+			renamed := d.Path()
+			if _, err := d.write(path, op); err != nil {
+				t.Fatal(err)
+			}
+			if d.Path() != renamed || readString(t, renamed) != "two" || d.IsEdited() {
+				t.Errorf("the document is %s, edited %v, the renamed file has %q", d.Path(), d.IsEdited(), readString(t, renamed))
+			}
+			gone(t, path)
+		})
+	}
+	// The question about another app's change stays open meanwhile.
+	for button, want := range map[string]string{"Save Anyway": "mine", "Revert": "theirs, longer"} {
+		t.Run(button, func(t *testing.T) {
+			ds := testDocs(t, DocumentsOptions[string]{Autosave: AutosaveOff})
+			path := writeTemp(t, "old.txt", "one")
+			d, _ := ds.Open(path)
+			d.Set("mine")
+			if err := os.WriteFile(path, []byte("theirs, longer"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			onMain(func() {
+				fb.OnMessageBox = func(o *platform.MessageBoxOptions) platform.MessageBoxResult {
+					if err := d.Rename("new.txt"); err != nil {
+						t.Error(err)
+					}
+					return platform.MessageBoxResult{Response: slices.Index(o.Buttons, button)}
+				}
+			})
+			if err := d.Save(); err != nil {
+				t.Fatal(err)
+			}
+			renamed := filepath.Join(filepath.Dir(path), "new.txt")
+			if d.Path() != renamed || readString(t, renamed) != want || d.Content() != want {
+				t.Errorf("the document is %s with %q, the renamed file has %q", d.Path(), d.Content(), readString(t, renamed))
+			}
+			gone(t, path)
+		})
 	}
 }
 
@@ -917,5 +1011,24 @@ func TestUntitledNumber(t *testing.T) {
 	}
 	if got := untitledName(3); got != "Untitled 3" || untitledNumber(got) != 3 {
 		t.Errorf("untitledName(3) = %q", got)
+	}
+}
+
+// The files an app with documents is started with open as documents of
+// their kind, without fileAssociations or SetOpenFileExtensions: as from
+// a terminal, or mygo dev, before the app is packaged.
+func TestDocumentFilesOnTheCommandLine(t *testing.T) {
+	defer func(s string) { packageFileExtensions = s }(packageFileExtensions)
+	packageFileExtensions = ""
+	testDocs(t, DocumentsOptions[string]{Types: []DocumentType{{Name: "Sketch", Extensions: []string{"Sketchy"}}}})
+	dir := t.TempDir()
+	for _, f := range []string{"a.sketchy", "b.png"} {
+		if err := os.WriteFile(filepath.Join(dir, f), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := fileArgs([]string{"a.sketchy", "b.png"}, dir)
+	if want := []string{filepath.Join(dir, "a.sketchy")}; !slices.Equal(got, want) {
+		t.Errorf("fileArgs = %q, want %q", got, want)
 	}
 }

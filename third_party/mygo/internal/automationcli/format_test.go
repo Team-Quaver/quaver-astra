@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-func f(v float64) *float64 { return &v }
-
 func TestLine(t *testing.T) {
 	for _, c := range []struct {
 		n    node
@@ -24,8 +22,8 @@ func TestLine(t *testing.T) {
 		{node{ID: "5", Role: "button", Key: json.RawMessage(`"a b"`)}, false, `[button] key="a b"`},
 		{node{ID: "5", Role: "listItem", Key: json.RawMessage(`7`)}, false, `[listItem] key=7`},
 		// A slider's value, when it has no text for it.
-		{node{ID: "6", Role: "slider", Label: "Volume", Min: f(0), Max: f(1), Now: f(0.25), Step: f(0.05)}, false, `[slider] "Volume" value=0.25`},
-		{node{ID: "6", Role: "slider", Label: "Volume", Min: f(0), Max: f(1), Now: f(0.25), Step: f(0.05)}, true, `[slider] "Volume" value=0.25 range=0..1 step=0.05 bounds=0,0,0x0 id=6`},
+		{node{ID: "6", Role: "slider", Label: "Volume", Min: new(float64(0)), Max: new(float64(1)), Now: new(0.25), Step: new(0.05)}, false, `[slider] "Volume" value=0.25`},
+		{node{ID: "6", Role: "slider", Label: "Volume", Min: new(float64(0)), Max: new(float64(1)), Now: new(0.25), Step: new(0.05)}, true, `[slider] "Volume" value=0.25 range=0..1 step=0.05 bounds=0,0,0x0 id=6`},
 		{node{ID: "7", Role: "group", WebView: true}, false, `[group] webview`},
 		// What its suggestions complete, after its states.
 		{node{ID: "10", Role: "comboBox", Label: "City", States: []string{"focusable", "expanded"}, Complete: "list"}, false, `[comboBox] "City" expanded autocomplete=list`},
@@ -69,7 +67,7 @@ func TestLongText(t *testing.T) {
 // TestKeys checks that a key, as lines write it, is a selector that
 // names it.
 func TestKeys(t *testing.T) {
-	for _, k := range []string{`"add"`, `"a b"`, `"true"`, `"5"`, `5`, `true`, `"row/1"`, `"null"`, `""`} {
+	for _, k := range []string{`"add"`, `"a b"`, `"true"`, `"5"`, `5`, `true`, `"row/1"`, `"null"`, `""`, `"R&D"`, `"a<b>"`, `"é"`} {
 		text := keyText(json.RawMessage(k))
 		if got := string(keyJSON(text)); got != k {
 			t.Errorf("key %s writes %s, which selects %s", k, text, got)

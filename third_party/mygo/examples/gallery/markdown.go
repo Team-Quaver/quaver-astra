@@ -4,6 +4,7 @@ import (
 	"math/rand/v2"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 )
@@ -21,13 +22,10 @@ const markdownSample = "## Streaming Markdown\n\n" +
 	"   - [ ] take over the world\n\n" +
 	"> Text can be selected across blocks, and copied as text or, from the context menu, as Markdown.\n\n" +
 	"```go\n" +
-	"// Stream shows a reply as it comes, and View once it is done.\n" +
-	"func message(c *ui.Context, m *Message) {\n" +
-	"\tif m.Done {\n" +
-	"\t\tmarkdown.View(c, m.Text, &app.md)\n" +
-	"\t} else {\n" +
-	"\t\tmarkdown.Stream(c, m.Text, &app.md)\n" +
-	"\t}\n" +
+	"// message shows a reply as it streams in, and settles once it is done:\n" +
+	"// m.Text and m.Done are signals.\n" +
+	"func message(m *Message) {\n" +
+	"\tmarkdown.Stream(m.Text, m.Done, &app.md)\n" +
 	"}\n" +
 	"```\n\n" +
 	"| Renderer | Streaming | Selection |\n" +
@@ -38,80 +36,68 @@ const markdownSample = "## Streaming Markdown\n\n" +
 	"---\n\n" +
 	"[^1]: Like this one.\n"
 
-// markdownDemo is the state of the Markdown page.
-type markdownDemo struct {
-	opts   markdown.Options
-	text   string
-	done   bool
-	unit   int
-	wrap   bool
-	stream int // the stream going on, so that a new one stops it
-	shown  bool
-}
-
 var (
 	revealNames = []string{"Word", "Character", "Sentence", "Line", "Paragraph", "At once"}
 	revealUnits = []markdown.RevealUnit{markdown.ByWord, markdown.ByCharacter, markdown.BySentence, markdown.ByLine, markdown.ByParagraph, markdown.AtOnce}
+	mdControls  = s.Of(s.Direction(s.Horizontal), s.Gap(12), s.Align(s.Center))
+	mdBox       = s.Of(s.Padding(20, 24), s.Radius(10), s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+		s.Background(s.Palette.Background), s.MaxWidth(760))
 )
 
-func (g *gallery) markdownPage(c *ui.Context) {
-	m := &g.md
-	if !m.shown {
-		m.text, m.done, m.shown = markdownSample, true, true
-	}
-	t := c.Theme()
-	ui.Text(c, "markdown.View shows Markdown, and markdown.Stream a reply as it streams in, at an even pace, fading in.").TextColor(t.TextMuted)
-	ui.Row(c).Gap(12).AlignItems(ui.Center).Wrap().Children(func() {
-		if ui.PrimaryButton(c, "Stream it").Clicked() {
-			g.streamMarkdown()
-		}
-		ui.Segmented(c, &m.unit, revealNames...)
-		ui.Checkbox(c, &m.wrap, "Wrap code")
+func (g *gallery) markdownPage() {
+	var opts markdown.Options
+	unit, wrap := ui.NewSignal(0), ui.NewSignal(false)
+	// A stream counts the streams started: each streams the sample anew.
+	stream := ui.NewSignal(0)
+	ui.Effect(func() {
+		opts.Reveal = &markdown.Reveal{Unit: revealUnits[unit.Get()]}
+		opts.WrapCode = wrap.Get()
 	})
-	m.opts.Reveal = &markdown.Reveal{Unit: revealUnits[m.unit]}
-	m.opts.WrapCode = m.wrap
-	box := ui.Column(c).Padding(20, 24).Radius(t.Radius+4).Border(1, t.Border).Background(t.Background).MaxWidth(760)
-	box.Children(func() {
-		if m.done {
-			markdown.View(c, m.text, &m.opts)
-		} else {
-			markdown.Stream(c, m.text, &m.opts)
-		}
+	ui.Text("markdown.View shows Markdown, and markdown.Stream a reply as it streams in, at an even pace, fading in.").Style(muted)
+	ui.Row().Style(mdControls).Children(func() {
+		ui.PrimaryButton("Stream it").OnClick(func() { stream.Update(inc) })
+		ui.Segmented(unit, revealNames...).Label("Stream by")
+		ui.Checkbox(wrap, "Wrap code")
+	})
+	ui.Column().Style(mdBox).Children(func() {
+		ui.Dynamic(func() {
+			if stream.Get() == 0 {
+				markdown.View(markdownSample, &opts)
+				return
+			}
+			text, done := ui.NewSignal(""), ui.NewSignal(false)
+			streamInto(text, done)
+			markdown.Stream(text, done, &opts)
+		})
 	})
 }
 
-// streamMarkdown streams the sample in, a few bytes at a time, at the
-// uneven pace of a language model's tokens.
-func (g *gallery) streamMarkdown() {
-	m := &g.md
-	m.stream++
-	id := m.stream
-	m.text, m.done = "", false
-	if g.win == nil {
-		m.text, m.done = markdownSample, true
-		return
-	}
-	go func() {
-		src := markdownSample
-		for i := 0; i < len(src); {
-			// Tokens of 1 to 8 bytes, in bursts.
-			n := min(len(src)-i, 1+rand.IntN(8))
-			for n < len(src)-i && src[i+n]&0xC0 == 0x80 {
-				n++
-			}
-			i += n
-			text := src[:i]
-			time.Sleep(time.Duration(10+rand.IntN(40)) * time.Millisecond)
-			g.win.Update(func() {
-				if m.stream == id {
-					m.text = text
-				}
-			})
+// streamInto streams the sample into text, a few bytes at a time, at the
+// uneven pace of a language model's tokens, on the window's clock, and
+// sets done at its end. The stream stops as the part streaming goes.
+func streamInto(text *ui.Signal[string], done *ui.Signal[bool]) {
+	c := ui.Current()
+	r := rand.New(rand.NewPCG(3, 4))
+	var cancel func()
+	ui.OnCleanup(func() {
+		if cancel != nil {
+			cancel()
 		}
-		g.win.Update(func() {
-			if m.stream == id {
-				m.done = true
-			}
-		})
-	}()
+	})
+	var step func()
+	step = func() {
+		src, i := markdownSample, len(text.Peek())
+		// Tokens of 1 to 8 bytes.
+		n := min(len(src)-i, 1+r.IntN(8))
+		for n < len(src)-i && src[i+n]&0xC0 == 0x80 {
+			n++
+		}
+		text.Set(src[:i+n])
+		if i+n == len(src) {
+			done.Set(true)
+			return
+		}
+		cancel = c.After(time.Duration(10+r.IntN(40))*time.Millisecond, step)
+	}
+	cancel = c.After(0, step)
 }

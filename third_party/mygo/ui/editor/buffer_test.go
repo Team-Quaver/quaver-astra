@@ -122,7 +122,7 @@ func TestBufferResetKeepsTheEditorsPlace(t *testing.T) {
 	diag := Diagnostic{Start: at(256, 1), End: at(256, 4), Message: "unused"}
 	st.SetDiagnostics(st.Buffer.Version(), []Diagnostic{diag})
 	st.SetInlays([]Inlay{{Offset: at(241, 1), Text: "hint"}})
-	st.SetBlocks([]Block{{Line: 240, Content: func(*ui.Context, ui.Element, Block) {}}})
+	st.SetBlocks([]Block{{Line: 240, Content: func(ui.Element, Block) {}}})
 	st.SetLineStyles([]LineStyle{{Line: 245, LineHeight: 2}})
 	ct.tt.Frame()
 	// Line 201, the first after the lines that change, at the top.

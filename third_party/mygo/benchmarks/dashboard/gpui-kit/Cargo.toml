@@ -1,0 +1,15 @@
+# From gui-bench (Apache-2.0), changed for MyGo's benchmarks: see benchmarks/dashboard/NOTICE.
+[package]
+name = "gpui-kit-bench"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[workspace]
+
+[dependencies]
+gpui-kit = "0.11.0"
+
+[profile.release]
+debug = 1

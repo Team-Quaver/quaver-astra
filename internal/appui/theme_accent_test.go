@@ -5,21 +5,29 @@ import (
 
 	"github.com/Team-Quaver/quaver-astra/internal/colorprobe"
 	"github.com/Team-Quaver/quaver-astra/internal/conf"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 func TestAccentModes(t *testing.T) {
 	app := &App{Conf: conf.Open(t.TempDir())}
+	app.initSignals()
 	app.Conf.Set("Style.Theme", "light")
 
 	var got *ui.Theme
-	tester := ui.NewTester(func(c *ui.Context) {
-		got = app.buildTheme(c)
-		c.SetTheme(got)
+	refresh := ui.NewSignal(0)
+	tester := ui.NewTester(func() {
+		ui.Dynamic(func() {
+			refresh.Get()
+			c := ui.Current()
+			got = app.buildTheme()
+			c.SetTheme(got)
+		})
 	}, 320, 200)
 	frame := func() *ui.Theme {
 		t.Helper()
 		got = nil
+		refresh.Update(func(n int) int { return n + 1 })
 		tester.Frame()
 		if got == nil {
 			t.Fatal("视图没有运行")
@@ -30,7 +38,7 @@ func TestAccentModes(t *testing.T) {
 	if th := frame(); th.Accent != defaultAccent || app.glowNow != defaultAccent {
 		t.Fatalf("默认高亮色 = %v / %v，期望青色 %v", th.Accent, app.glowNow, defaultAccent)
 	}
-	if th := got; th.AccentText != ui.Hex("#18181b") {
+	if th := got; th.AccentText != s.Hex("#18181b") {
 		t.Errorf("默认青色上的文字 = %v，期望深色文字", th.AccentText)
 	}
 
@@ -42,19 +50,19 @@ func TestAccentModes(t *testing.T) {
 		t.Errorf("封面高亮色 = %v / %v，期望 %v / %v", th.Accent, app.glowNow, wantCover, wantGlow)
 	}
 
-	system := ui.RGBA(250, 204, 21, 0.4)
+	system := s.RGBA(250, 204, 21, 0.4)
 	app.Conf.Set(accentModeKey, "system")
 	tester.SetPreferences(ui.Preferences{Accent: system})
-	if got.Accent != ui.RGB(250, 204, 21) || app.glowNow != ui.RGB(250, 204, 21) {
+	if got.Accent != s.RGB(250, 204, 21) || app.glowNow != s.RGB(250, 204, 21) {
 		t.Errorf("系统高亮色 = %v / %v，期望不透明的系统色", got.Accent, app.glowNow)
 	}
-	if got.AccentText != ui.Hex("#18181b") {
+	if got.AccentText != s.Hex("#18181b") {
 		t.Errorf("亮系统色上的文字 = %v，期望深色文字", got.AccentText)
 	}
 
 	app.Conf.Set(accentModeKey, "custom")
 	app.Conf.Set(accentCustomKey, "#7c3aed80")
-	if th := frame(); th.Accent != ui.Hex("#7c3aed") || app.glowNow != ui.Hex("#7c3aed") {
+	if th := frame(); th.Accent != s.Hex("#7c3aed") || app.glowNow != s.Hex("#7c3aed") {
 		t.Errorf("自定义高亮色 = %v / %v，期望 #7c3aed", th.Accent, app.glowNow)
 	}
 
@@ -71,9 +79,10 @@ func TestAccentModes(t *testing.T) {
 
 func TestSystemAccentFallsBackWhenDesktopHasNone(t *testing.T) {
 	app := &App{Conf: conf.Open(t.TempDir())}
+	app.initSignals()
 	app.Conf.Set(accentModeKey, "system")
-	var got ui.Color
-	tester := ui.NewTester(func(c *ui.Context) { got, _ = app.configuredAccent(c) }, 200, 100)
+	var got s.Color
+	tester := ui.NewTester(func() { got, _ = app.configuredAccent() }, 200, 100)
 	tester.SetPreferences(ui.Preferences{})
 	if got != defaultAccent {
 		t.Fatalf("无系统高亮色时得到 %v，期望 %v", got, defaultAccent)
@@ -83,16 +92,16 @@ func TestSystemAccentFallsBackWhenDesktopHasNone(t *testing.T) {
 func TestParseAccentColor(t *testing.T) {
 	for _, tc := range []struct {
 		in   string
-		want ui.Color
+		want s.Color
 		ok   bool
 	}{
-		{"#0cf", ui.Hex("#00ccff"), true},
-		{"abcd", ui.Hex("#aabbcc"), true},
-		{"112233", ui.Hex("#112233"), true},
-		{"#11223344", ui.Hex("#112233"), true},
-		{"#12xz", ui.Color{}, false},
-		{"#112233zz", ui.Color{}, false},
-		{"", ui.Color{}, false},
+		{"#0cf", s.Hex("#00ccff"), true},
+		{"abcd", s.Hex("#aabbcc"), true},
+		{"112233", s.Hex("#112233"), true},
+		{"#11223344", s.Hex("#112233"), true},
+		{"#12xz", s.Color{}, false},
+		{"#112233zz", s.Color{}, false},
+		{"", s.Color{}, false},
 	} {
 		got, ok := parseAccentColor(tc.in)
 		if got != tc.want || ok != tc.ok {
@@ -127,7 +136,7 @@ func TestSettingsAccentSection(t *testing.T) {
 	mustFind(t, tester, "当前系统/GTK 主题未提供高亮色，已回退到默认青色。")
 
 	// 桌面给出系统色时，显示读到的（不透明）色值。
-	tester.SetPreferences(ui.Preferences{Accent: ui.RGB(0xfa, 0xcc, 0x15)})
+	tester.SetPreferences(ui.Preferences{Accent: s.RGB(0xfa, 0xcc, 0x15)})
 	tester.Frame()
 	mustFind(t, tester, "已读取系统/GTK 高亮色 #facc15")
 

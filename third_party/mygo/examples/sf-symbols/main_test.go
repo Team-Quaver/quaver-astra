@@ -20,23 +20,21 @@ func TestGallery(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if g.size != 3 || !g.natural || g.weight != 3 || !g.fill {
-		t.Errorf("size %d, natural %v, weight %d, fill %v: want 3, true, 3, true", g.size, g.natural, g.weight, g.fill)
+	if g.size.Peek() != 3 || !g.natural.Peek() || g.weight.Peek() != 3 || !g.fill.Peek() {
+		t.Errorf("size %d, natural %v, weight %d, fill %v: want 3, true, 3, true", g.size.Peek(), g.natural.Peek(), g.weight.Peek(), g.fill.Peek())
 	}
 }
 
 // The search keeps the names holding every word of it.
 func TestSearch(t *testing.T) {
 	g := newGallery([]string{"trash", "trash.fill", "trash.circle", "gearshape", "xmark.circle"})
-	g.query = "circle tr"
-	g.filter()
-	if len(g.shown) != 1 || g.shown[0] != "trash.circle" {
-		t.Errorf("shown %v, want [trash.circle]", g.shown)
+	g.query.Set("circle tr")
+	if shown := g.shown.Get(); len(shown) != 1 || shown[0].name != "trash.circle" {
+		t.Errorf("shown %v, want [trash.circle]", shown)
 	}
-	g.query = ""
-	g.filter()
-	if len(g.shown) != 5 {
-		t.Errorf("%d shown with no query, want 5", len(g.shown))
+	g.query.Set("")
+	if shown := g.shown.Get(); len(shown) != 5 {
+		t.Errorf("%d shown with no query, want 5", len(shown))
 	}
 }
 

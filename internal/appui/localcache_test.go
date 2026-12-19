@@ -18,10 +18,32 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// TestSettingsMiscSection 上报听歌音响力与缓存独立归到「杂项」，
+// 缓存位置与路径合在同一行块里展示。
+func TestSettingsMiscSection(t *testing.T) {
+	app := localCacheApp(t, &localCacheDirStub{})
+	tester := ui.NewTester(app.View, testWinW, testWinH)
+	tester.Frame()
+	if err := tester.Click("播放"); err != nil {
+		t.Fatalf("点不到「播放」标签：%v", err)
+	}
+	tester.Frame()
+	for _, label := range []string{"杂项", "上报每日听歌音响力", "本地音乐缓存", "缓存位置", "更改位置…"} {
+		if !tester.HasText(label) {
+			t.Fatalf("播放设置缺少 %q；文本：%v", label, tester.Texts())
+		}
+	}
+	// 没有写过配置时开关本身应显示为开。
+	if sig := app.settings.switches["上报每日听歌音响力"]; sig == nil || !sig.Get() {
+		t.Fatal("上报每日听歌音响力默认应显示为开启")
+	}
+}
+
 // TestLocalCacheSeedRespectsToggle 锁住「关掉缓存后不能再落盘」：
 // 种子只解析一次，若 getter 不看开关，关闭后仍会把内存里的种子送给后端。
 func TestLocalCacheSeedRespectsToggle(t *testing.T) {
 	app := &App{Conf: conf.Open(t.TempDir())}
+	app.initSignals()
 
 	// 缺省关闭：不生成种子，后端也拿不到缓存凭证。
 	if seed := app.localCacheSeed(); seed != "" {
@@ -146,7 +168,7 @@ func localCacheApp(t *testing.T, stub *localCacheDirStub) *App {
 // nil api 会 panic，而缓存面板不该依赖真的登录态。
 func localCacheAppAt(t *testing.T, base string) *App {
 	t.Helper()
-	return &App{
+	a := &App{
 		API:           backend.NewClient(base),
 		Conf:          conf.Open(t.TempDir()),
 		PL:            player.New(loggedBackend{}, nilEngine{}, &nullPrefs{}),
@@ -155,19 +177,27 @@ func localCacheAppAt(t *testing.T, base string) *App {
 		playlist:      map[int64]*playlistState{},
 		lastLyricLine: -2,
 	}
+	a.initSignals()
+	return a
 }
 
 // waitCacheNotice 等异步搬家回填（applyLocalCacheDir 在后台 goroutine 里发请求）。
 func waitCacheNotice(t *testing.T, app *App, substr string) {
 	t.Helper()
 	for i := 0; i < 300; i++ {
-		if !app.settings.localCache.moving && strings.Contains(app.settings.localCache.notice, substr) {
+		app.testMu.Lock()
+		ok := !app.settings.localCache.moving && strings.Contains(app.settings.localCache.notice, substr)
+		notice, moving := app.settings.localCache.notice, app.settings.localCache.moving
+		app.testMu.Unlock()
+		if ok {
+			// 锁建立的 happens-before 让调用方后续读状态字段在 -race 下安全。
 			return
+		}
+		if i == 299 {
+			t.Fatalf("等不到回执 %q；当前 notice=%q moving=%v", substr, notice, moving)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("等不到回执 %q；当前 notice=%q moving=%v", substr,
-		app.settings.localCache.notice, app.settings.localCache.moving)
 }
 
 // TestApplyLocalCacheDirPersistsAfterMove 换位置：目录下传给后端，配置只在

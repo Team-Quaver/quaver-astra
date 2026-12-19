@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package linux
 
@@ -175,9 +175,9 @@ func handlerSchemes(path string) []string {
 		return nil
 	}
 	var schemes []string
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range strings.SplitSeq(string(data), "\n") {
 		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "MimeType="); ok {
-			for _, m := range strings.Split(v, ";") {
+			for m := range strings.SplitSeq(v, ";") {
 				if s, ok := strings.CutPrefix(m, "x-scheme-handler/"); ok && s != "" {
 					schemes = append(schemes, s)
 				}
@@ -198,7 +198,7 @@ func mimeappsList() string {
 func mimeDefault(mime string) string {
 	data, _ := os.ReadFile(mimeappsList())
 	section := ""
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range strings.SplitSeq(string(data), "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "[") {
 			section = line

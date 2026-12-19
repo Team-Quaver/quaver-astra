@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package linux
 
@@ -6,7 +6,11 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"sync"
+	"syscall"
+
+	"github.com/ebitengine/purego"
 
 	"github.com/egoist/mygo/internal/platform"
 )
@@ -31,12 +35,17 @@ var (
 )
 
 // loadLaunch binds what launches an application with the display's launch
-// context, apart from loadApps, which Shell's openers do without.
+// context (launchContext), apart from loadApps, which Shell's openers do
+// without.
 func loadLaunch() {
 	launchOnce.Do(func() {
 		mustBind(libGDK, &gdkDisplayGetAppLaunchContext, "gdk_display_get_app_launch_context")
 		mustBind(libGIO, &gAppLaunchContextGetStartupID, "g_app_launch_context_get_startup_notify_id")
 		mustBind(libGIO, &gAppLaunchContextLaunchFailed, "g_app_launch_context_launch_failed")
+		mustBind(libGIO, &gAppInfoGetExecutable, "g_app_info_get_executable")
+		// Bound with trays too, to the same function.
+		mustBind(libGLib, &gVariantGetInt32, "g_variant_get_int32")
+		cbLaunched = purego.NewCallback(launched) // scope.go
 	})
 }
 
@@ -88,13 +97,26 @@ func (shell) OpenApplication(path string) error {
 		return fmt.Errorf("mygo: %q is not a desktop entry of an application", path)
 	}
 	defer gObjectUnref(info)
-	ctx := gdkDisplayGetAppLaunchContext(gdkDisplayGetDefault())
+	ctx := launchContext()
 	defer gObjectUnref(ctx)
 	var gerr ptr
 	if !gAppInfoLaunch(info, 0, ctx, &gerr) {
 		return gErr(gerr)
 	}
 	return nil
+}
+
+// LaunchExecutable starts a program in its own session. A desktop entry
+// may activate an existing app over D-Bus and has its own Exec syntax.
+func LaunchExecutable(path string, options platform.LaunchOptions) error {
+	if strings.EqualFold(filepath.Ext(filepath.Clean(path)), ".desktop") {
+		return platform.Unsupported("mygo: a desktop entry cannot take launch options, use the executable path")
+	}
+	return options.Start(path, &syscall.SysProcAttr{Setsid: true}, func(pid int) {
+		if theBackend != nil {
+			moveToScope(pid, filepath.Base(path))
+		}
+	})
 }
 
 // DefaultApp returns the application that opens url: the default handler

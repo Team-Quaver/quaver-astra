@@ -60,7 +60,12 @@ func isGenerated(path string) bool {
 	if err != nil {
 		return false
 	}
-	return bytes.HasPrefix(data, []byte(goHeader))
+	prefix := strings.TrimSuffix(goHeader, "\n")
+	if !bytes.HasPrefix(data, []byte(prefix)) {
+		return false
+	}
+	rest := data[len(prefix):]
+	return bytes.HasPrefix(rest, []byte("\n")) || bytes.HasPrefix(rest, []byte("\r\n"))
 }
 
 type loader struct {

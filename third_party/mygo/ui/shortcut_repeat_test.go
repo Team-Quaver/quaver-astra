@@ -1,67 +1,47 @@
 package ui
 
-import "testing"
+import (
+	"testing"
 
-func TestShortcutRepeated(t *testing.T) {
-	steps, toggles := 0, 0
-	var seen []bool
-	tt := NewTester(func(c *Context) {
-		if c.Shortcut(0, KeyUp) {
-			steps++
-			seen = append(seen, c.ShortcutRepeated())
-		}
-		if c.Shortcut(0, KeyT) && !c.ShortcutRepeated() {
-			toggles++
-		}
-		Text(c, "view")
-	}, 100, 50)
-	tt.KeyDown(KeyUp)
-	tt.KeyRepeat(0, KeyUp)
-	tt.KeyRepeat(0, KeyUp)
-	tt.KeyUp(KeyUp)
-	if steps != 3 || len(seen) != 3 || seen[0] || !seen[1] || !seen[2] {
-		t.Fatalf("steps %d, repeats %v; want 3, [false true true]", steps, seen)
-	}
-	tt.KeyDown(KeyT)
-	tt.KeyRepeat(0, KeyT)
-	tt.KeyRepeat(0, KeyT)
-	tt.KeyUp(KeyT)
-	tt.Key(0, KeyT)
-	if toggles != 2 {
-		t.Fatalf("toggled %d times, want once a press: 2", toggles)
-	}
-	tt.Frame()
-	if tt.rt.shortcutRepeat {
-		t.Fatal("a frame no shortcut took a key in still tells a repeat")
-	}
-}
+	"github.com/egoist/mygo/style"
+)
 
+// The window's shortcut tells a key held down repeating from its first
+// press, and the element with the focus reads it from its keys.
 func TestShortcutRepeatedInActions(t *testing.T) {
 	var window, element []bool
-	tt := NewTester(func(c *Context) {
-		c.OnShortcut(0, KeyDown, func() { window = append(window, c.ShortcutRepeated()) })
-		ButtonBase(c).Size(40, 20).Label("list").Focus().
-			OnShortcut(0, KeyRight, func() { element = append(element, c.ShortcutRepeated()) })
+	tt := NewTester(func() {
+		c := Current()
+		Shortcut(0, KeyDown, func() { window = append(window, c.ShortcutRepeated()) })
+		Box().Style(style.Width(40), style.Height(20)).Label("list").Focusable().AutoFocus().
+			OnKey(func(k KeyEvent) bool {
+				if k.Key != KeyRight {
+					return false
+				}
+				element = append(element, k.Repeat)
+				return true
+			})
 	}, 100, 50)
-	tt.KeyDown(KeyDown)
+	tt.KeyPress(0, KeyDown)
 	tt.KeyRepeat(0, KeyDown)
 	tt.KeyRepeat(0, KeyRight)
 	tt.Key(0, KeyRight)
 	if len(window) != 2 || window[0] || !window[1] {
-		t.Fatalf("the window's action saw repeats %v, want [false true]", window)
+		t.Fatalf("the window's shortcut saw repeats %v, want [false true]", window)
 	}
 	if len(element) != 2 || !element[0] || element[1] {
-		t.Fatalf("the element's action saw repeats %v, want [true false]", element)
+		t.Fatalf("the element saw repeats %v, want [true false]", element)
 	}
 }
 
 func TestOverlayShortcutRepeated(t *testing.T) {
 	var seen []bool
-	tt := NewTester(func(c *Context) {
-		Overlay(c, func() {
-			if Box(c).Size(10, 10).OverlayShortcut(0, KeyEscape) {
+	tt := NewTester(func() {
+		c := Current()
+		Overlay(func() {
+			Box().Style(style.Width(10), style.Height(10)).OverlayShortcut(0, KeyEscape, func() {
 				seen = append(seen, c.ShortcutRepeated())
-			}
+			})
 		})
 	}, 100, 50)
 	tt.KeyRepeat(0, KeyEscape)
@@ -70,53 +50,67 @@ func TestOverlayShortcutRepeated(t *testing.T) {
 	}
 }
 
-// hint is a component that listens for its own key wherever it is built.
-func hint(c *Context, key Key, ran *int) {
-	c.OnWindowShortcut(Cmd, key, func() { *ran++ })
-	Text(c, "⌘K")
+// hint is a component that listens for its own key wherever it is made.
+func hint(key Key, ran *int) {
+	Shortcut(Cmd, key, func() { *ran++ })
+	Text("⌘K")
 }
 
+// A shortcut made deep in the tree runs with nothing focused; a key an
+// element there hears (OnKey) needs the focus in it.
 func TestOnWindowShortcutFromDeepInTheTree(t *testing.T) {
 	deep, scoped := 0, 0
-	tt := NewTester(func(c *Context) {
-		Column(c).Children(func() {
-			Column(c).Children(func() {
-				hint(c, KeyK, &deep)
-				c.OnShortcut(Cmd, KeyJ, func() { scoped++ })
+	tt := NewTester(func() {
+		Column().Children(func() {
+			Column().OnKey(func(k KeyEvent) bool {
+				if k.Key == KeyJ && k.Mods == Cmd {
+					scoped++
+					return true
+				}
+				return false
+			}).Children(func() {
+				hint(KeyK, &deep)
 			})
 		})
 	}, 100, 50)
 	tt.Key(Cmd, KeyK)
 	if deep != 1 {
-		t.Fatalf("a window shortcut built deep in the tree ran %d times with nothing focused", deep)
+		t.Fatalf("a window shortcut made deep in the tree ran %d times with nothing focused", deep)
 	}
 	tt.Key(Cmd, KeyJ)
 	if scoped != 0 {
-		t.Fatal("OnShortcut deep in the tree heard a key while its parent had no focus")
+		t.Fatal("an element deep in the tree heard a key while nothing in it had the focus")
 	}
 }
 
+// The element with the focus takes its key before the window's
+// shortcuts, and a modal dialog holds the shortcuts made behind it while
+// it shows.
 func TestOnWindowShortcutYieldsToTheFocusAndDialogs(t *testing.T) {
 	behind, inside, focused := 0, 0, 0
-	open := false
-	tt := NewTester(func(c *Context) {
-		Column(c).Children(func() {
-			Column(c).Children(func() {
-				hint(c, KeyK, &behind)
+	open := NewSignal(false)
+	tt := NewTester(func() {
+		Column().Children(func() {
+			Column().Children(func() {
+				hint(KeyK, &behind)
 			})
-			ButtonBase(c).Size(40, 20).Label("field").OnShortcut(Cmd, KeyL, func() { focused++ })
+			Box().Style(style.Width(40), style.Height(20)).Label("field").Focusable().OnKey(func(k KeyEvent) bool {
+				if k.Key == KeyL && k.Mods == Cmd {
+					focused++
+					return true
+				}
+				return false
+			})
 		})
-		c.OnWindowShortcut(Cmd, KeyL, func() { t.Error("the window took a key the focused element takes") })
-		if open {
-			Overlay(c, func() {
-				Box(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Modal().Children(func() {
-					Column(c).Children(func() {
-						hint(c, KeyI, &inside)
-						ButtonBase(c).Size(40, 20).Label("ok")
-					})
+		Shortcut(Cmd, KeyL, func() { t.Error("the window took a key the focused element takes") })
+		Show(open, func() {
+			Overlay(func() {
+				Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Modal().Children(func() {
+					hint(KeyI, &inside)
+					Button("ok")
 				})
 			})
-		}
+		})
 	}, 200, 100)
 	if err := tt.Click("field"); err != nil {
 		t.Fatal(err)
@@ -125,19 +119,17 @@ func TestOnWindowShortcutYieldsToTheFocusAndDialogs(t *testing.T) {
 	if focused != 1 {
 		t.Fatalf("the focused element took Cmd+L %d times", focused)
 	}
-	open = true
-	tt.Frame()
+	open.Set(true)
 	tt.Frame()
 	tt.Key(Cmd, KeyK)
 	if behind != 0 {
-		t.Fatal("a window shortcut built behind a dialog ran")
+		t.Fatal("a window shortcut made behind a dialog ran")
 	}
 	tt.Key(Cmd, KeyI)
 	if inside != 1 {
-		t.Fatalf("a window shortcut built in the dialog ran %d times", inside)
+		t.Fatalf("a window shortcut made in the dialog ran %d times", inside)
 	}
-	open = false
-	tt.Frame()
+	open.Set(false)
 	tt.Frame()
 	tt.Key(Cmd, KeyK)
 	if behind != 1 {

@@ -5,23 +5,31 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 )
+
+// keyAt presses the key at key's place on a layout that types no US key
+// there, as a Cyrillic one, with mods held.
+func keyAt(tt *Tester, mods Modifiers, key Key) {
+	tt.send(platform.SurfaceEvent{Kind: platform.KeyPressed, PhysicalKey: platform.Key(key), Mods: platform.Modifiers(mods)})
+	tt.send(platform.SurfaceEvent{Kind: platform.KeyReleased, PhysicalKey: platform.Key(key), Mods: platform.Modifiers(mods)})
+}
+
+func platformKeyEvent(key, physical Key) platform.SurfaceEvent {
+	return platform.SurfaceEvent{Kind: platform.KeyPressed, Key: platform.Key(key), PhysicalKey: platform.Key(physical)}
+}
 
 func TestPhysicalKeyMatchesShortcutOnOtherLayout(t *testing.T) {
 	hits := 0
-	tt := coreNewTester(func(c *context) {
-		if c.Shortcut(Super, KeyS) {
-			hits++
-		}
-	}, 200, 100)
+	tt := NewTester(func() { Shortcut(Super, KeyS, func() { hits++ }) }, 200, 100)
 	// Cmd+S on a Cyrillic layout: the layout types no US key.
-	tt.KeyAt(Super, KeyS)
+	keyAt(tt, Super, KeyS)
 	if hits != 1 {
 		t.Fatalf("physical Super+S matched %d times, want 1", hits)
 	}
 	// Without a command modifier the physical key is ignored.
-	tt.KeyAt(0, KeyS)
-	tt.KeyAt(Shift, KeyS)
+	keyAt(tt, 0, KeyS)
+	keyAt(tt, Shift, KeyS)
 	if hits != 1 {
 		t.Fatalf("unmodified physical S matched a shortcut: %d", hits)
 	}
@@ -39,12 +47,8 @@ func TestPhysicalPunctuationShortcutOnOtherLayout(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hits := 0
-			tt := coreNewTester(func(c *context) {
-				if c.Shortcut(tc.mods, tc.key) {
-					hits++
-				}
-			}, 200, 100)
-			tt.KeyAt(tc.mods, tc.key)
+			tt := NewTester(func() { Shortcut(tc.mods, tc.key, func() { hits++ }) }, 200, 100)
+			keyAt(tt, tc.mods, tc.key)
 			if hits != 1 {
 				t.Fatalf("physical %v at %v matched %d times, want 1", tc.mods, tc.key, hits)
 			}
@@ -53,84 +57,97 @@ func TestPhysicalPunctuationShortcutOnOtherLayout(t *testing.T) {
 }
 
 func TestPhysicalKeyKeepsCyrillicTyping(t *testing.T) {
-	text := "x"
-	tt := coreNewTester(func(c *context) {
-		coreTextInput(c, &text)
-	}, 300, 100)
+	text := NewSignal("x")
+	tt := NewTester(func() { TextInput(text) }, 300, 100)
 	tt.Key(0, KeyTab)
 	tt.Key(0, KeyEnd)
 	// A Cyrillic "ы" on the S key: KeyUnknown, physical S, text delivered.
 	tt.send(platformKeyEvent(KeyUnknown, KeyS))
 	tt.Type("ы")
-	if text != "xы" {
-		t.Fatalf("text = %q, want %q", text, "xы")
+	if text.Peek() != "xы" {
+		t.Fatalf("text = %q, want %q", text.Peek(), "xы")
 	}
 }
 
 func TestPhysicalKeyGeorgianShortcutAndTyping(t *testing.T) {
-	text, hits := "x", 0
-	tt := coreNewTester(func(c *context) {
-		if c.Shortcut(Super, KeyS) {
-			hits++
-		}
-		coreTextInput(c, &text)
+	text, hits := NewSignal("x"), 0
+	tt := NewTester(func() {
+		Shortcut(Super, KeyS, func() { hits++ })
+		TextInput(text)
 	}, 300, 100)
 	tt.Key(0, KeyTab)
 	tt.Key(0, KeyEnd)
 	// Georgian ს is on the physical S key, but has no US layout key.
-	tt.KeyAt(Super, KeyS)
+	keyAt(tt, Super, KeyS)
 	if hits != 1 {
 		t.Fatalf("physical Super+S on Georgian layout matched %d times, want 1", hits)
 	}
 	tt.send(platformKeyEvent(KeyUnknown, KeyS))
 	tt.Type("ს")
 	tt.send(platform.SurfaceEvent{Kind: platform.KeyReleased, PhysicalKey: platform.KeyS})
-	if text != "xს" || hits != 1 {
-		t.Fatalf("Georgian typing: text = %q, shortcut hits = %d; want %q and 1", text, hits, "xს")
+	if text.Peek() != "xს" || hits != 1 {
+		t.Fatalf("Georgian typing: text = %q, shortcut hits = %d; want %q and 1", text.Peek(), hits, "xს")
 	}
 }
 
 func TestPhysicalKeyJapaneseComposition(t *testing.T) {
-	text, composing, hits := "x", false, 0
-	tt := coreNewTester(func(c *context) {
-		if c.Shortcut(Super, KeyS) {
-			hits++
-		}
-		in := coreTextInputBase(c, &text).Width(100).Label("name")
-		composing = in.Composing()
+	text, hits := NewSignal("x"), 0
+	var in *TextInputElement
+	tt := NewTester(func() {
+		Shortcut(Super, KeyS, func() { hits++ })
+		in = TextInput(text)
+		in.Label("name").Style(style.Width(100))
 	}, 300, 100)
 	tt.Click("name")
 	tt.Key(0, KeyEnd)
 	tt.send(platformKeyEvent(KeyUnknown, KeyS))
 	tt.Compose("に", 1)
-	if !composing || text != "x" || hits != 0 {
-		t.Fatalf("during Japanese composition: composing = %v, text = %q, shortcuts = %d", composing, text, hits)
+	if !(in.ed.composing != "") || text.Peek() != "x" || hits != 0 {
+		t.Fatalf("during Japanese composition: composing = %v, text = %q, shortcuts = %d", (in.ed.composing != ""), text.Peek(), hits)
 	}
 	tt.send(platform.SurfaceEvent{Kind: platform.KeyReleased, PhysicalKey: platform.KeyS})
 	tt.Type("日本語")
-	if composing || text != "x日本語" || hits != 0 {
-		t.Fatalf("after Japanese commit: composing = %v, text = %q, shortcuts = %d", composing, text, hits)
+	if (in.ed.composing != "") || text.Peek() != "x日本語" || hits != 0 {
+		t.Fatalf("after Japanese commit: composing = %v, text = %q, shortcuts = %d", (in.ed.composing != ""), text.Peek(), hits)
 	}
 }
 
-func platformKeyEvent(key, physical Key) platform.SurfaceEvent {
-	return platform.SurfaceEvent{Kind: platform.KeyPressed, Key: platform.Key(key), PhysicalKey: platform.Key(physical)}
+// keyLog is a key pressed or let go of, as an element taking every key
+// hears it.
+type keyLog struct {
+	up  bool
+	key Key
+}
+
+// terminalKeys makes an element with the focus that takes every key and
+// hears their releases, as a terminal, logging them in got.
+func terminalKeys(got *[]keyLog) func() {
+	return func() {
+		Box().Style(style.Width(100), style.Height(100)).Label("Terminal").TextClient(releasesClient{got}).AutoFocus().
+			OnKey(func(k KeyEvent) bool {
+				*got = append(*got, keyLog{false, k.Key})
+				return true
+			})
+	}
+}
+
+// releasesClient is a TextClient that logs the keys let go of.
+type releasesClient struct{ got *[]keyLog }
+
+func (releasesClient) InsertText(string, bool, int, int)   {}
+func (releasesClient) Compose(string, int, bool, int, int) {}
+func (releasesClient) EndComposition()                     {}
+func (releasesClient) TextInputState() TextInputState {
+	return TextInputState{Caret: Rect{W: 1, H: 16}}
+}
+func (c releasesClient) KeyReleased(k KeyEvent) bool {
+	*c.got = append(*c.got, keyLog{true, k.Key})
+	return true
 }
 
 func TestPhysicalKeyReleaseMatchesItsPress(t *testing.T) {
-	type keyEv struct {
-		kind InputKind
-		key  Key
-	}
-	var got []keyEv
-	tt := coreNewTester(func(c *context) {
-		coreBox(c).Size(100, 100).Focusable().Label("Terminal").AutoFocus().HandleInput(func(ev InputEvent) bool {
-			if ev.Kind == InputKeyDown || ev.Kind == InputKeyUp {
-				got = append(got, keyEv{ev.Kind, ev.Key})
-			}
-			return true
-		})
-	}, 200, 100)
+	var got []keyLog
+	tt := NewTester(terminalKeys(&got), 200, 100)
 	press := func(kind platform.SurfaceEventKind, mods platform.Modifiers) {
 		tt.send(platform.SurfaceEvent{Kind: kind, PhysicalKey: platform.KeyS, Mods: mods})
 	}
@@ -141,22 +158,13 @@ func TestPhysicalKeyReleaseMatchesItsPress(t *testing.T) {
 	// Plain typing of ы: the release is not turned into S.
 	press(platform.KeyPressed, 0)
 	press(platform.KeyReleased, 0)
-	want := []keyEv{{InputKeyDown, KeyS}, {InputKeyDown, KeyUnknown}, {InputKeyUp, KeyS}, {InputKeyDown, KeyUnknown}, {InputKeyUp, KeyUnknown}}
-	if len(got) != len(want) {
+	want := []keyLog{{false, KeyS}, {false, KeyUnknown}, {true, KeyS}, {false, KeyUnknown}, {true, KeyUnknown}}
+	if !equalKeyLogs(got, want) {
 		t.Fatalf("events = %v, want %v", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("events = %v, want %v", got, want)
-		}
 	}
 }
 
 func TestPhysicalKeyReleaseAfterInterruptedPress(t *testing.T) {
-	type keyEv struct {
-		kind InputKind
-		key  Key
-	}
 	for _, tc := range []struct {
 		name     string
 		blur     bool
@@ -167,15 +175,8 @@ func TestPhysicalKeyReleaseAfterInterruptedPress(t *testing.T) {
 		{"blur and refocus before late release", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var got []keyEv
-			tt := coreNewTester(func(c *context) {
-				coreBox(c).Size(100, 100).Focusable().Label("Terminal").AutoFocus().HandleInput(func(ev InputEvent) bool {
-					if ev.Kind == InputKeyDown || ev.Kind == InputKeyUp {
-						got = append(got, keyEv{ev.Kind, ev.Key})
-					}
-					return true
-				})
-			}, 200, 100)
+			var got []keyLog
+			tt := NewTester(terminalKeys(&got), 200, 100)
 			tt.send(platform.SurfaceEvent{Kind: platform.KeyPressed, PhysicalKey: platform.KeyS, Mods: platform.ModCtrl})
 			if tc.blur {
 				tt.SetFocused(false)
@@ -185,35 +186,50 @@ func TestPhysicalKeyReleaseAfterInterruptedPress(t *testing.T) {
 				tt.send(platform.SurfaceEvent{Kind: platform.KeyPressed, PhysicalKey: platform.KeyS})
 			}
 			tt.send(platform.SurfaceEvent{Kind: platform.KeyReleased, PhysicalKey: platform.KeyS})
-			want := []keyEv{{InputKeyDown, KeyS}, {InputKeyUp, KeyUnknown}}
+			want := []keyLog{{false, KeyS}, {true, KeyUnknown}}
 			if tc.newPress {
-				want = []keyEv{{InputKeyDown, KeyS}, {InputKeyDown, KeyUnknown}, {InputKeyUp, KeyUnknown}}
+				want = []keyLog{{false, KeyS}, {false, KeyUnknown}, {true, KeyUnknown}}
 			}
-			if len(got) != len(want) {
+			if !equalKeyLogs(got, want) {
 				t.Fatalf("events = %v, want %v", got, want)
-			}
-			for i := range want {
-				if got[i] != want[i] {
-					t.Fatalf("events = %v, want %v", got, want)
-				}
 			}
 		})
 	}
 }
 
-// TestPasteAndMatchStyleFallsBack checks that a handler of edit commands
-// that knows only Paste gets Paste and Match Style as Paste, as before it
-// was a command of its own.
+func equalKeyLogs(a, b []keyLog) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// pasteClient is a TextClient whose commands know Paste alone.
+type pasteClient struct{ got *[]string }
+
+func (pasteClient) InsertText(string, bool, int, int)   {}
+func (pasteClient) Compose(string, int, bool, int, int) {}
+func (pasteClient) EndComposition()                     {}
+func (pasteClient) TextInputState() TextInputState      { return TextInputState{Caret: Rect{W: 1, H: 16}} }
+func (c pasteClient) Command(name string, run bool) bool {
+	if run {
+		*c.got = append(*c.got, name)
+	}
+	return name == "paste"
+}
+
+// TestPasteAndMatchStyleFallsBack checks that an editor whose commands
+// know only Paste gets Paste and Match Style as Paste, as before it was a
+// command of its own.
 func TestPasteAndMatchStyleFallsBack(t *testing.T) {
 	var got []string
-	tt := coreNewTester(func(c *context) {
-		coreBox(c).Size(100, 100).Focusable().Label("Terminal").AutoFocus().HandleInput(func(ev InputEvent) bool {
-			if ev.Kind == InputCommand {
-				got = append(got, ev.Text)
-				return ev.Text == "paste"
-			}
-			return false
-		})
+	tt := NewTester(func() {
+		Box().Style(style.Width(100), style.Height(100)).Label("Terminal").TextClient(pasteClient{&got}).AutoFocus()
 	}, 200, 200)
 	tt.Command("pasteAndMatchStyle")
 	if strings.Join(got, ",") != "pasteAndMatchStyle,paste" {

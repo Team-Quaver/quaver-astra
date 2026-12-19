@@ -2,106 +2,167 @@ package ui
 
 import (
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 )
 
-// TestRegionSeparatorRowHeader checks the roles of landmarks, a rule and
-// a row's header: a region or form is one only with a name, a search
-// landmark holds its field and button, an article holds its post, named
-// or not, a rule taller than wide runs up and down, and a row header is
-// named by its content.
-func TestRegionSeparatorRowHeader(t *testing.T) {
-	tt := coreNewTester(func(c *context) {
-		coreColumn(c).AlignItems(Start).Children(func() {
-			coreColumn(c).Role(RoleRegion).Label("Activity").Children(func() {
-				coreText(c, "Ann joined")
-			})
-			coreColumn(c).Role(RoleRegion).Children(func() {
-				coreText(c, "Unnamed")
-			})
-			coreColumn(c).Role(RoleForm).Label("Sign in").Children(func() {
-				coreText(c, "Password")
-			})
-			coreColumn(c).Role(RoleForm).Children(func() {
-				coreText(c, "Unnamed form")
-			})
-			coreRow(c).Role(RoleSearch).Label("Site search").Children(func() {
-				coreText(c, "Query").Role(RoleTextField)
-				coreText(c, "Go").Role(RoleButton)
-			})
-			coreColumn(c).Role(RoleArticle).Label("Post by Ann").Children(func() {
-				coreText(c, "Shipped the beta")
-			})
-			coreColumn(c).Role(RoleArticle).Children(func() {
-				coreText(c, "An unnamed post")
-			})
-			coreRow(c).Role(RoleToolbar).Label("Format").Height(20).Children(func() {
-				coreText(c, "Bold")
-				coreDivider(c).Role(RoleSeparator)
-				coreText(c, "Left")
-			})
-			coreDivider(c).Role(RoleSeparator).Width(100)
-			coreColumn(c).Role(RoleTable).Label("Prices").Children(func() {
-				coreRow(c).Role(RoleRow).Children(func() {
-					coreText(c, "Apples").Role(RoleRowHeader)
-					coreText(c, "3").Role(RoleCell)
+func wantTold(t *testing.T, what string, got []string, want ...string) {
+	t.Helper()
+	if !slices.Equal(got, want) {
+		t.Errorf("%s = %q, want %q", what, got, want)
+	}
+}
+
+// TestStatusRead checks that a status whose text changes is read out
+// once, and not again in the frames after it.
+func TestStatusRead(t *testing.T) {
+	saved := NewSignal(0)
+	tt := NewTester(func() {
+		Text(func() string { return "Saved " + strconv.Itoa(saved.Get()) + " files" }).Role(RoleStatus)
+	}, 300, 100)
+	tt.UseScreenReader()
+	tt.Frame()
+	wantTold(t, "Announcements at attach", tt.Announcements())
+	saved.Set(2)
+	tt.Frame()
+	wantTold(t, "Announcements", tt.Announcements(), "Saved 2 files")
+	tt.Frame()
+	tt.Frame()
+	wantTold(t, "Announcements later", tt.Announcements())
+	wantTold(t, "Alerts", tt.Alerts())
+}
+
+// TestStatusBeforeScreenReader checks that what a status showed before
+// the screen reader came is not read.
+func TestStatusBeforeScreenReader(t *testing.T) {
+	text := NewSignal("Ready")
+	tt := NewTester(func() { Text(text).Role(RoleStatus) }, 300, 100)
+	tt.Frame()
+	tt.UseScreenReader()
+	tt.Frame()
+	wantTold(t, "Announcements at attach", tt.Announcements())
+	text.Set("Done")
+	tt.Frame()
+	wantTold(t, "Announcements", tt.Announcements(), "Done")
+}
+
+// TestLogRead checks that what is added to a log is read once, its rows
+// read whole, and that the rows already there are not.
+func TestLogRead(t *testing.T) {
+	lines := NewSignalFunc([]string{"hi"}, slices.Equal[[]string])
+	tt := NewTester(func() {
+		Column().Role(RoleLog).Label("Chat").Children(func() {
+			For(lines, func(s string) string { return s }, func(s string) {
+				Row().Children(func() {
+					Text("Ann:")
+					Text(s)
 				})
 			})
 		})
-	}, 400, 300)
-	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
-	tree := tt.h.access
-	activity := accessNode(t, tree, platform.RoleRegion, "Activity")
-	if text := accessNode(t, tree, platform.RoleText, "Ann joined"); text.Parent < 0 || tree.Nodes[text.Parent].ID != activity.ID {
-		t.Errorf("the text is not in the region")
-	}
-	search := accessNode(t, tree, platform.RoleSearch, "Site search")
-	for _, name := range []string{"Query", "Go"} {
-		for _, n := range tree.Nodes {
-			if n.Label == name && (n.Parent < 0 || tree.Nodes[n.Parent].ID != search.ID) {
-				t.Errorf("%s is not in the search landmark", name)
-			}
-		}
-	}
-	post := accessNode(t, tree, platform.RoleArticle, "Post by Ann")
-	if text := accessNode(t, tree, platform.RoleText, "Shipped the beta"); text.Parent < 0 || tree.Nodes[text.Parent].ID != post.ID {
-		t.Errorf("the post's text is not in the article")
-	}
-	if text := accessNode(t, tree, platform.RoleText, "An unnamed post"); text.Parent < 0 || tree.Nodes[text.Parent].Role != platform.RoleArticle {
-		t.Errorf("an article without a name is not one")
-	}
-	for _, n := range tree.Nodes {
-		if n.Role == platform.RoleRegion && n.Label != "Activity" {
-			t.Errorf("a region without a name is a landmark: %+v", n)
-		}
-	}
-	form := accessNode(t, tree, platform.RoleForm, "Sign in")
-	if text := accessNode(t, tree, platform.RoleText, "Password"); text.Parent < 0 || tree.Nodes[text.Parent].ID != form.ID {
-		t.Errorf("the text is not in the form")
-	}
-	for _, n := range tree.Nodes {
-		if n.Role == platform.RoleForm && n.Label != "Sign in" {
-			t.Errorf("a form without a name is a landmark: %+v", n)
-		}
-	}
-	var rules []platform.AccessNode
-	for _, n := range tree.Nodes {
-		if n.Role == platform.RoleSeparator {
-			rules = append(rules, n)
-		}
-	}
-	if len(rules) != 2 {
-		t.Fatalf("%d separators, want 2", len(rules))
-	}
-	if rules[0].States&platform.AccessVertical == 0 || tree.Nodes[rules[0].Parent].Role != platform.RoleToolbar {
-		t.Errorf("the toolbar's rule: %+v", rules[0])
-	}
-	if rules[1].States&platform.AccessVertical != 0 {
-		t.Errorf("the rule across runs up and down: %+v", rules[1])
-	}
-	accessNode(t, tree, platform.RoleRowHeader, "Apples")
+	}, 300, 200)
+	tt.Frame()
+	tt.UseScreenReader()
+	tt.Frame()
+	lines.Set([]string{"hi", "hello again"})
+	tt.Frame()
+	wantTold(t, "Announcements", tt.Announcements(), "Ann: hello again")
+	tt.Frame()
+	wantTold(t, "Announcements later", tt.Announcements())
+}
+
+// TestAlertRead checks that an alert is read out at once as it shows, in
+// Alerts, not in Announcements, and once.
+func TestAlertRead(t *testing.T) {
+	show := NewSignal(false)
+	tt := NewTester(func() {
+		Text("Page")
+		Show(show.Get, func() { Text("Disk full").Role(RoleAlert) })
+	}, 300, 100)
+	tt.UseScreenReader()
+	tt.Frame()
+	show.Set(true)
+	tt.Frame()
+	wantTold(t, "Announcements", tt.Announcements())
+	wantTold(t, "Alerts", tt.Alerts(), "Disk full")
+	tt.Frame()
+	wantTold(t, "Alerts later", tt.Alerts())
+}
+
+// TestAnnounceAndStatus checks that an announcement and a status of one
+// frame are each read once, and that reading the tree between frames
+// neither swallows nor repeats them.
+func TestAnnounceAndStatus(t *testing.T) {
+	var c *Context
+	text := NewSignal("A")
+	tt := NewTester(func() {
+		c = Current()
+		Text(text).Role(RoleStatus)
+	}, 300, 100)
+	tt.UseScreenReader()
+	tt.Frame()
+	handle(func() {
+		text.Set("B")
+		c.Announce("Hello")
+	})
+	tt.Access()
+	tt.Frame()
+	got := tt.Announcements()
+	slices.Sort(got)
+	wantTold(t, "Announcements", got, "B", "Hello")
+	tt.Access()
+	tt.Frame()
+	wantTold(t, "Announcements later", tt.Announcements())
+}
+
+// TestStatusInsideLogReadOnce checks that a status inside a log is read
+// as the log's, not on its own as well.
+func TestStatusInsideLogReadOnce(t *testing.T) {
+	n := NewSignal(1)
+	tt := NewTester(func() {
+		Column().Role(RoleLog).Children(func() {
+			Text(func() string { return strconv.Itoa(n.Get()) + " new" }).Role(RoleStatus)
+		})
+	}, 300, 100)
+	tt.UseScreenReader()
+	tt.Frame()
+	n.Set(2)
+	tt.Frame()
+	wantTold(t, "Announcements", tt.Announcements())
+}
+
+// TestTesterAccessKeepsAnnouncements checks that reading the tree between
+// frames neither swallows nor repeats a status's announcement.
+func TestTesterAccessKeepsAnnouncements(t *testing.T) {
+	text := NewSignal("A")
+	tt := NewTester(func() { Text(text).Role(RoleStatus) }, 300, 100)
+	tt.UseScreenReader()
+	tt.Frame()
+	text.Set("B")
+	tt.Frame()
+	tt.AccessAll()
+	tt.AccessNamed("B")
+	tt.Frame()
+	tt.AccessAll()
+	wantTold(t, "Announcements", tt.Announcements(), "B")
+	tt.AccessAll()
+	wantTold(t, "Announcements later", tt.Announcements())
+}
+
+// TestTesterAnnouncementsWithoutScreenReader checks that what the app
+// announces is returned without a screen reader, once, and no alert is.
+func TestTesterAnnouncementsWithoutScreenReader(t *testing.T) {
+	tt := NewTester(func() {
+		c := Current()
+		Text("x").Role(RoleAlert)
+		Button("Go").OnClick(func() { c.Announce("Went") })
+	}, 300, 100)
+	tt.Click("Go")
+	wantTold(t, "Announcements", tt.Announcements(), "Went")
+	wantTold(t, "Announcements again", tt.Announcements())
+	wantTold(t, "Alerts", tt.Alerts())
 }
 
 // TestLiveRegions checks what logs and alerts read out: what a log gains
@@ -109,142 +170,219 @@ func TestRegionSeparatorRowHeader(t *testing.T) {
 // own, and an alert's text as it appears and as it changes, at once.
 // Timers and what was there as assistive technology came read nothing.
 func TestLiveRegions(t *testing.T) {
-	messages := []string{"Hi"}
-	var errText, clock string
-	clock = "5:00"
-	show := true
-	tt := coreNewTester(func(c *context) {
-		coreColumn(c).AlignItems(Start).Children(func() {
-			if show {
-				coreColumn(c).Role(RoleLog).Label("Messages").Children(func() {
-					for i, m := range messages {
-						coreRow(c).Key(i).Gap(4).Children(func() {
-							coreText(c, "Ann:")
-							coreText(c, m)
+	messages := NewSignalFunc([]string{"Hi"}, slices.Equal[[]string])
+	errText, clock := NewSignal(""), NewSignal("5:00")
+	show := NewSignal(true)
+	tt := NewTester(func() {
+		Column().Children(func() {
+			Show(show.Get, func() {
+				Column().Role(RoleLog).Label("Messages").Children(func() {
+					For(func() []int { return ints(len(messages.Get())) }, self, func(i int) {
+						Row().Style(style.Gap(4)).Children(func() {
+							Text("Ann:")
+							Text(func() string {
+								if m := messages.Get(); i < len(m) {
+									return m[i]
+								}
+								return ""
+							})
 						})
-					}
+					})
 				})
-			}
-			coreRow(c).Role(RoleTimer).Label("Time left").Children(func() {
-				coreText(c, clock)
 			})
-			if errText != "" {
-				coreText(c, errText).Role(RoleAlert)
-			}
-			coreColumn(c).Role(RoleAlert).Label("Saved")
+			Row().Role(RoleTimer).Label("Time left").Children(func() { Text(clock) })
+			Show(func() bool { return errText.Get() != "" }, func() { Text(errText).Role(RoleAlert) })
+			Column().Role(RoleAlert).Label("Saved")
 		})
 	}, 400, 300)
-	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
+	tt.UseScreenReader()
 	tt.Frame()
+	// What each frame read out: a frame that changes nothing sends no
+	// tree.
 	check := func(step string, announced, alerted []string) {
 		t.Helper()
-		tree := tt.h.access
-		if !slices.Equal(tree.Announcements, announced) {
-			t.Errorf("%s: announcements %q, want %q", step, tree.Announcements, announced)
+		if got := tt.Announcements(); !slices.Equal(got, announced) {
+			t.Errorf("%s: announcements %q, want %q", step, got, announced)
 		}
-		if !slices.Equal(tree.Alerts, alerted) {
-			t.Errorf("%s: alerts %q, want %q", step, tree.Alerts, alerted)
+		if got := tt.Alerts(); !slices.Equal(got, alerted) {
+			t.Errorf("%s: alerts %q, want %q", step, got, alerted)
 		}
 	}
 	check("as it came", nil, nil)
-	accessNode(t, tt.h.access, platform.RoleLog, "Messages")
-	accessNode(t, tt.h.access, platform.RoleTimer, "Time left")
+	accessNode(t, tt.Access(), RoleLog, "Messages")
+	accessNode(t, tt.Access(), RoleTimer, "Time left")
 
-	messages = append(messages, "How are you?")
-	clock = "4:59"
+	messages.Set([]string{"Hi", "How are you?"})
+	clock.Set("4:59")
 	tt.Frame()
 	check("a message", []string{"Ann: How are you?"}, nil)
 	tt.Frame()
 	check("nothing new", nil, nil)
 
-	errText = "Name is required"
+	errText.Set("Name is required")
 	tt.Frame()
 	check("an error", nil, []string{"Name is required"})
 	tt.Frame()
 	check("the same error", nil, nil)
-	errText = "Name is too long"
+	errText.Set("Name is too long")
 	tt.Frame()
 	check("another error", nil, []string{"Name is too long"})
 
 	// A log shown anew reads nothing of what it shows.
-	show = false
+	show.Set(false)
 	tt.Frame()
-	show = true
-	messages = append(messages, "Bye")
+	show.Set(true)
+	messages.Set([]string{"Hi", "How are you?", "Bye"})
 	tt.Frame()
 	check("the log again", nil, nil)
 }
 
 // TestStatusLiveRegion checks that a status reads out its whole text,
 // politely, when it changes: not as assistive technology came nor as the
-// status first shows, not when unchanged or emptied, and still when
-// another element appears before it; a status inside a log or an alert
-// is read as part of it.
+// status first shows, not when unchanged, and still when another element
+// appears before it; a status inside a log or an alert is read as part
+// of it.
 func TestStatusLiveRegion(t *testing.T) {
-	var selected, banner string
-	showStatus, extra, logged := true, false, false
-	tt := coreNewTester(func(c *context) {
-		coreColumn(c).AlignItems(Start).Children(func() {
-			if extra {
-				coreText(c, "Something new")
-			}
-			if showStatus {
-				coreRow(c).Key("sel").Role(RoleStatus).Gap(4).Children(func() {
-					coreText(c, selected)
-					coreText(c, "rows selected")
+	selected, banner := NewSignal("3"), NewSignal("")
+	showStatus, extra, logged := NewSignal(true), NewSignal(false), NewSignal(false)
+	tt := NewTester(func() {
+		Column().Children(func() {
+			Show(extra.Get, func() { Text("Something new") })
+			Show(showStatus.Get, func() {
+				Row().Role(RoleStatus).Style(style.Gap(4)).Children(func() {
+					Text(selected)
+					Text("rows selected")
 				})
-			}
-			if logged {
-				coreColumn(c).Key("log").Role(RoleLog).Label("Messages").Children(func() {
-					coreText(c, "Hi").Key(1)
-					coreText(c, selected).Role(RoleStatus).Key(2)
+			})
+			Show(logged.Get, func() {
+				Column().Role(RoleLog).Label("Messages").Children(func() {
+					Text("Hi")
+					Text(selected).Role(RoleStatus)
 				})
-			}
-			if banner != "" {
-				coreColumn(c).Role(RoleAlert).Children(func() {
-					coreText(c, banner).Role(RoleStatus)
-				})
-			}
+			})
+			Show(func() bool { return banner.Get() != "" }, func() {
+				Column().Role(RoleAlert).Children(func() { Text(banner).Role(RoleStatus) })
+			})
 		})
 	}, 400, 300)
-	selected = "3"
-	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
+	tt.UseScreenReader()
 	tt.Frame()
 	check := func(step string, announced ...string) {
 		t.Helper()
-		tree := tt.h.access
-		if !slices.Equal(tree.Announcements, announced) {
-			t.Errorf("%s: announcements %q, want %q", step, tree.Announcements, announced)
+		if got := tt.Announcements(); !slices.Equal(got, announced) {
+			t.Errorf("%s: announcements %q, want %q", step, got, announced)
 		}
 	}
 	check("as it came")
 	tt.Frame()
 	check("unchanged")
-	selected = "4"
+	selected.Set("4")
 	tt.Frame()
 	check("changed", "4 rows selected")
 	tt.Frame()
 	check("unchanged again")
 	// Another element appears before the status.
-	extra = true
-	selected = "5"
+	extra.Set(true)
+	selected.Set("5")
 	tt.Frame()
 	check("an element before", "5 rows selected")
 	// A status in a log or an alert is not read on its own.
-	logged = true
-	banner = "Saved"
+	logged.Set(true)
+	banner.Set("Saved")
 	tt.Frame()
 	check("inside others")
-	selected = "6"
+	selected.Set("6")
 	tt.Frame()
 	check("changed with others", "6 rows selected")
 	// A status shown anew reads nothing.
-	showStatus = false
+	showStatus.Set(false)
 	tt.Frame()
-	showStatus = true
-	selected = "7"
+	showStatus.Set(true)
+	selected.Set("7")
 	tt.Frame()
 	check("shown anew")
+}
+
+// TestRegionSeparatorRowHeader checks the roles of landmarks, a rule and
+// a row's header: a region or form is one only with a name, a search
+// landmark holds its field and button, an article holds its post, named
+// or not, a rule taller than wide runs up and down, and a row header is
+// named by its content.
+func TestRegionSeparatorRowHeader(t *testing.T) {
+	tt := NewTester(func() {
+		Column().Style(style.Align(style.Start)).Children(func() {
+			Column().Role(RoleRegion).Label("Activity").Children(func() { Text("Ann joined") })
+			Column().Role(RoleRegion).Children(func() { Text("Unnamed") })
+			Column().Role(RoleForm).Label("Sign in").Children(func() { Text("Password") })
+			Column().Role(RoleForm).Children(func() { Text("Unnamed form") })
+			Row().Role(RoleSearch).Label("Site search").Children(func() {
+				Text("Query").Role(RoleTextField)
+				Text("Go").Role(RoleButton)
+			})
+			Column().Role(RoleArticle).Label("Post by Ann").Children(func() { Text("Shipped the beta") })
+			Column().Role(RoleArticle).Children(func() { Text("An unnamed post") })
+			Row().Role(RoleToolbar).Label("Format").Style(style.Height(20)).Children(func() {
+				Text("Bold")
+				Divider().Role(RoleSeparator)
+				Text("Left")
+			})
+			Divider().Role(RoleSeparator).Style(style.Width(100))
+			Column().Role(RoleTable).Label("Prices").Children(func() {
+				Row().Role(RoleRow).Children(func() {
+					Text("Apples").Role(RoleRowHeader)
+					Text("3").Role(RoleCell)
+				})
+			})
+		})
+	}, 400, 300)
+	tree := tt.Access()
+	activity := accessNode(t, tree, RoleRegion, "Activity")
+	if text := accessNode(t, tree, RoleText, "Ann joined"); !inside(tree, text, activity.ID) {
+		t.Errorf("the text is not in the region")
+	}
+	search := accessNode(t, tree, RoleSearch, "Site search")
+	for _, name := range []string{"Query", "Go"} {
+		for _, n := range tree.Nodes {
+			if n.Label == name && !inside(tree, n, search.ID) {
+				t.Errorf("%s is not in the search landmark", name)
+			}
+		}
+	}
+	post := accessNode(t, tree, RoleArticle, "Post by Ann")
+	if text := accessNode(t, tree, RoleText, "Shipped the beta"); !inside(tree, text, post.ID) {
+		t.Errorf("the post's text is not in the article")
+	}
+	if text := accessNode(t, tree, RoleText, "An unnamed post"); text.Parent < 0 || tree.Nodes[text.Parent].Role != RoleArticle {
+		t.Errorf("an article without a name is not one")
+	}
+	for _, n := range tree.Nodes {
+		if n.Role == RoleRegion && n.Label != "Activity" {
+			t.Errorf("a region without a name is a landmark: %+v", n)
+		}
+		if n.Role == RoleForm && n.Label != "Sign in" {
+			t.Errorf("a form without a name is a landmark: %+v", n)
+		}
+	}
+	form := accessNode(t, tree, RoleForm, "Sign in")
+	if text := accessNode(t, tree, RoleText, "Password"); !inside(tree, text, form.ID) {
+		t.Errorf("the text is not in the form")
+	}
+	var rules []platform.AccessNode
+	for _, n := range tree.Nodes {
+		if n.Role == RoleSeparator {
+			rules = append(rules, n)
+		}
+	}
+	if len(rules) != 2 {
+		t.Fatalf("%d separators, want 2", len(rules))
+	}
+	if rules[0].States&platform.AccessVertical == 0 || tree.Nodes[rules[0].Parent].Role != RoleToolbar {
+		t.Errorf("the toolbar's rule: %+v", rules[0])
+	}
+	if rules[1].States&platform.AccessVertical != 0 {
+		t.Errorf("the rule across runs up and down: %+v", rules[1])
+	}
+	accessNode(t, tree, RoleRowHeader, "Apples")
 }
 
 // TestRowHeaderKeepsChildren checks that a row header shows what is
@@ -253,24 +391,21 @@ func TestStatusLiveRegion(t *testing.T) {
 // header is still named by its content.
 func TestRowHeaderKeepsChildren(t *testing.T) {
 	pressed := 0
-	tt := coreNewTester(func(c *context) {
-		coreColumn(c).Role(RoleTable).Label("Prices").Children(func() {
-			coreRow(c).Role(RoleRow).Children(func() {
-				coreRow(c).Role(RoleRowHeader).Gap(4).Children(func() {
-					coreText(c, "Apples")
-					if coreButton(c, "Pin").Clicked() {
-						pressed++
-					}
+	tt := NewTester(func() {
+		Column().Role(RoleTable).Label("Prices").Children(func() {
+			Row().Role(RoleRow).Children(func() {
+				Row().Role(RoleRowHeader).Style(style.Gap(4)).Children(func() {
+					Text("Apples")
+					Button("Pin").OnClick(func() { pressed++ })
 				})
-				coreText(c, "3").Role(RoleCell)
+				Text("3").Role(RoleCell)
 			})
 		})
 	}, 400, 300)
-	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
-	tree := tt.h.access
-	header := accessNode(t, tree, platform.RoleRowHeader, "Apples Pin")
-	pin := accessNode(t, tree, platform.RoleButton, "Pin")
-	if pin.Parent < 0 || tree.Nodes[pin.Parent].ID != header.ID {
+	tree := tt.Access()
+	header := accessNode(t, tree, RoleRowHeader, "Apples Pin")
+	pin := accessNode(t, tree, RoleButton, "Pin")
+	if !inside(tree, pin, header.ID) {
 		t.Errorf("the button is not in the row header")
 	}
 	if pin.Actions&platform.ActionPress == 0 {
@@ -286,24 +421,36 @@ func TestRowHeaderKeepsChildren(t *testing.T) {
 // TestTableRowHeaders checks that the cells of a Table's RowHeader column
 // are row headers, named by their text, and the others cells.
 func TestTableRowHeaders(t *testing.T) {
-	s := &ListState{}
 	cols := []TableColumn{{Title: "#", RowHeader: true, Width: 40}, {Title: "Name"}}
-	tt := NewTester(func(c *Context) {
-		Table(c, s, cols, 2, func(row, col int) {
+	tt := NewTester(func() {
+		Table(ints(2), self, cols, func(row, col int) {
 			if col == 0 {
-				Textf(c, "%d", row+1)
+				Textf("%d", row+1)
 				return
 			}
-			Textf(c, "file %d", row)
-		}).Grow(1)
+			Textf("file %d", row)
+		}).Style(style.Width(style.Fill), style.Height(style.Fill))
 	}, 400, 300)
-	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
-	tree := tt.h.access
-	accessNode(t, tree, platform.RoleRowHeader, "2")
+	tree := tt.Access()
+	accessNode(t, tree, RoleRowHeader, "2")
 	for _, n := range tree.Nodes {
-		if n.Role == platform.RoleRowHeader && n.Label != "1" && n.Label != "2" {
+		if n.Role == RoleRowHeader && n.Label != "1" && n.Label != "2" {
 			t.Errorf("a row header %q", n.Label)
 		}
 	}
-	accessNode(t, tree, platform.RoleText, "file 1")
+	accessNode(t, tree, RoleText, "file 1")
+}
+
+// TestRuleToldItsOrientationByAccess: a rule taller than wide that the app
+// tells runs across, with Access, runs across only, as the e2e test reads
+// it over AT-SPI: what it is told comes before what its box suggests.
+func TestRuleToldItsOrientationByAccess(t *testing.T) {
+	tt := NewTester(func() {
+		Box().Style(style.Width(2), style.Height(40)).Role(RoleSeparator).Label("Rule").
+			Access(func(n *platform.AccessNode) { n.States |= platform.AccessHorizontal })
+	}, 100, 100)
+	rule := accessNode(t, tt.Access(), RoleSeparator, "Rule")
+	if rule.States&platform.AccessHorizontal == 0 || rule.States&platform.AccessVertical != 0 {
+		t.Errorf("the rule told it runs across: %+v", rule)
+	}
 }

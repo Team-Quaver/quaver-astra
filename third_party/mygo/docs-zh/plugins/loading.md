@@ -7,11 +7,14 @@ loading 插件将 Jakub Krehel 为 React 编写的 `loading-dev` 中的 29 种 [
 <!-- app loading 480 -->
 
 ```go
-import "github.com/egoist/mygo/plugins/loading"
+import (
+	"github.com/egoist/mygo/plugins/loading"
+	"github.com/egoist/mygo/ui"
+)
 
-ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-	loading.Arc(c).Label("Saving")
-	ui.Text(c, "Saving…")
+ui.Row().Style(s.Gap(8)).Children(func() {
+	loading.Arc().Label("Saving")
+	ui.Text("Saving…")
 })
 ```
 
@@ -52,10 +55,10 @@ ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 `loading.All()` 列出所有指示器及其名称，可用于示例展示或供用户选择的设置项：
 
 ```go
-for _, s := range loading.All() {
-	ui.Column(c).Gap(8).Center().Children(func() {
-		s.New(c).Label(s.Name)
-		ui.Text(c, s.Name)
+for _, sp := range loading.All() {
+	ui.Column().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+		sp.New().Label(sp.Name)
+		ui.Text(sp.Name)
 	})
 }
 ```
@@ -65,19 +68,19 @@ for _, s := range loading.All() {
 每个函数接受 `loading.Options`，其零值是 loading.dev 的默认值：
 
 ```go
-loading.Ring(c, loading.Options{
-	Size:     32,                 // DIPs high: 20 by default
-	Color:    t.Accent,           // the theme's text color by default
+loading.Ring(loading.Options{
+	Size:     32,                     // DIPs high: 20 by default
+	Color:    s.Palette.Accent,       // the theme's text color by default
 	Duration: 600 * time.Millisecond, // one cycle: the indicator's own by default
 	Easing:   loading.EaseInOut,
 	Cap:      loading.FlatCap,
 })
 ```
 
-- **`Size`** 是指示器的高度，也是它的宽度，`BouncingDots` 和 `LinearDots` 除外，它们是点组成的行，宽分别是高的 1.15 和 0.9375 倍。元素自身的大小（由 `Size`、`Fill` 或父级的布局决定）会缩放绘制内容以居中适应。
+- **`Size`** 是指示器的高度，也是它的宽度，`BouncingDots` 和 `LinearDots` 除外，它们是点组成的行，宽分别是高的 1.15 和 0.9375 倍。元素自身的大小（由它的 `Style` 或父级的布局决定）会缩放绘制内容以居中适应。
 - **`Color`** 指定绘制颜色，较淡的部分（环的轨道、淡出的点）使用同一颜色，但透明度不同。零值使用主题的 `Text`。
 - **`Duration`** 是它运动的一个周期，各指示器不同：`Arc` 为 800 ms，`Slide` 为 2.4 s。
-- **`Paused`** 将动画暂停在当前位置；设回 false 后从暂停处继续。
+- **`Paused`** 返回 true 期间，动画暂停在当前位置；再次返回 false 后从暂停处继续。它在一个 effect 中运行，因此可以读取信号：`Paused: app.idle.Get`。
 - **`Easing`** 控制旋转类指示器（`Arc`、`Atom`、`Clock`、`Comet`、`Dual`、`Orbit`、`Radar`、`Ring`、`Snake`、`Trace`）的速度变化：`Linear` 匀速，`EaseInOut` 在每圈结束时减速，`Stacked` 叠加两者，每周期转两圈，中段加快。
 - **`Cap`** 决定 `Arc`、`Cascade`、`Dual`、`Ring`、`Snake` 和 `Trace` 描边端点的形状：`RoundCap` 或 `FlatCap`。
 - **`Sweep`** 是 `Blocks` 方块的顺序：`Diagonal`、`Rows` 或 `Columns`。
@@ -86,8 +89,8 @@ loading.Ring(c, loading.Options{
 
 ## 动效与辅助功能
 
-指示器与旋转加载指示器一样，每次绘制时都会请求下一帧（`Painter.AnimationFrame`），但仅在可见时请求：视口外的指示器不会被绘制，也不请求帧；动画无需重新构建视图。与 CSS 动画一样，每个指示器首次显示时开始计时。
+指示器在运动期间每一帧都重绘自己（`Painter.AnimationFrame`），但仅在可见时如此：视口外的指示器不会被绘制，也不请求帧。一帧不运行任何绑定，也不进行布局：只绘制指示器及其周围的元素。与 CSS 动画一样，每个指示器首次显示时开始计时。
 
-当桌面要求减少动效时（`ui.Preferences.ReduceMotion`：macOS 的“减弱动态效果”、Windows 的动画效果关闭、GNOME 的动画关闭或 KDE 的动画速度设为“即时”），指示器会停在 loading.dev 为减少动效设定的姿态，例如变暗的点或一圈环，并且不请求帧。
+当桌面要求减少动效时（`Painter.ReduceMotion`：macOS 的“减弱动态效果”、Windows 的动画效果关闭、GNOME 的动画关闭或 KDE 的动画速度设为“即时”），指示器会停在 loading.dev 为减少动效设定的姿态，例如变暗的点或一圈环，并且不请求帧。
 
-辅助技术会将其识别为进度不确定的进度指示器。用 `Label` 设置名称，说明正在加载什么：`loading.Ring(c).Label("Loading messages")`。
+辅助技术会将其识别为进度不确定的进度指示器。用 `Label` 设置名称，说明正在加载什么：`loading.Ring().Label("Loading messages")`。

@@ -3,7 +3,7 @@
 //
 //	m, err := maps.New(win, maps.Options{Center: maps.LatLng{Lat: 48.86, Lng: 2.35}, Zoom: 12})
 //	...
-//	ui.WebView(c, m).Fill() // in the view; what it draws after shows over the map
+//	ui.WebView(m).Style(s.Width(s.Fill), s.Height(s.Fill)) // in the view; what it draws after shows over the map
 //	m.OnTap(func(at maps.LatLng) { ... })
 //	m.AddMarker(ctx, maps.Marker{ID: "home", At: at, Title: "Home"})
 //

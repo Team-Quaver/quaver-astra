@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64) && !android
+//go:build linux && !android && (amd64 || arm64 || loong64) && !android
 
 package e2e
 
@@ -24,7 +24,7 @@ func decorations(w *mygo.Window) (d linux.Decorations) {
 // shadow, transparent ones and panels stay undecorated, as every window
 // without a title bar on X11.
 func TestClientSideDecorations(t *testing.T) {
-	content := func() *ui.Content { return ui.View(func(c *ui.Context) { ui.Text(c, "decorations") }) }
+	content := func() *ui.Content { return ui.View(func() { ui.Text("decorations") }) }
 	for _, tc := range []struct {
 		name string
 		opts mygo.WindowOptions

@@ -1,148 +1,152 @@
-package ui_test
+package ui
 
 import (
 	"fmt"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 )
 
-// accessCell builds a cell of a table showing its name.
-func accessCell(c *ui.Context, name string) ui.Element {
-	return ui.Box(c).Role(ui.RoleCell).Label(name).Padding(4).Children(func() { ui.Text(c, name) })
+// accessCell makes a cell of a table showing its name.
+func accessCell(name string) Element {
+	return Box().Role(RoleCell).Label(name).Style(style.Padding(4)).Children(func() { Text(name) })
 }
 
-// A spreadsheet of 10,000 rows built only where it shows tells assistive
+// A spreadsheet of 10,000 rows made only where it shows tells assistive
 // technology its size and which of all its rows and cells are, and that
-// several rows are chosen, which say so with Selected.
+// several rows are chosen: the grid holds its rows' and cells' choice, as
+// ARIA's grid does its gridcells' aria-selected.
 func TestAccessGrid(t *testing.T) {
-	chosen := map[int]bool{4120: true, 4121: true}
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Role(ui.RoleGrid).Label("Sheet").RowCount(10001).ColumnCount(3).Multiselectable(true).Children(func() {
-			ui.Row(c).Role(ui.RoleRow).RowIndex(1).Children(func() {
+	chosen := NewSet(4120, 4121)
+	cells := NewSet("C4122")
+	tt := NewTester(func() {
+		Column().Role(RoleGrid).Label("Sheet").RowCount(10001).ColumnCount(3).Multiselectable(true).Children(func() {
+			Row().Role(RoleRow).Label("A B C").RowIndex(1).Children(func() {
 				for _, col := range []string{"A", "B", "C"} {
-					ui.Box(c).Role(ui.RoleColumnHeader).Label(col)
+					Box().Role(RoleColumnHeader).Label(col)
 				}
 			})
 			for r := 4119; r < 4122; r++ {
-				ui.Row(c).Role(ui.RoleRow).RowIndex(r + 2).Selected(chosen[r]).Children(func() {
-					accessCell(c, fmt.Sprintf("A%d", r+1))
+				Row().Role(RoleRow).Label(fmt.Sprintf("A%d C%d", r+1, r+1)).RowIndex(r + 2).AccessSelected(func() bool { return chosen.Has(r) }).Children(func() {
+					accessCell(fmt.Sprintf("A%d", r+1))
 					// Column B is left out, as scrolled away.
-					accessCell(c, fmt.Sprintf("C%d", r+1)).ColumnIndex(3)
+					c := fmt.Sprintf("C%d", r+1)
+					accessCell(c).ColumnIndex(3).AccessSelected(func() bool { return cells.Has(c) })
 				})
 			}
 		})
+		Column().Role(RoleTable).Label("Plain").Children(func() {
+			Row().Role(RoleRow).Children(func() { accessCell("x") })
+		})
 	}, 400, 400)
 
-	grid := accessOf(t, tt, ui.RoleGrid, "Sheet")
+	grid := accessOf(t, tt, RoleGrid, "Sheet")
 	if grid.RowCount != 10001 || grid.ColumnCount != 3 || !grid.Multiselectable || !grid.Selectable {
 		t.Errorf("the grid: %+v", grid)
 	}
 	for r, want := range map[int]bool{4120: false, 4121: true, 4122: true} {
-		row := accessOf(t, tt, ui.RoleRow, fmt.Sprintf("A%d C%d", r, r))
+		row := accessOf(t, tt, RoleRow, fmt.Sprintf("A%d C%d", r, r))
 		if row.RowIndex != r+1 || !row.Selectable || row.Selected != want || row.Checked {
 			t.Errorf("row %d: %+v", r, row)
 		}
 	}
-	if head := accessOf(t, tt, ui.RoleRow, "A B C"); head.RowIndex != 1 || head.Selectable {
+	if head := accessOf(t, tt, RoleRow, "A B C"); head.RowIndex != 1 || head.Selectable {
 		t.Errorf("the header row: %+v", head)
 	}
-	if c := accessOf(t, tt, ui.RoleCell, "C4121"); c.ColumnIndex != 3 || c.RowIndex != 0 {
-		t.Errorf("C4121: %+v", c)
+	if c := accessOf(t, tt, RoleCell, "C4122"); c.ColumnIndex != 3 || !c.Selectable || !c.Selected {
+		t.Errorf("C4122: %+v", c)
 	}
-	if c := accessOf(t, tt, ui.RoleCell, "A4121"); c.ColumnIndex != 0 {
-		t.Errorf("A4121: %+v", c)
+	if c := accessOf(t, tt, RoleCell, "A4122"); c.ColumnIndex != 0 || c.Selectable {
+		t.Errorf("A4122: %+v", c)
+	}
+	// A table whose rows and cells say nothing of a choice chooses none.
+	if p := accessOf(t, tt, RoleTable, "Plain"); p.Selectable {
+		t.Errorf("the plain table: %+v", p)
+	}
+	// The word for a chosen cell, for VoiceOver, which reads no chosen
+	// state of a cell.
+	if s := tt.Access().Selected; s != "selected" {
+		t.Errorf("the tree's word for a chosen cell is %q", s)
 	}
 	// Choosing one alone.
-	chosen = map[int]bool{4121: true}
+	chosen.Delete(4120)
 	tt.Frame()
-	if row := accessOf(t, tt, ui.RoleRow, "A4121 C4121"); row.Selected {
+	if row := accessOf(t, tt, RoleRow, "A4121 C4121"); row.Selected {
 		t.Errorf("row 4121 is still chosen: %+v", row)
 	}
 }
 
-// A hand-built data grid's cells covering several columns or rows tell
-// assistive technology so (aria-colspan, aria-rowspan), whether their
-// row lays them out in a grid or not; a span to the last column counts
-// the row's grid's columns, and other elements spanning say nothing.
-func TestAccessGridSpans(t *testing.T) {
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Role(ui.RoleGrid).Label("Budget").Children(func() {
-			ui.Row(c).Role(ui.RoleRow).Children(func() {
-				ui.Box(c).Role(ui.RoleRowHeader).Label("Design").RowSpan(2)
-				accessCell(c, "First half").ColumnSpan(2)
-				accessCell(c, "9").ColumnSpan(1)
-			})
-			ui.Grid(c).Role(ui.RoleRow).Columns(4).Children(func() {
-				accessCell(c, "Q3").ColumnStart(2)
-				accessCell(c, "Second half").ColumnSpan(-1)
-				ui.Box(c).Label("Note").ColumnSpan(2)
-			})
-		})
-	}, 400, 400)
-
-	for _, c := range []struct {
-		role       ui.Role
-		name       string
-		rows, cols int
-	}{
-		{ui.RoleRowHeader, "Design", 2, 0},
-		{ui.RoleCell, "First half", 0, 2},
-		{ui.RoleCell, "9", 0, 0},
-		{ui.RoleCell, "Q3", 0, 0},
-		{ui.RoleCell, "Second half", 0, 4},
-		{ui.RoleGroup, "Note", 0, 0},
-	} {
-		if a := accessOf(t, tt, c.role, c.name); a.RowSpan != c.rows || a.ColumnSpan != c.cols {
-			t.Errorf("%s spans %d rows and %d columns, want %d and %d", c.name, a.RowSpan, a.ColumnSpan, c.rows, c.cols)
+// The platforms read the choice among rows, items, tabs and cells as
+// AccessChecked where they are AccessSelectable: what the window gives
+// them says AccessSelected so.
+func TestAccessSelectedToPlatforms(t *testing.T) {
+	tree := &platform.AccessTree{Nodes: []platform.AccessNode{
+		{Role: platform.RoleRow, States: platform.AccessSelectable | platform.AccessSelected},
+		{Role: platform.RoleCell, States: platform.AccessSelectable},
+		{Role: platform.RoleTab, States: platform.AccessSelected},
+		{Role: platform.RoleButton, States: platform.AccessSelected},
+	}}
+	platformChoice(tree)
+	want := []platform.AccessStates{
+		platform.AccessSelectable | platform.AccessChecked,
+		platform.AccessSelectable,
+		platform.AccessChecked,
+		platform.AccessSelected,
+	}
+	for i, n := range tree.Nodes {
+		if n.States != want[i] {
+			t.Errorf("node %d (%v): states %b, want %b", i, n.Role, n.States, want[i])
 		}
 	}
 }
 
-// A List shown as a grid has rows, which say which of all they are, and
-// chooses several as its Selection does; a tree grid holds its cells, and
-// one that chooses one row at a time is not multiselectable.
-func TestAccessGridList(t *testing.T) {
-	var sel ui.Selection[int]
-	cursor := -1
-	s := ui.ListState{Selected: &cursor, Selection: &sel}
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Children(func() {
-			ui.List(c, &s, 10000, func(i int) {
-				ui.Row(c).Children(func() {
-					accessCell(c, fmt.Sprintf("Name %d", i))
-					accessCell(c, fmt.Sprintf("Size %d", i))
-				})
-			}).Role(ui.RoleGrid).Label("Files").ColumnCount(2).Height(200)
-			ui.Column(c).Role(ui.RoleTreeGrid).Label("Outline").Multiselectable(false).Children(func() {
-				ui.Row(c).Role(ui.RoleRow).Level(1).Expanded(true).Children(func() {
-					accessCell(c, "src")
-				})
-			})
+// The buttons opening a menu as they are pressed tell assistive
+// technology so (aria-haspopup="menu"), with no HasPopup of the app's
+// (#1434); HasPopup before or after wins over it, and an element with a
+// context menu tells nothing.
+func TestMenuButtonHasPopup(t *testing.T) {
+	open := NewSignal(false)
+	build := func(m *Menu) { m.Item("Duplicate") }
+	tt := NewTester(func() {
+		Column().Style(style.Padding(20), style.Gap(10), style.Align(style.Start)).Children(func() {
+			MenuButton("Sort by", build)
+			PopoverMenuButton("View", build)
+			ButtonBase().Label("More").Style(style.Padding(4)).Children(func() { Text("…") }).Menu(build)
+			ButtonBase().Label("Options").Style(style.Padding(4)).Children(func() { Text("⋯") }).PopoverMenuButton(build)
+			m := MenuBase(open)
+			m.Trigger.Label("Actions").Style(style.Padding(4)).Children(func() { Text("Actions") })
+			m.Popup(func(panel Element) { m.Item().Children(func() { Text("Open") }) })
+			MenuButton("Share", build).HasPopup(PopupDialog)
+			ButtonBase().Label("Plain").Style(style.Padding(4)).Children(func() { Text("Plain") }).HasPopup(PopupNone).Menu(build)
+			Row().Style(style.Padding(8)).Focusable().Label("Report").Children(func() { Text("Report.pdf") }).ContextMenu(build)
 		})
-	}, 400, 400)
-	tt.Click("Name 1")
-	tt.ClickWith(ui.Cmd, "Name 3")
-
-	grid := accessOf(t, tt, ui.RoleGrid, "Files")
-	if grid.SetSize != 10000 || grid.ColumnCount != 2 || !grid.Multiselectable || !grid.Selectable {
-		t.Errorf("the grid: %+v", grid)
-	}
-	if _, ok := tt.AccessByRole(ui.RoleListItem, ""); ok {
-		t.Error("the grid's rows are list items")
-	}
-	for i, want := range []bool{false, true, false, true} {
-		row := accessOf(t, tt, ui.RoleRow, fmt.Sprintf("Name %d Size %d", i, i))
-		if row.PosInSet != i+1 || row.SetSize != 10000 || !row.Selectable || row.Selected != want {
-			t.Errorf("row %d: %+v", i, row)
+	}, 400, 600)
+	for name, want := range map[string]Popup{
+		"Sort by": PopupMenu, "View": PopupMenu, "More": PopupMenu, "Options": PopupMenu, "Actions": PopupMenu,
+		"Share": PopupDialog, "Plain": PopupNone,
+	} {
+		info, ok := tt.AccessByRole(RoleMenuButton, name)
+		if !ok {
+			t.Errorf("no menu button %q", name)
+			continue
+		}
+		if info.HasPopup != want {
+			t.Errorf("%q: HasPopup = %d, want %d", name, info.HasPopup, want)
 		}
 	}
-	tree := accessOf(t, tt, ui.RoleTreeGrid, "Outline")
-	if tree.Multiselectable || tree.Selectable {
-		t.Errorf("the tree grid: %+v", tree)
+	if info, ok := tt.AccessNamed("Report"); !ok || info.HasPopup != PopupNone {
+		t.Errorf("the row with a context menu: %+v", info)
 	}
-	if row := accessOf(t, tt, ui.RoleRow, "src"); row.Level != 1 || !row.Expanded {
-		t.Errorf("the tree grid's row: %+v", row)
+	// A drawn menu's button is expanded while its menu shows, and still
+	// opens a menu.
+	if info, _ := tt.AccessByRole(RoleMenuButton, "View"); info.Expanded {
+		t.Error("View is expanded before its menu opens")
 	}
-	accessOf(t, tt, ui.RoleCell, "src")
+	if err := tt.Click("View"); err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := tt.AccessByRole(RoleMenuButton, "View"); !info.Expanded || info.HasPopup != PopupMenu {
+		t.Errorf("View with its menu open: %+v", info)
+	}
 }

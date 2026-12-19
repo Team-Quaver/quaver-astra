@@ -1,92 +1,78 @@
-package ui_test
+package ui
 
 import (
 	"fmt"
 	"image"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 )
 
 // hoverControls is a view of controls that look at their hover as they
-// paint, and some that read it as they build.
-type hoverControls struct {
-	builds              int
-	on, checked         bool
-	text, query, choice string
-	volume, amount      float64
-	tab, segment        int
-	rating              int
-	open, node          bool
-	list, table         ui.ListState
-	page                string
-}
-
-func (v *hoverControls) view(c *ui.Context) {
-	v.builds++
-	ui.Row(c).Grow(1).Gap(12).Padding(12).Children(func() {
-		ui.Sidebar(c, &v.page, func() {
-			ui.SidebarItem(c, "inbox", nil, "Inbox")
-			ui.SidebarItem(c, "sent", nil, "Sent")
-		}).Width(140)
-		ui.Column(c).Gap(8).Width(300).Children(func() {
-			ui.Row(c).Gap(6).Children(func() {
-				ui.Button(c, "Plain")
-				ui.PrimaryButton(c, "Primary")
-				ui.Button(c, "Tipped").Tooltip("A tip")
+// paint, by their styles' Hover, by a drawing and by a signal OnHover
+// sets.
+func hoverControls() {
+	page := NewSignal("inbox")
+	Row().Style(style.Grow(1), style.Gap(12), style.Padding(12)).Children(func() {
+		Sidebar(page, func() {
+			SidebarItem("inbox", nil, "Inbox")
+			SidebarItem("sent", nil, "Sent")
+		}).Style(style.Width(140))
+		Column().Style(style.Gap(8), style.Width(300)).Children(func() {
+			Row().Style(style.Gap(6)).Children(func() {
+				Button("Plain")
+				PrimaryButton("Primary")
+				Button("Tipped").Tooltip("A tip")
 			})
-			ui.Row(c).Gap(6).Children(func() {
-				ui.SplitButton(c, "Split")
-				ui.PrimarySplitButton(c, "Run")
+			SplitButton("Split")
+			Toolbar(func() {
+				Button("Cut")
+				Button("Copy")
 			})
-			ui.Toolbar(c, func() {
-				ui.Button(c, "Cut")
-				ui.Button(c, "Copy")
-				ui.SplitButton(c, "Paste")
-			})
-			ui.TextInput(c, &v.text)
-			ui.SearchField(c, &v.query)
-			ui.Checkbox(c, &v.checked, "Checked")
-			ui.Switch(c, &v.on)
-			ui.Slider(c, &v.volume, 0, 100)
-			ui.Stepper(c, &v.amount, 0, 10, 1)
-			ui.Tabs(c, &v.tab, "One", "Two", "Three")
-			ui.Segmented(c, &v.segment, "A", "B")
-			ui.Rating(c, &v.rating, 5)
-			ui.Select(c, &v.choice, []string{"Red", "Green"})
-			ui.Link(c, "A link", "https://example.com")
-			ui.Collapsible(c, "More", &v.open, func() { ui.Text(c, "Inside") })
-			ui.Tree(c, func() {
-				ui.TreeItem(c, "Node", &v.node, func() { ui.Text(c, "Leaf") })
-			})
-			// Read as it builds: the hover changing builds it anew.
-			b := ui.Box(c).Size(120, 24)
-			if b.Hovered() {
-				b.Background(ui.RGB(200, 60, 60))
-			}
+			TextInput(NewSignal(""))
+			SearchField(NewSignal(""))
+			Checkbox(NewSignal(false), "Checked")
+			Switch(NewSignal(false), "On")
+			Slider(NewSignal(0.0), 0, 100)
+			Stepper(NewSignal(0.0), 0, 10, 1)
+			Tabs(NewSignal(0), "One", "Two", "Three")
+			Segmented(NewSignal(0), "A", "B")
+			Rating(NewSignal(0), 5)
+			Select(NewSignal(""), []string{"Red", "Green"})
+			RichText(func() { Link("A link", "https://example.com") })
+			Collapsible("More", NewSignal(false), func() { Text("Inside") })
+			// Read by a signal the hover sets.
+			hovered := NewSignal(false)
+			Box().OnHover(hovered.Set).Style(style.Dynamic(func() style.Attr {
+				s := style.Of(style.Width(120), style.Height(24))
+				if hovered.Get() {
+					s = style.Of(s, style.Background(style.RGB(200, 60, 60)))
+				}
+				return s
+			}))
 			// Read as it paints, by a drawing.
-			d := ui.Box(c).Size(120, 24)
-			d.Draw(func(p *ui.Painter, r ui.Rect) {
-				if d.Hovered() {
-					p.Fill(r, ui.RGB(60, 60, 200), 4)
+			Box().Style(style.Width(120), style.Height(24)).Draw(func(p *Painter, r Rect) {
+				if p.Hovered() {
+					p.Fill(r, style.RGB(60, 60, 200), 4)
 				}
 			})
 		})
-		ui.Column(c).Gap(8).Grow(1).Children(func() {
-			ui.List(c.Key("list"), &v.list, 30).Height(160).Rows(func(row ui.ListRow) {
-				t := ui.Textf(row.Context, "Row %d", row.Index).Padding(4, 8)
-				if row.Index == 3 && row.Hovered() {
-					t.Background(ui.RGB(230, 230, 120))
-				}
-			})
-			ui.Table(c.Key("table"), &v.table, []ui.TableColumn{{Title: "Name"}, {Title: "Size", Width: 60}}, 20, func(row, col int) {
-				ui.Textf(c, "%d:%d", row, col)
-			}).Height(160)
-			ui.Scroll(c).Height(120).Children(func() {
+		Column().Style(style.Gap(8), style.Grow(1)).Children(func() {
+			rows := make([]int, 30)
+			for i := range rows {
+				rows[i] = i
+			}
+			List(rows, func(i int) int { return i }, func(i int, r ListRow) {
+				Textf("Row %d", i).Style(style.Padding(4, 8), style.Hover(style.Background(style.RGB(230, 230, 120))))
+			}).Style(style.Height(160))
+			Table(rows[:20], func(i int) int { return i }, []TableColumn{{Title: "Name"}, {Title: "Size", Width: 60}}, func(i, col int) {
+				Textf("%d:%d", i, col)
+			}).Style(style.Height(160))
+			ScrollView().Style(style.Height(120)).Children(func() {
 				for i := range 20 {
-					ui.Row(c).Gap(6).Children(func() {
-						ui.Text(c, fmt.Sprintf("Item %d", i)).Grow(1)
-						ui.Button(c, "Go")
+					Row().Style(style.Gap(6)).Children(func() {
+						Text(fmt.Sprintf("Item %d", i)).Style(style.Grow(1))
+						Button("Go")
 					})
 				}
 			})
@@ -95,70 +81,72 @@ func (v *hoverControls) view(c *ui.Context) {
 }
 
 // TestHoverLookPaintsAsBuilt moves the pointer over controls whose look
-// follows their hover as they paint, as a window's surface sends the
-// moves: a frame that only paints the last frame's elements again, where
-// that is all the hover needs, shows what a frame built anew shows.
+// follows their hover, as a window's surface sends the moves: a frame
+// that paints again only what the hover changed shows what a frame
+// painting everything shows.
 func TestHoverLookPaintsAsBuilt(t *testing.T) {
-	v := &hoverControls{}
-	tt := ui.NewTester(v.view, 980, 560)
-	tt.Frame()
+	tt := NewTester(hoverControls, 980, 640)
 	repaints := 0
-	for y := float32(5); y < 560; y += 11 {
+	for y := float32(5); y < 640; y += 11 {
 		for x := float32(5); x < 980; x += 29 {
-			builds, paints := v.builds, tt.Paints()
-			tt.HostMove(x, y)
-			if v.builds != builds || tt.Paints() == paints {
-				continue // built anew, or nothing to paint
+			before := tt.Stats()
+			tt.MoveTo(Point{x, y})
+			if d := diff(tt.Stats(), before); d.Painted == 0 || d.Measured != 0 {
+				continue // nothing painted, or laid out anew
 			}
 			repaints++
 			painted := snapshot(tt.Image())
-			// The same frame, built anew.
+			// The same frame, everything painted.
+			tt.e.markAll(dirtyPaint)
 			tt.Frame()
-			if !sameImage(painted, tt.Image()) {
-				t.Fatalf("at %v,%v: the frame painted for the hover differs from the frame built anew", x, y)
+			if !identicalImages(painted, tt.Image()) {
+				t.Fatalf("at %v,%v: the frame painted for the hover differs from the frame painting everything", x, y)
 			}
 		}
 	}
 	if repaints < 50 {
-		t.Fatalf("%d hovers painted without building the view anew, want 50 at least", repaints)
+		t.Fatalf("%d hovers painted without laying out, want 50 at least", repaints)
 	}
 }
 
-// TestHoverReadAsBuiltBuilds tells that an element whose hover the view
-// reads as it builds is built anew as the pointer comes over it and
-// leaves it, and one read as it paints only paints.
+// TestHoverReadAsBuiltBuilds tells that an element whose style reads the
+// hover, by a signal OnHover sets, restyles as the pointer comes over it
+// and leaves it, and one whose style's Hover follows it too, neither made
+// anew nor laid out.
 func TestHoverReadAsBuiltBuilds(t *testing.T) {
-	builds := 0
-	tt := ui.NewTester(func(c *ui.Context) {
-		builds++
-		ui.Column(c).Gap(10).Padding(10).Children(func() {
-			b := ui.Box(c).Size(100, 30)
-			if b.Hovered() {
-				b.Background(ui.RGB(255, 0, 0))
-			}
-			ui.Button(c, "Paint")
+	hovered := NewSignal(false)
+	tt := NewTester(func() {
+		Column().Style(style.Gap(10), style.Padding(10)).Children(func() {
+			Box().OnHover(hovered.Set).Style(style.Dynamic(func() style.Attr {
+				s := style.Of(style.Width(100), style.Height(30))
+				if hovered.Get() {
+					s = style.Of(s, style.Background(style.RGB(255, 0, 0)))
+				}
+				return s
+			}))
+			Button("Paint")
 		})
 	}, 300, 200)
-	tt.Frame()
 	r, _ := tt.Find("Paint")
 	for i, step := range []struct {
-		x, y  float32
-		build bool
+		p   Point
+		red bool
 	}{
-		{20, 20, true},            // onto the box read as built
-		{150, 150, true},          // off it
-		{r.X + 5, r.Y + 5, false}, // onto the button, read as painted
-		{150, 150, false},         // off it
-		{20, 20, true},            // onto the box again
+		{Point{20, 20}, true},            // onto the box read by its signal
+		{Point{150, 150}, false},         // off it
+		{Point{r.X + 5, r.Y + 5}, false}, // onto the button, its style's Hover
+		{Point{150, 150}, false},         // off it
+		{Point{20, 20}, true},            // onto the box again
 	} {
-		before := builds
-		tt.HostMove(step.x, step.y)
-		if got := builds != before; got != step.build {
-			t.Errorf("move %d: built anew %v, want %v", i, got, step.build)
+		before := tt.Stats()
+		tt.MoveTo(step.p)
+		if d := diff(tt.Stats(), before); d.Made != 0 || d.Measured != 0 || d.Painted == 0 {
+			t.Errorf("move %d: %+v, want it painted only", i, d)
 		}
-	}
-	if c := tt.Image().RGBAAt(20, 20); c.R != 255 || c.G != 0 || c.B != 0 {
-		t.Errorf("the box read as built shows %v under the pointer, not red", c)
+		c := tt.Image().RGBAAt(20, 20)
+		if red := c.R == 255 && c.G == 0 && c.B == 0; red != step.red {
+			t.Errorf("move %d: the box shows %v, red %v", i, c, step.red)
+		}
 	}
 }
 
@@ -168,7 +156,7 @@ func snapshot(m *image.RGBA) *image.RGBA {
 	return c
 }
 
-func sameImage(a, b *image.RGBA) bool {
+func identicalImages(a, b *image.RGBA) bool {
 	if a.Rect != b.Rect {
 		return false
 	}

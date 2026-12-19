@@ -115,3 +115,34 @@ func TestHealingDollarMath(t *testing.T) {
 		}
 	}
 }
+
+// TestDollarMathDigits reads math whose first character is a digit
+// ($1+z$, $4$), as Pandoc does, while money ($5 and $10, $5-$10,
+// $5 and $x$) stays text, and a later formula keeps its dollars (#3225).
+func TestDollarMathDigits(t *testing.T) {
+	m := func(x string) string { return `<span class="math inline">` + x + `</span>` }
+	for _, c := range []struct {
+		src, want string
+		streaming bool
+	}{
+		{src: `Values: $1+z$, $1/2$, $2\ln 2$, $a<0$, $4$.`,
+			want: "<p>Values: " + m("1+z") + ", " + m("1/2") + ", " + m(`2\ln 2`) + ", " + m("a&lt;0") + ", " + m("4") + ".</p>\n"},
+		{src: `Sum $0=\int_0^1 f(t)dt$ and **$8/e^2$**.`,
+			want: "<p>Sum " + m(`0=\int_0^1 f(t)dt`) + " and <strong>" + m("8/e^2") + "</strong>.</p>\n"},
+		{src: "costs $5 and $10", want: "<p>costs $5 and $10</p>\n"},
+		{src: "costs $5-$10 today", want: "<p>costs $5-$10 today</p>\n"},
+		{src: "costs $5 and $x$", want: "<p>costs $5 and " + m("x") + "</p>\n"},
+		{src: "costs $5, $10 and $x$", want: "<p>costs $5, $10 and " + m("x") + "</p>\n"},
+		{src: "costs $5 and *more*", want: "<p>costs $5 and <em>more</em></p>\n"},
+		{src: "costs $5 and *more", want: "<p>costs $5 and <em>more</em></p>\n", streaming: true},
+		{src: "costs $5 and $x_i", want: "<p>costs $5 and " + m("x_i") + "</p>\n", streaming: true},
+		{src: "so $1+z$, $1/", want: "<p>so " + m("1+z") + ", $1/</p>\n", streaming: true},
+	} {
+		d := New(Default | ExtDollarMath)
+		d.SetStreaming(c.streaming)
+		d.Set(c.src)
+		if got := d.HTML(); got != c.want {
+			t.Errorf("%q (streaming %v):\ngot  %q\nwant %q", c.src, c.streaming, got, c.want)
+		}
+	}
+}

@@ -2,25 +2,36 @@
 
 <!-- preview progress 180 -->
 
-`ui.Progress` 创建一个进度条，用 0 到 1 之间的值表示完成比例；负值表示进度不确定，此时会显示持续移动的色块。
+`ui.ProgressBar` 创建一个进度条，按 0 到 1 之间的值填充。值可以是 `float64`，也可以是给出它的信号、memo 或函数；进度条会跟随它变化，只重绘自身：
 
 ```go
-ui.Progress(c, float64(app.done)/float64(app.total)).Label("Uploading")
-ui.Progress(c, -1).Label("Connecting")
+done := ui.NewSignal(2)
+const total = 5
+ui.ProgressBar(func() float64 {
+	return float64(done.Get()) / float64(total)
+}).Label("Uploading")
 ```
 
-`Reverse` 让它从右侧填充，用于从右到左布局的界面。它会横向铺满所在的列；在行中则要给它设置 `Width`。
+`NaN` 绘制为空，大于 1 的值绘制为满。进度条会横向铺满所在的列，最小宽度为 40 DIP；在行中要给它 `s.Width`。
 
-进度条默认使用主题强调色填充，轨道使用 `Border` 颜色。要采用自定义配色，可用 `TextColor` 设置填充色，用 `Background` 设置轨道颜色；进度不确定时的移动色块也使用该填充色：
+它用主题的 `Accent` 颜色填充，轨道颜色为 `s.Palette.Border`。用 `Style` 可以修改轨道颜色、高度或圆角半径：
 
 ```go
-ui.Progress(c, app.synced/app.total).TextColor(brand).Background(brandTrack).Label("Syncing")
+ui.ProgressBar(progress).Style(
+	s.Height(8),
+	s.Radius(4),
+	s.Background(s.Palette.Surface),
+).Label("Syncing")
 ```
 
-进度不确定时，进度条只在可见时播放动画，开销仅限于绘制：窗口按显示器刷新率重绘上一帧，无需重新运行视图。
+负值表示时长未知的活动：一段色块横向滑过，在从右到左的布局中从右侧开始：
 
-若要占用空间更少的旋转指示器，用[旋转指示器](spinner.md)；若要显示磁盘使用量等不表示进度的数值，用[量度计](meter.md)。
+```go
+ui.ProgressBar(-1.0).Label("Connecting")
+```
+
+它只在显示时移动，只花费绘制的开销：窗口以显示器的刷新率重绘进度条，不运行绑定，也不重新布局。要占用更少空间的旋转指示器，用[旋转指示器](spinner.md)；要显示磁盘使用量这类不表示进度的数值，用[量度计](meter.md)。
 
 ## 辅助功能
 
-辅助技术会将其识别为进度指示器，读取当前进度或进度不确定的状态，名称由 `Label` 指定。
+辅助技术会将其识别为一个从 0 到 1 或时长未知的进度指示器，名称由 `Label` 指定。

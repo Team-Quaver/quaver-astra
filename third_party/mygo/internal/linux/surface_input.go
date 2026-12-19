@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package linux
 
@@ -70,7 +70,9 @@ func initSystemSurface() {
 	cbSurfaceAreaDestroy = purego.NewCallback(func(widget, data ptr) {
 		if s := surfaceAreas[widget]; s != nil {
 			delete(surfaceAreas, widget)
-			s.destroyAccess()
+			if accessHooks.destroy != nil {
+				accessHooks.destroy(s)
+			}
 		}
 	})
 }

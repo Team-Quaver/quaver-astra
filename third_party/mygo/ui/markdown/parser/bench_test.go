@@ -2,6 +2,8 @@ package parser
 
 import (
 	"os"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -23,6 +25,19 @@ func inlinesAll(d *Document) {
 // BenchmarkParse parses the 50 KB answer whole, inlines included.
 func BenchmarkParse(b *testing.B) {
 	src := llm(b)
+	b.SetBytes(int64(len(src)))
+	b.ReportAllocs()
+	for b.Loop() {
+		inlinesAll(Parse(src))
+	}
+}
+
+// BenchmarkParseTable parses a GFM table with eight columns and a
+// thousand body rows, including their inline content.
+func BenchmarkParseTable(b *testing.B) {
+	src := "|" + strings.Repeat(" Column |", 8) + "\n" +
+		"|" + strings.Repeat(" --- |", 8) + "\n" +
+		strings.Repeat("|"+strings.Repeat(" Cell |", 8)+"\n", 1000)
 	b.SetBytes(int64(len(src)))
 	b.ReportAllocs()
 	for b.Loop() {
@@ -85,5 +100,26 @@ func BenchmarkEdit(b *testing.B) {
 		inlinesAll(d)
 		d.Edit(mid, mid+1, "")
 		inlinesAll(d)
+	}
+}
+
+// BenchmarkEditTable changes one cell in a live preview. The table
+// reparses as a block, but the other cells keep their inline content.
+func BenchmarkEditTable(b *testing.B) {
+	for _, rows := range []int{10, 100, 1000} {
+		b.Run(strconv.Itoa(rows), func(b *testing.B) {
+			const header = "| Name | Value | Type | Status |\n| --- | --- | --- | --- |\n"
+			const row = "| Item | 123 | **number** | active |\n"
+			d := Parse(header + strings.Repeat(row, rows))
+			inlinesAll(d)
+			at := len(header) + rows/2*len(row) + strings.Index(row, "123")
+			b.ReportAllocs()
+			for b.Loop() {
+				d.Edit(at, at+1, "4")
+				inlinesAll(d)
+				d.Edit(at, at+1, "1")
+				inlinesAll(d)
+			}
+		})
 	}
 }

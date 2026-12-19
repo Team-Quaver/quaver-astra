@@ -22,8 +22,12 @@ func TestCornerRadius(t *testing.T) {
 	}
 	t.Logf("corners: %v without a toolbar, %v with one", rp, ri)
 	own := newWindow(t, mygo.WindowOptions{Width: 300, Height: 200, TitleBarStyle: mygo.TitleBarHiddenInset, CornerRadius: 12})
-	if r := own.CornerRadius(); r != 12 {
-		t.Errorf("titled with CornerRadius 12: %v", r)
+	want := 12.0
+	if darwin.TestAppStore {
+		want = ri // AppKit keeps the same corners as the other inset window.
+	}
+	if r := own.CornerRadius(); r != want {
+		t.Errorf("titled with CornerRadius 12: %v, want %v", r, want)
 	}
 	// Only a titled window given a radius has the classes that override
 	// AppKit's private methods: its window class always, its theme frame's
@@ -31,7 +35,7 @@ func TestCornerRadius(t *testing.T) {
 	for _, c := range []struct {
 		w     *mygo.Window
 		yours bool
-	}{{plain, false}, {inset, false}, {own, true}} {
+	}{{plain, false}, {inset, false}, {own, !darwin.TestAppStore}} {
 		var window, frame string
 		var asked bool
 		mygo.RunOnMain(func() { window, frame, asked = darwin.TestWindowClasses(c.w.NativeHandle()) })

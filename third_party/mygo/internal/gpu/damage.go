@@ -285,3 +285,42 @@ func (p *Pipelines) Damage(b *Builder, pipe func(i int) uint64, d *scene.Differ,
 // Remember keeps the hashes of the frame Damage was given last, drawn, to
 // compare the next with.
 func (p *Pipelines) Remember() { p.keys, p.last = p.last, p.keys }
+
+// BoundBatches finds where each batch of the scene Build was given last
+// draws, from where its ops draw (opBounds, scene.Differ.Bounds of that
+// scene): the bounds of the ops its instances are of. A frame drawn in
+// part then skips the batches that draw nowhere in it (Within), as one
+// whose scissor rectangle is the window's while its instances are the
+// labels of a list far from the field typed into, which would otherwise
+// draw a call, scissored to the part, that changes no pixel.
+func (b *Builder) BoundBatches(opBounds []image.Rectangle) {
+	b.batchBounds = b.batchBounds[:0]
+	n := len(b.OpStart) - 1
+	if n < 0 || len(opBounds) != n {
+		return
+	}
+	op := 0
+	for _, bt := range b.Batches {
+		lo, hi := int32(bt.Start), int32(bt.Start+bt.Count)
+		for op < n && b.OpStart[op+1] <= lo {
+			op++
+		}
+		var u image.Rectangle
+		for k := op; k < n && b.OpStart[k] < hi; k++ {
+			if b.OpStart[k+1] > b.OpStart[k] {
+				u = u.Union(opBounds[k])
+			}
+		}
+		b.batchBounds = append(b.batchBounds, Scissor{int32(u.Min.X), int32(u.Min.Y), int32(u.Max.X), int32(u.Max.Y)})
+	}
+}
+
+// Within returns what of sc, the scissor rectangle of batch i, the
+// batch's instances draw in: all of it unless BoundBatches found where
+// they draw since the last Build.
+func (b *Builder) Within(i int, sc Scissor) Scissor {
+	if len(b.batchBounds) != len(b.Batches) {
+		return sc
+	}
+	return sc.Intersect(b.batchBounds[i])
+}

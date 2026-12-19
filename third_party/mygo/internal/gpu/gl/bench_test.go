@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package gl
 
@@ -22,6 +22,45 @@ func BenchmarkRenderSprites(b *testing.B) {
 // sprites' frames spend besides them.
 func BenchmarkRenderEmpty(b *testing.B) {
 	benchRender(b, &scene.Scene{Width: 1280, Height: 720, Clear: scene.Color{A: 255}})
+}
+
+// BenchmarkRenderRows compares specialized class shaders + opaque cores with
+// the general shader on a scrollable list-row scene at phone resolution.
+func BenchmarkRenderRows(b *testing.B) {
+	s := gputest.RowsScene(1080, 2160, 40)
+	for _, tc := range []struct {
+		name      string
+		noClasses bool
+		opaque    bool
+	}{
+		{"specialized", false, true},
+		{"general", true, false},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			o, err := NewOffscreen(true, s.Width, s.Height)
+			if err != nil {
+				b.Skip(err)
+			}
+			defer o.Release()
+			r, err := New()
+			if err != nil {
+				b.Fatal(err)
+			}
+			r.b.NoClasses, r.b.Opaque = tc.noClasses, tc.opaque
+			o.r = r
+			if _, err := o.Render(s); err != nil {
+				b.Fatal(err)
+			}
+			b.ResetTimer()
+			for b.Loop() {
+				if _, err := o.Render(s); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
 }
 
 func benchRender(b *testing.B, s *scene.Scene) {

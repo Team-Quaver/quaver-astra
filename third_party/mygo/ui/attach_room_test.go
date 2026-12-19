@@ -1,16 +1,16 @@
-package ui_test
+package ui
 
 import (
 	"fmt"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 )
 
 // A popup of SelectBase's, a panel with a scroll container that shrinks
-// inside it, is no taller than the room the window has, as ui.Select's:
-// its options scroll inside the window, and End shows the last (#1956).
-// One that fits keeps its height.
+// inside it, is no taller than the room the window has, as Select's: its
+// options scroll inside the window, and End shows the last (#1956). One
+// that fits keeps its height.
 func TestAttachToFitsRoom(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -18,7 +18,7 @@ func TestAttachToFitsRoom(t *testing.T) {
 		want  float32 // the panel's height
 	}{
 		// 140 DIP above the trigger, 148 below it: the panel takes the
-		// room below, less its top margin and the window's edge.
+		// room below, less its offset and the window's edge.
 		{"long", 30, 320 - (140 + 32) - 4 - 4},
 		// Three options and the panel's padding fit below the trigger.
 		{"short", 3, 3*32 + 2*4},
@@ -29,35 +29,31 @@ func TestAttachToFitsRoom(t *testing.T) {
 				options[i] = fmt.Sprintf("Option %02d", i)
 			}
 			last := options[len(options)-1]
-			selected := options[0]
-			var panel ui.Rect
-			tt := ui.NewTester(func(c *ui.Context) {
-				ui.Column(c).Padding(140, 20).Children(func() {
-					sel := ui.SelectBase(c, &selected)
-					sel.Trigger.Height(32).Padding(0, 10).Label("Choice").Children(func() {
-						ui.Text(c, selected)
+			selected := NewSignal(options[0])
+			tt := NewTester(func() {
+				Column().Style(style.Padding(140, 20)).Children(func() {
+					sel := SelectBase(selected)
+					sel.Trigger.Label("Choice").Style(style.Height(32), style.Padding(0, 10)).Children(func() {
+						Text(selected)
 					})
-					p := sel.Popup(func(panel ui.Element) {
-						panel.Margin(4, 0, 0, 0).Padding(4).MaxHeight(256)
-						ui.Scroll(c).Shrink(1).Children(func() {
+					sel.Popup(func(panel Element) {
+						panel.Label("Panel").Style(style.Padding(4), style.MaxHeight(256))
+						ScrollView().Children(func() {
 							for _, opt := range options {
-								sel.Item(opt).Height(32).Padding(0, 10).Children(func() {
-									ui.Text(c, opt)
+								sel.Item(opt).Label(opt).Style(style.Height(32), style.Padding(0, 10)).Children(func() {
+									Text(opt)
 								})
 							}
 						})
 					})
-					panel = ui.Rect{}
-					if p.Valid() {
-						panel = p.Bounds()
-					}
 				})
 			}, 400, 320)
 			if err := tt.Click("Choice"); err != nil {
 				t.Fatal(err)
 			}
-			tt.Key(0, ui.KeyEnd)
+			tt.Key(0, KeyEnd)
 			tt.Frame()
+			panel := box(t, tt, "Panel")
 			if panel.Y != 140+32+4 || panel.H != tc.want {
 				t.Errorf("the list box is %+v, want at y %v, %v high", panel, 140+32+4, tc.want)
 			}

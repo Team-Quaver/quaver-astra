@@ -45,7 +45,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/internal/update"
 	"github.com/egoist/mygo/plugins/updater/internal/frontend"
 )
 
@@ -57,6 +56,12 @@ type Options struct {
 	// SetAutomaticChecks turns them on, for apps that ask the user first or
 	// only check from the menu.
 	DisableAutomaticChecks bool
+	// OfferRelaunch shows the update window offering to relaunch the app
+	// once an update found in the background is installed without asking
+	// (AutomaticDownloads), as it does after the user installed one.
+	// Otherwise such an update runs at the next launch, and the window
+	// offers to relaunch into it only when the user checks for updates.
+	OfferRelaunch bool
 	// Icon is the PNG image shown in the update window. Nil means icon.png
 	// among the app's resources, the default icon of `mygo build`, when
 	// there is one.
@@ -75,6 +80,13 @@ type Options struct {
 	//		"sv": {Title: "Programuppdatering", ...},
 	//	}
 	Strings map[string]Strings
+	// ErrorDetail is the detail line the error window shows under its
+	// message. Nil shows the error's own text, which names the framework
+	// and is untranslated. An app that shows its users something else
+	// returns that text, or an empty string to hide the line, as it logs
+	// the error itself. It is called on the goroutine of the check, not
+	// on the main thread, so it must be safe to call from any goroutine.
+	ErrorDetail func(error) string
 	// Enabled, when set, reports whether the app can update itself. It
 	// replaces mygo.Updater.Enabled, for an app whose updates do not use
 	// the signed archives of `mygo build`.
@@ -104,10 +116,10 @@ type Release struct {
 var Plugin = New(Options{})
 
 // New returns the plugin with options. Use one of them only.
-func New(opts Options) mygo.Plugin { return newPlugin(opts, openWindow) }
+func New(opts Options) mygo.Plugin { return newPlugin(opts, func(s *session) { openNative(s) }) }
 
 func init() {
-	// Package native shows the window in native UI.
+	// The bridge makes the plugin for windows of other packages too.
 	frontend.Plugin = func(opts any, open frontend.Open) mygo.Plugin {
 		return newPlugin(opts.(Options), func(s *session) { open(s) })
 	}
@@ -117,8 +129,7 @@ func init() {
 func newPlugin(opts Options, open func(*session)) mygo.Plugin {
 	u := newUpdater(opts, open)
 	return mygo.Plugin{
-		Name:    "updater",
-		Service: &service{u},
+		Name: "updater",
 		Setup: func() error {
 			if err := checkStrings(opts.Strings); err != nil {
 				return err
@@ -183,7 +194,7 @@ func AutomaticDownloads() bool {
 // SetAutomaticDownloads turns installing updates found in the background
 // without asking on or off.
 func SetAutomaticDownloads(on bool) {
-	used().update(func(s *state) { s.AutomaticDownloads = on })
+	used().setAutomaticDownloads(on)
 }
 
 // LastCheck returns when the app last checked for updates successfully, or
@@ -247,6 +258,7 @@ var (
 	appVersion     = mygo.App.Version
 	locale         = mygo.App.Locale
 	now            = time.Now
+	afterFunc      = time.AfterFunc
 	stateDir       = func() (string, error) { return mygo.App.Path(mygo.PathUserData) }
 	resourcesDir   = func() (string, error) { return mygo.App.Path(mygo.PathResources) }
 	runOnMain      = mygo.RunOnMain
@@ -340,9 +352,11 @@ type updater struct {
 	// then are checks scheduled.
 	running bool
 	timer   *time.Timer
-	// failed is when the last automatic check failed, which retries sooner
-	// than the interval.
-	failed time.Time
+	// failed is when the last check failed, and installFailed when the
+	// last silent background install failed; both retry sooner than the
+	// interval.
+	failed        time.Time
+	installFailed time.Time
 	// launchChecked is set once a check began since launch: until then the
 	// next one is soon, however recent the last check of an earlier launch.
 	launchChecked bool
@@ -358,6 +372,16 @@ func newUpdater(opts Options, open func(*session)) *updater {
 		opts.Interval = 24 * time.Hour
 	}
 	return &updater{opts: opts, open: open}
+}
+
+// detail returns the detail line the error window shows for err: the
+// app's own text for it, if it has one (Options.ErrorDetail), else the
+// error's own text.
+func (u *updater) detail(err error) string {
+	if f := u.opts.ErrorDetail; f != nil {
+		return f(err)
+	}
+	return err.Error()
 }
 
 // text returns the texts of the window in the language the app shows now
@@ -471,15 +495,25 @@ func (u *updater) add(fns *[]*func(), fn func()) (off func()) {
 	}
 }
 
-// onInstalled registers a function for OnInstalled without going through
-// the active plugin, for the plugin itself and its tests.
-func (u *updater) onInstalled(fn func()) (off func()) { return u.add(&u.installs, fn) }
-
 func (u *updater) automaticChecks() bool {
 	if u.state.AutomaticChecks != nil {
 		return *u.state.AutomaticChecks
 	}
 	return !u.opts.DisableAutomaticChecks
+}
+
+func (u *updater) setAutomaticDownloads(on bool) {
+	reschedule := false
+	u.update(func(s *state) {
+		s.AutomaticDownloads = on
+		if !on && !u.installFailed.IsZero() {
+			u.installFailed = time.Time{}
+			reschedule = true
+		}
+	})
+	if reschedule {
+		u.schedule()
+	}
 }
 
 // schedule arms the timer of the next automatic check.
@@ -495,21 +529,41 @@ func (u *updater) schedule() {
 	}
 	wait := firstCheckWait
 	if u.launchChecked {
-		wait = max(nextCheck(u.state.LastCheck, u.failed, u.opts.Interval, now()).Sub(now()), firstCheckWait)
+		t := now()
+		installFailed := u.installFailed
+		if !u.state.AutomaticDownloads {
+			installFailed = time.Time{}
+		}
+		wait = max(nextCheck(u.state.LastCheck, u.failed, installFailed, u.opts.Interval, t).Sub(t), firstCheckWait)
 	}
-	u.timer = time.AfterFunc(wait, func() { u.begin(false) })
+	u.timer = afterFunc(wait, func() { u.begin(false) })
 }
 
 // nextCheck returns when the next automatic check is due: an interval
-// after the last successful one, and when a check failed since, an hour
-// after that at most.
-func nextCheck(last, failed time.Time, interval time.Duration, now time.Time) time.Time {
+// after the last successful one, pulled in to an hour at most after a
+// failed background install, and pushed out to an hour at most after a
+// failed check.
+func nextCheck(last, failed, installFailed time.Time, interval time.Duration, now time.Time) time.Time {
 	if last.After(now) { // the clock was set back
 		last = now
 	}
+	backoff := min(interval, time.Hour)
 	due := last.Add(interval)
-	if retry := failed.Add(min(interval, time.Hour)); !failed.IsZero() && retry.After(due) {
-		due = retry
+	if !installFailed.IsZero() {
+		if installFailed.After(now) {
+			installFailed = now
+		}
+		if retry := installFailed.Add(backoff); retry.Before(due) {
+			due = retry
+		}
+	}
+	if !failed.IsZero() {
+		if failed.After(now) {
+			failed = now
+		}
+		if retry := failed.Add(backoff); retry.After(due) {
+			due = retry
+		}
 	}
 	return due
 }
@@ -524,6 +578,7 @@ func (u *updater) checked(err error, version string, user bool) {
 		return
 	}
 	u.failed = time.Time{}
+	u.installFailed = time.Time{}
 	u.mu.Unlock()
 	t := now()
 	u.update(func(s *state) {
@@ -611,7 +666,7 @@ func (u *updater) run(s *session) {
 	switch {
 	case err != nil:
 		if s.User() {
-			s.set(t.errorView(t.CheckError, err))
+			s.set(t.errorView(t.CheckError, u.detail(err)))
 			s.wait()
 		}
 		return
@@ -676,6 +731,9 @@ func (u *updater) offer(s *session, r *release, automatic bool) (*release, respo
 		case <-s.rechecks:
 			if newer := u.recheck(s, r); newer != r {
 				r = newer
+				u.mu.Lock()
+				automatic = u.state.AutomaticDownloads
+				u.mu.Unlock()
 				s.set(t.availableView(r, automatic))
 			}
 			s.promote()
@@ -693,7 +751,7 @@ func (u *updater) recheck(s *session, r *release) *release {
 	if err != nil || found == nil || s.ctx.Err() != nil {
 		return r
 	}
-	if update.Compare(found.version, r.version) > 0 {
+	if mygo.CompareUpdateVersions(found.version, r.version) > 0 {
 		r = found
 	}
 	u.checked(nil, r.version, true)
@@ -701,7 +759,8 @@ func (u *updater) recheck(s *session, r *release) *release {
 }
 
 // install downloads and installs r, showing its progress when the window
-// shows, then offers to relaunch.
+// shows, then offers to relaunch: when the window shows, or for an update
+// installed in the background, when OfferRelaunch asks.
 func (u *updater) install(s *session, r *release) {
 	t := s.t
 	s.set(t.downloadingView(0, 0))
@@ -717,18 +776,23 @@ func (u *updater) install(s *session, r *release) {
 	}
 	if err != nil {
 		if s.User() || s.isShown() {
-			s.set(t.errorView(t.InstallError, err))
+			s.set(t.errorView(t.InstallError, u.detail(err)))
 			s.show()
 			s.wait()
+		} else {
+			u.mu.Lock()
+			u.installFailed = now()
+			u.mu.Unlock()
 		}
 		return
 	}
 	u.mu.Lock()
 	u.installed = r
+	u.installFailed = time.Time{}
 	installs := slices.Clone(u.installs)
 	u.mu.Unlock()
 	call(installs)
-	if s.User() || s.isShown() {
+	if s.User() || s.isShown() || u.opts.OfferRelaunch {
 		u.offerRelaunch(s, r)
 	}
 }

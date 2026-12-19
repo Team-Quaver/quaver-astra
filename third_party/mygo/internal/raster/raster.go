@@ -85,6 +85,11 @@ type renderer struct {
 	// over draws the first operation over what dst holds, rather than over
 	// the scene's clear color (Layer.Over).
 	over bool
+	// ink holds which cells of a transformed mask's pixels its ink may
+	// reach (inkCells).
+	ink []bool
+	// Only scaled images allocate this per-band scratch.
+	imageScale *imageScaleScratch
 }
 
 // Render draws s into dst, which must be s.Width×s.Height.
@@ -314,7 +319,13 @@ func (r *renderer) render(dst *Image, s *scene.Scene, area image.Rectangle, boun
 		return
 	}
 	if from == 0 && !r.over {
-		r.clear(s.Clear)
+		clearColor := s.Clear
+		if to > 0 && px == nil && bounds[0].Overlaps(r.area) &&
+			fullOpaqueFill(&s.Ops[0], dst.W, dst.H) {
+			clearColor = s.Ops[0].Color
+			from = 1
+		}
+		r.clear(clearColor)
 	}
 	r.updateBounds()
 	for i := range s.Ops[:to] {
@@ -409,6 +420,15 @@ func (r *renderer) render(dst *Image, s *scene.Scene, area image.Rectangle, boun
 			}
 		}
 	}
+}
+
+// fullOpaqueFill identifies an initial fill that overwrites every pixel,
+// so the clear can write that fill's color instead.
+func fullOpaqueFill(op *scene.Op, w, h int) bool {
+	return op.Kind == scene.OpFill && op.Paint == scene.PaintSolid && !op.Transform.Set &&
+		op.Color.A == 255 && (op.Opacity == 0 || op.Opacity == 1) &&
+		!op.BorderPaint && op.Radii == [4]float32{} && op.Border == [4]float32{} &&
+		w <= 1<<24 && h <= 1<<24 && op.Rect == (scene.Rect{W: float32(w), H: float32(h)})
 }
 
 func (r *renderer) clear(c scene.Color) {
@@ -1492,7 +1512,16 @@ func (r *renderer) glyphs(op *scene.Op) {
 		p := newPainter(op, opacity, r.s.Stops)
 		pt = &p
 	}
-	text := r.s.Text
+	// The coverage of corrected text for each of a mask's 256 levels, kept
+	// for the run's glyphs of one color: the same floats TextCoverage
+	// gives, so the pixels are those of computing it for each.
+	var (
+		lut      [256]float32
+		lutValid bool
+		lutColor scene.Color
+		lutThin  bool
+	)
+	runLen := op.End - op.Start
 	for _, g := range r.s.Glyphs[op.Start:op.End] {
 		atlas := r.s.MaskAtlas
 		if g.Colored || g.Subpixel {
@@ -1509,16 +1538,35 @@ func (r *renderer) glyphs(op *scene.Op) {
 		}
 		tint := g.Color.Premul(1)
 		alpha := float32(g.Color.A) / 255
+		text := r.s.Text.Of(&g)
 		contrast, boost := text.Contrast, float32(0)
 		if g.Subpixel {
 			contrast = text.SubpixelContrast
 		}
-		if g.Thin {
+		if g.Thin && !g.Shape {
 			boost = scene.ThinBoost
 		}
 		correct := contrast != 0 || boost != 0 || text.GammaRatios != [4]float32{}
-		if !g.Colored && !g.Subpixel && pt == nil && !correct && g.Color.A == 255 {
-			r.maskOpaque(atlas, g, gx, gy, image.Rect(x0, y0, x1, y1))
+		// A mask of one color, corrected over many pixels of it (each
+		// level's coverage once), or not corrected.
+		if !g.Colored && !g.Subpixel && pt == nil && (!correct || runLen >= 4 || (x1-x0)*(y1-y0) >= 256) {
+			box := image.Rect(x0, y0, x1, y1)
+			switch {
+			case g.Color.A == 0:
+			case !correct && g.Color.A == 255:
+				r.maskOpaque(atlas, g, gx, gy, box)
+			case !correct:
+				r.maskAlpha(atlas, g, gx, gy, box, tint, nil)
+			default:
+				if !lutValid || lutColor != g.Color || lutThin != g.Thin {
+					c := unpremul(tint)
+					for m := 1; m < 256; m++ {
+						lut[m] = scene.TextCoverage(float32(m)/255, c, contrast, boost, text.GammaRatios)
+					}
+					lutValid, lutColor, lutThin = true, g.Color, g.Thin
+				}
+				r.maskAlpha(atlas, g, gx, gy, box, tint, &lut)
+			}
 			continue
 		}
 		for y := y0; y < y1; y++ {
@@ -1604,6 +1652,35 @@ func (r *renderer) maskOpaque(a *scene.Atlas, g scene.Glyph, gx, gy int, box ima
 	}
 }
 
+// maskAlpha draws a solid color's mask as the general path does, blending
+// in floats, the coverage of each level from lut when there is one (text
+// whose coverage is corrected), skipping the mask's empty pixels before
+// the clip is looked at.
+func (r *renderer) maskAlpha(a *scene.Atlas, g scene.Glyph, gx, gy int, box image.Rectangle, tint [4]float32, lut *[256]float32) {
+	for y := box.Min.Y; y < box.Max.Y; y++ {
+		cl, ch := r.clipSolid(y)
+		at := (int(g.V)+y-gy)*a.W + int(g.U) + box.Min.X - gx
+		masks := a.Pix[at : at+box.Dx()]
+		row := r.dst.Pix[y*r.dst.Stride+4*box.Min.X:][:4*box.Dx()]
+		for i, m := range masks {
+			if m == 0 {
+				continue
+			}
+			cov := float32(1)
+			if x := box.Min.X + i; x < cl || x >= ch {
+				if cov = r.clipCoverage(x, y); cov == 0 {
+					continue
+				}
+			}
+			c := float32(m) / 255
+			if lut != nil {
+				c = lut[m]
+			}
+			blend(row[4*i:4*i+4], tint, cov*c)
+		}
+	}
+}
+
 func mixMask(src, dst byte, coverage uint32) byte {
 	v := uint32(src)*coverage + uint32(dst)*(255-coverage) + 128
 	return byte((v + v>>8) >> 8)
@@ -1626,6 +1703,9 @@ func (r *renderer) image(op *scene.Op) {
 	round := hasRadii(radii)
 	sx, sy := op.Src.W/op.Rect.W, op.Src.H/op.Rect.H
 	x0, y0, x1, y1 := r.pixelBounds(op.Rect)
+	if !round && !box.continuous && r.scaledImage(op, opacity, sx, sy, x0, y0, x1, y1) {
+		return
+	}
 	for y := y0; y < y1; y++ {
 		row := r.dst.Pix[y*r.dst.Stride:]
 		py := float32(y) + 0.5
@@ -1707,6 +1787,10 @@ func abs32(v float32) float32 { return float32(math.Abs(float64(v))) }
 // then converted to RGB (scene.YUVMatrix.YUVToRGB).
 func sampleNV12(img *scene.Image, s *scene.Surface, u, v float32, src scene.Rect) [4]float32 {
 	cw, ch := (img.W+1)/2, (img.H+1)/2
+	if len(s.Planes[0].Pix) < (img.H-1)*s.Planes[0].Stride+img.W ||
+		len(s.Planes[1].Pix) < (ch-1)*s.Planes[1].Stride+2*cw {
+		return [4]float32{} // planes shorter than their stride promises: draw nothing
+	}
 	plane := func(p scene.Plane, w, h, bpp, k int, u, v float32, src scene.Rect) float32 {
 		// Clamped to the centers of the texels at src's edges.
 		u = min(max(u-0.5, src.X), src.X+src.W-1)
@@ -1740,16 +1824,18 @@ func sample(img *scene.Image, u, v float32, src scene.Rect) [4]float32 {
 	u, v = u-0.5, v-0.5
 	x0, y0 := int(math.Floor(float64(u))), int(math.Floor(float64(v)))
 	tx, ty := u-float32(x0), v-float32(y0)
-	minX, minY := int(src.X), int(src.Y)
-	maxX, maxY := int(math.Ceil(float64(src.X+src.W)))-1, int(math.Ceil(float64(src.Y+src.H)))-1
-	maxX, maxY = min(maxX, img.W-1), min(maxY, img.H-1)
+	minX, minY := min(max(int(src.X), 0), img.W-1), min(max(int(src.Y), 0), img.H-1)
+	maxX, maxY := min(max(int(math.Ceil(float64(src.X+src.W)))-1, 0), img.W-1), min(max(int(math.Ceil(float64(src.Y+src.H)))-1, 0), img.H-1)
+	if minX > maxX || minY > maxY {
+		return [4]float32{} // a degenerate range draws nothing
+	}
 	at := func(x, y int) []byte {
 		x, y = max(minX, min(x, maxX)), max(minY, min(y, maxY))
 		return img.Pix[(y*img.W+x)*4:]
 	}
 	p00, p10, p01, p11 := at(x0, y0), at(x0+1, y0), at(x0, y0+1), at(x0+1, y0+1)
 	var c [4]float32
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		top := float32(p00[i])*(1-tx) + float32(p10[i])*tx
 		bot := float32(p01[i])*(1-tx) + float32(p11[i])*tx
 		c[i] = (top*(1-ty) + bot*ty) / 255

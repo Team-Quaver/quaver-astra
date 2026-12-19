@@ -88,7 +88,7 @@ func TestDebCommand(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(stage, "my-app"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		deb, err := writeDeb(c, stage, "my-app", "amd64", []string{"my-app"})
+		deb, err := writeDeb(c, stage, "my-app", "amd64", []string{"my-app"}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -118,22 +118,26 @@ func TestLinuxWebView(t *testing.T) {
 	for _, webview := range []*bool{nil, new(true), new(false)} {
 		c := &Config{root: t.TempDir(), Name: "My App", Version: "1.0.0"}
 		c.Linux.WebView = webview
-		c.Linux.Depends.Deb = []string{"libayatana-appindicator3-1"}
+		c.Linux.Depends.Deb = []string{"libsecret-1-0"}
 		stage := t.TempDir()
 		if err := os.WriteFile(filepath.Join(stage, "my-app"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		deb, err := writeDeb(c, stage, "my-app", "amd64", []string{"my-app"})
+		deb, err := writeDeb(c, stage, "my-app", "amd64", []string{"my-app"}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := "\nDepends: libgtk-3-0 | libgtk-3-0t64, libwebkit2gtk-4.1-0, libayatana-appindicator3-1\n"
+		want := "\nDepends: libgtk-4-1 (>= 4.14), libwebkitgtk-6.0-4, libsecret-1-0\n"
 		asks := true
 		if webview != nil && !*webview {
-			want = "\nDepends: libgtk-3-0 | libgtk-3-0t64, libayatana-appindicator3-1\n"
+			want = "\nDepends: libgtk-4-1 (>= 4.14), libsecret-1-0\n"
 			asks = false
 		}
 		if control := debMember(t, deb, "control.tar.gz")["control"]; !strings.Contains(control, want) {
+			t.Errorf("webview %v: control:\n%s", c.Linux.webView(), control)
+		} else if strings.Contains(control, "\nRecommends:") {
+			// The app depends on the keyring already, which is not
+			// recommended too.
 			t.Errorf("webview %v: control:\n%s", c.Linux.webView(), control)
 		}
 		if got := strings.Contains(installScript(c), "if ! has_webkit; then"); got != asks {
@@ -196,6 +200,11 @@ func TestLinuxCommandJSON(t *testing.T) {
 // is left out, and the archive with install.sh always.
 func TestLinuxFormats(t *testing.T) {
 	root := t.TempDir()
+	// The app's module: the packages of the app are read from it, to know
+	// the Linux packages they name in their manifests.
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module note-pad\n\ngo "+goVersion()+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	f, err := os.Create(filepath.Join(root, "icon.png"))
 	if err != nil {
 		t.Fatal(err)
@@ -404,7 +413,7 @@ func TestBuildLinuxSlug(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(pkgbuild), "\npkgname='cloud-music'\n") || !strings.Contains(string(pkgbuild), "\nsource=('cloud-music-0.1.0-linux-amd64.tar.gz')\n") || !strings.Contains(string(pkgbuild), "\ndepends=('gtk3')\n") {
+	if !strings.Contains(string(pkgbuild), "\npkgname='cloud-music'\n") || !strings.Contains(string(pkgbuild), "\nsource=('cloud-music-0.1.0-linux-amd64.tar.gz')\n") || !strings.Contains(string(pkgbuild), "\ndepends=('gtk4>=1:4.14')\n") {
 		t.Errorf("the PKGBUILD does not package cloud-music:\n%s", pkgbuild)
 	}
 	if rpm, err := exec.LookPath("rpm"); err == nil {
@@ -412,7 +421,9 @@ func TestBuildLinuxSlug(t *testing.T) {
 		if out := rpmQuery(t, rpm, written, "-qp", "--qf", "%{NAME}\n[%{FILENAMES}\n]"); !strings.HasPrefix(out, "cloud-music\n") || !strings.Contains(out, "\n/opt/cloud-music/cloud-music\n") {
 			t.Errorf("the RPM does not package cloud-music:\n%s", out)
 		}
-		if depends, want := rpmRequirements(t, rpm, written), []string{"libgtk-3.so.0()(64bit)"}; !slices.Equal(depends, want) {
+		want := []string{"libgtk-4.so.1()(64bit)", "(gtk4 >= 4.14 or libgtk-4-1 >= 4.14)"}
+		slices.Sort(want) // as rpmRequirements sorts what it reads
+		if depends := rpmRequirements(t, rpm, written); !slices.Equal(depends, want) {
 			t.Errorf("RPM dependencies %q, want %q", depends, want)
 		}
 	}
@@ -463,5 +474,63 @@ func TestSlugify(t *testing.T) {
 	}
 	if len(kanaRomaji) != 0x3096-0x3041+1 {
 		t.Errorf("%d romanizations of kana, for %d", len(kanaRomaji), 0x3096-0x3041+1)
+	}
+}
+
+func TestLinuxPackagesLoong64(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module note-pad\n\ngo "+goVersion()+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "main.go"), []byte("package main\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, jsonConfig), []byte(`{"name": "Note Pad", "version": "1.2.0", "license": "MIT", "linux": {"webview": false}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := loadConfig(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stage := t.TempDir()
+	if err := os.WriteFile(filepath.Join(stage, "note-pad"), []byte("app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writeLinuxDesktop(c, stage, "note-pad"); err != nil {
+		t.Fatal(err)
+	}
+	installed, err := entryNames(stage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written, err := writeLinuxPackages(c, stage, "linux-loong64", "loong64", installed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, w := range written {
+		names = append(names, filepath.Base(w))
+	}
+	want := []string{
+		"note-pad_1.2.0_loong64.deb",
+		"note-pad-1.2.0-1.loongarch64.rpm",
+		"note-pad-1.2.0-linux-loong64.tar.gz",
+		pkgbuildName,
+	}
+	if !slices.Equal(names, want) {
+		t.Fatalf("wrote %q, want %q", names, want)
+	}
+	if control := debMember(t, filepath.Join(stage, "note-pad_1.2.0_loong64.deb"), "control.tar.gz")["control"]; !strings.Contains(control, "\nArchitecture: loong64\n") {
+		t.Errorf("deb control missing Architecture: loong64:\n%s", control)
+	}
+	pkgbuild, err := os.ReadFile(filepath.Join(stage, pkgbuildName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(pkgbuild), "\narch=('loong64')\n") {
+		t.Errorf("PKGBUILD missing arch=('loong64'):\n%s", pkgbuild)
+	}
+	if script := installScript(c); !strings.Contains(script, "loongarch64 | loong64) target=linux-loong64 ;;") {
+		t.Errorf("install.sh missing loong64 target:\n%s", script)
 	}
 }

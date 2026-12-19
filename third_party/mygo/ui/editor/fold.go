@@ -14,6 +14,14 @@ import (
 // foldEnd returns the last line folding line hides, and whether line
 // starts a fold.
 func (ed *editor) foldEnd(line int) (int, bool) {
+	return ed.foldEndEnds(line, nil)
+}
+
+// foldEndEnds is foldEnd with indent folds answered from ends (see
+// indentEnds) when it is given, instead of scanning forward from
+// line: foldRanges, which asks for every line, would otherwise scan
+// the rest of the text per line.
+func (ed *editor) foldEndEnds(line int, ends []int) (int, bool) {
 	if f, ok := ed.highlighter().(Folder); ok {
 		return f.FoldEnd(line)
 	}
@@ -40,6 +48,12 @@ func (ed *editor) foldEnd(line int) (int, bool) {
 				return 0, false
 			}
 		}
+	}
+	if ends != nil {
+		if end := ends[line]; end > line {
+			return end, true
+		}
+		return 0, false
 	}
 	tab := ed.tabSize()
 	in := indentWidth(s, tab)
@@ -259,9 +273,47 @@ func (ed *editor) unfoldAt(off int, recursive bool) bool {
 	return len(ed.folds) != before
 }
 
+// indentEnds returns, for each line, the last line an indent fold
+// starting there hides: the last line indented more than it before
+// a line indented no more, blank lines skipped as foldEnd skips
+// them (the line itself for lines starting no indent fold). One
+// stack pass over the lines, so each line is read and measured
+// once however many folds the text has.
+func (ed *editor) indentEnds() []int {
+	r := &ed.view.text
+	n := r.LineCount()
+	ends := make([]int, n)
+	tab := ed.tabSize()
+	var lines, indents []int
+	last := -1
+	for i := range n {
+		s := r.Line(i)
+		if strings.TrimSpace(s) == "" {
+			continue
+		}
+		in := indentWidth(s, tab)
+		for len(lines) > 0 && indents[len(indents)-1] >= in {
+			j := lines[len(lines)-1]
+			lines, indents = lines[:len(lines)-1], indents[:len(indents)-1]
+			ends[j] = last
+		}
+		lines = append(lines, i)
+		indents = append(indents, in)
+		last = i
+	}
+	for _, j := range lines {
+		ends[j] = last
+	}
+	return ends
+}
+
 // foldRanges returns every fold of the text, with how deep each is.
 func (ed *editor) foldRanges() (folds []fold, depths []int) {
 	r := &ed.view.text
+	var ends []int
+	if _, folder := ed.highlighter().(Folder); !folder {
+		ends = ed.indentEnds()
+	}
 	var stack []fold
 	for line := 0; line < r.LineCount()-1; line++ {
 		for len(stack) > 0 && stack[len(stack)-1].end < line {
@@ -272,7 +324,7 @@ func (ed *editor) foldRanges() (folds []fold, depths []int) {
 				continue
 			}
 		}
-		if end, ok := ed.foldEnd(line); ok {
+		if end, ok := ed.foldEndEnds(line, ends); ok {
 			f := fold{line, end}
 			folds = append(folds, f)
 			depths = append(depths, len(stack)+1)

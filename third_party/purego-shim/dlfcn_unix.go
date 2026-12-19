@@ -14,10 +14,11 @@ const (
 	RTLD_GLOBAL = ep.RTLD_GLOBAL
 )
 
-// Dlopen / Dlclose back ffgo's and purego-pipewire's dynamic loaders on
+// Dlopen / Dlsym / Dlclose back ffgo's and purego-pipewire's dynamic loaders on
 // Unix-like systems. Windows has no dlfcn equivalent; ffgo uses
 // LoadLibraryExW there and never references these.
 var (
 	Dlopen  = ep.Dlopen
+	Dlsym   = ep.Dlsym
 	Dlclose = ep.Dlclose
 )

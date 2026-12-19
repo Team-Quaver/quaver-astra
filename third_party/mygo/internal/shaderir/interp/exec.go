@@ -158,7 +158,7 @@ func (c *compiler) loop(fn *function, st *shaderir.Stmt) stmt {
 	return func(s *state) control {
 		eval(s, start, delta)
 		s.r[counter.off] = s.r[start.off]
-		for i := 0; i < maxIterations; i++ {
+		for range maxIterations {
 			eval(s, end)
 			if cmp(s.r[counter.off], s.r[end.off]) == 0 {
 				break
@@ -178,6 +178,11 @@ func (c *compiler) loop(fn *function, st *shaderir.Stmt) stmt {
 // assign compiles lhs = rhs: lhs a local, an element of one or a swizzle
 // of one, at any depth.
 func (c *compiler) assign(fn *function, lhs, rhs *shaderir.Expr) stmt {
+	if lhs.Type == shaderir.LocalVariable && rhs.Type == shaderir.Index && rhs.Exprs[0].Type == shaderir.UniformVariable {
+		if direct := c.assignUniformElement(fn, c.local(fn, lhs.Index), rhs); direct != nil {
+			return direct
+		}
+	}
 	src := c.expr(fn, rhs)
 	n := src.n()
 	if lhs.Type == shaderir.LocalVariable {
@@ -195,6 +200,40 @@ func (c *compiler) assign(fn *function, lhs, rhs *shaderir.Expr) stmt {
 		eval(s, src)
 		copy(s.r[tmp.off:tmp.off+n], s.r[src.off:src.off+n])
 		write(s, tmp.off)
+		return next
+	}
+}
+
+// assignUniformElement reads one uniform array element directly into a local.
+// A local index with an optional constant offset needs no temporary registers.
+// Apply the offset in 32 bits before the usual bounds clamp.
+func (c *compiler) assignUniformElement(fn *function, dst slot, e *shaderir.Expr) stmt {
+	base, idx := &e.Exprs[0], &e.Exprs[1]
+	bt := c.p.Uniforms[base.Index]
+	if bt.Main != shaderir.Array || lanes(&bt.Sub[0]) != 4 || dst.n != 4 {
+		return nil
+	}
+	start, count := c.uniforms[base.Index], elements(&bt)
+	kind := shaderir.TypeOf(idx, env{c, fn}).Scalar()
+	if kind != shaderir.Int && kind != shaderir.Uint {
+		return nil
+	}
+	var delta uint32
+	if idx.Type == shaderir.Binary && (idx.Op == shaderir.Add || idx.Op == shaderir.Sub) && idx.Exprs[1].Type == shaderir.NumberExpr {
+		delta = constBits(idx.Exprs[1].Const, kind)
+		if idx.Op == shaderir.Sub {
+			delta = -delta
+		}
+		idx = &idx.Exprs[0]
+	}
+	if idx.Type != shaderir.LocalVariable {
+		return nil
+	}
+	off := c.local(fn, idx.Index).off
+	unsigned := kind == shaderir.Uint
+	return func(s *state) control {
+		i := clampIndex(indexAt(s.r[off]+delta, unsigned), count)
+		*(*[4]uint32)(s.r[dst.off:]) = *(*[4]uint32)(s.in.Uniforms[start+i*4:])
 		return next
 	}
 }
@@ -298,7 +337,7 @@ func swizzle(s string) []int {
 
 func memberOffset(t *shaderir.Type, index int) int {
 	off := 0
-	for i := 0; i < index; i++ {
+	for i := range index {
 		off += lanes(&t.Sub[i])
 	}
 	return off
@@ -447,6 +486,24 @@ func (c *compiler) call(fn *function, e *shaderir.Expr) operand {
 		panic("call of a function not compiled")
 	}
 	in := len(callee.f.InParams)
+	// With one argument, its evaluation is complete before the parameter
+	// is written. No scratch copy is needed even for f(f(x)).
+	if in == 1 && len(e.Exprs) == 2 && callee.ret.n > 0 {
+		arg := c.expr(fn, &e.Exprs[1])
+		param := callee.params[0]
+		ret := callee.ret
+		out := c.alloc(ret.t)
+		evaluate := arg.run
+		src, n := arg.off, arg.n()
+		return operand{off: out.off, t: out.t, run: func(s *state) {
+			if evaluate != nil {
+				evaluate(s)
+			}
+			copy(s.r[param.off:param.off+param.n], s.r[src:src+n])
+			callee.run(s)
+			copy(s.r[out.off:out.off+out.n], s.r[ret.off:ret.off+ret.n])
+		}}
+	}
 	var args []operand
 	for i := 1; i <= in; i++ {
 		args = append(args, c.expr(fn, &e.Exprs[i]))

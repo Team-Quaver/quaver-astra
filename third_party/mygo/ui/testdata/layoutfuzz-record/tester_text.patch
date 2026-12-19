@@ -1,0 +1,17 @@
+diff --git a/ui/tester_text.go b/ui/tester_text.go
+index de109c421..c342ffc11 100644
+--- a/ui/tester_text.go
++++ b/ui/tester_text.go
+@@ -46,7 +46,12 @@ const testerTextsRoom = 256
+ // while another Tester may be counting a frame's allocations
+ // (testing.AllocsPerRun counts the process's), and closing an engine
+ // allocates.
++var fzFixedText bool
++
+ func takeTesterText() *text.System {
++	if fzFixedText {
++		return text.NewFixed()
++	}
+ 	p := &testerTexts
+ 	p.mu.Lock()
+ 	var s *text.System

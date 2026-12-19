@@ -367,8 +367,9 @@ page extends under them and draws the rest of the title bar: set
 the window:
 
 - On macOS, the traffic lights. `mygo.TitleBarHiddenInset` leaves more
-  room around them, and `TrafficLightPosition` moves them: the position of
-  the close button's top-left corner in the window.
+  room around them, `TitleBarHeight` centers them in a title bar that
+  tall, and `TrafficLightPosition` moves them: the position of the close
+  button's top-left corner in the window.
 - On Windows, minimize, maximize or restore, and close at the top-right
   corner, drawn as Windows 11 draws its own. They fill the height of the
   title bar, `TitleBarHeight` (32 by default), and hovering maximize opens
@@ -402,6 +403,7 @@ CSS variables on `:root`:
 | `--mygo-titlebar-height` | the height of the title bar |
 | `--mygo-titlebar-inset-left`, `--mygo-titlebar-inset-right` | the room the controls take from the left and from the right edge |
 | `--mygo-titlebar-controls-bottom` | where the controls end, from the top edge: the bottom of the traffic lights on macOS, the title bar's height on Linux and Windows |
+| `--mygo-titlebar-controls-left`, `--mygo-titlebar-controls-right` | how far from the left edge the controls on the left start (the traffic lights' close button on macOS), and from the right edge those on the right end (`0px` on Windows) |
 
 They are `0px` in full screen, where the controls hide (on macOS they come
 back with the menu bar). The page's title bar keeps clear of the controls
@@ -459,6 +461,9 @@ onFileDrop(({ paths, x, y }) => {
 and Go, with `win.OnFileDrop`. The page's own drag and drop keeps working:
 its drop listeners still get the `File` objects, and dropping files where
 the page does not handle them no longer replaces the page with the file.
+On Linux, WebKitGTK 2.50.3 and later keep the `File` objects from pages
+([WebKit bug 323277](https://bugs.webkit.org/show_bug.cgi?id=323277)), so
+there `onFileDrop` is the way to the files.
 
 ## Dark mode
 
@@ -553,7 +558,7 @@ starts active and is told otherwise as its DOM is ready; `windowActive()`
 of `mygo-runtime` reads the state and `onWindowActive` tells its changes.
 The material behind a transparent page follows on its own (macOS's in
 windows other than panels and flyouts, Windows's Mica). See
-[native UI](ui/windows.md#active-and-inactive-windows) for windows that
+[native UI](ui/windows.md#active-hidden-and-region) for windows that
 show it.
 
 ## Pages that size their window

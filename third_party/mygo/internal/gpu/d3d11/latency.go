@@ -15,7 +15,7 @@ import (
 // the screen without Present blocking the main thread: DXGI signals it as
 // the screen takes a frame, and a frame presents only once a wait on it
 // succeeded. A frame drawn when it is not signaled yet presents later
-// (pending), as a goroutine waiting on it has the main thread present it,
+// (pending), as a thread waiting on it has the main thread present it,
 // rather than block in Present until the screen takes the last; frames
 // paced by the display wait meanwhile (Ready), as they would have. Every
 // present takes one wait's success, its token, so the object's count
@@ -112,16 +112,16 @@ func (c *frameCost) begin(ctx uintptr) *frameQuery {
 	if q.disjoint == 0 || q.busy {
 		return nil
 	}
-	call(ctx, ctxBegin, q.disjoint)
-	call(ctx, ctxEnd, q.t0)
+	ctxCall(ctx, ctxBegin, q.disjoint)
+	ctxCall(ctx, ctxEnd, q.t0)
 	return q
 }
 
 // end notes that the GPU finishes drawing the frame of q and, for its main
 // thread's part, that it took since start, which only this frame takes.
 func (c *frameCost) end(ctx uintptr, q *frameQuery) {
-	call(ctx, ctxEnd, q.t1)
-	call(ctx, ctxEnd, q.disjoint)
+	ctxCall(ctx, ctxEnd, q.t1)
+	ctxCall(ctx, ctxEnd, q.disjoint)
 	q.busy = true
 	q.main = c.took()
 	c.next = (c.next + 1) % len(c.queries)
@@ -161,9 +161,9 @@ func (c *frameCost) read(ctx uintptr) {
 			_         int32
 		}
 		var t0, t1 uint64
-		if call(ctx, ctxGetData, q.disjoint, uintptr(unsafe.Pointer(&clock)), unsafe.Sizeof(clock), doNotFlush) != 0 ||
-			call(ctx, ctxGetData, q.t0, uintptr(unsafe.Pointer(&t0)), 8, doNotFlush) != 0 ||
-			call(ctx, ctxGetData, q.t1, uintptr(unsafe.Pointer(&t1)), 8, doNotFlush) != 0 {
+		if ctxCall(ctx, ctxGetData, q.disjoint, uintptr(unsafe.Pointer(&clock)), unsafe.Sizeof(clock), doNotFlush) != 0 ||
+			ctxCall(ctx, ctxGetData, q.t0, uintptr(unsafe.Pointer(&t0)), 8, doNotFlush) != 0 ||
+			ctxCall(ctx, ctxGetData, q.t1, uintptr(unsafe.Pointer(&t1)), 8, doNotFlush) != 0 {
 			return
 		}
 		q.busy = false
@@ -226,18 +226,23 @@ type latency struct {
 
 	mu sync.Mutex
 	// token tells that a wait succeeded that no present took yet; waiting
-	// that a goroutine waits on the object, which done tells the end of,
-	// and then what it calls; lapsed that the goroutine's wait timed out,
-	// so the present it calls on does not wait again, on the main thread.
+	// that the thread waiting for room (w, waiter.go) waits on the
+	// object, each end of which ended tells (made once, holding one), and
+	// then what it calls; lapsed that its wait timed out, so the present
+	// it calls on does not wait again, on the main thread.
 	token, waiting, lapsed bool
-	done                   chan struct{}
+	ended                  chan struct{}
 	then                   func()
+	w                      waiter
+	// await is l.waitOnce, bound once.
+	await func()
 }
 
 // waitObject waits on the object, at most ms milliseconds, and reports
 // whether it was signaled.
 func (l *latency) waitObject(ms uintptr) bool {
-	r, _, _ := procWaitForObject.Call(l.handle, ms)
+	// SyscallN, not Call: making Call's error allocates.
+	r, _, _ := syscall.SyscallN(procWaitForObject.Addr(), l.handle, ms)
 	return r == waitObject0
 }
 
@@ -256,8 +261,8 @@ func (l *latency) ready() bool {
 	return l.token || l.lapsed
 }
 
-// waitThen has a goroutine wait for the object and call then, on its own
-// goroutine, once it is signaled (or after latencyTimeout).
+// waitThen has a thread wait for the object and call then, on that
+// thread, once it is signaled (or after latencyTimeout).
 func (l *latency) waitThen(then func()) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -265,26 +270,47 @@ func (l *latency) waitThen(then func()) {
 	if l.waiting {
 		return
 	}
-	l.waiting, l.done = true, make(chan struct{})
-	go func() {
-		signaled := l.waitObject(latencyTimeout)
-		l.mu.Lock()
-		l.token = l.token || signaled
-		l.lapsed = !l.token
-		l.waiting = false
-		then := l.then
-		l.then = nil
-		close(l.done)
+	l.waiting = true
+	if l.await == nil {
+		l.await, l.ended = l.waitOnce, make(chan struct{}, 1)
+	}
+	if !l.w.wake(l.await) {
+		// No thread: a goroutine waits.
+		go l.waitOnce()
+	}
+}
+
+// waitOnce waits for the object, and calls on what waitThen was given.
+func (l *latency) waitOnce() {
+	signaled := l.waitObject(latencyTimeout)
+	l.mu.Lock()
+	l.token = l.token || signaled
+	l.lapsed = !l.token
+	l.waiting = false
+	then := l.then
+	l.then = nil
+	select {
+	case l.ended <- struct{}{}:
+	default: // an end no one waited for is told already
+	}
+	l.mu.Unlock()
+	if then != nil {
+		then()
+	}
+}
+
+// waitEnded returns, l.mu held, once no thread waits on the object.
+func (l *latency) waitEnded() {
+	for l.waiting {
 		l.mu.Unlock()
-		if then != nil {
-			then()
-		}
-	}()
+		<-l.ended
+		l.mu.Lock()
+	}
 }
 
 // take takes the token a present needs, waiting for it on the calling
 // thread (a resize's frame, one waited for): at most latencyTimeout, after
-// which the frame presents without one. A present whose goroutine's wait
+// which the frame presents without one. A present whose thread's wait
 // timed out already waited as long, while the window shows nowhere, and
 // presents without waiting again.
 func (l *latency) take() {
@@ -292,31 +318,25 @@ func (l *latency) take() {
 		return
 	}
 	l.mu.Lock()
-	done, waiting := l.done, l.waiting
-	l.mu.Unlock()
-	if waiting {
-		<-done
-	}
-	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.waitEnded()
 	if !l.token && !l.lapsed {
 		l.waitObject(latencyTimeout)
 	}
 	l.token, l.lapsed = false, false
 }
 
-// release waits for a goroutine waiting on the object and closes it.
+// release waits for a thread waiting on the object, ends it, and closes
+// the object.
 func (l *latency) release() {
 	if l.handle == 0 {
 		return
 	}
 	l.mu.Lock()
-	done, waiting := l.done, l.waiting
 	l.then = nil
+	l.waitEnded()
 	l.mu.Unlock()
-	if waiting {
-		<-done
-	}
+	l.w.stop()
 	procCloseHandle.Call(l.handle)
 	l.handle, l.token = 0, false
 }

@@ -85,18 +85,46 @@ func descendants(pid int) []int {
 	for err := syscall.Process32First(snap, &e); err == nil; err = syscall.Process32Next(snap, &e) {
 		children[int(e.ParentProcessID)] = append(children[int(e.ParentProcessID)], int(e.ProcessID))
 	}
-	// A parent's ID may have been reused by a process it did not start.
+	return startedBy(pid, children, started)
+}
+
+// startedBy returns the descendants of pid among children, processes by
+// their parent's ID. A process keeps that ID once its parent exited, when
+// Windows may give it to another process, as to the app: only those that
+// started after their parent are its children. Others may be the desktop's
+// own, which stop would end.
+func startedBy(pid int, children map[int][]int, started func(pid int) (int64, bool)) []int {
 	seen := map[int]bool{pid: true}
 	var out []int
-	for queue := children[pid]; len(queue) > 0; queue = queue[1:] {
-		if seen[queue[0]] {
+	for queue := []int{pid}; len(queue) > 0; queue = queue[1:] {
+		parent, ok := started(queue[0])
+		if !ok {
 			continue
 		}
-		seen[queue[0]] = true
-		out = append(out, queue[0])
-		queue = append(queue, children[queue[0]]...)
+		for _, c := range children[queue[0]] {
+			if at, ok := started(c); !ok || at < parent || seen[c] {
+				continue
+			}
+			seen[c] = true
+			out = append(out, c)
+			queue = append(queue, c)
+		}
 	}
 	return out
+}
+
+// started returns when a process started, in 100-nanosecond intervals.
+func started(pid int) (int64, bool) {
+	h, err := syscall.OpenProcess(processQueryLimitedInformation, false, uint32(pid))
+	if err != nil {
+		return 0, false
+	}
+	defer syscall.CloseHandle(h)
+	var created, exited, kernel, user syscall.Filetime
+	if syscall.GetProcessTimes(h, &created, &exited, &kernel, &user) != nil {
+		return 0, false
+	}
+	return int64(created.HighDateTime)<<32 | int64(created.LowDateTime), true
 }
 
 // stop ends the app and the processes it ran, as Windows has no signal

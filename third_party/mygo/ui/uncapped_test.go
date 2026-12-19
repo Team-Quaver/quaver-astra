@@ -7,7 +7,7 @@ import (
 
 	"github.com/egoist/mygo/internal/pacing"
 	"github.com/egoist/mygo/internal/platform"
-	"github.com/egoist/mygo/internal/surface"
+	"github.com/egoist/mygo/style"
 )
 
 // uncapped has frames uncapped (MYGO_UNCAPPED) for the rest of the test.
@@ -17,14 +17,6 @@ func uncapped(t *testing.T) {
 	t.Cleanup(func() { pacing.Uncapped = before })
 }
 
-// askingSurface is a paced test surface that counts the frames asked for.
-type askingSurface struct {
-	refreshSurface
-	asked int
-}
-
-func (s *askingSurface) RequestFrame() { s.asked++ }
-
 // TestUncappedFramesInMemoryWaitForNoRefresh checks that, uncapped, a paced
 // frame drawn in memory on a surface that shows such frames at once, as
 // Windows' does, draws at once, rather than wait for the display's next
@@ -32,35 +24,57 @@ func (s *askingSurface) RequestFrame() { s.asked++ }
 // the display, off the main thread or on it.
 func TestUncappedFramesInMemoryWaitForNoRefresh(t *testing.T) {
 	uncapped(t)
-	t.Setenv("MYGO_GPU", "0")
 	s := &refreshSurface{refresh: make(chan struct{})}
-	h := &windowHost{conn: &surface.Conn{Surface: s}}
-	h.rt = newRuntime(func(c *context) { coreText(c, "Hello") }, h)
+	h, frame, paced := pacedHost(t, s, nil)
 	s.h = h
 	posted := 0
 	h.conn.Post = func(func()) { posted++ }
-	h.event(platform.SurfaceEvent{Kind: platform.SurfaceFrame})
+	frame()
 	for i := range 3 {
-		h.event(platform.SurfaceEvent{Kind: platform.SurfaceFrame, Paced: true})
-		if s.pixels != i+2 || h.waiting || h.refresh != nil || posted != 0 {
-			t.Fatalf("paced frame %d: %d frames, waiting %v, refresh awaited %v, %d posted", i, s.pixels, h.waiting, h.refresh != nil, posted)
+		paced()
+		if s.pixels != i+2 || h.wait != nil || posted != 0 {
+			t.Fatalf("paced frame %d: %d frames, refresh awaited %v, %d posted", i, s.pixels, h.wait != nil, posted)
 		}
+	}
+	// Paced, they wait for the refresh.
+	pacing.Uncapped = false
+	t.Cleanup(func() { close(s.refresh) })
+	paced()
+	paced()
+	if s.pixels != 5 || h.wait == nil || !h.wait.waiting {
+		t.Fatalf("paced: %d frames, waiting %v", s.pixels, h.wait != nil && h.wait.waiting)
 	}
 }
 
 // TestUncappedFramesComeAtOnce checks that, uncapped, every surface's
-// frames count as coming as soon as asked for (framesAtOnce), so that a
-// drawing asking for fewer frames (Painter.AnimationFrameRate) keeps its
-// pace with the repaint timer rather than a frame each time one is asked
-// for, as TestAnimationFrameRateAtOnce checks.
+// frames come as soon as asked for, and that a drawing asking for fewer
+// frames (Painter.AnimationFrameRate) keeps its pace with a timer rather
+// than ask for a frame at the end of each, which would come at once: as
+// TestAnimationFrameRate checks its rates. 1.0 paces such drawings with
+// timers on every surface, uncapped or not.
 func TestUncappedFramesComeAtOnce(t *testing.T) {
-	h := &windowHost{conn: &surface.Conn{Surface: &testSurface{}}}
-	if h.framesAtOnce() {
-		t.Fatal("a surface paced by the display has frames at once")
-	}
 	uncapped(t)
-	if !h.framesAtOnce() {
-		t.Fatal("uncapped, frames do not come at once")
+	s := &pacedSurface{}
+	h, frame, _ := pacedHost(t, s, func() {
+		Box().Style(style.Width(100), style.Height(20)).Draw(func(p *Painter, r Rect) {
+			p.AnimationFrameRate(30)
+		})
+	})
+	s.h = h
+	h.conn.Post = func(func()) {}
+	frame()
+	h.e.markAll(dirtyPaint)
+	asked := s.asked
+	h.event(platform.SurfaceEvent{Kind: platform.SurfaceFrame, Paced: true})
+	if s.asked != asked {
+		t.Fatalf("a drawing at 30 frames a second asked for %d frames at once", s.asked-asked)
+	}
+	if len(h.e.timers) == 0 {
+		t.Fatal("no timer keeps the drawing's pace")
+	}
+	h.e.runTimers(time.Now().Add(time.Second))
+	if s.asked != asked+1 {
+		t.Fatalf("the drawing's timer asked for %d frames, want 1", s.asked-asked)
 	}
 }
 
@@ -70,26 +84,25 @@ func TestUncappedFramesComeAtOnce(t *testing.T) {
 // nothing, uncapped or not.
 func TestUncappedIdleAsksNoFrame(t *testing.T) {
 	uncapped(t)
-	t.Setenv("MYGO_GPU", "0")
 	moving := true
-	s := &askingSurface{}
-	h := &windowHost{conn: &surface.Conn{Surface: s}}
-	h.rt = newRuntime(func(c *context) {
-		coreBox(c).Size(100, 20).Draw(func(p *Painter, r Rect) {
+	s := &refreshSurface{}
+	h, _, _ := pacedHost(t, s, func() {
+		Box().Style(style.Width(100), style.Height(20)).Draw(func(p *Painter, r Rect) {
 			if moving {
 				p.AnimationFrame()
 			}
-			p.Fill(Rect{r.X, r.Y, 2, r.H}, RGB(0, 0, 255), 0)
+			p.Fill(Rect{r.X, r.Y, 2, r.H}, style.RGB(0, 0, 255), 0)
 		})
-	}, h)
+	})
 	s.h = h
+	h.conn.Post = func(func()) {}
 	frame := func() { h.event(platform.SurfaceEvent{Kind: platform.SurfaceFrame, Paced: true}) }
-	frame()
-	for i := range 5 {
-		if s.asked != i+1 {
-			t.Fatalf("frame %d of an animation asked for %d frames, want %d", i, s.asked, i+1)
-		}
+	for i := range 6 {
+		asked := s.asked
 		frame()
+		if s.asked != asked+1 {
+			t.Fatalf("frame %d of an animation asked for %d frames, want 1", i, s.asked-asked)
+		}
 	}
 	moving = false
 	asked := s.asked
@@ -97,6 +110,9 @@ func TestUncappedIdleAsksNoFrame(t *testing.T) {
 	frame() // as a resize's or a late tick's
 	if s.asked != asked {
 		t.Fatalf("frames once nothing moves asked for %d more", s.asked-asked)
+	}
+	if s.pixels != 7 {
+		t.Fatalf("%d frames drawn, want 7", s.pixels)
 	}
 }
 

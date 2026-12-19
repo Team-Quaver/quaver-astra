@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -10,157 +11,187 @@ import (
 var (
 	dialogsShare    = icon(`<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/>`)
 	dialogsBookmark = icon(`<path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>`)
+	dialogsRuler    = icon(`<path d="M21.3 15.3 8.7 2.7a1 1 0 0 0-1.4 0L2.7 7.3a1 1 0 0 0 0 1.4l12.6 12.6a1 1 0 0 0 1.4 0l4.6-4.6a1 1 0 0 0 0-1.4z"/><path d="m7.5 10.5 2-2M10.5 13.5l2-2M13.5 16.5l2-2"/>`)
+)
+
+var (
+	dialogButtons = s.Of(s.Direction(s.Horizontal), s.Gap(8), s.Justify(s.End))
+	dims          = s.Of(s.Width(240), s.Gap(12), s.Padding(4))
+	dimRow        = s.Of(s.Direction(s.Horizontal), s.Gap(10), s.Align(s.Center))
+	dimLabel      = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.Width(48))
+	dimValue      = s.Of(s.FontSize(12), s.Width(28))
+	popoverStage  = s.Of(s.Direction(s.Horizontal), s.Grow(1), s.AlignSelf(s.Stretch), s.Align(s.Start), s.Gap(24))
+	layerStage    = s.Of(s.Grow(1), s.AlignSelf(s.Stretch), s.Align(s.Center), s.Justify(s.Center))
+	layer         = s.Of(s.Align(s.Center), s.Justify(s.Center), s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText), s.FontSize(12))
+	top           = s.Of(s.Grow(1), s.Align(s.Center), s.Gap(12))
 )
 
 func init() {
-	name, renaming, draft := "Notes", false, ""
-	demo("dialog", func(c *ui.Context) {
-		if ui.Button(c, "Rename…").Clicked() {
-			draft, renaming = name, true
+	demo("dialog", func() {
+		name, renaming, draft := ui.NewSignal("Notes"), ui.NewSignal(false), ui.NewSignal("")
+		rename := func() {
+			name.Set(draft.Peek())
+			renaming.Set(false)
 		}
-		ui.Modal(c, &renaming, func() {
-			ui.Text(c, "Rename").Bold()
-			if ui.TextInput(c, &draft).AutoFocus().Submitted() {
-				name, renaming = draft, false
-			}
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c, "Cancel").Clicked() {
-					renaming = false
-				}
-				if ui.PrimaryButton(c, "Rename").Clicked() {
-					name, renaming = draft, false
-				}
+		ui.Button("Rename…").OnClick(func() {
+			draft.Set(name.Peek())
+			renaming.Set(true)
+		})
+		ui.Dialog(renaming, func(panel ui.Element) {
+			ui.Text("Rename").Style(bold)
+			ui.TextInput(draft).OnSubmit(rename).Label("Name").Focus()
+			ui.Row().Style(dialogButtons).Children(func() {
+				ui.Button("Cancel").OnClick(func() { renaming.Set(false) })
+				ui.PrimaryButton("Rename").OnClick(rename)
 			})
 		})
-		status(c, "The folder is “"+name+"”")
+		status(func() string { return "The folder is “" + name.Get() + "”" })
 	})
 
 	// The page's first example; the gallery shows a destructive one.
-	asking, trashed, canceled := false, false, false
-	demo("alert-dialog", func(c *ui.Context) {
-		if trashed {
-			if ui.Button(c, "Put Back").Clicked() {
-				trashed = false
+	demo("alert-dialog", func() {
+		asking, trashed, canceled := ui.NewSignal(false), ui.NewSignal(false), ui.NewSignal(false)
+		ui.Show(trashed, func() {
+			ui.Button("Put Back").OnClick(func() { trashed.Set(false) })
+		}, func() {
+			ui.Button("Move to Trash").OnClick(func() {
+				asking.Set(true)
+				canceled.Set(true) // unless a button says otherwise
+			})
+		})
+		ui.AlertDialog(asking, "Move “Notes” to the Trash?", "You can put it back from the Trash.",
+			ui.AlertButton{Label: "Cancel"},
+			ui.AlertButton{Label: "Move to Trash", OnClick: func() { trashed.Set(true); canceled.Set(false) }})
+		status(func() string {
+			switch {
+			case trashed.Get():
+				return "Moved “Notes” to the Trash"
+			case canceled.Get() && !asking.Get():
+				return "Canceled"
 			}
-			status(c, "Moved “Notes” to the Trash")
-			return
-		}
-		if ui.Button(c, "Move to Trash").Clicked() {
-			asking, canceled = true, false
-		}
-		switch ui.AlertDialog(c, &asking, "Move “Notes” to the Trash?", "You can put it back from the Trash.", "Cancel", "Move to Trash") {
-		case 1:
-			trashed = true
-		case 0, ui.AlertDismissed:
-			canceled = true
-		}
-		if canceled {
-			status(c, "Canceled")
-		}
+			return ""
+		})
 	})
 
 	// The popover starts open, so that the page shows its panel: the
 	// dimensions of a layer, which the layer beside follows.
-	open, width, height, radius := true, 160.0, 96.0, 12.0
-	demo("popover", func(c *ui.Context) {
-		t := c.Theme()
-		ui.Row(c).Grow(1).AlignSelf(ui.Stretch).AlignItems(ui.Start).Gap(24).Children(func() {
-			dims := ui.Button(c, "").Children(func() {
-				ui.Icon(c, dialogsRuler)
-				ui.Text(c, "Dimensions").SingleLine()
+	demo("popover", func() {
+		open := ui.NewSignal(true)
+		width, height, radius := ui.NewSignal(160.0), ui.NewSignal(96.0), ui.NewSignal(12.0)
+		ui.Row().Style(popoverStage).Children(func() {
+			var b ui.Element
+			b = ui.Button("").Label("Dimensions").OnClick(func() { open.Set(!open.Peek()) }).Children(func() {
+				ui.Icon(dialogsRuler)
+				ui.Text("Dimensions").Style(noWrap)
 			})
-			if dims.Clicked() {
-				open = !open
-			}
-			ui.Popover(c, dims, &open, func() {
-				ui.Column(c).Width(240).Gap(12).Padding(4).Children(func() {
-					ui.Column(c).Gap(2).Children(func() {
-						ui.Text(c, "Dimensions").Bold()
-						ui.Text(c, "Set the size of the layer.").FontSize(12).TextColor(t.TextMuted)
+			ui.Popover(b, open, func(panel ui.Element) {
+				ui.Column().Style(dims).Children(func() {
+					ui.Column().Style(s.Gap(2)).Children(func() {
+						ui.Text("Dimensions").Style(bold)
+						ui.Text("Set the size of the layer.").Style(small)
 					})
-					ui.Grid(c).ColumnTracks(ui.FitContent(), ui.Fr(1), ui.FitContent()).GapX(10).GapY(10).Children(func() {
-						field := func(label string, value *float64, lo, hi float64) {
-							ui.Text(c, label).FontSize(12).TextColor(t.TextMuted).AlignSelf(ui.Center)
-							ui.Slider(c.Key(label), value, lo, hi).Step(2).Label(label).AlignSelf(ui.Center)
-							ui.Text(c, fmt.Sprintf("%.0f", *value)).FontSize(12).Width(24).AlignSelf(ui.Center)
-						}
-						field("Width", &width, 40, 260)
-						field("Height", &height, 30, 150)
-						field("Radius", &radius, 0, 48)
-					})
-				})
-			})
-			ui.Column(c).Grow(1).AlignSelf(ui.Stretch).Center().Children(func() {
-				ui.Column(c).Size(float32(width), float32(height)).Radius(float32(radius)).Center().
-					Background(t.Accent).TextColor(t.AccentText).Children(func() {
-					ui.Text(c, fmt.Sprintf("%.0f × %.0f", width, height)).FontSize(12)
-				})
-			})
-		})
-	})
-
-	tipped := ""
-	demo("tooltip", func(c *ui.Context) {
-		t := c.Theme()
-		ui.Row(c).Gap(8).Children(func() {
-			if ui.Button(c, "").Label("Share").Tooltip("Share with others").Children(func() {
-				ui.Icon(c, dialogsShare)
-			}).Clicked() {
-				tipped = "Shared"
-			}
-			ui.Button(c, "").Label("Bookmark").Tooltip("Add a bookmark").Children(func() { ui.Icon(c, dialogsBookmark) })
-			ui.Button(c, "").Label("Settings").Tooltip("Settings").Children(func() { ui.Icon(c, iconGear) })
-			b := ui.Button(c, "").Label("Save").Description("Save the note")
-			if b.Children(func() { ui.Icon(c, iconSave) }).Clicked() {
-				tipped = "Saved"
-			}
-			ui.TooltipBase(c, b, func(tip ui.Element) {
-				tip.AttachTo(b, ui.AnchorRight, ui.AnchorLeft).Margin(0, 0, 0, 6)
-				tip.Row().Gap(8).Padding(4, 8).Radius(6).Background(t.Accent).TextColor(t.AccentText)
-				tip.Children(func() {
-					ui.Text(c, "Save the note").FontSize(12)
-					ui.Text(c, "⌘S").FontSize(12).Opacity(0.7)
-				})
-			})
-		})
-		if tipped == "" {
-			status(c, "Rest the pointer on a button")
-		} else {
-			status(c, tipped)
-		}
-	})
-
-	notes, uploading := 3, ""
-	demo("toast", func(c *ui.Context) {
-		dialogsTop(c, func() {
-			ui.Row(c).Gap(8).Children(func() {
-				if ui.Button(c, "Save").Clicked() {
-					c.Toast("Saved")
-				}
-				if ui.Button(c, "Delete a note").Disabled(notes == 0).Clicked() {
-					notes--
-					c.ToastAction("Note deleted", "Undo", func() { notes++ })
-				}
-				if uploading == "" {
-					if ui.Button(c, "Upload").Clicked() {
-						uploading = c.AddToast(ui.Toast{Title: "Uploading", Description: "report.pdf", Timeout: -1})
+					field := func(label string, value *ui.Signal[float64], lo, hi float64) {
+						ui.Row().Style(dimRow).Children(func() {
+							ui.Text(label).Style(dimLabel)
+							ui.Slider(value, lo, hi).Label(label).Style(grow)
+							ui.Text(func() string { return fmt.Sprintf("%.0f", value.Get()) }).Style(dimValue)
+						})
 					}
-				} else if ui.PrimaryButton(c, "Finish upload").Clicked() {
-					c.CloseToast(uploading)
-					uploading = ""
-					c.Toast("Uploaded report.pdf")
-				}
+					field("Width", width, 40, 260)
+					field("Height", height, 30, 150)
+					field("Radius", radius, 0, 48)
+				})
 			})
-			status(c, fmt.Sprintf("%d notes", notes))
+			ui.Column().Style(layerStage).Children(func() {
+				ui.Column().Style(s.Dynamic(func() s.Attr {
+					return s.Of(layer, s.Width(s.Length(width.Get())), s.Height(s.Length(height.Get())), s.Radius(float32(radius.Get())))
+				})).Children(func() {
+					ui.Text(func() string { return fmt.Sprintf("%.0f × %.0f", width.Get(), height.Get()) })
+				})
+			})
 		})
 	})
-}
 
-// dialogsTop builds a demo at the top of the frame, rather than in its
-// middle, leaving the room below for what it opens: a popover, toasts.
-// dialogsRuler is a ruler's icon, for the dimensions of a layer.
-var dialogsRuler = icon(`<path d="M21.3 15.3 8.7 2.7a1 1 0 0 0-1.4 0L2.7 7.3a1 1 0 0 0 0 1.4l12.6 12.6a1 1 0 0 0 1.4 0l4.6-4.6a1 1 0 0 0 0-1.4z"/><path d="m7.5 10.5 2-2M10.5 13.5l2-2M13.5 16.5l2-2"/>`)
+	// The card starts open, so that the page shows it: a mention in a
+	// message, previewing who it names.
+	demo("preview-card", func() {
+		open, followed, opened := ui.NewSignal(true), ui.NewSignal(false), ui.NewSignal(false)
+		ui.Column().Style(top).Children(func() {
+			status(func() string {
+				switch {
+				case opened.Get():
+					return "Opened Ada's profile"
+				case followed.Get():
+					return "Following @ada"
+				}
+				return "Rest the pointer on @ada"
+			})
+			ui.RichText(func() {
+				ui.Text("Thanks to ")
+				ada := ui.Link("@ada", "").OnClick(func() { opened.Set(true) })
+				ui.PreviewCard(ada, func(panel ui.Element) {
+					panel.Style(s.Width(260))
+					ui.Row().Style(row).Children(func() {
+						ui.Avatar("Ada Lovelace", nil)
+						ui.Column().Style(s.Gap(2), grow).Children(func() {
+							ui.Text("Ada Lovelace").Style(bold)
+							ui.Text("@ada · London").Style(small)
+						})
+						ui.Button(func() string {
+							if followed.Get() {
+								return "Following"
+							}
+							return "Follow"
+						}).OnClick(func() { followed.Set(!followed.Peek()) })
+					})
+					ui.Text("Writes the notes on the Analytical Engine, and the first program for it.")
+				}, ui.PreviewCardOptions{Open: open})
+				ui.Text(" for reviewing the notes.")
+			})
+		})
+	})
 
-func dialogsTop(c *ui.Context, fn func()) {
-	ui.Column(c).Grow(1).AlignItems(ui.Center).Gap(12).Children(fn)
+	demo("tooltip", func() {
+		tipped := ui.NewSignal("")
+		ui.Row().Style(row).Children(func() {
+			ui.Button("").Label("Share").Tooltip("Share with others").OnClick(func() { tipped.Set("Shared") }).
+				Children(func() { ui.Icon(dialogsShare) })
+			ui.Button("").Label("Bookmark").Tooltip("Add a bookmark").Children(func() { ui.Icon(dialogsBookmark) })
+			ui.Button("").Label("Settings").Tooltip("Settings").Children(func() { ui.Icon(iconGear) })
+			ui.Button("").Label("Save").Tooltip("Save the note  " + ui.ShortcutText(ui.Cmd, ui.KeyS)).
+				OnClick(func() { tipped.Set("Saved") }).Children(func() { ui.Icon(iconSave) })
+		})
+		status(func() string {
+			if t := tipped.Get(); t != "" {
+				return t
+			}
+			return "Rest the pointer on a button"
+		})
+	})
+
+	demo("toast", func() {
+		c := ui.Current()
+		notes, uploading := ui.NewSignal(3), ui.NewSignal("")
+		ui.Column().Style(top).Children(func() {
+			ui.Row().Style(row).Children(func() {
+				ui.Button("Save").OnClick(func() { c.Toast("Saved") })
+				ui.Button("Delete a note").Disabled(func() bool { return notes.Get() == 0 }).OnClick(func() {
+					notes.Update(func(n int) int { return n - 1 })
+					c.ToastAction("Note deleted", "Undo", func() { notes.Update(inc) })
+				})
+				ui.Show(func() bool { return uploading.Get() == "" }, func() {
+					ui.Button("Upload").OnClick(func() {
+						uploading.Set(c.AddToast(ui.Toast{Title: "Uploading", Description: "report.pdf", Timeout: -1}))
+					})
+				}, func() {
+					ui.PrimaryButton("Finish upload").OnClick(func() {
+						c.CloseToast(uploading.Peek())
+						uploading.Set("")
+						c.Toast("Uploaded report.pdf")
+					})
+				})
+			})
+			status(func() string { return fmt.Sprintf("%d notes", notes.Get()) })
+		})
+	})
 }

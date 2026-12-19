@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package linux
 
@@ -25,6 +25,10 @@ var (
 	portalRequests   = map[string]func(code uint32, results ptr){}
 	portalTokens     int
 	vardictType      ptr
+	// portalSettingsCache caches ReadAll for the settings namespaces we read,
+	// invalidated on SettingChanged and when the portal changes owners.
+	portalSettingsCache ptr
+	portalSubscribed    bool
 )
 
 // portalSignal handles the signals of the portal the backend subscribes
@@ -48,27 +52,35 @@ func portalSignal(conn, sender, path, iface, signal, params, data ptr) {
 		if changed := theBackend.portal.changed; changed != nil {
 			changed(params)
 		}
+	case "NameOwnerChanged":
+		// The registration and settings belonged to the old portal. A new
+		// owner need not emit SettingChanged for its initial preferences.
+		portalRegistered = false
+		clearPortalSettingsCache()
+		if childString(params, 2) != "" { // new owner; don't start a portal that just exited
+			portalAppearanceChanged()
+		}
 	case "SettingChanged":
-		// A preference, or the color scheme, changed.
-		ns := gVariantGetChildValue(params, 0)
-		name := goStr(gVariantGetString(ns, nil))
-		gVariantUnref(ns)
-		k := gVariantGetChildValue(params, 1)
-		key := goStr(gVariantGetString(k, nil))
-		gVariantUnref(k)
-		if name != appearanceSettings && name != gnomeInterfaceSettings {
-			return
+		clearPortalSettingsCache()
+		name := childString(params, 0)
+		if name == appearanceSettings && childString(params, 1) == "color-scheme" {
+			portalAppearanceChanged()
+		} else if name == appearanceSettings || name == gnomeInterfaceSettings {
+			theBackend.h.ThemeChanged()
 		}
-		if name == appearanceSettings && key == "color-scheme" && traysAppearanceChanged != nil {
-			// The panels follow the desktop's scheme, whatever the app's.
-			traysAppearanceChanged()
-		}
-		// GTK tells ThemeChanged itself when its setting changes.
-		if name == appearanceSettings && key == "color-scheme" && followsSystem() && followSystemScheme(gtkSettingsGetDefault()) {
-			return
-		}
-		theBackend.h.ThemeChanged()
 	}
+}
+
+// The panels follow the desktop's scheme, whatever the app's.
+func portalAppearanceChanged() {
+	if traysAppearanceChanged != nil {
+		traysAppearanceChanged()
+	}
+	// GTK tells ThemeChanged itself when its setting changes.
+	if followsSystem() && followSystemScheme(gtkSettingsGetDefault()) {
+		return
+	}
+	theBackend.h.ThemeChanged()
 }
 
 // The namespaces of the settings portal that preferences come from.
@@ -77,30 +89,96 @@ const (
 	gnomeInterfaceSettings = "org.gnome.desktop.interface"
 )
 
+func subscribePortalSettings(conn ptr) {
+	if portalSubscribed || conn == 0 || cbPortalSignal == 0 {
+		return
+	}
+	portalSubscribed = true
+	gDBusConnectionSignalSubscribe(conn, cs("org.freedesktop.DBus"), cs("org.freedesktop.DBus"), cs("NameOwnerChanged"),
+		cs("/org/freedesktop/DBus"), cs(portalName), 0, cbPortalSignal, 0, 0)
+	gDBusConnectionSignalSubscribe(conn, cs(portalName), cs("org.freedesktop.portal.Settings"), cs("SettingChanged"), cs(portalPath), nil, 0, cbPortalSignal, 0, 0)
+}
+
 // watchPortalSettings follows the changes of the settings the desktop
-// portal gives.
+// portal gives, connecting to the session bus asynchronously when not yet
+// connected so startup does not wait on a D-Bus handshake.
 func watchPortalSettings() {
-	if conn, err := bus(); err == nil {
-		gDBusConnectionSignalSubscribe(conn, cs(portalName), cs("org.freedesktop.portal.Settings"), cs("SettingChanged"), cs(portalPath), nil, 0, cbPortalSignal, 0, 0)
+	if sessionBus != 0 {
+		subscribePortalSettings(sessionBus)
+		return
+	}
+	id := pending.add(func(_, res ptr) {
+		conn := gBusGetFinish(res, nil)
+		if conn == 0 {
+			return
+		}
+		if sessionBus == 0 {
+			sessionBus = conn
+		} else {
+			gObjectUnref(conn)
+		}
+		if !portalSubscribed {
+			subscribePortalSettings(sessionBus)
+			// Any cached snapshot taken before subscribing could have missed
+			// a SettingChanged signal.
+			clearPortalSettingsCache()
+		}
+	})
+	gBusGet(2, 0, cbAsyncReady, id) // G_BUS_TYPE_SESSION
+}
+
+func clearPortalSettingsCache() {
+	if portalSettingsCache != 0 {
+		gVariantUnref(portalSettingsCache)
+		portalSettingsCache = 0
 	}
 }
 
+func isCachedPortalNS(ns string) bool {
+	return ns == appearanceSettings || ns == gnomeInterfaceSettings || ns == wmSettings
+}
+
 // portalSettings reads the settings of namespaces from the desktop portal,
-// as a{sa{sv}}, which the caller unrefs.
+// as a{sa{sv}}, which the caller unrefs. Read-only settings queries share a
+// single cached ReadAll snapshot for the current portal.
 func portalSettings(namespaces ...string) (ptr, bool) {
-	names := make([]ptr, len(namespaces))
-	for i, n := range namespaces {
+	allCached := len(namespaces) > 0
+	for _, n := range namespaces {
+		if !isCachedPortalNS(n) {
+			allCached = false
+			break
+		}
+	}
+	if allCached && portalSettingsCache != 0 {
+		return gVariantRef(portalSettingsCache), true
+	}
+	req := namespaces
+	if allCached {
+		req = []string{appearanceSettings, gnomeInterfaceSettings, wmSettings}
+	}
+	names := make([]ptr, len(req))
+	for i, n := range req {
 		names[i] = gVariantNewString(cs(n))
 	}
 	typ := gVariantTypeNew(cs("s"))
 	arr := gVariantNewArray(typ, unsafe.Pointer(&names[0]), uintptr(len(names)))
 	gVariantTypeFree(typ) // the array has its own
+	// Register before the first portal call (portalCall) so interactive portals
+	// used later (e.g. global shortcuts) are accepted by xdg-desktop-portal.
 	res, err := portalCall(portalPath, "org.freedesktop.portal.Settings", "ReadAll", tuple(arr), "(a{sa{sv}})")
 	if err != nil {
 		return 0, false
 	}
 	all := gVariantGetChildValue(res, 0)
 	gVariantUnref(res)
+	if allCached && all != 0 {
+		// Ensure SettingChanged is subscribed on the connected bus before
+		// caching so the snapshot cannot go stale.
+		subscribePortalSettings(sessionBus)
+		if portalSubscribed {
+			portalSettingsCache = gVariantRef(all)
+		}
+	}
 	return all, true
 }
 

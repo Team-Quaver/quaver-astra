@@ -125,6 +125,7 @@ func profileAppWith(t *testing.T, stub *profileStub) (*App, *ui.Tester, *profile
 		playlist:      map[int64]*playlistState{},
 		lastLyricLine: -2,
 	}
+	app.initSignals()
 	tester := ui.NewTester(app.View, testWinW, testWinH)
 	if err := tester.Click("个人中心"); err != nil {
 		t.Fatalf("应能从顶栏头像展开个人中心浮窗：%v", err)
@@ -155,7 +156,7 @@ func TestTopBarAvatarOpensProfilePopover(t *testing.T) {
 		t.Fatalf("顶栏用户区应当可点（锚点 = 个人中心）：%v", err)
 	}
 	tester.Frame()
-	if !app.profileOpen {
+	if !app.profileOpen.Get() {
 		t.Fatal("点头像应展开个人中心浮窗")
 	}
 	if got := app.Router.Path(); got != "/settings" {
@@ -173,7 +174,7 @@ func TestTopBarAvatarOpensProfilePopover(t *testing.T) {
 	// Escape 收起浮窗，不离开当前页面。
 	tester.Key(0, ui.KeyEscape)
 	tester.Frame()
-	if app.profileOpen {
+	if app.profileOpen.Get() {
 		t.Error("Escape 应收起个人中心浮窗")
 	}
 	if got := app.Router.Path(); got != "/settings" {
@@ -184,7 +185,7 @@ func TestTopBarAvatarOpensProfilePopover(t *testing.T) {
 		t.Fatalf("再次点击头像应能重开浮窗：%v", err)
 	}
 	tester.Frame()
-	if !app.profileOpen {
+	if !app.profileOpen.Get() {
 		t.Fatal("再次点击头像应展开浮窗")
 	}
 	if got := app.Router.Path(); got != "/settings" {
@@ -271,6 +272,14 @@ func TestProfileLogout(t *testing.T) {
 	if meHits == 0 {
 		t.Fatal("浮窗应当自己取过一次 /user/me")
 	}
+	app.PL.EnqueueMany([]player.Song{{Mid: "m1", SongID: 1, Title: "上一位账号的歌"}})
+	if app.PL.QueueLen() != 1 {
+		t.Fatalf("夹具的播放队列没建起来：%d", app.PL.QueueLen())
+	}
+	// 模拟上一次登录在登录页留下的状态；退出后不能再顶着「登录成功」。
+	app.login.status = "登录成功"
+	app.login.auto = true
+	app.login.quick = &backend.QQQuickAccount{UIN: 1, Nickname: "Ne0W0r1d"}
 	if err := tester.Click("退出登录"); err != nil {
 		t.Fatal(err)
 	}
@@ -283,6 +292,13 @@ func TestProfileLogout(t *testing.T) {
 	}
 	if app.PL.LoggedIn() {
 		t.Error("退出后顶栏应回到未登录形态")
+	}
+	if got := app.PL.QueueLen(); got != 0 {
+		t.Errorf("退出登录后播放队列应清空，实得 %d 首", got)
+	}
+	if app.login.status != "" || app.login.quick != nil || app.login.auto {
+		t.Errorf("退出登录后登录页状态应作废：status=%q quick=%v auto=%v",
+			app.login.status, app.login.quick, app.login.auto)
 	}
 	time.Sleep(80 * time.Millisecond)
 	if got := stub.meHits.Load(); got != meHits {

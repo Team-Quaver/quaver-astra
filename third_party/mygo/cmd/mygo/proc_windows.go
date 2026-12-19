@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -41,6 +42,10 @@ var webviewProcess = "msedgewebview2.exe"
 // may find it still running and use it too: killing it would leave the new
 // build's pages blank. WebView2's processes exit on their own once no app
 // uses them.
+//
+// It returns once the processes it started ended, which TerminateProcess
+// only begins, so that the files they had open, which Windows keeps from
+// being replaced, are free; it waits at most stopGrace for them.
 func kill(cmd *exec.Cmd) {
 	if cmd == nil || cmd.Process == nil {
 		return
@@ -51,12 +56,21 @@ func kill(cmd *exec.Cmd) {
 	if cmd.Process.Kill() != nil {
 		return
 	}
+	var ended []syscall.Handle
 	for _, pid := range tree[1:] {
-		h, err := syscall.OpenProcess(syscall.PROCESS_TERMINATE, false, pid)
+		h, err := syscall.OpenProcess(syscall.PROCESS_TERMINATE|syscall.SYNCHRONIZE, false, pid)
 		if err != nil {
 			continue
 		}
-		_ = syscall.TerminateProcess(h, 1)
+		if syscall.TerminateProcess(h, 1) == nil {
+			ended = append(ended, h)
+		} else {
+			_ = syscall.CloseHandle(h)
+		}
+	}
+	deadline := time.Now().Add(stopGrace)
+	for _, h := range ended {
+		_, _ = syscall.WaitForSingleObject(h, uint32(max(time.Until(deadline), 0)/time.Millisecond))
 		_ = syscall.CloseHandle(h)
 	}
 }

@@ -1,9 +1,9 @@
 package main
 
 import (
-	"math"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 )
@@ -20,46 +20,57 @@ var (
 	demoRevealUnits = []markdown.RevealUnit{markdown.ByWord, markdown.BySentence, markdown.ByLine, markdown.ByParagraph}
 )
 
+var (
+	mdPage     = s.Of(s.AlignSelf(s.Stretch), s.Grow(1), s.MinHeight(0), s.Gap(12))
+	mdControls = s.Of(s.Direction(s.Horizontal), s.Gap(12), s.Align(s.Center), s.NoShrink(true))
+	mdScroll   = s.Of(s.Grow(1), s.MinHeight(0))
+)
+
 func init() {
-	var opts markdown.Options
-	var started time.Time
-	var scroll ui.ScrollState
-	streaming, unit := false, 0
-	demo("markdown", func(c *ui.Context) {
-		text := demoMarkdown
-		if streaming {
-			// About 200 bytes a second, as a language model streams.
-			n := min(len(demoMarkdown), int(c.Now().Sub(started).Seconds()*200))
-			for n < len(demoMarkdown) && demoMarkdown[n]&0xC0 == 0x80 {
-				n++
-			}
-			text = demoMarkdown[:n]
-			if n == len(demoMarkdown) {
-				streaming = false
-			} else {
-				c.AnimationFrame()
-			}
-			// The end stays in view while it streams, unless scrolled up.
-			if scroll.Y >= scroll.MaxY-1 {
-				scroll.Y = math.MaxFloat32
-			}
-		}
-		opts.Reveal = &markdown.Reveal{Unit: demoRevealUnits[unit]}
-		ui.Column(c).AlignSelf(ui.Stretch).Grow(1).MinHeight(0).Gap(12).Children(func() {
+	demo("markdown", func() {
+		c := ui.Current()
+		var opts markdown.Options
+		unit := ui.NewSignal(0)
+		ui.Effect(func() { opts.Reveal = &markdown.Reveal{Unit: demoRevealUnits[unit.Get()]} })
+		// The reply, streamed again with each click: a run of its own,
+		// which the view makes anew.
+		run := ui.NewSignal(0)
+		ui.Column().Style(mdPage).Children(func() {
 			// The controls stay at the top as the reply grows below them.
-			ui.Row(c).Gap(12).AlignItems(ui.Center).Shrink(0).Children(func() {
-				if ui.PrimaryButton(c, "Stream it").Clicked() {
-					streaming, started = true, c.Now()
-					scroll.Y = 0
-				}
-				ui.Segmented(c, &unit, demoRevealNames...).Label("Stream by")
+			ui.Row().Style(mdControls).Children(func() {
+				ui.PrimaryButton("Stream it").OnClick(func() { run.Update(inc) })
+				ui.Segmented(unit, demoRevealNames...).Label("Stream by")
 			})
-			ui.Scroll(c).TrackScroll(&scroll).Grow(1).MinHeight(0).Children(func() {
-				if streaming {
-					markdown.Stream(c, text, &opts)
-				} else {
-					markdown.View(c, text, &opts)
-				}
+			ui.ScrollView().Style(mdScroll).Children(func() {
+				ui.Dynamic(func() {
+					if run.Get() == 0 {
+						markdown.View(demoMarkdown, &opts)
+						return
+					}
+					// About 200 bytes a second, as a language model
+					// streams: a few bytes each step of the window's clock.
+					text, done := ui.NewSignal(""), ui.NewSignal(false)
+					var step, cancel func()
+					ui.OnCleanup(func() {
+						if cancel != nil {
+							cancel()
+						}
+					})
+					step = func() {
+						n := min(len(demoMarkdown), len(text.Peek())+7)
+						for n < len(demoMarkdown) && demoMarkdown[n]&0xC0 == 0x80 {
+							n++
+						}
+						text.Set(demoMarkdown[:n])
+						if n == len(demoMarkdown) {
+							done.Set(true)
+							return
+						}
+						cancel = c.After(35*time.Millisecond, step)
+					}
+					cancel = c.After(0, step)
+					markdown.Stream(text, done, &opts)
+				})
 			})
 		})
 	})

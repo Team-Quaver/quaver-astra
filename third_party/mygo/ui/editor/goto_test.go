@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -10,8 +11,8 @@ import (
 // going round to the first when the caret is past the last.
 func TestGotoHunk(t *testing.T) {
 	st := &State{Buffer: NewBuffer("a\nX\nc\nd\nY\nf\n"), DiffBase: NewBuffer("a\nb\nc\nd\ne\nf\n")}
-	tt := ui.NewTester(func(c *ui.Context) {
-		View(c, st).Fill()
+	tt := newTester(func() {
+		View(st).Style(fillStyle)
 	}, 600, 400)
 	ed := &st.ed
 	tt.Frame()
@@ -126,12 +127,7 @@ func TestMacCodeBindings(t *testing.T) {
 		}
 	}
 	has := func(b Binding) bool {
-		for _, x := range bs {
-			if x == b {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(bs, b)
 	}
 	cmd, ctrl, alt := ui.Super, ui.Ctrl, ui.Alt
 	for _, b := range []Binding{

@@ -78,6 +78,10 @@ Add the secret key that signs updates, the contents of `mygo-update.key`
 gh secret set MYGO_UPDATER_PRIVATE_KEY < path/to/mygo-update.key
 ```
 
+With [post-quantum keys](updates.md#post-quantum-signatures), add each
+secret key too, as `MYGO_UPDATER_PRIVATE_KEY_ML_DSA_65`, and pass it to
+`mygo build` next to `MYGO_UPDATER_PRIVATE_KEY`.
+
 Then bump `version` in the configuration, commit, and push its tag:
 
 ```sh

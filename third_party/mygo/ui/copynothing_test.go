@@ -12,21 +12,18 @@ import (
 func TestSelectableCopyNothingGoesToShortcuts(t *testing.T) {
 	for _, alone := range []bool{false, true} {
 		fired := 0
-		tt := NewTester(func(c *Context) {
-			if c.Shortcut(Cmd, KeyC) {
-				fired++
-			}
+		tt := NewTester(func() {
+			Shortcut(Cmd, KeyC, func() { fired++ })
 			if alone {
-				Text(c, "alpha beta").Selectable()
+				Text("alpha beta").Selectable()
 				return
 			}
-			Column(c).Selectable().Children(func() {
-				Text(c, "alpha beta")
-				Text(c, "gamma")
+			Column().Selectable().Children(func() {
+				Text("alpha beta")
+				Text("gamma")
 			})
 		}, 400, 100)
-		tt.ClickAt(selectableAt(t, tt, "alpha beta", 2))
-		tt.Frame()
+		tt.ClickAt(textAt(t, tt, "alpha beta", 2))
 		tt.SetClipboard("before")
 		tt.Key(Cmd, KeyC)
 		if fired != 1 || tt.Clipboard() != "before" {
@@ -34,7 +31,7 @@ func TestSelectableCopyNothingGoesToShortcuts(t *testing.T) {
 		}
 		if runtime.GOOS == "darwin" {
 			// The Edit menu takes the key before the window there.
-			if !tt.rt.commandEnabled("copy") {
+			if !commandEnabled(tt, "copy") {
 				t.Errorf("alone=%v: Edit › Copy disabled though a shortcut takes it", alone)
 			}
 			tt.Command("copy")
@@ -42,7 +39,6 @@ func TestSelectableCopyNothingGoesToShortcuts(t *testing.T) {
 				t.Errorf("alone=%v: Edit › Copy with nothing selected: shortcut fired %d times, want 2", alone, fired)
 			}
 		}
-
 		tt.Key(Cmd, KeyA)
 		before := fired
 		tt.Key(Cmd, KeyC)
@@ -56,12 +52,11 @@ func TestSelectableCopyNothingGoesToShortcuts(t *testing.T) {
 
 // Without a shortcut for it, Copy with nothing selected stays disabled.
 func TestSelectableCopyNothingDisabled(t *testing.T) {
-	tt := NewTester(func(c *Context) {
-		Column(c).Selectable().Children(func() { Text(c, "alpha beta") })
+	tt := NewTester(func() {
+		Column().Selectable().Children(func() { Text("alpha beta") })
 	}, 400, 100)
-	tt.ClickAt(selectableAt(t, tt, "alpha beta", 2))
-	tt.Frame()
-	if tt.rt.commandEnabled("copy") {
+	tt.ClickAt(textAt(t, tt, "alpha beta", 2))
+	if commandEnabled(tt, "copy") {
 		t.Error("Edit › Copy enabled with nothing selected and no shortcut")
 	}
 }

@@ -1,9 +1,10 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package linux
 
 import (
 	"net/url"
+	"strings"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -19,13 +20,13 @@ var (
 	webkitAuthenticationRequestGetPort      func(req ptr) uint32
 	webkitAuthenticationRequestGetRealm     func(req ptr) ptr
 	webkitAuthenticationRequestGetScheme    func(req ptr) int32
+	webkitAuthenticationRequestIsRetry      func(req ptr) bool
 	webkitAuthenticationRequestIsForProxy   func(req ptr) bool
 	webkitAuthenticationRequestAuthenticate func(req, credential ptr)
 	webkitAuthenticationRequestCancel       func(req ptr)
 	webkitCredentialNew                     func(user, password *byte, persistence int32) ptr
 	webkitCredentialFree                    func(credential ptr)
-	webkitWebViewGetContext                 func(wv ptr) ptr
-	webkitWebContextAllowTLSCertificate     func(ctx, cert ptr, host *byte)
+	webkitWebViewGetNetworkSession          func(wv ptr) ptr
 	gByteArrayUnref                         func(a ptr)
 
 	cbAuthenticate, cbTLSErrors, cbTLSRetry ptr
@@ -37,13 +38,13 @@ func bindAuth() {
 	mustBind(w, &webkitAuthenticationRequestGetPort, "webkit_authentication_request_get_port")
 	mustBind(w, &webkitAuthenticationRequestGetRealm, "webkit_authentication_request_get_realm")
 	mustBind(w, &webkitAuthenticationRequestGetScheme, "webkit_authentication_request_get_scheme")
+	mustBind(w, &webkitAuthenticationRequestIsRetry, "webkit_authentication_request_is_retry")
 	mustBind(w, &webkitAuthenticationRequestIsForProxy, "webkit_authentication_request_is_for_proxy")
 	mustBind(w, &webkitAuthenticationRequestAuthenticate, "webkit_authentication_request_authenticate")
 	mustBind(w, &webkitAuthenticationRequestCancel, "webkit_authentication_request_cancel")
 	mustBind(w, &webkitCredentialNew, "webkit_credential_new")
 	mustBind(w, &webkitCredentialFree, "webkit_credential_free")
-	mustBind(w, &webkitWebViewGetContext, "webkit_web_view_get_context")
-	mustBind(w, &webkitWebContextAllowTLSCertificate, "webkit_web_context_allow_tls_certificate_for_host")
+	mustBind(w, &webkitWebViewGetNetworkSession, "webkit_web_view_get_network_session")
 	mustBind(libGLib, &gByteArrayUnref, "g_byte_array_unref")
 }
 
@@ -90,19 +91,34 @@ func initAuthCallbacks() {
 		if scheme == "" {
 			return false
 		}
-		resp := w.h.AuthRequested(platform.AuthRequest{
+		request := platform.AuthRequest{
 			Host:    goStr(webkitAuthenticationRequestGetHost(req)),
 			Port:    int(webkitAuthenticationRequestGetPort(req)),
 			Realm:   goStr(webkitAuthenticationRequestGetRealm(req)),
 			Scheme:  scheme,
 			IsProxy: webkitAuthenticationRequestIsForProxy(req),
-		})
+		}
+		var resp platform.AuthResponse
+		proxyChallenge := false
+		if s, ok := w.opts.DataStore.(*dataStore); ok && s.matchProxy != nil && request.Scheme == "basic" && s.matchProxy(s.proxy.HTTPProxy, request.Host, request.Port, request.IsProxy) {
+			proxyChallenge = true
+			if !webkitAuthenticationRequestIsRetry(req) {
+				resp.Username = s.proxy.Username
+				resp.Password = s.proxy.Password
+			}
+		} else {
+			resp = w.h.AuthRequested(request)
+		}
 		switch {
 		case resp.Default:
 			return false
 		case resp.Username == "" && resp.Password == "":
-			// Without credentials: the server's refusal.
-			webkitAuthenticationRequestAuthenticate(req, 0)
+			if proxyChallenge {
+				webkitAuthenticationRequestCancel(req)
+			} else {
+				// Without credentials: the server's refusal.
+				webkitAuthenticationRequestAuthenticate(req, 0)
+			}
 		default:
 			const forSession = 1 // WEBKIT_CREDENTIAL_PERSISTENCE_FOR_SESSION
 			c := webkitCredentialNew(cs(resp.Username), cs(resp.Password), forSession)
@@ -141,11 +157,8 @@ func initAuthCallbacks() {
 		if !w.h.CertificateError(e) {
 			return false
 		}
-		webkitWebContextAllowTLSCertificate(webkitWebViewGetContext(web), cert, cs(e.Host))
-		// WebKit finishes the failed load after the signal: load the page
-		// again after that.
-		w.tlsRetry = failing
-		gIdleAddFull(0, cbTLSRetry, data, 0)
+		webkitNetworkSessionAllowTLSCertificateForHost(webkitWebViewGetNetworkSession(web), cert, cs(e.Host))
+		w.loadAgain(failing)
 		return true
 	})
 	cbTLSRetry = purego.NewCallback(func(data ptr) int32 {
@@ -156,6 +169,35 @@ func initAuthCallbacks() {
 		}
 		return 0 // G_SOURCE_REMOVE
 	})
+}
+
+// loadAgain loads a page whose load failed again, once WebKit has finished
+// that load, which it does after the signal of its failure.
+func (w *window) loadAgain(uri string) {
+	w.tlsRetry = uri
+	gIdleAddFull(0, cbTLSRetry, ptr(w.id), 0)
+}
+
+// maxCanceledLoads bounds how often a load canceled with the connection
+// made ahead of it is tried again. About one in seven is canceled, and so
+// is one in seven of those tried again.
+const maxCanceledLoads = 10
+
+// canceledWithPreconnect reports whether a load failed with the
+// cancellation of another, and is to be tried again. WebKit connects to a
+// page's server ahead of the page's request, which it holds until then.
+// When that connection refuses the server's certificate it cancels itself
+// and lets the request go, which libsoup may still give the connection: the
+// load then ends canceled (G_IO_ERROR_CANCELLED) instead of with the
+// certificate's error, which load-failed-with-tls-errors tells. Loads
+// stopped by the app or the page end with an error of WebKit's own.
+func (w *window) canceledWithPreconnect(uri string, domain uint32, code int32) bool {
+	const ioErrorCancelled = 19
+	if code != ioErrorCancelled || !strings.HasPrefix(uri, "https:") || domain != gQuarkFromString(cs("g-io-error-quark")) {
+		return false
+	}
+	w.canceledLoads++
+	return w.canceledLoads <= maxCanceledLoads
 }
 
 // clientCertificate asks the app about a server that asks for a client

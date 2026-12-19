@@ -21,6 +21,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -368,9 +369,16 @@ func (c *Client) Download(ctx context.Context, a Asset, dst string, progress Pro
 	if err := os.MkdirAll(dirOf(dst), 0o755); err != nil {
 		return err
 	}
-	tmp := dst + ".part"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	// 同目录 CreateTemp 拿随机 0600 文件（O_EXCL）：固定 dst+".part" 在
+	// 共享 /tmp 里可被预置符号链接；写完后原子改名到 dst。
+	f, err := os.CreateTemp(dirOf(dst), "."+filepath.Base(dst)+".*.part")
 	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
 		return err
 	}
 	sum := sha256.New()
@@ -411,6 +419,8 @@ func (c *Client) Download(ctx context.Context, a Asset, dst string, progress Pro
 		os.Remove(tmp)
 		return err
 	}
+	// Windows 的 Rename 不覆盖已有 dst；调用方可能传占位路径或旧文件。
+	_ = os.Remove(dst)
 	if err := os.Rename(tmp, dst); err != nil {
 		os.Remove(tmp)
 		return err
@@ -556,9 +566,12 @@ func Relate(current string, r *Release) Relation {
 }
 
 // Available 报告该关系下是否值得向用户提供/安装该版本。
+// RelationOlder 只是「当前比目标更新」（例如发布了比 main 上的版本还新的
+// 预发布/测试版，或者本地构建比最新稳定版还新），绝不能据此向用户
+// 提供降级；只有确实更新或切换渠道（snapshot/stable）才提示更新。
 func (r Relation) Available() bool {
 	switch r {
-	case RelationNewer, RelationSwitch, RelationOlder:
+	case RelationNewer, RelationSwitch:
 		return true
 	default:
 		return false

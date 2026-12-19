@@ -1,0 +1,67 @@
+name: Set up Go with rolling build cache
+description: Sets up Go, caches GOMODCACHE by go.sum, and restores a per-job GOCACHE updated on main
+
+inputs:
+  cache-scope:
+    description: Scope name for GOCACHE (e.g. test, build-linux). Omit to cache GOMODCACHE only.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - id: go
+      uses: actions/setup-go@v6
+      with:
+        go-version-file: go.mod
+        cache: false
+
+    - name: Resolve Go cache paths
+      id: paths
+      shell: bash
+      run: |
+        printf 'gomodcache=%s\n' "$(go env GOMODCACHE | tr -d '\r')" >> "$GITHUB_OUTPUT"
+        printf 'gocache=%s\n' "$(go env GOCACHE | tr -d '\r')" >> "$GITHUB_OUTPUT"
+        # When the job began, for trim.go to keep what it used of GOCACHE.
+        printf 'MYGO_GOCACHE_SINCE=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
+        # macOS runners assign a random TMPDIR under /var/folders per VM, which
+        # invalidates Go's test cache for any test that calls t.TempDir().
+        if [ "$RUNNER_OS" = "macOS" ]; then
+          mkdir -p "$RUNNER_TEMP/go-tmp"
+          printf 'TMPDIR=%s\n' "$RUNNER_TEMP/go-tmp" >> "$GITHUB_ENV"
+        fi
+
+    - name: Cache Go modules
+      uses: actions/cache@v6
+      with:
+        path: ${{ steps.paths.outputs.gomodcache }}
+        key: gomod-${{ runner.os }}-${{ hashFiles('go.sum') }}
+        restore-keys: gomod-${{ runner.os }}-
+
+    # Only main saves GOCACHE so pull requests do not churn the 10 GB cache cap;
+    # pull requests and merge_group runs restore main's latest snapshot.
+    - name: Cache Go build and test cache
+      if: inputs.cache-scope != '' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+      uses: actions/cache@v6
+      with:
+        path: ${{ steps.paths.outputs.gocache }}
+        key: gocache-${{ inputs.cache-scope }}-${{ runner.os }}-${{ runner.arch }}-go${{ steps.go.outputs.go-version }}-${{ github.sha }}
+        restore-keys: |
+          gocache-${{ inputs.cache-scope }}-${{ runner.os }}-${{ runner.arch }}-go${{ steps.go.outputs.go-version }}-
+
+    - name: Restore Go build and test cache
+      if: inputs.cache-scope != '' && !(github.event_name == 'push' && github.ref == 'refs/heads/main')
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ steps.paths.outputs.gocache }}
+        key: gocache-${{ inputs.cache-scope }}-${{ runner.os }}-${{ runner.arch }}-go${{ steps.go.outputs.go-version }}-${{ github.sha }}
+        restore-keys: |
+          gocache-${{ inputs.cache-scope }}-${{ runner.os }}-${{ runner.arch }}-go${{ steps.go.outputs.go-version }}-
+
+    # Go's test cache hashes the mtime of repo files/dirs opened during tests
+    # (go.mod, testdata, parsed sources). Fresh checkouts reset mtimes to now;
+    # stamping from git blob hashes keeps unchanged inputs cacheable across VMs.
+    - name: Stamp tracked files with content-derived mtimes
+      if: inputs.cache-scope != ''
+      shell: bash
+      run: go run ./.github/actions/setup-go/stamp.go

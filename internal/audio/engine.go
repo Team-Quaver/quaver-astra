@@ -57,6 +57,7 @@ type Engine struct {
 	loadErrFatal bool   // 失败与音质档位无关（解码后端/输出设备不可用）
 	wantPaused   bool   // 本地暂停意图（对齐旧引擎：本地 + 播放器状态取或）
 	volume       float64
+	formatHint   string // 下一次 Open 的容器提示（见 SetFormatHint）
 	closed       bool
 	obs          func()
 	fade         *fade.Envelope
@@ -100,7 +101,8 @@ func defaultConfig(opts Options) liino.Config {
 		FadeOut: 0,
 	}
 	if os.Getenv("QAA_AUDIO_LOG") != "" {
-		// 排障开关：把 Liino/FFmpeg 的诊断原样打到 stderr。
+		// 排障开关：把 Liino/FFmpeg 的诊断原样写到 stderr（Linux 发布版
+		// 的 stderr 由 crashlog 同步落到 run.log 并镜像到终端）。
 		cfg.Log = func(msg string) { fmt.Fprintln(os.Stderr, "audio:", msg) }
 		return cfg
 	}
@@ -206,6 +208,57 @@ func fatalError(msg string) bool {
 	return false
 }
 
+// SetFormatHint 记下下一次 Open 的容器提示（resolve 的 mime 优先，档位 id
+// 兜底）。中继 URL（/stream/<token>）没有文件后缀，平台解码器（WinRT/WMF）
+// 只能靠它选容器；FFmpeg 自己会探测，提示只是省掉一次误判。空串 = 不给提示。
+//
+// 提示只服务「下一次 Open」：OpenURL 取走即清空，绝不让上一首的容器名留到
+// 下一首——错误的容器提示会把一条本来能探测出来的流钉死成打不开。
+func (e *Engine) SetFormatHint(mime, tier string) {
+	e.mu.Lock()
+	e.formatHint = decodeFormatHint(mime, tier)
+	e.mu.Unlock()
+}
+
+// decodeFormatHint 把 mime 收口成 Liino 的容器提示（"ogg"/"flac"/"mp3"…）。
+//
+// mime 是第一依据，档位 id 是第二依据（mime 偶尔缺失，或被 CDN 写成
+// application/octet-stream）。认不出来就留空：宁可让解码器自己探测，也不要
+// 给一个错的容器名把能播的流钉死。对齐上游 Quaver Music 的 liino-runtime。
+func decodeFormatHint(mime, tier string) string {
+	m := strings.ToLower(mime)
+	switch {
+	case strings.Contains(m, "ogg"), strings.Contains(m, "opus"):
+		return "ogg"
+	case strings.Contains(m, "flac"):
+		return "flac"
+	case strings.Contains(m, "mpeg"), strings.Contains(m, "mp3"):
+		return "mp3"
+	// mp4/m4a 是容器，不能映射成 "aac"（FFmpeg 的 aac demuxer 只认
+	// ADTS 裸流；把它强制给 MP4/M4A 容器会直接 av_find_input_format 失败，
+	// 把本来能探测出来的流钉死）。用 mov demuxer 的完整短名，WinRT 只把
+	// 它当元数据上报，不受影响。裸 AAC 才给 "aac"。
+	case strings.Contains(m, "mp4"), strings.Contains(m, "m4a"):
+		return "mov,mp4,m4a,3gp,3g2,mj2"
+	case strings.Contains(m, "aac"):
+		return "aac"
+	case strings.Contains(m, "wav"):
+		return "wav"
+	}
+	switch t := strings.ToLower(tier); {
+	case strings.Contains(t, "ogg"):
+		return "ogg"
+	case t == "atmos71":
+		// 臻品全景声 7.1 实际是 12 声道 Opus（见 internal/streaminfo 的容器矩阵）
+		return "ogg"
+	case t == "flac", t == "master", t == "atmos2", t == "atmos51":
+		return "flac"
+	case t == "320", t == "128":
+		return "mp3"
+	}
+	return ""
+}
+
 // OpenURL 异步载入 url，并从 startFrac（0..1）处开始。
 //
 // 与旧引擎一致：命令立刻返回，结果通过 Loaded / LoadError 回报。
@@ -214,6 +267,10 @@ func (e *Engine) OpenURL(url string, startFrac, dur float64, autoplay bool) erro
 	defer e.openMu.Unlock()
 
 	e.mu.Lock()
+	// 取走即清空：哪怕这次 Open 因引擎已关闭/初始化失败提前返回，也不能
+	// 把提示留给下一次载入（错误的容器提示会把能探测出来的流钉死）。
+	hint := e.formatHint
+	e.formatHint = ""
 	if e.closed {
 		e.mu.Unlock()
 		return errors.New("音频引擎已关闭")
@@ -251,7 +308,7 @@ func (e *Engine) OpenURL(url string, startFrac, dur float64, autoplay bool) erro
 	// 新流从静音起步；同时作废上一首排队中的「淡出后 stop」，否则它
 	// 会在新歌挂上之后把会话拆掉。
 	e.fade.BeginLoad()
-	err := p.Open(context.Background(), decode.Source{URI: url}, liino.OpenOptions{
+	err := p.Open(context.Background(), decode.Source{URI: url, Format: hint}, liino.OpenOptions{
 		StartAt:  time.Duration(at * float64(time.Second)),
 		AutoPlay: autoplay,
 	})

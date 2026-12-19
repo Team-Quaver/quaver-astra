@@ -74,7 +74,7 @@ func TestNewFitContent(t *testing.T) {
 // room of the controls as the bridge receives it.
 func TestTitleBarScript(t *testing.T) {
 	script := TitleBarScript(platform.TitleBar{Height: 28}, 2)
-	want := `window.__mygo&&window.__mygo.receive({"t":"event","n":"` + TitleBarEvent + `","p":{"height":14,"left":0,"right":0,"bottom":0}});`
+	want := `window.__mygo&&window.__mygo.receive({"t":"event","n":"` + TitleBarEvent + `","p":{"height":14,"left":0,"right":0,"bottom":0,"controlsLeft":0,"controlsRight":0}});`
 	if script != want {
 		t.Errorf("the script is %q", script)
 	}

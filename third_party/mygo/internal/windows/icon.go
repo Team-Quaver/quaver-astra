@@ -95,14 +95,14 @@ func imageOfDIB(hbm uintptr) (*image.NRGBA, error) {
 	stride := int(ds.bmWidthBytes)
 	src := unsafe.Slice((*byte)(native(ds.bmBits)), stride*h)
 	img := image.NewNRGBA(image.Rect(0, 0, w, h))
-	for y := 0; y < h; y++ {
+	for y := range h {
 		row := y
 		if ds.biHeight > 0 { // bottom-up
 			row = h - 1 - y
 		}
 		s := src[row*stride:]
 		d := img.Pix[y*img.Stride:]
-		for x := 0; x < w; x++ {
+		for x := range w {
 			d[4*x], d[4*x+1], d[4*x+2], d[4*x+3] = s[4*x+2], s[4*x+1], s[4*x], s[4*x+3]
 		}
 	}

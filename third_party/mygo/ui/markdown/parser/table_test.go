@@ -23,3 +23,11 @@ func TestSplitRowPipeAfterBackslashes(t *testing.T) {
 		}
 	}
 }
+
+func TestRowHasCellsMatchesSplitRow(t *testing.T) {
+	for _, line := range []string{"", "|", "| \t", " \t", "plain", "| cell", "||", "| |", `|\|`} {
+		if got, want := rowHasCells(line), len(splitRow(line)) > 0; got != want {
+			t.Errorf("rowHasCells(%q) = %t, want %t", line, got, want)
+		}
+	}
+}

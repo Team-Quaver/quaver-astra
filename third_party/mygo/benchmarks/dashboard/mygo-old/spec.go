@@ -1,0 +1,1 @@
+../mygo/spec.go

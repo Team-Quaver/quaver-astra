@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -42,9 +43,7 @@ func BenchmarkTypeFrame(b *testing.B) {
 	for _, n := range benchParagraphs {
 		b.Run(fmt.Sprint(n), func(b *testing.B) {
 			doc := NewDocument(longText(n))
-			tt := ui.NewTester(func(c *ui.Context) { Editor(c, doc).Fill() }, 1000, 800)
-			tt.Press(500, 400)
-			tt.Release(500, 400)
+			tt := benchTester(doc)
 			mid := doc.Text().Len() / 2
 			doc.SetSelection(mid, mid)
 			tt.Frame()
@@ -90,11 +89,11 @@ func BenchmarkFormat(b *testing.B) {
 // BenchmarkScrollFrame scrolls a long document by a wheel's step a frame.
 func BenchmarkScrollFrame(b *testing.B) {
 	doc := NewDocument(longText(100000))
-	tt := ui.NewTester(func(c *ui.Context) { Editor(c, doc).Fill() }, 1000, 800)
+	tt := benchTester(doc)
 	tt.Frame()
 	b.ReportAllocs()
 	for b.Loop() {
-		tt.Scroll(500, 400, 0, 120)
+		tt.Scroll(ui.Point{X: 500, Y: 400}, 0, 120)
 	}
 }
 
@@ -171,9 +170,7 @@ func BenchmarkTypeInTable(b *testing.B) {
 		for _, table := range []bool{false, true} {
 			b.Run(fmt.Sprintf("rows=%d/table=%v", n, table), func(b *testing.B) {
 				doc := NewDocument(tableText(n, table))
-				tt := ui.NewTester(func(c *ui.Context) { Editor(c, doc).Fill() }, 1000, 800)
-				tt.Press(500, 400)
-				tt.Release(500, 400)
+				tt := benchTester(doc)
 				// A row its table's columns are measured from (measuredRows),
 				// as typing grows its cell without end.
 				mid := doc.Text().paraStart(min(n/2, 10)) + 3
@@ -198,7 +195,7 @@ func readsAsRuns() []Run {
 	linked := Attributes{Link: "https://example.com"}
 	attachment := &Attachment{Name: "a cat", URL: "cat.png"}
 	var runs []Run
-	for repeat := 0; repeat < 32; repeat++ {
+	for range 32 {
 		runs = append(runs,
 			Run{Text: "a é "},
 			Run{Text: "bold", Attributes: bold},
@@ -226,7 +223,7 @@ func readsAsRuns() []Run {
 func BenchmarkReadsAs(bench *testing.B) {
 	runs := readsAsRuns()
 	var builder strings.Builder
-	writeMarkdownRuns(&builder, runs)
+	writeMarkdownRuns(&builder, runs, inLine)
 	markdown := builder.String()
 	if !readsAs(markdown, runs) {
 		bench.Fatal("Markdown does not read back")
@@ -273,6 +270,76 @@ func BenchmarkParseMarkdown(b *testing.B) {
 				if ParseMarkdown(src).Len() == 0 {
 					b.Fatal("empty")
 				}
+			}
+		})
+	}
+}
+
+// benchTester shows an editor of doc in a window of 1000×800, with the
+// focus.
+func benchTester(doc *Document) *ui.Tester {
+	tt := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { Editor(doc) })
+	}, 1000, 800)
+	tt.Focus("Rich text")
+	return tt
+}
+
+// BenchmarkCopySelection includes slicing the selection and preparing
+// all three clipboard representations, without system clipboard I/O.
+func BenchmarkCopySelection(b *testing.B) {
+	for _, n := range []int{1, 100, 1000} {
+		doc := longText(n)
+		b.Run(fmt.Sprintf("Styled/%d", n), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				clipboardData(doc.Slice(0, doc.Len()))
+			}
+		})
+	}
+}
+
+// BenchmarkTextOf builds a document from styled paragraphs, as a
+// paste from HTML does, and from a single run of plain pasted text.
+func BenchmarkTextOf(b *testing.B) {
+	for _, n := range []int{1, 100, 10000} {
+		paras := make([]Paragraph, n)
+		for i := range paras {
+			paras[i].Runs = []Run{{Text: "项目 ", Attributes: Attributes{Weight: 700}}, {Text: fmt.Sprintf("%d is ready for review.", i)}}
+		}
+		plain := TextOf(paras...).String()
+		b.Run(fmt.Sprintf("Styled/%d", n), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				TextOf(paras...)
+			}
+		})
+		b.Run(fmt.Sprintf("Plain/%d", n), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				NewText(plain)
+			}
+		})
+	}
+}
+
+// BenchmarkPasteParagraphs measures inserting clipboard text into an
+// existing paragraph, without clipboard I/O or layout.
+func BenchmarkPasteParagraphs(b *testing.B) {
+	doc := NewText("[]")
+	for _, n := range []int{1, 10000} {
+		s := strings.Repeat("项目 123\n", n-1) + "end"
+		rich := NewText(s)
+		b.Run(fmt.Sprintf("Plain/%d", n), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				doc.ReplaceString(1, 1, s, Attributes{})
+			}
+		})
+		b.Run(fmt.Sprintf("Rich/%d", n), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				doc.Replace(1, 1, rich)
 			}
 		})
 	}

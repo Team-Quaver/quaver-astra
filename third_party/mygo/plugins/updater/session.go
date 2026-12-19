@@ -36,7 +36,8 @@ type session struct {
 	// showMu is held while the window is being created.
 	showMu sync.Mutex
 
-	mu sync.Mutex
+	mu       sync.Mutex
+	answered bool
 	// user is set when the user asked for the check: the window shows
 	// from the start and reports that the app is up to date.
 	user    bool
@@ -90,6 +91,7 @@ func (s *session) set(v view) {
 	v.Prompt = s.view.Prompt
 	if !slices.Equal(v.Buttons, s.view.Buttons) {
 		v.Prompt++
+		s.answered = false
 	}
 	s.view = v
 	close(s.changed)
@@ -264,11 +266,11 @@ func (s *session) wait() response {
 // response to a prompt counts, and only with one of its buttons.
 func (s *session) Respond(prompt int, a action, automaticDownloads bool) {
 	s.mu.Lock()
-	ok := prompt == s.view.Prompt && slices.ContainsFunc(s.view.Buttons, func(b button) bool {
+	ok := !s.answered && prompt == s.view.Prompt && slices.ContainsFunc(s.view.Buttons, func(b button) bool {
 		return b.Action == a && !b.Disabled
 	})
 	if ok {
-		s.view.Prompt++
+		s.answered = true
 	}
 	s.mu.Unlock()
 	switch {
@@ -280,6 +282,17 @@ func (s *session) Respond(prompt int, a action, automaticDownloads bool) {
 		case s.responses <- response{a, automaticDownloads}:
 		default: // the session ended
 		}
+	}
+}
+
+// SetAutomaticDownloads saves the user's choice of the checkbox while the
+// window offers an update.
+func (s *session) SetAutomaticDownloads(on bool) {
+	s.mu.Lock()
+	ok := s.offering && !s.ended
+	s.mu.Unlock()
+	if ok {
+		s.u.setAutomaticDownloads(on)
 	}
 }
 
@@ -347,21 +360,20 @@ func (t *text) unavailableView() view {
 	return view{Title: t.Unavailable, Message: msg, Buttons: t.ok()}
 }
 
-func (t *text) errorView(msg string, err error) view {
-	return view{Title: t.Error, Message: msg, Detail: err.Error(), Buttons: t.ok()}
+func (t *text) errorView(msg, detail string) view {
+	return view{Title: t.Error, Message: msg, Detail: detail, Buttons: t.ok()}
 }
 
 func (t *text) availableView(r *release, automaticDownloads bool) view {
 	name := mygo.App.Name()
 	notes := markdown.Parse(r.notes)
 	return view{
-		Release:   len(notes) > 0,
-		Title:     fmt.Sprintf(t.Available, name),
-		Message:   fmt.Sprintf(t.AvailableMessage, name, r.version, appVersion()),
-		Notes:     notes,
-		NotesText: r.notes,
-		Checkbox:  true,
-		Checked:   automaticDownloads,
+		Release:  len(notes) > 0,
+		Title:    fmt.Sprintf(t.Available, name),
+		Message:  fmt.Sprintf(t.AvailableMessage, name, r.version, appVersion()),
+		Notes:    notes,
+		Checkbox: true,
+		Checked:  automaticDownloads,
 		Buttons: []button{
 			{Action: actionSkip, Label: t.Skip, Aside: true},
 			{Action: actionLater, Label: t.RemindLater, Cancel: true},

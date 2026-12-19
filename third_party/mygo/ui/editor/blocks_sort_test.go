@@ -10,7 +10,7 @@ import (
 // Both sort paths must preserve same-position order without allocating
 // an interface wrapper on each call, including genuinely unsorted input.
 func TestBlocksPointerSortingStableNoAlloc(t *testing.T) {
-	content := func(*ui.Context, ui.Element, Block) {}
+	content := func(ui.Element, Block) {}
 	bs := []Block{
 		{Line: 4, Content: content, Label: "four-first"},
 		{Line: 1, Content: content, Label: "one-below-first"},

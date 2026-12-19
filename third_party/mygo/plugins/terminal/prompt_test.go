@@ -65,7 +65,7 @@ func TestAltClickMovesTheCursor(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer term.Close()
-	tt := ui.NewTester(func(c *ui.Context) { View(c, term).Fill().AutoFocus() }, 400, 200)
+	tt := newTester(func() { show(term) }, 400, 200)
 	tt.Frame()
 	term.mu.Lock()
 	cols, _ := term.term.Size()
@@ -152,7 +152,7 @@ func TestAltClickWithoutShellIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer term.Close()
-	tt := ui.NewTester(func(c *ui.Context) { View(c, term).Fill().AutoFocus() }, 400, 200)
+	tt := newTester(func() { show(term) }, 400, 200)
 	term.Feed([]byte("$ echo hello"))
 	tt.Frame()
 	x, y := cellCenter(term, 2, 0)

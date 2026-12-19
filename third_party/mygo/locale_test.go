@@ -9,12 +9,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/egoist/mygo/i18n"
 	"github.com/egoist/mygo/internal/bridge"
 	"github.com/egoist/mygo/internal/l10n"
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	// MyGo's own strings in the languages the tests show.
@@ -194,12 +196,10 @@ func TestSetLocaleFromGoroutines(t *testing.T) {
 		// The main thread is busy: the calls queue up.
 		var wg sync.WaitGroup
 		for _, tag := range []string{"de", "fr"} {
-			wg.Add(1)
-			go func() { defer wg.Done(); App.SetLocale(tag) }()
+			wg.Go(func() { ; App.SetLocale(tag) })
 			wg.Wait()
 		}
-		wg.Add(1)
-		go func() { defer wg.Done(); App.SetLocale("ja") }()
+		wg.Go(func() { ; App.SetLocale("ja") })
 		wg.Wait()
 	})
 	onMain(func() {})
@@ -404,28 +404,50 @@ func TestPagesLocale(t *testing.T) {
 	}
 }
 
+// TestContentLocale checks that native UI follows the language the app
+// shows, painting again as it changes, and the user's region.
 func TestContentLocale(t *testing.T) {
 	localeTest(t, []string{"en", "ja"}, "en-US")
 	var locale string
+	var c *ui.Context
 	var region i18n.Region
 	frames := 0
-	_, _, s := contentWindow(t, func(c *ui.Context) {
-		locale, region, frames = c.Locale(), c.Region(), frames+1
-		ui.Text(c, "直")
+	day := ui.NewSignal(time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC))
+	_, _, s := contentWindow(t, func() {
+		c = ui.Current()
+		ui.Text("直").Draw(func(*ui.Painter, ui.Rect) { locale, frames = c.Locale(), frames+1 })
+		ui.DateInput(day).Label("Day")
+		r := c.Region()
+		ui.Effect(func() { region = r.Get() })
 	})
 	if locale != "en" || region.Locale != "en-US" {
 		t.Errorf("the view sees %q %+v", locale, region)
 	}
 	before := frames
 	App.SetLocale("ja")
-	onMain(func() { s.Frame() })
+	frame(s)
 	if locale != "ja" || frames == before {
 		t.Errorf("after SetLocale(ja) the view sees %q in %d frames", locale, frames-before)
 	}
 	fb.SetSystemRegion(platform.Region{Locale: "ja_JP", FirstWeekday: 0, HourCycle: 24})
-	onMain(func() { s.Frame() })
+	frame(s)
 	if region.Locale != "ja-JP" || region.HourCycle != 24 {
 		t.Errorf("after the region changed the view sees %+v", region)
+	}
+	// The controls write dates in the formats as they change.
+	onMain(func() { s.Send(platform.SurfaceEvent{Kind: platform.AccessibilityOn}) })
+	frame(s)
+	var value string
+	onMain(func() {
+		tree, _ := s.Accessibility()
+		for _, n := range tree.Nodes {
+			if n.Label == "Day" {
+				value = n.Value
+			}
+		}
+	})
+	if value != "2026/10/5" {
+		t.Errorf("the date input shows %q in Japan's formats", value)
 	}
 }
 
@@ -528,14 +550,22 @@ func TestCatalogsReadLocale(t *testing.T) {
 func TestContentDirection(t *testing.T) {
 	localeTest(t, []string{"en", "ar"}, "en-US")
 	var dir ui.Direction
-	_, _, s := contentWindow(t, func(c *ui.Context) { dir = c.Direction() })
-	if dir != ui.LeftToRight {
-		t.Errorf("English is laid out %v", dir)
+	var box ui.Element
+	_, _, s := contentWindow(t, func() {
+		dir = ui.Current().Direction()
+		ui.Row().Style(style.Width(style.Fill)).Children(func() {
+			box = ui.Box().Style(style.Width(50), style.Height(20))
+		})
+	})
+	var b ui.Rect
+	onMain(func() { b = box.Bounds() })
+	if dir != ui.LeftToRight || b.X != 0 {
+		t.Errorf("English is laid out %v, the box at %v", dir, b)
 	}
 	App.SetLocale("ar")
-	onMain(func() { s.Frame() })
-	if dir != ui.RightToLeft {
-		t.Errorf("Arabic is laid out %v", dir)
+	onMain(func() { s.Frame(); b = box.Bounds() })
+	if b.X != 250 {
+		t.Errorf("in Arabic, the box is at %v: want the row from the right", b)
 	}
 }
 
@@ -578,5 +608,142 @@ func TestMissingTranslations(t *testing.T) {
 	}
 	if got := missingTranslations([]string{"en", "zh-TW"}, l10n.Languages, l10n.Catalog.Languages()); got != nil {
 		t.Errorf("with the translations the tests import: %v", got)
+	}
+}
+
+// TestRuntimeLanguagePacks checks installing, updating in place, and
+// uninstalling language packs at runtime via Catalog.Add, Catalog.Set, and
+// Catalog.Remove: App.Languages, App.Locale, native UI (both in-place
+// bindings and l10n overrides like mygo.find), role menus, platform texts,
+// webview pages, and OnLocaleChanged all update immediately without restart.
+func TestRuntimeLanguagePacks(t *testing.T) {
+	localeTest(t, nil, "zh-CN", "en-US")
+	cat, err := i18n.NewCatalog(fstest.MapFS{
+		"en.json": {Data: []byte(`{"greeting": "Hello"}`)},
+	}, "en")
+	if err != nil {
+		t.Fatal(err)
+	}
+	i18n.Register(cat)
+	t.Cleanup(func() {
+		i18n.Unregister(cat)
+		onMain(func() {})
+	})
+	onMain(func() {})
+
+	if got := App.Languages(); !slices.Equal(got, []string{"en"}) {
+		t.Fatalf("initial Languages() = %v, want [en]", got)
+	}
+	if got := App.Locale(); got != "en" {
+		t.Fatalf("initial Locale() = %q, want en", got)
+	}
+
+	var heard heardList[string]
+	off := App.OnLocaleChanged(heard.add)
+	defer off()
+
+	edit := &MenuItem{Role: RoleEditMenu, Submenu: []*MenuItem{{Role: RoleCopy}}}
+	menu := NewMenu([]*MenuItem{edit})
+	pw, fw := readyWindow(t, WindowOptions{})
+	pw.SetMenu(menu)
+	onMain(func() {})
+	fw.ClearScripts()
+
+	var shownGreeting, shownFind string
+	_, _, surf := contentWindow(t, func() {
+		c := ui.Current()
+		shownFind = l10n.In(c.Locale()).Find()
+		ui.Text(func() string {
+			shownGreeting = cat.Say("greeting", nil)
+			return shownGreeting
+		})
+	})
+	if shownGreeting != "Hello" || shownFind != "Find" {
+		t.Fatalf("initial UI: greeting=%q find=%q", shownGreeting, shownFind)
+	}
+
+	// 1. Install zh-Hans pack at runtime: preferred language is zh-CN, so App switches immediately.
+	if err := cat.Add(fstest.MapFS{
+		"zh-Hans.json": {Data: []byte(`{
+			"greeting": "你好 v1",
+			"mygo.find": "查找 v1",
+			"mygo.menuCopy": "拷贝 v1",
+			"mygo.ok": "确定 v1"
+		}`)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	frame(surf)
+	if got := App.Languages(); !slices.Equal(got, []string{"en", "zh-Hans"}) {
+		t.Errorf("after install: Languages() = %v, want [en zh-Hans]", got)
+	}
+	if got := App.Locale(); got != "zh-Hans" {
+		t.Fatalf("after install: Locale() = %q, want zh-Hans", got)
+	}
+	if shownGreeting != "你好 v1" || shownFind != "查找 v1" {
+		t.Errorf("after install: UI greeting=%q find=%q", shownGreeting, shownFind)
+	}
+	if got := edit.Submenu[0].Label; got != "拷贝 v1" {
+		t.Errorf("after install: Copy menu = %q, want 拷贝 v1", got)
+	}
+	if got := platform.CurrentTexts().OK; got != "确定 v1" {
+		t.Errorf("after install: platform OK = %q, want 确定 v1", got)
+	}
+	if evaled := strings.Join(fw.Scripts(), "\n"); !strings.Contains(evaled, `"locale":"zh-Hans"`) {
+		t.Errorf("after install: page scripts = %q", evaled)
+	}
+
+	// 2. Update zh-Hans pack in place while zh-Hans is active: UI, menus, platform texts,
+	// pages, and OnLocaleChanged all refresh even though Locale() stays "zh-Hans".
+	fw.ClearScripts()
+	if err := cat.Set(fstest.MapFS{
+		"zh-Hans.json": {Data: []byte(`{
+			"greeting": "你好 v2",
+			"mygo.find": "查找 v2",
+			"mygo.menuCopy": "拷贝 v2",
+			"mygo.ok": "确定 v2"
+		}`)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	frame(surf)
+	if got := App.Locale(); got != "zh-Hans" {
+		t.Errorf("after update: Locale() = %q, want zh-Hans", got)
+	}
+	if shownGreeting != "你好 v2" || shownFind != "查找 v2" {
+		t.Errorf("after update: UI greeting=%q find=%q, want 你好 v2 / 查找 v2", shownGreeting, shownFind)
+	}
+	if got := edit.Submenu[0].Label; got != "拷贝 v2" {
+		t.Errorf("after update: Copy menu = %q, want 拷贝 v2", got)
+	}
+	if got := platform.CurrentTexts().OK; got != "确定 v2" {
+		t.Errorf("after update: platform OK = %q, want 确定 v2", got)
+	}
+	if evaled := strings.Join(fw.Scripts(), "\n"); !strings.Contains(evaled, bridge.LocaleEvent) {
+		t.Errorf("after update: page did not hear locale event: %q", evaled)
+	}
+
+	// 3. Uninstall zh-Hans pack while active: falls back immediately to en.
+	if err := cat.Remove("zh-Hans"); err != nil {
+		t.Fatal(err)
+	}
+	frame(surf)
+	if got := App.Languages(); !slices.Equal(got, []string{"en"}) {
+		t.Errorf("after uninstall: Languages() = %v, want [en]", got)
+	}
+	if got := App.Locale(); got != "en" {
+		t.Errorf("after uninstall: Locale() = %q, want en", got)
+	}
+	if shownGreeting != "Hello" || shownFind != "Find" {
+		t.Errorf("after uninstall: UI greeting=%q find=%q, want Hello / Find", shownGreeting, shownFind)
+	}
+	if got := edit.Submenu[0].Label; got != "Copy" {
+		t.Errorf("after uninstall: Copy menu = %q, want Copy", got)
+	}
+	if got := platform.CurrentTexts().OK; got != "OK" {
+		t.Errorf("after uninstall: platform OK = %q, want OK", got)
+	}
+	if got, want := heard.get(), []string{"zh-Hans", "zh-Hans", "en"}; !slices.Equal(got, want) {
+		t.Errorf("OnLocaleChanged heard %v, want %v", got, want)
 	}
 }

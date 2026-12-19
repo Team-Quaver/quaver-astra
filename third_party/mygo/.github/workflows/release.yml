@@ -11,11 +11,46 @@ concurrency:
   group: release-${{ github.ref }}
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - name: Check the version
+        run: bun scripts/version.ts --check "$GITHUB_REF_NAME"
+
+  # The GitHub release and the Go proxy do not wait for npm, which can take
+  # minutes to serve what it accepted (publish.ts waits for it).
+  github:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # the GitHub release
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Add the Go module to the module proxy
+        continue-on-error: true
+        run: curl -fsS "https://proxy.golang.org/github.com/egoist/mygo/@v/$GITHUB_REF_NAME.info"
+      - name: Create the GitHub release
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "The release $GITHUB_REF_NAME exists: kept as it is."
+            exit 0
+          fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "MyGo ${GITHUB_REF_NAME#v}" --latest
+
   publish:
+    needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
-      contents: write # the GitHub release
+      contents: read
       id-token: write # npm trusted publishing and provenance
     steps:
       - uses: actions/checkout@v7
@@ -29,8 +64,6 @@ jobs:
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
-      - name: Check the version
-        run: bun scripts/version.ts --check "$GITHUB_REF_NAME"
       - run: bun install --frozen-lockfile
       - name: Build the JavaScript packages
         run: bun run build
@@ -42,18 +75,3 @@ jobs:
           # which it can only for packages that exist.
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: bun scripts/publish.ts --provenance
-      - name: Add the Go module to the module proxy
-        continue-on-error: true
-        run: curl -fsS "https://proxy.golang.org/github.com/egoist/mygo/@v/$GITHUB_REF_NAME.info"
-      - name: Create the GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            exit 0
-          fi
-          flags=()
-          if [[ $GITHUB_REF_NAME == *-* ]]; then
-            flags+=(--prerelease)
-          fi
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "MyGo ${GITHUB_REF_NAME#v}" "${flags[@]}"

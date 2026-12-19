@@ -4,6 +4,7 @@ package gamepad
 
 import (
 	"runtime"
+	"slices"
 	"strconv"
 	"sync"
 	"unsafe"
@@ -145,12 +146,7 @@ func (d *gcPad) close()       { d.ctl.Send(selRelease) }
 // gcPresent reports whether a controller is still among the controllers;
 // tests replace it.
 var gcPresent = func(ctl objc.ID) bool {
-	for _, c := range controllers() {
-		if c == ctl {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(controllers(), ctl)
 }
 
 func value(input objc.ID) float32 {

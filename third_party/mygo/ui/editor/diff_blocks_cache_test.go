@@ -6,13 +6,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // preparedBlocksDiff has separated changes with annotations on both
 // sides. With no context, separators share a position with deleted rows
 // and the trailing separator follows the last annotation and spacer.
-func preparedBlocksDiff(t testing.TB, layout DiffLayout, n int) (*DiffState, *ui.Tester) {
+func preparedBlocksDiff(t testing.TB, layout DiffLayout, n int) (*DiffState, *tester) {
 	t.Helper()
 	lines := make([]string, n)
 	for i := range lines {
@@ -26,8 +27,8 @@ func preparedBlocksDiff(t testing.TB, layout DiffLayout, n int) (*DiffState, *ui
 	}
 	d := &DiffState{Old: NewBuffer(old), New: NewBuffer(strings.Join(lines, "\n") + "\n"), Layout: layout,
 		ContextLines: -1, Annotations: anns}
-	d.RenderAnnotation = func(c *ui.Context, a DiffAnnotation) { ui.Box(c).Height(a.Height) }
-	tt := ui.NewTester(func(c *ui.Context) { DiffView(c, d).Fill() }, 1000, 600)
+	d.RenderAnnotation = func(a DiffAnnotation) { ui.Box().Style(style.Height(a.Height)) }
+	tt := newTester(func() { DiffView(d).Style(fillStyle) }, 1000, 600)
 	tt.Frame()
 	for i := 0; tt.FramePending(); i++ {
 		if i > 10 {

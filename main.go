@@ -44,14 +44,34 @@ func main() {
 	// 必须早于 GTK/OpenGL 首次加载；见 gpu_linux.go。
 	configureGPUEnvironment()
 
+	if os.Getenv("QUAVER_DIAG") == "1" {
+		// 诊断模式：让 MyGo 打印每帧耗时（超过 8 ms 才打），配合 freeze watch
+		// 看是“没有帧”还是“帧很慢”。正常启动不会走到这里。
+		_ = os.Setenv("MYGO_FRAME_STATS", "1")
+		_ = os.Setenv("MYGO_TIMER_STATS", "1")
+	}
+
 	// 桌面壳/二进制注册名统一为 Quaver Astra（应用菜单、托盘与系统注册表）。
 	mygo.App.SetName("Quaver Astra")
 	mygo.App.SetVersion(version)
 
 	// 单实例锁：第二实例把命令行转交给首实例后直接退出。
+	// 崩溃日志/GTK 日志过滤必须在拿到锁之后安装：第二实例会以 O_TRUNC
+	// 打开同一份 run.log，如果先装日志，它会把正在运行的首实例日志清空
+	// 然后退出。
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
 	}
+
+	// 崩溃日志落盘：GTK/GSK 里的段错误只写到 fd 2，终端一滚就没了。
+	installCrashLog()
+	// 过滤 GTK 4.24 的已知误报：把 MyGo 的 TAB_LIST accessible 误判成
+	// GtkNotebook tab list 时的 gtk_widget_get_parent critical、右键菜单
+	// （GtkPopoverMenu）内部滑块算出负最小尺寸的 Gtk-WARNING，以及 Wayland
+	// 下同一帧收到两份 presentation feedback 的 Gdk-WARNING；
+	// 见 gtklog_linux.go。
+	installGTKLogFilter()
+	maybeCrashTest()
 
 	cfgDir := configDir()
 	if err := os.MkdirAll(cfgDir, 0o700); err != nil {

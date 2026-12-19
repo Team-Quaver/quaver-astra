@@ -25,9 +25,12 @@ func (a *App) mediaSnapshot() smedia.Snapshot {
 		Playing:  a.PL.Playing(),
 		Position: a.PL.Position(),
 		Duration: a.PL.Duration(),
-		Loop:     a.PL.Mode(),
-		Shuffle:  a.PL.Shuffle(),
-		Volume:   a.PL.Volume(),
+		// 只有引擎确认真实出声才允许 MPRIS 按时间外推位置；缓冲/卡顿时
+		// 以引擎上报的真实位置为准，SeekRel 的基点才不会跑偏。
+		PositionStale: !a.PL.PlayingAudio(),
+		Loop:          a.PL.Mode(),
+		Shuffle:       a.PL.Shuffle(),
+		Volume:        a.PL.Volume(),
 	}
 	if a.PL.Muted() {
 		s.Volume = 0

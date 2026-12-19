@@ -15,8 +15,9 @@ import (
 // 所有方法并发安全；状态变化经 OnNotify 注册的回调通知（从任意 goroutine
 // 触发，UI 负责切回主线程重绘）。
 type Player struct {
-	mu     sync.RWMutex
-	notify func()
+	mu           sync.RWMutex
+	notify       func()
+	tickListener func()
 
 	api  Backend
 	eng  Engine
@@ -48,13 +49,14 @@ type Player struct {
 	likedSeq   uint64
 
 	lyrics      []LyricLine
-	qrc         []QrcLine // 逐字时间轴，与 lyrics 同源同序；无逐字歌词时为空
-	lyricState  string    // idle|loading|ok|none
-	lyricAux    string    // off|translation|romanization
-	lyricAsText string    // MPRIS xesam:asText 载荷（LRC 或纯文本）
-	mprisLrc    bool      // true = asText 带行级时间戳；false = 纯文本
-	lyricSeq    uint64    // 歌词请求代号：后发起的覆盖先发起的
-	lyricFormat string    // 逐字来源：qrc|ttml；行级歌词为空
+	qrc         []QrcLine        // 逐字时间轴，与 lyrics 同源同序；无逐字歌词时为空
+	interludes  []LyricInterlude // 由行时间轴预计算的间奏区间（按 Start 升序）
+	lyricState  string           // idle|loading|ok|none
+	lyricAux    string           // off|translation|romanization
+	lyricAsText string           // MPRIS xesam:asText 载荷（LRC 或纯文本）
+	mprisLrc    bool             // true = asText 带行级时间戳；false = 纯文本
+	lyricSeq    uint64           // 歌词请求代号：后发起的覆盖先发起的
+	lyricFormat string           // 逐字来源：qrc|ttml；行级歌词为空
 
 	// 猜你喜欢无限电台。Queue/Index 仍是唯一播放队列；radioEnd 是本轮
 	// 最后一首的下标，刚进入它时预取下一轮。已播历史保留在队列里供
@@ -101,6 +103,19 @@ type Player struct {
 	// listenKeep 标记下一次起播是同一首歌带进度重新取流（换音质、换后端、
 	// 断流重连），不是新的一次收听；累计要保留，不能拆成两条记录。
 	listenKeep bool
+
+	// 本地播放历史（history.go）。historyMarked 表示当前这轮连续播放已经
+	// 记过；换音质/换后端/带进度重取流用 historyKeep 保住它，不重复记一条。
+	history       *playHistory
+	historyMarked bool
+	historyKeep   bool
+	// historyKeepKey 是 historyKeep 对应的曲目身份键。startCurrent 只有
+	// 在当前曲与它一致时才把 historyMarked 带过去；否则一律按新歌重置，
+	// 避免暂停态换后端/重取流后 historyKeep 泄漏到下一首。
+	historyKeepKey string
+	// closeWG 追踪后台关闭的旧引擎：快速连切后端或退出时不让旧 Close
+	// 与新的 Close 叠着跑，测试也能等它结束。
+	closeWG sync.WaitGroup
 }
 
 // Song / StreamInfo / TierTable / UserInfo 是 player 与外界解耦的最小形状，
@@ -113,7 +128,8 @@ type Song struct {
 	AlbumPmid, AlbumMid        string
 	Interval                   float64
 	SongID                     int64
-	SongType                   int64 // 读侧枚举
+	SongType                   int64  // 读侧枚举
+	MediaMid                   string // 上游 file.media_mid；与 Mid 未必同源，高档位取流拼文件名要用它
 
 	// 微云音乐网盘条目。CloudFileID 非空表示这首歌从网盘播放：取流走
 	// ResolveCloud（cloud_file_id），歌词走网盘刮削结果，封面可以来自
@@ -144,6 +160,9 @@ type StreamInfo struct {
 	Degraded  bool
 	Size      int64
 	Token     string
+	// Mime 是后端声明的容器/编码（"audio/flac" 等）。只作解码器的容器提示，
+	// 不参与播放；缺失或被 CDN 写成 application/octet-stream 时由档位 id 兜底。
+	Mime string
 }
 
 type Tier struct {
@@ -173,8 +192,15 @@ type Backend interface {
 	ReportListenTime(report ListenReport) (ListenReportResult, error)
 	FetchLyric(mid string, trans, roma bool) (lrc, translation, romanization string, err error)
 	GuessSongs(rounds int) ([]Song, error)
-	LikeSong(songID int64, writeType int64, like bool) error
+	LikeSong(songID int64, songType int64, like bool) error
 }
+
+// ReportListenTimeKey 是「上报每日听歌音响力」开关的配置键。默认开启，
+// 设置页与播放器必须共用同一份默认值，否则界面显示开着却不累计。
+const ReportListenTimeKey = "Playing.ReportListenTime"
+
+// ReportListenTimeDefault 与主项目（config.ts / verify-config）保持一致：默认开。
+const ReportListenTimeDefault = true
 
 // ListenReport 一段归属明确的真实听歌时间。整曲累计、切歌时一次交给后端。
 type ListenReport struct {
@@ -274,6 +300,13 @@ type versionReporter interface {
 	Version() string
 }
 
+// formatHinter 是音频引擎的可选能力：起播前把这条流的容器提示交给引擎。
+// 中继 URL（/stream/<token>）没有文件后缀，部分平台的解码器选择只能靠它；
+// mpv 那条链自己会探测，不实现也没关系（引擎不支持时静默忽略）。
+type formatHinter interface {
+	SetFormatHint(mime, tier string)
+}
+
 // EngineVersion 返回播放引擎的版本串（不可用时为空）。
 func (p *Player) EngineVersion() string {
 	p.mu.RLock()
@@ -306,6 +339,7 @@ func New(b Backend, e Engine, prefs Preferences) *Player {
 		loved:      map[string]struct{}{},
 		lyricAux:   readLyricAux(prefs),
 		mprisLrc:   readMprisLrc(prefs),
+		history:    newPlayHistory(prefs),
 	}
 	p.applyFadePolicy(e)
 	return p
@@ -377,6 +411,19 @@ func (p *Player) notifyChange() {
 	}
 }
 
+// OnTick 注册播放位置刷新回调，只在 200ms 心跳里推进位置时调用。
+//
+// 它与 OnNotify 分开：视图要跟着状态变化重建，但位置每 200ms 变一次，
+// 若也走 OnNotify，整棵界面会被播放进度反复重建——悬停、tooltip、按下
+// 中的按钮都会在下一帧被换掉。界面改为在这里只更新位置信号并重绘进度条。
+func (p *Player) OnTick(fn func()) { p.tickListener = fn }
+
+func (p *Player) notifyTick() {
+	if p.tickListener != nil {
+		p.tickListener()
+	}
+}
+
 // ===== 登录态 =====
 
 // RefreshUser 刷新登录状态；已登录则顺带拉用户信息与我喜欢。
@@ -425,6 +472,12 @@ func (p *Player) Playlists() []PlaylistRef {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return p.playlists
+}
+
+// ReloadPlaylists 重新拉取自建歌单。新建/删除歌单后由界面调用：歌单页与
+// 「添加到歌单」菜单都读这份缓存，不刷新就会拿旧列表。
+func (p *Player) ReloadPlaylists() {
+	p.loadPlaylists()
 }
 
 // likedRetryDelay 是「我喜欢」第 1 页失败后的重试间隔：只为跨过冷启动时后端
@@ -553,6 +606,17 @@ func (p *Player) QueueRow(i int) (QueueRowView, bool) {
 	}, true
 }
 
+// QueueSong 返回第 i 首的完整歌曲信息。右键菜单需要歌手/专辑/歌曲 id
+// 这些 QueueRowView 不带的字段；只在菜单打开时取一次，不随虚拟行复制。
+func (p *Player) QueueSong(i int) (Song, bool) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if i < 0 || i >= len(p.queue) {
+		return Song{}, false
+	}
+	return p.queue[i], true
+}
+
 func (p *Player) Queue() []Song {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -628,7 +692,7 @@ func (p *Player) listenSwitchLocked(song Song, info *StreamInfo) {
 
 // listenEnabled 是音响力开关的唯一读取入口；nil 配置只在测试直构 App 时出现。
 func (p *Player) listenEnabled() bool {
-	return p.conf != nil && p.conf.Bool("Playing.ReportListenTime", true)
+	return p.conf != nil && p.conf.Bool(ReportListenTimeKey, ReportListenTimeDefault)
 }
 
 // listenTargetReadyLocked 表示当前有可归属的上报目标。加载间隙与恢复会话
@@ -1381,6 +1445,14 @@ func (p *Player) SetEngine(e Engine) {
 	// 换后端不是换曲：之后的重新取流/续播要接着累计。这里只打标记，
 	// 真正是否同一首由 listenRestartLocked 按 SongID+Mid 再确认一次。
 	p.listenKeep = p.listenTargetReadyLocked()
+	if has && wasPlaying {
+		// 只有播放态换后端才会用同一进度续播，历史记录保持原样；
+		// 暂停态没有续播，置位会泄漏到下一首，让新歌永远进不了历史。
+		if song, ok := p.currentLocked(); ok {
+			p.historyKeep = true
+			p.historyKeepKey = playHistoryKey(song)
+		}
+	}
 	p.listenPauseLocked()
 	p.mu.Unlock()
 
@@ -1388,7 +1460,11 @@ func (p *Player) SetEngine(e Engine) {
 		old.Stop()
 		// Close 可能等待解码线程/子进程收尾（最长 2s）；它已经不再服务
 		// 播放器，放到后台收，切换开关时不冻结 UI。
-		go old.Close()
+		p.closeWG.Add(1)
+		go func() {
+			defer p.closeWG.Done()
+			old.Close()
+		}()
 	}
 	if sv, ok := e.(startVolumeSetter); ok {
 		sv.SetStartVolume(vol)
@@ -1433,6 +1509,8 @@ func (p *Player) PlayOrPause() {
 		p.mu.Unlock()
 		return
 	}
+	var played Song
+	recordPlayed := false
 	if p.eng.Paused() || !p.playing {
 		if p.stream == nil && !p.loading {
 			// 待命/停止态引擎里没有装载对象，eng.Play 会空转——走完整
@@ -1444,11 +1522,17 @@ func (p *Player) PlayOrPause() {
 		}
 		p.eng.Play()
 		p.playing = true
+		if p.takeHistoryMarkLocked() {
+			played, recordPlayed = p.currentLocked()
+		}
 	} else {
 		p.eng.Pause()
 		p.playing = false
 	}
 	p.mu.Unlock()
+	if recordPlayed {
+		p.recordPlayed(played)
+	}
 	p.listenSetPlaying()
 	p.sessionSaveSoon(true)
 	p.notifyChange()
@@ -1482,7 +1566,15 @@ func (p *Player) Play() {
 		}
 		p.eng.Play()
 		p.playing = true
+		var played Song
+		recordPlayed := false
+		if p.takeHistoryMarkLocked() {
+			played, recordPlayed = p.currentLocked()
+		}
 		p.mu.Unlock()
+		if recordPlayed {
+			p.recordPlayed(played)
+		}
 		p.listenSetPlaying()
 		p.sessionSaveSoon(true)
 		p.notifyChange()
@@ -1833,6 +1925,11 @@ func (p *Player) RestartAtPosition() {
 	p.mu.RUnlock()
 	p.mu.Lock()
 	p.listenKeep = true
+	if song, ok := p.currentLocked(); ok {
+		// 换音质不改变「这首歌已经播过」的事实，不再重复记历史。
+		p.historyKeep = true
+		p.historyKeepKey = playHistoryKey(song)
+	}
 	p.mu.Unlock()
 	p.playFrom(pos, true, "")
 }
@@ -1904,6 +2001,9 @@ func (p *Player) stopLocked() {
 	p.loading = false
 	p.stream = nil
 	p.pos, p.dur = 0, 0
+	p.historyMarked = false
+	p.historyKeep = false
+	p.historyKeepKey = ""
 	p.listenResetLocked()
 }
 
@@ -1926,6 +2026,15 @@ func (p *Player) startCurrent(resumeTo float64, autoplay bool, overrideTier stri
 	// 同一首重新取流（换音质、换后端、单曲循环）只是换 token，累计要带过去，
 	// 否则一次连续收听会被拆成两条听歌记录。
 	p.listenRestartLocked(song, ok)
+	// 播放历史同口径：换音质/换后端/断流重取流算同一轮播放，不重复记；
+	// 真正换曲或从头重播则在新流成形后重新记一条。标记必须按曲目身份
+	// 二次确认：暂停态换后端等路径不能把上一首的 historyMarked 带到下一首。
+	keepHistory := p.historyKeep && ok && p.historyKeepKey != "" && playHistoryKey(song) == p.historyKeepKey
+	if !keepHistory {
+		p.historyMarked = false
+	}
+	p.historyKeep = false
+	p.historyKeepKey = ""
 	if !ok {
 		p.loading = false
 		p.mu.Unlock()
@@ -1992,6 +2101,11 @@ func (p *Player) startCurrent(resumeTo float64, autoplay bool, overrideTier stri
 			if stale {
 				return
 			}
+			// 容器提示必须在 OpenURL 之前落地：引擎拿到的是没有后缀的中继
+			// URL，解码器选择只能靠它（见 audio.Engine.SetFormatHint）。
+			if fh, ok := p.eng.(formatHinter); ok {
+				fh.SetFormatHint(i.Mime, i.Tier)
+			}
 			if lerr := p.eng.OpenURL(i.URL, resume/dur, dur, autoplay); lerr != nil {
 				// 引擎压根没收下这次载入（引擎不可用等）：与档位无关，
 				// 换档只是把整条队列白白跳完。
@@ -2028,18 +2142,23 @@ func (p *Player) startCurrent(resumeTo float64, autoplay bool, overrideTier stri
 			p.mu.Unlock()
 			return
 		}
+		p.loading = false
+		p.stream = info
+		p.failStreak = 0
+		p.listenSwitchLocked(song, info)
+		recordPlayed := false
 		if !autoplay {
 			p.eng.Pause()
 			p.playing = false
 		} else {
 			p.eng.Play()
 			p.playing = true
+			recordPlayed = p.takeHistoryMarkLocked()
 		}
-		p.loading = false
-		p.stream = info
-		p.failStreak = 0
-		p.listenSwitchLocked(song, info)
 		p.mu.Unlock()
+		if recordPlayed {
+			p.recordPlayed(song)
+		}
 		p.listenSetPlaying()
 		p.notifyChange()
 		p.fetchLyric(song, seq)
@@ -2118,7 +2237,7 @@ func (p *Player) resolveWithFallback(song Song, want string, dep []string, seq u
 		if stale {
 			return nil, "", errStale
 		}
-		info, err := p.api.Resolve(song.Mid, "", song.SongType, tier, dep, durationMs)
+		info, err := p.api.Resolve(song.Mid, song.MediaMid, song.SongType, tier, dep, durationMs)
 		if err == nil && info != nil {
 			if !allowAtmos && qmAtmosTier(info.Tier) {
 				// 后端会自己沿 rank 往下协商：请求 master 也可能拿回
@@ -2219,6 +2338,9 @@ func (p *Player) failWithErr(seq uint64, err error) {
 		// 在空引擎上假装有在播。位置留着，界面还能看出卡在哪。
 		p.playing = false
 		p.stream = nil
+		p.historyMarked = false
+		p.historyKeep = false
+		p.historyKeepKey = ""
 		p.eng.Stop()
 		p.listenResetLocked()
 	}
@@ -2280,7 +2402,7 @@ func (p *Player) fetchLyricMode(song Song, seq uint64, keepCurrent bool) {
 		return
 	}
 	if err != nil || strings.TrimSpace(src) == "" {
-		p.lyrics, p.qrc = nil, nil
+		p.lyrics, p.qrc, p.interludes = nil, nil, nil
 		p.lyricFormat = ""
 		p.lyricAsText = ""
 		p.lyricState = "none"
@@ -2310,11 +2432,12 @@ func (p *Player) fetchLyricMode(song Song, seq uint64, keepCurrent bool) {
 		p.lyrics = ParseLrc(src, trans, roma)
 	}
 	if len(p.lyrics) == 0 {
-		p.lyrics, p.qrc = nil, nil
+		p.lyrics, p.qrc, p.interludes = nil, nil, nil
 		p.lyricFormat = ""
 		p.lyricAsText = ""
 		p.lyricState = "none"
 	} else {
+		p.interludes = computeLyricInterludes(p.lyrics, p.qrc)
 		p.lyricAsText = mprisLyricText(p.lyrics, p.mprisLrc)
 		p.lyricState = "ok"
 	}
@@ -2427,6 +2550,32 @@ func (p *Player) LyricIndex(t float64) int {
 	return LyricIndexAt(lines, t)
 }
 
+// LyricInterludeAt 返回 t 时刻命中的间奏区间（t 与 LyricIndex 同一歌词时钟
+// 口径）。没有间奏命中时返回 false。
+func (p *Player) LyricInterludeAt(t float64) (LyricInterlude, bool) {
+	p.mu.RLock()
+	list := p.interludes
+	p.mu.RUnlock()
+	// 区间按 Start 升序且互不重叠，二分找最后一个 Start <= t。
+	lo, hi := 0, len(list)
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if list[mid].Start <= t {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	if lo == 0 {
+		return LyricInterlude{}, false
+	}
+	il := list[lo-1]
+	if t < il.End {
+		return il, true
+	}
+	return LyricInterlude{}, false
+}
+
 // SetLyricAuxMode 切换歌词辅助行：关闭 / 翻译优先 / 音译优先。
 // 翻译与音译在首次拉取时都已拿到，切换不必重走网络。
 func (p *Player) SetLyricAuxMode(mode string) {
@@ -2519,12 +2668,9 @@ func (p *Player) ToggleLove(song Song) {
 	}
 	p.mu.Unlock()
 	p.notifyChange()
-	writeType := song.SongType - 1
-	if writeType < 0 {
-		writeType = 0
-	}
+	// 写接口收读侧 Song.type 原值；写侧枚举转换由 Typhoeus-go 的 SDK 统一完成。
 	go func() {
-		if err := p.api.LikeSong(song.SongID, writeType, !was); err != nil {
+		if err := p.api.LikeSong(song.SongID, song.SongType, !was); err != nil {
 			p.mu.Lock()
 			if was {
 				p.loved[song.Mid] = struct{}{}
@@ -2568,7 +2714,7 @@ func (p *Player) tick() {
 	p.mu.Unlock()
 
 	if paused {
-		p.notifyChange()
+		p.notifyTick()
 		return
 	}
 
@@ -2599,7 +2745,7 @@ func (p *Player) tick() {
 		p.Next(true)
 		return
 	}
-	p.notifyChange()
+	p.notifyTick()
 }
 
 // ===== 音量 =====
@@ -2683,6 +2829,8 @@ func (p *Player) Close() {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	// 旧引擎后台 Close 可能还在收尾（最长 2s），等完再关当前引擎。
+	p.closeWG.Wait()
 	if eng != nil {
 		eng.Close()
 	}

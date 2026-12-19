@@ -1,9 +1,15 @@
 // Command mygo is MyGo's app for the comparison of benchmarks/README.md, with
 // the scenes the other frameworks' apps have.
+//
+// It is written as 1.0 apps are: the views run once, and what a scene
+// changes each frame is a signal that the elements showing it follow. A
+// recorder element asks for a frame after each, as long as the run goes,
+// and has the scene take its step before the next.
 package main
 
 import (
 	"fmt"
+	"io"
 	"log"
 	"math"
 	"os"
@@ -12,6 +18,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -21,14 +28,14 @@ type recorder struct {
 	seen           int
 	last, started  time.Time
 	intervals      []time.Duration
-	// at is the time of the frame being built, which its build passes share,
-	// and more whether the run wants another frame.
-	at   time.Time
-	more bool
+	out            io.Writer
+	// now is the clock the frames are timed by: the wall clock, but in
+	// tests.
+	now func() time.Time
 }
 
 func newRecorder() *recorder {
-	return &recorder{warmup: env("BENCH_WARMUP", 120), frames: env("BENCH_FRAMES", 600)}
+	return &recorder{warmup: env("BENCH_WARMUP", 120), frames: env("BENCH_FRAMES", 600), out: os.Stdout, now: time.Now}
 }
 
 func env(name string, fallback int) int {
@@ -38,34 +45,34 @@ func env(name string, fallback int) int {
 	return fallback
 }
 
-// frame is called by every build pass, and reports whether this pass starts a
-// frame the scene should advance for: a frame can have several passes.
-func (r *recorder) frame(c *ui.Context) bool {
-	now := c.Now()
-	started := !now.Equal(r.at)
-	if started {
-		r.at = now
-		r.more = r.tick()
-	}
-	if r.more {
-		c.AnimationFrame()
-	}
-	return started && r.more
+// view makes the recorder's element, which paints nothing and counts the
+// frames it is painted in: while the run wants more, it asks for the next
+// and has step take the scene's step before it (Context.Post), so that
+// every frame of the run shows a change.
+func (r *recorder) view(step func()) {
+	c := ui.Current()
+	ui.Box().Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(1), s.Height(1)).
+		Draw(func(p *ui.Painter, _ ui.Rect) {
+			if r.tick() {
+				p.AnimationFrame()
+				c.Post(step)
+			}
+		})
 }
 
 // tick counts a frame, and reports whether the run wants another.
 func (r *recorder) tick() bool {
-	now := time.Now()
+	now := r.now()
 	r.seen++
 	switch {
 	case r.seen == r.warmup:
-		fmt.Println("start")
+		fmt.Fprintln(r.out, "start")
 		r.started = now
 	case r.seen > r.warmup && r.seen <= r.warmup+r.frames:
 		r.intervals = append(r.intervals, now.Sub(r.last))
 		if len(r.intervals) == r.frames {
 			slices.Sort(r.intervals)
-			fmt.Printf(`done {"frames":%d,"wallUs":%d,"p50Us":%d,"p99Us":%d,"maxUs":%d}`+"\n",
+			fmt.Fprintf(r.out, `done {"frames":%d,"wallUs":%d,"p50Us":%d,"p99Us":%d,"maxUs":%d}`+"\n",
 				r.frames, now.Sub(r.started).Microseconds(),
 				r.intervals[r.frames/2].Microseconds(), r.intervals[r.frames*99/100].Microseconds(), r.intervals[r.frames-1].Microseconds())
 		}
@@ -99,103 +106,138 @@ func cellValue(cell, frame int) float64 {
 	return float64((cell*7919+frame*31)%100000) / 100
 }
 
+func inc(n int) int { return n + 1 }
+func dec(n int) int { return n - 1 }
+
+var (
+	fill   = s.Of(s.Width(s.Fill), s.Height(s.Fill))
+	center = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(16))
+	big    = s.Of(s.FontSize(56), s.FontWeight(s.Bold))
+	row    = s.Of(s.Direction(s.Horizontal), s.Gap(8))
+	square = s.Width(44)
+)
+
 // counter: the smallest app, for starting and idling.
-type counter struct{ n int }
-
-func (s *counter) view(c *ui.Context) {
-	ui.Column(c).Fill().Center().Gap(16).Children(func() {
-		ui.Textf(c, "%d", s.n).FontSize(56).Bold()
-		ui.Row(c).Gap(8).Children(func() {
-			if ui.Button(c.Key("decrement"), "−").Width(44).Clicked() {
-				s.n--
-			}
-			if ui.Button(c.Key("reset"), "Reset").Clicked() {
-				s.n = 0
-			}
-			if ui.Button(c.Key("increment"), "+").Width(44).Clicked() {
-				s.n++
-			}
+func counter() {
+	n := ui.NewSignal(0)
+	ui.Column().Style(center).Children(func() {
+		ui.Textf("%d", n).Style(big)
+		ui.Row().Style(row).Children(func() {
+			ui.Button("−").Label("Decrement").Style(square).OnClick(func() { n.Update(dec) })
+			ui.Button("Reset").OnClick(func() { n.Set(0) })
+			ui.Button("+").Label("Increment").Style(square).OnClick(func() { n.Update(inc) })
 		})
 	})
 }
 
-// list: 100,000 rows of text, scrolling 8 DIPs a frame.
-type list struct {
-	rec    *recorder
-	state  ui.ListState
-	scroll ui.ScrollState
-}
+var (
+	listRow  = s.Of(s.Direction(s.Horizontal), s.Height(40), s.Padding(0, 12), s.Gap(12), s.Align(s.Center))
+	grow     = s.Grow(1)
+	itemText = s.Of(s.FontSize(13), s.NoWrap(true))
+	itemSub  = s.Of(s.FontSize(11), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+	// The rows' own padding goes; the base's gap and radius stay (a row
+	// holds one element and none is chosen), as a zero sets neither.
+	listRows = s.Padding(0)
+	bare     = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Padding(0))
+)
 
-func (s *list) view(c *ui.Context) {
-	if s.rec.frame(c) {
-		s.scroll.Y += 8
+// list: 100,000 rows of text, scrolling 8 DIPs a frame. The list makes
+// only the rows in view, and as it scrolls, those that come into it.
+func list(rec *recorder) func() {
+	items := make([]int, 100_000)
+	for i := range items {
+		items[i] = i
 	}
-	muted := c.Theme().TextMuted
-	ui.List(c, &s.state, 100_000, func(i int) {
-		ui.Row(c).Height(40).Padding(0, 12).Gap(12).AlignItems(ui.Center).Children(func() {
-			ui.Column(c).Grow(1).Children(func() {
-				ui.Textf(c, "Item %d", i).FontSize(13).NoWrap()
-				ui.Text(c, words(i+1, 6)).FontSize(11).TextColor(muted).NoWrap()
-			})
-			ui.Textf(c, "%.2f", cellValue(i, 0)).FontSize(13).NoWrap()
-		})
-	}).Fill().TrackScroll(&s.scroll)
-}
-
-// grid: 600 cells of a live dashboard, each changing every frame.
-type grid struct {
-	rec   *recorder
-	frame int
-}
-
-func (s *grid) view(c *ui.Context) {
-	if s.rec.frame(c) {
-		s.frame++
-	}
-	ui.Column(c).Fill().Children(func() {
-		for row := range 30 {
-			ui.Row(c).Children(func() {
-				for col := range 20 {
-					v := cellValue(row*20+col, s.frame)
-					ui.Box(c).Size(40, 20).Center().Background(cellColor(v)).Children(func() {
-						ui.Textf(c, "%.2f", v).FontSize(11).TextColor(ui.RGB(0x10, 0x10, 0x10)).NoWrap()
+	return func() {
+		var l *ui.ListElement[int, int]
+		ui.Box().Style(fill).Children(func() {
+			l = ui.List(items, func(i int) int { return i }, func(i int, _ ui.ListRow) {
+				ui.Row().Style(listRow).Children(func() {
+					ui.Column().Style(grow).Children(func() {
+						ui.Textf("Item %d", i).Style(itemText)
+						ui.Text(words(i+1, 6)).Style(itemSub)
 					})
-				}
-			})
-		}
-	})
+					ui.Textf("%.2f", cellValue(i, 0)).Style(itemText)
+				})
+			}).RowHeight(40).RowStyle(listRows).Style(bare)
+		})
+		rec.view(func() { l.ScrollBy(8) })
+	}
 }
 
-func cellColor(v float64) ui.Color {
+var (
+	cell     = s.Of(s.Width(40), s.Height(20), s.Align(s.Center), s.Justify(s.Center))
+	cellText = s.Of(s.FontSize(11), s.TextColor(s.RGB(0x10, 0x10, 0x10)), s.NoWrap(true))
+	cellRow  = s.Direction(s.Horizontal)
+	low      = s.Of(cell, s.Background(s.RGB(0xf6, 0xc9, 0xc4)))
+	mid      = s.Of(cell, s.Background(s.RGB(0xf4, 0xe8, 0xb8)))
+	high     = s.Of(cell, s.Background(s.RGB(0xc6, 0xe9, 0xc8)))
+)
+
+// grid: 600 cells of a live dashboard, each changing every frame. Each
+// cell's text and color follow the frame's signal: a frame runs their
+// bindings, which change those two properties alone.
+func grid(rec *recorder) func() {
+	return func() {
+		frame := ui.NewSignal(0)
+		ui.Column().Style(fill).Children(func() {
+			for r := range 30 {
+				ui.Row().Style(cellRow).Children(func() {
+					for col := range 20 {
+						i := r*20 + col
+						v := ui.NewMemo(func() float64 { return cellValue(i, frame.Get()) })
+						ui.Box().Style(s.Dynamic(func() s.Attr { return cellStyle(v.Get()) })).Children(func() {
+							ui.Textf("%.2f", v).Style(cellText)
+						})
+					}
+				})
+			}
+		})
+		rec.view(func() { frame.Update(inc) })
+	}
+}
+
+func cellStyle(v float64) s.Attr {
 	switch {
 	case v < 333:
-		return ui.RGB(0xf6, 0xc9, 0xc4)
+		return low
 	case v < 666:
-		return ui.RGB(0xf4, 0xe8, 0xb8)
+		return mid
 	}
-	return ui.RGB(0xc6, 0xe9, 0xc8)
+	return high
 }
+
+var (
+	page      = s.Of(s.Gap(8), s.Padding(12))
+	paragraph = s.FontSize(13)
+)
 
 // document: 40 paragraphs wrapping to a width that changes every frame, as
-// when a window of text is resized.
-type document struct {
-	rec        *recorder
-	paragraphs []string
-	frame      int
+// when a window of text is resized. The column's width follows the frame;
+// its paragraphs keep their shaping and break their lines anew.
+func document(rec *recorder, paragraphs []string) func() {
+	return func() {
+		frame := ui.NewSignal(0)
+		ui.ScrollView().Style(fill).Children(func() {
+			ui.Column().Style(s.Dynamic(func() s.Attr {
+				width := float32(math.Round(600 + 150*math.Sin(float64(frame.Get())/30)))
+				return s.Of(page, s.Width(s.Length(width)))
+			})).Children(func() {
+				for _, p := range paragraphs {
+					ui.Text(p).Style(paragraph)
+				}
+			})
+		})
+		rec.view(func() { frame.Update(inc) })
+	}
 }
 
-func (s *document) view(c *ui.Context) {
-	if s.rec.frame(c) {
-		s.frame++
+func paragraphs() []string {
+	var ps []string
+	for i := range 40 {
+		ps = append(ps, words(i+1, 70))
 	}
-	width := float32(math.Round(600 + 150*math.Sin(float64(s.frame)/30)))
-	ui.Scroll(c).Fill().Children(func() {
-		ui.Column(c).Width(width).Gap(8).Padding(12).Children(func() {
-			for _, p := range s.paragraphs {
-				ui.Text(c, p).FontSize(13).Wrap()
-			}
-		})
-	})
+	return ps
 }
 
 func main() {
@@ -208,17 +250,13 @@ func main() {
 	switch scene {
 	case "counter":
 		width, height = 360, 260
-		content = ui.View((&counter{}).view)
+		content = ui.View(counter)
 	case "list":
-		content = ui.View((&list{rec: newRecorder()}).view)
+		content = ui.View(list(newRecorder()))
 	case "grid":
-		content = ui.View((&grid{rec: newRecorder()}).view)
+		content = ui.View(grid(newRecorder()))
 	case "document":
-		d := &document{rec: newRecorder()}
-		for i := range 40 {
-			d.paragraphs = append(d.paragraphs, words(i+1, 70))
-		}
-		content = ui.View(d.view)
+		content = ui.View(document(newRecorder(), paragraphs()))
 	default:
 		log.Fatalf("no scene %q", scene)
 	}

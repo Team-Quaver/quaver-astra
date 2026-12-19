@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"image"
 	"testing"
+
+	"github.com/egoist/mygo/internal/scene"
 )
 
 func TestAges(t *testing.T) {
@@ -114,5 +116,42 @@ func TestPartial(t *testing.T) {
 	}
 	if !p.Set([]image.Rectangle{image.Rect(50, 0, 55, 5), image.Rect(80, 80, 90, 90)}, 100, 100, grow) || fmt.Sprint(p.Rects) != "[{80 80 90 90} {0 0 60 10}]" {
 		t.Errorf("grown: %v, want [{80 80 90 90} {0 0 60 10}]", p.Rects)
+	}
+}
+
+// TestBoundBatches: each batch is bounded by where the ops of its
+// instances draw, so that a frame drawn in part skips one far from it;
+// a new Build forgets the bounds, as the batches are another frame's.
+func TestBoundBatches(t *testing.T) {
+	s := &scene.Scene{Width: 400, Height: 300}
+	s.Ops = append(s.Ops,
+		scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: 10, Y: 10, W: 20, H: 20}, Color: scene.Color{R: 255, A: 255}},
+		scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: 300, Y: 200, W: 40, H: 40}, Color: scene.Color{G: 255, A: 255},
+			Border: [4]float32{2, 2, 2, 2}, BorderColor: scene.Color{A: 255}},
+	)
+	b := Builder{Classes: true, NoJoin: true}
+	image := func(*scene.Image) uintptr { return 1 }
+	b.Build(s, image)
+	if len(b.Batches) != 2 {
+		t.Fatalf("%d batches, want 2", len(b.Batches))
+	}
+	var d scene.Differ
+	d.Diff(s)
+	whole := Scissor{Right: 400, Bottom: 300}
+	if got := b.Within(0, whole); got != whole {
+		t.Errorf("unbounded, batch 0 draws within %v, want %v", got, whole)
+	}
+	b.BoundBatches(d.Bounds())
+	for i, want := range []Scissor{{9, 9, 31, 31}, {299, 199, 341, 241}} {
+		if got := b.Within(i, whole); got.Intersect(want) != got || got.Empty() {
+			t.Errorf("batch %d draws within %v, want within %v", i, got, want)
+		}
+	}
+	if got := b.Within(0, Scissor{Left: 100, Right: 200, Bottom: 300}); !got.Empty() {
+		t.Errorf("batch 0 draws within %v of a scissor away from it", got)
+	}
+	b.Build(s, image)
+	if got := b.Within(1, whole); got != whole {
+		t.Errorf("after a new Build, batch 1 draws within %v, want %v", got, whole)
 	}
 }

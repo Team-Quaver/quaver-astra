@@ -3,17 +3,25 @@ package ui
 import (
 	"strings"
 	"testing"
+
+	"github.com/egoist/mygo/style"
 )
 
 // fitTester tests view in a window that takes its content's size, between
 // the widths lo and hi: told holds the sizes the content told, and the
-// window takes each, as a flyout does.
-func fitTester(view func(c *Context), lo, hi float64) (*Tester, *[][2]float64) {
-	tt := NewTester(view, 300, 200)
+// window takes each, as a flyout does (fitContent).
+func fitTester(view func(), lo, hi float64) (*Tester, *[][2]float64) {
 	told := &[][2]float64{}
-	tt.rt.fit = newFitter(func() (float64, float64) { return lo, hi }, func(w, h float64) {
-		*told = append(*told, [2]float64{w, h})
-	})
+	none := [2]float32{-1, -1}
+	var f *fitter
+	tt := NewTester(func() {
+		// As the window's host sets it up, before the first frame.
+		f = &fitter{e: cur().e, widths: func() (float64, float64) { return lo, hi }, tell: func(w, h float64) {
+			*told = append(*told, [2]float64{w, h})
+		}, told: none, before: none, moved: ^uint32(0)}
+		cur().e.afterFrame(f.measure)
+		view()
+	}, 300, 200)
 	tt.Frame()
 	return tt, told
 }
@@ -22,22 +30,25 @@ func fitTester(view func(c *Context), lo, hi float64) (*Tester, *[][2]float64) {
 // frame at that size.
 func take(tt *Tester, told [][2]float64) {
 	s := told[len(told)-1]
-	tt.SetSize(int(s[0]), int(s[1]))
+	tt.Resize(float32(s[0]), float32(s[1]))
 }
 
 func TestFitContentMeasures(t *testing.T) {
-	rows, wide := 2, false
-	tt, told := fitTester(func(c *Context) {
-		Column(c).Fill().Padding(10).Gap(5).Children(func() {
-			for i := 0; i < rows; i++ {
-				w := float32(100)
-				if wide {
-					w = 150
+	rows, wide := NewSignal(2), NewSignal(false)
+	tt, told := fitTester(func() {
+		Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(10), style.Gap(5)).Children(func() {
+			Dynamic(func() {
+				for range rows.Get() {
+					Box().Style(style.Dynamic(func() style.Attr {
+						if wide.Get() {
+							return style.Of(style.Width(150), style.Height(20))
+						}
+						return style.Of(style.Width(100), style.Height(20))
+					}))
 				}
-				Box(c).Size(w, 20)
-			}
+			})
 			// What is placed absolutely takes none of the size.
-			Box(c).Absolute().Left(0).Top(0).Size(500, 500)
+			Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(500), style.Height(500))
 		})
 	}, 0, 0)
 	want := func(what string, w, h float64, n int) {
@@ -51,21 +62,17 @@ func TestFitContentMeasures(t *testing.T) {
 	want("the frame at that size", 120, 65, 1)
 	tt.Frame()
 	want("the next", 120, 65, 1)
-
-	rows = 4
+	rows.Set(4)
 	tt.Frame()
 	want("more rows", 120, 115, 2)
 	take(tt, *told)
-	wide = true
+	wide.Set(true)
 	tt.Frame()
 	want("wider rows", 170, 115, 3)
-
-	// The window took another size, as SetSize gives: it holds while the
+	// The window took another size, as Resize gives: it holds while the
 	// content measures the same.
-	tt.SetSize(250, 250)
-	tt.Frame()
+	tt.Resize(250, 250)
 	want("another size", 170, 115, 3)
-
 	// Zoomed, the content tells the window's DIPs.
 	tt.SetZoom(2)
 	want("zoomed", 340, 230, 4)
@@ -75,9 +82,8 @@ func TestFitContentMeasures(t *testing.T) {
 // that width; below the least width, the content takes it.
 func TestFitContentBounds(t *testing.T) {
 	long := strings.Repeat("A line of text that wraps. ", 20)
-	text := long
-	_, told := fitTester(func(c *Context) {
-		Column(c).Fill().Children(func() { Text(c, text) })
+	_, told := fitTester(func() {
+		Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() { Text(long) })
 	}, 80, 200)
 	if len(*told) != 1 {
 		t.Fatalf("told %v", *told)
@@ -86,29 +92,29 @@ func TestFitContentBounds(t *testing.T) {
 	if s[0] != 200 {
 		t.Errorf("long text: width %v, want the most, 200", s[0])
 	}
-	oneLine := NewTester(func(c *Context) { Column(c).Children(func() { Text(c, "A") }) }, 300, 200)
-	line := float64(oneLine.rt.c.root.first.h)
+	oneLine := NewTester(func() { Column().Children(func() { Text("A").Label("A") }) }, 300, 200)
+	line := float64(box(t, oneLine, "A").H)
 	if s[1] < 3*line {
 		t.Errorf("long text: height %v, a line %v: not wrapped at 200", s[1], line)
 	}
-
-	_, told = fitTester(func(c *Context) { Box(c).Size(10, 10) }, 80, 200)
+	_, told = fitTester(func() { Box().Style(style.Width(10), style.Height(10)) }, 80, 200)
 	if got := *told; len(got) != 1 || got[0] != [2]float64{80, 10} {
 		t.Errorf("narrow content: told %v, want 80x10", got)
 	}
 }
 
-// A view that builds its content after the window's size, which would
+// A view that makes its content after the window's size, which would
 // have the window resize back and forth, holds once it measures again the
 // size it told before.
 func TestFitContentHoldsAViewFollowingItsSize(t *testing.T) {
-	tt, told := fitTester(func(c *Context) {
-		w, _ := c.Size()
-		if w > 200 {
-			Box(c).Size(150, 40)
-		} else {
-			Box(c).Size(250, 40)
-		}
+	tt, told := fitTester(func() {
+		size := Current().Size()
+		Box().Style(style.Dynamic(func() style.Attr {
+			if size.Get().Width > 200 {
+				return style.Of(style.Width(150), style.Height(40))
+			}
+			return style.Of(style.Width(250), style.Height(40))
+		}))
 	}, 0, 0)
 	take(tt, *told) // at 150, it measures 250
 	take(tt, *told) // at 250, 150 again
@@ -117,24 +123,24 @@ func TestFitContentHoldsAViewFollowingItsSize(t *testing.T) {
 	}
 }
 
-// A Scroll in content taller than the window may be scrolls, and what
-// follows it shows: as a flyout's MaxHeight bounds it.
+// A scroll container in content taller than the window may be scrolls,
+// and what follows it shows: as a flyout's MaxHeight bounds it.
 func TestFitContentScrollsBeyondTheMost(t *testing.T) {
-	tt, told := fitTester(func(c *Context) {
-		Column(c).Fill().Padding(12).Gap(8).Children(func() {
-			Text(c, "Nodes")
-			Scroll(c).Grow(1).Children(func() {
-				for i := 0; i < 40; i++ {
-					Box(c).Size(100, 20)
+	tt, told := fitTester(func() {
+		Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(12), style.Gap(8)).Children(func() {
+			Text("Nodes")
+			ScrollView().Style(style.Grow(1)).Children(func() {
+				for range 40 {
+					Box().Style(style.Width(100), style.Height(20))
 				}
 			})
-			Text(c, "an error")
+			Text("an error")
 		})
 	}, 0, 0)
 	if got := *told; len(got) != 1 || got[0][0] != 124 || got[0][1] < 40*20 {
 		t.Fatalf("told %v, want 124 wide and the height of all the rows", got)
 	}
-	tt.SetSize(124, 300)
+	tt.Resize(124, 300)
 	if r, ok := tt.Find("an error"); !ok || r.Y+r.H > 300-12 {
 		t.Errorf("the error line at %+v, %v, in a window 300 high", r, ok)
 	}

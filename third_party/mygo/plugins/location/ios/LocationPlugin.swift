@@ -5,7 +5,8 @@ final class LocationPlugin: NSObject, MyGoPlugin, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
     private var waitingFix: [PluginReply] = []
     private var waitingAuth: [PluginReply] = []
-    private var watching = false
+    // The calls of Watch that go on, which share the updates.
+    private var watches: Set<Int> = []
 
     override init() {
         super.init()
@@ -37,13 +38,16 @@ final class LocationPlugin: NSObject, MyGoPlugin, CLLocationManagerDelegate {
                 manager.requestLocation()
             }
         case "start":
-            watching = true
+            watches.insert(args["watch"] as? Int ?? 0)
             if manager.authorizationStatus == .notDetermined { manager.requestWhenInUseAuthorization() }
+            // Anew for each watch: updates that go on tell a device that keeps
+            // still where it is only once.
+            manager.stopUpdatingLocation()
             manager.startUpdatingLocation()
             reply(.success(nil))
         case "stop":
-            watching = false
-            manager.stopUpdatingLocation()
+            watches.remove(args["watch"] as? Int ?? 0)
+            if watches.isEmpty { manager.stopUpdatingLocation() }
             reply(.success(nil))
         default:
             reply(.failure(PluginFailure("NoMethod", method)))
@@ -81,7 +85,7 @@ final class LocationPlugin: NSObject, MyGoPlugin, CLLocationManagerDelegate {
         let list = waitingFix
         waitingFix = []
         for r in list { r(.success(fix)) }
-        if watching { PluginHost.emit("location", "fix", fix) }
+        if !watches.isEmpty { PluginHost.emit("location", "fix", fix) }
     }
 
     func locationManager(_ m: CLLocationManager, didFailWithError error: Error) {

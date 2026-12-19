@@ -29,7 +29,10 @@ import (
 type buildInputs struct {
 	sourceDirs []string // directories of compiled packages: their .go and .s files
 	fileDirs   []string // directories of embedded files: all their files
-	files      []string // go.mod and go.sum files, the configuration, the icon, entitlements
+	// embedTrees are the directories that //go:embed patterns name, which
+	// Go embeds whole: everything in them, subdirectories included.
+	embedTrees []string
+	files      []string // go.mod and go.sum files, the configuration, icons, entitlements
 	// resources is the resources directory: everything in it but the
 	// platform directories of other platforms.
 	resources string
@@ -48,7 +51,7 @@ type buildInputs struct {
 // change.
 func listBuildInputs(c *Config) (*buildInputs, error) {
 	var out, stderr bytes.Buffer
-	cmd := goCommand(c.root, nil, "list", "-e", "-deps", "-json=Dir,Standard,EmbedFiles,Module", c.Main)
+	cmd := goCommand(c.root, nil, "list", "-e", "-deps", "-json=Dir,Standard,EmbedPatterns,EmbedFiles,Module", c.Main)
 	cmd.Stdout, cmd.Stderr = &out, &stderr
 	if err := cmd.Run(); err != nil {
 		return nil, fmt.Errorf("go list: %v\n%s", err, strings.TrimSpace(stderr.String()))
@@ -78,6 +81,23 @@ func listBuildInputs(c *Config) (*buildInputs, error) {
 	if c.Icon != "" {
 		in.files = append(in.files, c.path(c.Icon))
 	}
+	for _, icon := range []string{c.IOS.DarkIcon, c.IOS.TintedIcon} {
+		if icon != "" {
+			in.files = append(in.files, c.path(icon))
+		}
+	}
+	for _, icon := range []string{c.MacOS.Icon, c.Windows.Icon} {
+		if icon == "" {
+			continue
+		}
+		// Watch the missing sibling too, so adding it switches the dev icon.
+		icons := []string{c.path(icon), c.path(devIconPath(icon))}
+		if strings.EqualFold(filepath.Ext(icon), ".icon") {
+			in.trees = append(in.trees, icons...)
+		} else {
+			in.files = append(in.files, icons...)
+		}
+	}
 	if a := c.Android.AdaptiveIcon; a != nil {
 		in.files = append(in.files, c.path(a.Foreground))
 	}
@@ -106,10 +126,11 @@ func listBuildInputs(c *Config) (*buildInputs, error) {
 	dec := json.NewDecoder(&out)
 	for {
 		var p struct {
-			Dir        string
-			Standard   bool
-			EmbedFiles []string
-			Module     *struct{ GoMod string }
+			Dir           string
+			Standard      bool
+			EmbedPatterns []string
+			EmbedFiles    []string
+			Module        *struct{ GoMod string }
 		}
 		if err := dec.Decode(&p); errors.Is(err, io.EOF) {
 			break
@@ -141,6 +162,7 @@ func listBuildInputs(c *Config) (*buildInputs, error) {
 			in.files = append(in.files, path)
 			in.fileDirs = append(in.fileDirs, filepath.Dir(path))
 		}
+		in.embedTrees = append(in.embedTrees, embeddedDirs(p.Dir, p.EmbedPatterns)...)
 		if p.Module != nil && p.Module.GoMod != "" && !outside(filepath.Dir(p.Module.GoMod)) {
 			in.files = append(in.files, p.Module.GoMod, filepath.Join(filepath.Dir(p.Module.GoMod), "go.sum"))
 		}
@@ -157,11 +179,27 @@ func listBuildInputs(c *Config) (*buildInputs, error) {
 			}
 		}
 	}
-	for _, s := range []*[]string{&in.sourceDirs, &in.fileDirs, &in.files, &in.trees, &in.natives} {
+	for _, s := range []*[]string{&in.sourceDirs, &in.fileDirs, &in.embedTrees, &in.files, &in.trees, &in.natives} {
 		slices.Sort(*s)
 		*s = slices.Compact(*s)
 	}
 	return in, nil
+}
+
+// embeddedDirs returns the directories of the package in dir that its
+// //go:embed patterns match, which Go embeds with all they hold.
+func embeddedDirs(dir string, patterns []string) []string {
+	var dirs []string
+	fsys := os.DirFS(dir)
+	for _, p := range patterns {
+		matches, _ := fs.Glob(fsys, strings.TrimPrefix(p, "all:"))
+		for _, m := range matches {
+			if info, err := fs.Stat(fsys, m); err == nil && info.IsDir() {
+				dirs = append(dirs, filepath.Join(dir, filepath.FromSlash(m)))
+			}
+		}
+	}
+	return dirs
 }
 
 var goEnvCache sync.Map
@@ -199,6 +237,7 @@ func (w *watcher) set(in *buildInputs) {
 
 func (in *buildInputs) equal(o *buildInputs) bool {
 	return slices.Equal(in.sourceDirs, o.sourceDirs) && slices.Equal(in.fileDirs, o.fileDirs) &&
+		slices.Equal(in.embedTrees, o.embedTrees) &&
 		slices.Equal(in.files, o.files) && in.resources == o.resources && slices.Equal(in.trees, o.trees) &&
 		slices.Equal(in.natives, o.natives) && slices.Equal(in.generated, o.generated)
 }
@@ -233,6 +272,21 @@ func snapshot(in *buildInputs) map[string]string {
 		// Builds write their Windows resources into the main package,
 		// which may embed files too.
 		list(dir, func(name string) bool { return !mygoSyso(name) })
+	}
+	for _, dir := range in.embedTrees {
+		// A file in a new subdirectory is embedded too, and inputs only
+		// refresh after a build, so the trees are watched whole.
+		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			switch {
+			case err != nil:
+				s[path] = "-"
+			case !d.IsDir() && !mygoSyso(d.Name()):
+				if info, err := d.Info(); err == nil {
+					add(path, info)
+				}
+			}
+			return nil
+		})
 	}
 	for _, f := range in.files {
 		if info, err := os.Stat(f); err == nil {

@@ -61,6 +61,7 @@ import (
 	"github.com/egoist/mygo/internal/shader"
 	"github.com/egoist/mygo/internal/shaderir"
 	"github.com/egoist/mygo/internal/shaderir/interp"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -204,6 +205,9 @@ func Compile(src string) (*Shader, error) {
 	}
 	s.fx = &scene.Effect{Name: "shader", Backdrop: backdrop, Pixels: func() scene.EffectPixels { return &pixels{prog: prog, backdrop: backdrop} }}
 	lanes, size := code(p, s.fx)
+	if alsoCode != nil {
+		alsoCode(p, s.fx)
+	}
 	l := &scene.ShaderLayout{Size: size}
 	for _, at := range lanes {
 		l.Lanes = append(l.Lanes, int32(at))
@@ -211,6 +215,10 @@ func Compile(src string) (*Shader, error) {
 	s.fx.Shader = l
 	return s, nil
 }
+
+// alsoCode, set by tests, gives an effect code for another renderer than
+// the platform's: OpenGL's on Linux, where windows draw with Vulkan.
+var alsoCode func(p *shaderir.Program, fx *scene.Effect)
 
 // MustCompile is Compile for a shader known to compile, as a package's
 // variable: it panics when it does not.
@@ -226,7 +234,7 @@ func MustCompile(src string) *Shader {
 type Options struct {
 	// Uniforms are the values of the shader's uniform variables, by name:
 	// a number of any of Go's kinds (bool, an integer, a float) for one of
-	// a scalar type, or a slice or an array of numbers, or a ui.Color (its
+	// a scalar type, or a slice or an array of numbers, or a style.Color (its
 	// components from 0 to 1, not premultiplied), for a vector, a matrix
 	// (by columns) or an array (elements in order); a variable missing is
 	// zero, and a name the shader has not is left out. Integers set ints
@@ -335,8 +343,8 @@ func (s *Shader) StrokePath(p *ui.Painter, path *ui.Path, width float32, o Optio
 // Text draws a line of text with its top-left corner at (x, y), size DIPs
 // tall, filled with the shader, which fills the text's box.
 func (s *Shader) Text(p *ui.Painter, x, y float32, text string, size float32, o Options) {
-	w, h := p.MeasureText(0, ui.Span{Text: text, Size: size})
-	s.Fill(p, ui.Rect{X: x, Y: y, W: w, H: h}, o, func() { p.Text(x, y, text, size, white) })
+	l := p.ShapeText(text, style.FontSize(size), 0)
+	s.Fill(p, ui.Rect{X: x, Y: y, W: l.Width, H: l.Height}, o, func() { p.Text(l, x, y, white) })
 }
 
 // Effect returns the shader drawing an element with o, for
@@ -447,7 +455,7 @@ func (s *Shader) input(p *ui.Painter, r, area ui.Rect, o Options, inset ui.Point
 		if !ok || name[0] == '_' {
 			continue
 		}
-		if c, ok := v.(ui.Color); ok && (u.t.Main == shaderir.Vec3 || u.t.Main == shaderir.Vec4) {
+		if c, ok := v.(style.Color); ok && (u.t.Main == shaderir.Vec3 || u.t.Main == shaderir.Vec4) {
 			mapColors = append(mapColors, colorValue{u, c})
 			continue
 		}
@@ -486,10 +494,10 @@ func (s *Shader) input(p *ui.Painter, r, area ui.Rect, o Options, inset ui.Point
 
 // set writes value v of uniform name into its lanes, as numbers of kind:
 // a number, a slice or an array of numbers of any of Go's kinds, or a
-// ui.Color. Integers convert to int and uint keeping their low 32 bits, as
+// style.Color. Integers convert to int and uint keeping their low 32 bits, as
 // Go converts them; floats drop their fraction.
 func set(lanes []uint32, kind shaderir.BasicType, name string, v any) {
-	if c, ok := v.(ui.Color); ok {
+	if c, ok := v.(style.Color); ok {
 		for i, x := range [4]uint8{c.R, c.G, c.B, c.A} {
 			if i < len(lanes) {
 				lanes[i] = lane(kind, reflect.ValueOf(float64(x)/255))
@@ -508,7 +516,7 @@ func set(lanes []uint32, kind shaderir.BasicType, name string, v any) {
 		}
 	default:
 		if !rv.IsValid() || !number(rv) {
-			panic(fmt.Sprintf("shader: the uniform %s is set to a %T, not a number, numbers or a ui.Color", name, v))
+			panic(fmt.Sprintf("shader: the uniform %s is set to a %T, not a number, numbers or a style.Color", name, v))
 		}
 		if len(lanes) > 0 {
 			lanes[0] = lane(kind, rv)
@@ -636,4 +644,4 @@ func (s sceneImage) At(x, y int) [4]float32 {
 
 // white is the color the shapes a shader fills are painted with, whose
 // coverage it multiplies.
-var white = ui.Color{R: 255, G: 255, B: 255, A: 255}
+var white = style.Color{R: 255, G: 255, B: 255, A: 255}

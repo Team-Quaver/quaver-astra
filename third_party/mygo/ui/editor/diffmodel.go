@@ -30,9 +30,12 @@ type diffModel struct {
 	// final newline is no line. An edited diff compares lines without
 	// them, as typing after the final newline adds that line.
 	eol bool
+	// ignoreWhitespace pairs lines by their non-whitespace bytes.
+	ignoreWhitespace bool
 	// job compares the whole texts off the main thread, nil when none
-	// does: until it is done there are no hunks, and the texts are the
-	// buffers' as they are now.
+	// does: until it is done the texts are the buffers' as they are now,
+	// and the hunks the last ones, moved through the edits since (carry),
+	// of the versions oldVer and newVer.
 	job *diffJob
 }
 
@@ -66,9 +69,9 @@ const (
 	diffSyncBytes = 1 << 20
 )
 
-func (d *diffModel) set(old, new *Buffer, eol bool) {
-	if d.old != old || d.new != new || d.eol != eol {
-		d.old, d.new, d.eol = old, new, eol
+func (d *diffModel) set(old, new *Buffer, eol, ignoreWhitespace bool) {
+	if d.old != old || d.new != new || d.eol != eol || d.ignoreWhitespace != ignoreWhitespace {
+		d.old, d.new, d.eol, d.ignoreWhitespace = old, new, eol, ignoreWhitespace
 		d.oldVer, d.newVer = ^uint64(0), ^uint64(0)
 		// The comparison of other texts, which goes on, is dropped.
 		d.job = nil
@@ -76,7 +79,7 @@ func (d *diffModel) set(old, new *Buffer, eol bool) {
 }
 
 // comparing reports whether the texts are being compared off the main
-// thread, there being no hunks until they are.
+// thread, the hunks being the last ones, moved, until they are.
 func (d *diffModel) comparing() bool { return d.job != nil }
 
 // update compares the texts again where they changed, and reports
@@ -101,9 +104,20 @@ func (d *diffModel) update() bool {
 			return true
 		}
 		if !j.done.Load() {
-			// The texts show as they are, without changes, until then.
-			d.oldText, d.newText = oldText, newText
-			return false
+			// The texts show as they are, with the last hunks moved
+			// through their edits, until then.
+			if newVer == d.newVer {
+				return false
+			}
+			if len(d.hunks) == 0 {
+				d.oldText, d.newText, d.newVer = oldText, newText, newVer
+				return false
+			}
+			d.hunks = d.carry(oldText, newText, oldVer, newVer)
+			d.oldText, d.newText, d.newVer = oldText, newText, newVer
+			d.version++
+			d.words = nil
+			return true
 		}
 		// The hunks of the versions compared, which the edits of the new
 		// text since move and compare again around them, as any edit.
@@ -150,6 +164,10 @@ func (d *diffModel) update() bool {
 		dirtyFrom, dirtyTo = min(dirtyFrom, a), max(dirtyTo, b)
 	}
 	touched := make([]bool, len(d.hunks))
+	// The hunks before, which a comparison of the whole texts moves while
+	// it runs (carry).
+	prev, prevVer := d.hunks, d.newVer
+	d.hunks = slices.Clone(d.hunks)
 	for _, cs := range changes {
 		for _, c := range cs {
 			// The lines the change replaced, where the changes before it
@@ -187,30 +205,40 @@ func (d *diffModel) update() bool {
 	if dirtyFrom < 0 {
 		return took
 	}
-	d.redo(dirtyFrom, dirtyTo, touched)
+	if !d.redo(dirtyFrom, dirtyTo, touched) {
+		d.hunks, d.newVer = prev, prevVer
+		d.full(oldText, newText, oldVer, newVer)
+	}
 	return true
 }
 
 // full compares the whole texts: on the main thread when they are small,
 // or while no window shows the buffers, as for an app's Hunks with no
 // view; otherwise on a goroutine, whose hunks update takes once done,
-// which draws the windows showing the buffers again. Until then there
-// are no hunks, and its result is dropped if the old text changes, or
-// set is given other buffers, before.
+// which draws the windows showing the buffers again. Until then the
+// hunks are the last ones, moved through the edits since, as a text read
+// again keeps the folds and annotations of its lines that did not
+// change; its result is dropped if the old text changes, or set is given
+// other buffers, before.
 func (d *diffModel) full(oldText, newText rope.Text, oldVer, newVer uint64) {
+	small := oldText.LineCount()+newText.LineCount() <= diffSyncLines && oldText.Len()+newText.Len() <= diffSyncBytes
+	sync := small || !d.old.watched() && !d.new.watched()
+	var kept []diff.Hunk
+	if !sync {
+		kept = d.carry(oldText, newText, oldVer, newVer)
+	}
 	d.oldText, d.newText, d.oldVer, d.newVer = oldText, newText, oldVer, newVer
 	d.version++
 	d.words = nil
 	d.job = nil
-	small := oldText.LineCount()+newText.LineCount() <= diffSyncLines && oldText.Len()+newText.Len() <= diffSyncBytes
-	if small || !d.old.watched() && !d.new.watched() {
+	if sync {
 		d.hunks = d.compare(oldText, newText)
 		return
 	}
-	d.hunks = nil
+	d.hunks = kept
 	j := &diffJob{oldText: oldText, newText: newText, oldVer: oldVer, newVer: newVer}
 	d.job = j
-	cmp := diffModel{eol: d.eol}
+	cmp := diffModel{eol: d.eol, ignoreWhitespace: d.ignoreWhitespace}
 	old, new := d.old, d.new
 	startDiff(func() {
 		j.hunks = cmp.compare(j.oldText, j.newText)
@@ -220,14 +248,171 @@ func (d *diffModel) full(oldText, newText rope.Text, oldVer, newVer uint64) {
 	})
 }
 
+// carry returns the hunks moved from the versions d.oldVer and d.newVer
+// of the texts to oldText and newText, of the versions oldVer and
+// newVer: the lines an edit touched join a hunk with the hunks they
+// meet, paired with the lines across from them. It returns none when a
+// buffer's log no longer reaches back to the hunks' version, or when the
+// hunks moved do not pair the texts' lines.
+func (d *diffModel) carry(oldText, newText rope.Text, oldVer, newVer uint64) []diff.Hunk {
+	if len(d.hunks) == 0 {
+		return nil
+	}
+	hs := slices.Clone(d.hunks)
+	for _, side := range []struct {
+		b         *Buffer
+		since, to uint64
+		old       bool
+	}{{d.new, d.newVer, newVer, false}, {d.old, d.oldVer, oldVer, true}} {
+		changes, ver, ok := side.b.changesSince(side.since)
+		if !ok || ver != side.to {
+			return nil
+		}
+		if side.old {
+			swapSides(hs)
+		}
+		for _, cs := range changes {
+			for _, c := range cs {
+				// The lines the change replaced and those it put there, where
+				// the changes before it in its version left them.
+				end := 1
+				if c.keepsEndLine {
+					end = 0
+				}
+				hs = moveHunks(hs, c.newLine, c.newLine+c.oldEndLine-c.oldLine+end, c.newEndLine+end)
+			}
+		}
+		if side.old {
+			swapSides(hs)
+		}
+	}
+	// An edit of the last line reaches the line after a final newline,
+	// which is compared only without line feeds.
+	nOld, nNew := d.comparedLines(oldText), d.comparedLines(newText)
+	out := hs[:0]
+	for _, h := range hs {
+		h.A0, h.A1, h.B0, h.B1 = min(h.A0, nOld), min(h.A1, nOld), min(h.B0, nNew), min(h.B1, nNew)
+		if h.A0 != h.A1 || h.B0 != h.B1 {
+			out = append(out, h)
+		}
+	}
+	if !pairsLines(out, nOld, nNew) {
+		return nil
+	}
+	return out
+}
+
+// swapSides swaps the old and new lines of hunks.
+func swapSides(hs []diff.Hunk) {
+	for i, h := range hs {
+		hs[i] = diff.Hunk{A0: h.B0, A1: h.B1, B0: h.A0, B1: h.A1}
+	}
+}
+
+// moveHunks returns hunks moved past an edit of the new text that put
+// lines lo to end, exclusive, where lines lo to hi were: the hunks after
+// it move with it, and the lines it touched make one hunk with those
+// they meet, of the old lines across from them.
+func moveHunks(hs []diff.Hunk, lo, hi, end int) []diff.Hunk {
+	// The hunks the edit meets, i0 to i1.
+	i0 := 0
+	for i0 < len(hs) && hs[i0].B1 < lo {
+		i0++
+	}
+	i1 := i0
+	for i1 < len(hs) && hs[i1].B0 <= hi {
+		i1++
+	}
+	// How far the old lines across an unchanged new line are from it,
+	// after hunk i (before the first when -1).
+	offset := func(i int) int {
+		if i < 0 {
+			return 0
+		}
+		return hs[i].A1 - hs[i].B1
+	}
+	h := diff.Hunk{A0: lo + offset(i0-1), B0: lo, A1: hi + offset(i1-1), B1: hi}
+	if i0 < i1 {
+		if f := hs[i0]; f.B0 <= lo {
+			h.A0, h.B0 = f.A0, f.B0
+		}
+		if l := hs[i1-1]; l.B1 >= hi {
+			h.A1, h.B1 = l.A1, l.B1
+		}
+	}
+	h.B1 += end - hi
+	out := append(slices.Clone(hs[:i0]), h)
+	if h.A0 == h.A1 && h.B0 == h.B1 {
+		out = out[:i0]
+	}
+	for _, x := range hs[i1:] {
+		x.B0, x.B1 = x.B0+end-hi, x.B1+end-hi
+		out = append(out, x)
+	}
+	return out
+}
+
+// comparedLines returns how many lines of r compare reads.
+func (d *diffModel) comparedLines(r rope.Text) int {
+	if r.Len() == 0 {
+		return 0
+	}
+	return d.count(r)
+}
+
+// pairsLines reports whether hunks pair texts of nOld and nNew lines:
+// in order, within the texts, with as many unchanged lines across from
+// each other between and around them.
+func pairsLines(hs []diff.Hunk, nOld, nNew int) bool {
+	pa, pb := 0, 0
+	for _, h := range hs {
+		if h.A0 < pa || h.B0 < pb || h.A1 < h.A0 || h.B1 < h.B0 || h.A0-pa != h.B0-pb {
+			return false
+		}
+		pa, pb = h.A1, h.B1
+	}
+	return pa <= nOld && pb <= nNew && nOld-pa == nNew-pb
+}
+
 // startDiff runs a comparison off the main thread; tests run it when
 // they choose.
 var startDiff = func(job func()) { go job() }
 
 // compare returns the hunks between the whole texts, from any goroutine:
-// it reads only eol of d.
+// it reads only the comparison options of d.
 func (d *diffModel) compare(oldText, newText rope.Text) []diff.Hunk {
-	return pairLastLines(oldText, newText, diff.Lines(d.lines(oldText, 0, oldText.LineCount()), d.lines(newText, 0, newText.LineCount())))
+	return pairLastLines(oldText, newText, d.compareLines(d.lines(oldText, 0, oldText.LineCount()), d.lines(newText, 0, newText.LineCount())))
+}
+
+func (d *diffModel) compareLines(a, b []string) []diff.Hunk {
+	if d.ignoreWhitespace {
+		return diff.LinesBy(a, b, withoutLineWhitespace)
+	}
+	return diff.Lines(a, b)
+}
+
+// lineWhitespace is the ASCII whitespace within a line.
+const lineWhitespace = " \t\r\v\f"
+
+// withoutLineWhitespace removes ASCII whitespace within a line. The
+// line feed remains part of its key in a read-only comparison.
+func withoutLineWhitespace(line string) string {
+	line = strings.Trim(line, lineWhitespace)
+	i := strings.IndexAny(line, lineWhitespace)
+	if i < 0 {
+		return line
+	}
+	var b strings.Builder
+	b.Grow(len(line) - 1)
+	b.WriteString(line[:i])
+	for ; i < len(line); i++ {
+		switch line[i] {
+		case ' ', '\t', '\r', '\v', '\f':
+		default:
+			b.WriteByte(line[i])
+		}
+	}
+	return b.String()
 }
 
 // ropeLines returns lines from to to of r: none of an empty text, which
@@ -271,16 +456,23 @@ func (d *diffModel) count(r rope.Text) int {
 }
 
 // sameLine reports whether lines a and b of r compare as the same.
-func (d *diffModel) sameLine(r rope.Text, a, b int) bool {
-	last := r.LineCount() - 1
-	return r.Line(a) == r.Line(b) && (!d.eol || (a < last) == (b < last))
+func (d *diffModel) sameLine(r rope.Text, a, b int) bool { return d.alike(r, a, r, b) }
+
+// alike reports whether line a of ra and line b of rb compare as the same.
+func (d *diffModel) alike(ra rope.Text, a int, rb rope.Text, b int) bool {
+	if d.eol && (a < ra.LineCount()-1) != (b < rb.LineCount()-1) {
+		return false
+	}
+	x, y := ra.Line(a), rb.Line(b)
+	return x == y || d.ignoreWhitespace && withoutLineWhitespace(x) == withoutLineWhitespace(y)
 }
 
 // redo compares again the new lines from to to, inclusive, with a few
 // unchanged lines around them and the hunks they touch: the range grows
 // until no hunk crosses its edges, so that the lines before and after it
-// pair up in both texts.
-func (d *diffModel) redo(from, to int, touched []bool) {
+// pair up in both texts. It reports false, changing nothing, when the
+// whole texts are to be compared instead.
+func (d *diffModel) redo(from, to int, touched []bool) bool {
 	nNew := d.count(d.newText)
 	nOld := d.count(d.oldText)
 	newFrom := max(0, from-diffPad)
@@ -306,8 +498,7 @@ func (d *diffModel) redo(from, to int, touched []bool) {
 		}
 	}
 	if newTo-newFrom > diffMaxRegion {
-		d.full(d.oldText, d.newText, d.oldVer, d.newVer)
-		return
+		return false
 	}
 	// The hunks before and after the range stay; those in it go.
 	var before, after []diff.Hunk
@@ -328,12 +519,11 @@ func (d *diffModel) redo(from, to int, touched []bool) {
 	oldFrom := newFrom + beforeDelta
 	oldTo := nOld - (nNew - newTo) - afterDelta
 	if oldFrom < 0 || oldTo < oldFrom || oldTo > nOld {
-		d.full(d.oldText, d.newText, d.oldVer, d.newVer)
-		return
+		return false
 	}
 	a := d.lines(d.oldText, oldFrom, oldTo)
 	b := d.lines(d.newText, newFrom, newTo)
-	mid := diff.Lines(a, b)
+	mid := d.compareLines(a, b)
 	for i := range mid {
 		h := &mid[i]
 		h.A0, h.A1, h.B0, h.B1 = h.A0+oldFrom, h.A1+oldFrom, h.B0+newFrom, h.B1+newFrom
@@ -370,9 +560,118 @@ func (d *diffModel) redo(from, to int, touched []bool) {
 		h.A0, h.A1, h.B0, h.B1 = h.A0+shift, h.A1+shift, h.B0+shift, h.B1+shift
 	}
 	hunks := append(append(append([]diff.Hunk{}, before...), mid...), after...)
-	d.hunks = pairLastLines(d.oldText, d.newText, mergeHunks(hunks))
+	d.hunks = d.dropAlike(pairLastLines(d.oldText, d.newText, mergeHunks(hunks)), newFrom, newTo)
 	d.version++
 	d.words = nil
+	return true
+}
+
+// dropAlike drops hunks overlapping [from, to] in the new text between
+// which the texts are alike, line by line. A line deleted from a run of
+// lines alike shows anywhere in the run, so the edit that puts it back
+// may be compared without its hunk, and would leave a line added and
+// another deleted.
+func (d *diffModel) dropAlike(hs []diff.Hunk, from, to int) []diff.Hunk {
+	if len(hs) == 0 {
+		return hs
+	}
+	hi := sort.Search(len(hs), func(i int) bool { return hs[i].B0 > to })
+	if hi == 0 {
+		return hs
+	}
+	lo := sort.Search(len(hs), func(i int) bool { return hs[i].B1 >= from })
+	if lo == len(hs) {
+		return hs
+	}
+	// Only a span hs[i..k] with i < hi, k >= lo and the same old-new offset
+	// before i and after k can have become alike; for each i, only the first
+	// k >= i with that offset can succeed, as any later k crosses the same
+	// lines.
+	nOld, nNew := d.comparedLines(d.oldText), d.comparedLines(d.newText)
+	if len(hs) <= 16 {
+		out := hs[:0]
+		for i := 0; i < len(hs); i++ {
+			if i >= hi {
+				if len(out) == i {
+					return hs
+				}
+				return append(out, hs[i:]...)
+			}
+			off := hs[i].A0 - hs[i].B0
+			k := -1
+			for j := i; j < len(hs); j++ {
+				if hs[j].A1-hs[j].B1 == off {
+					k = j
+					break
+				}
+			}
+			if k >= lo && d.spanAlike(hs[i], hs[k], nOld, nNew) {
+				i = k
+				continue
+			}
+			out = append(out, hs[i])
+		}
+		return out
+	}
+	seen := make(map[int]int, min(len(hs)-lo, 64))
+	var match []int // match[i] = k + 1, or 0 for none
+	first := hi
+	record := func(k, m int) {
+		if match == nil {
+			match = make([]int, hi)
+		}
+		match[k] = m + 1
+		first = k
+	}
+	for k := len(hs) - 1; k >= lo; k-- {
+		seen[hs[k].A1-hs[k].B1] = k
+		if k < hi {
+			if m, ok := seen[hs[k].A0-hs[k].B0]; ok {
+				record(k, m)
+			}
+		}
+	}
+	for k := lo - 1; k >= 0 && len(seen) > 0; k-- {
+		delete(seen, hs[k].A1-hs[k].B1)
+		if k < hi {
+			if m, ok := seen[hs[k].A0-hs[k].B0]; ok {
+				record(k, m)
+			}
+		}
+	}
+	if match == nil {
+		return hs
+	}
+	out := hs[:first]
+	for i := first; i < len(hs); i++ {
+		if i >= hi {
+			if len(out) == i {
+				return hs
+			}
+			return append(out, hs[i:]...)
+		}
+		if k := match[i] - 1; k >= 0 && d.spanAlike(hs[i], hs[k], nOld, nNew) {
+			i = k
+			continue
+		}
+		out = append(out, hs[i])
+	}
+	return out
+}
+
+// spanAlike reports whether the old and new texts are alike line by line
+// from the start of first to the end of last, which share the same
+// old-new offset.
+func (d *diffModel) spanAlike(first, last diff.Hunk, nOld, nNew int) bool {
+	if last.A1 > nOld || last.B1 > nNew {
+		return false
+	}
+	for a, b := first.A0, first.B0; a < last.A1; a, b = a+1, b+1 {
+		if !d.alike(d.oldText, a, d.newText, b) {
+			return false
+		}
+	}
+	return true
 }
 
 // pairLastLines pairs the empty line after the new text's final newline
@@ -528,7 +827,7 @@ func (d *diffModel) wordsOf(i int, mode DiffInline) *hunkWords {
 		if len(a[i]) > 1000 || len(b[j]) > 1000 {
 			continue
 		}
-		ra, rb := inlineDiff(a[i], b[j], mode)
+		ra, rb := inlineDiff(a[i], b[j], mode, d.ignoreWhitespace)
 		if len(ra) > 0 {
 			w.oldWords[h.A0+i] = ra
 		}
@@ -552,12 +851,35 @@ func alignBySimilarity(a, b []string) int {
 	if len(short) == len(long) || len(short) == 0 || len(short)*(len(long)-len(short)+1) > 4096 {
 		return 0
 	}
-	score := func(off int) float64 {
-		s := 0.0
-		for i, x := range short {
-			s += similarity(x, long[i+off])
+	var score func(int) float64
+	if len(short) == 1 {
+		// Each longer-side line is visited only once in this case.
+		x := withoutAlignmentSpace(short[0])
+		score = func(off int) float64 {
+			return similarity(x, withoutAlignmentSpace(long[off]))
 		}
-		return s
+	} else {
+		// Cache the normalized lines across offsets. Keep the input lines
+		// unchanged: the inline highlights still use their original bytes.
+		var scratch [16]string
+		lines := scratch[:]
+		if n := len(short) + len(long); n > len(lines) {
+			lines = make([]string, n)
+		}
+		xs, ys := lines[:len(short)], lines[len(short):len(short)+len(long)]
+		for i, x := range short {
+			xs[i] = withoutAlignmentSpace(x)
+		}
+		for i, y := range long {
+			ys[i] = withoutAlignmentSpace(y)
+		}
+		score = func(off int) float64 {
+			s := 0.0
+			for i, x := range xs {
+				s += similarity(x, ys[i+off])
+			}
+			return s
+		}
 	}
 	best, bestScore := 0, score(0)
 	for off := 1; off <= len(long)-len(short); off++ {
@@ -568,8 +890,12 @@ func alignBySimilarity(a, b []string) int {
 	return best
 }
 
+func withoutAlignmentSpace(s string) string {
+	return strings.Join(strings.Fields(s), "")
+}
+
+// similarity compares two lines whose whitespace has already been removed.
 func similarity(a, b string) float64 {
-	a, b = strings.Join(strings.Fields(a), ""), strings.Join(strings.Fields(b), "")
 	if a == b {
 		return 1
 	}
@@ -588,8 +914,9 @@ func similarity(a, b string) float64 {
 	return float64(p+s) / float64(n)
 }
 
-// inlineDiff returns the ranges of a and b that changed, as mode says.
-func inlineDiff(a, b string, mode DiffInline) (ra, rb []diffRange) {
+// inlineDiff returns the ranges of a and b that changed, as mode says,
+// without the whitespace at their ends when ignoring it.
+func inlineDiff(a, b string, mode DiffInline, ignoreWhitespace bool) (ra, rb []diffRange) {
 	var xa, xb []diff.Range
 	switch mode {
 	case DiffInlineChar:
@@ -600,6 +927,14 @@ func inlineDiff(a, b string, mode DiffInline) (ra, rb []diffRange) {
 	conv := func(rs []diff.Range, s string) []diffRange {
 		var out []diffRange
 		for _, r := range rs {
+			if ignoreWhitespace {
+				t := strings.TrimLeft(s[r.Start:r.End], lineWhitespace)
+				r.Start = r.End - len(t)
+				r.End = r.Start + len(strings.TrimRight(t, lineWhitespace))
+				if r.Start == r.End {
+					continue
+				}
+			}
 			out = append(out, diffRange{r.Start, r.End})
 		}
 		if mode == DiffInlineWordAlt {
@@ -715,4 +1050,17 @@ func (d *diffModel) newLineOf(old int) (int, bool) {
 		delta = h.B1 - h.A1
 	}
 	return old + delta, true
+}
+
+// oldLineOf returns the line of the old text an unchanged line of the new
+// one is, and whether it is unchanged.
+func (d *diffModel) oldLineOf(line int) (int, bool) {
+	i := sort.Search(len(d.hunks), func(i int) bool { return d.hunks[i].B1 > line })
+	if i < len(d.hunks) && d.hunks[i].B0 <= line {
+		return 0, false
+	}
+	if i > 0 {
+		line += d.hunks[i-1].A1 - d.hunks[i-1].B1
+	}
+	return line, true
 }

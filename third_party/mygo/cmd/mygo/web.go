@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,8 +11,10 @@ import (
 	"html"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -31,10 +34,13 @@ import (
 // "web".
 const webPlatform = "js/wasm"
 
+func (c *Config) webBase() string { return (&url.URL{Path: c.WebBasePath}).EscapedPath() }
+
 // webPage returns the page loading the app from wasm: a spinner while it
 // loads, then its windows, which fill the page. In development, it reloads
 // as the app is rebuilt, and shows why a build failed.
 func webPage(c *Config, wasm, icon string, dev bool, locale string) string {
+	base := c.webBase()
 	var b strings.Builder
 	b.WriteString(`<!doctype html>
 <html lang="en">
@@ -44,7 +50,7 @@ func webPage(c *Config, wasm, icon string, dev bool, locale string) string {
     <title>` + html.EscapeString(c.Name) + `</title>
 `)
 	if icon != "" {
-		b.WriteString(`    <link rel="icon" href="` + icon + `" />
+		b.WriteString(`    <link rel="icon" href="` + html.EscapeString(base+icon) + `" />
 `)
 	}
 	b.WriteString(`    <style>
@@ -70,7 +76,7 @@ func webPage(c *Config, wasm, icon string, dev bool, locale string) string {
 	}
 	b.WriteString(`      </g>
     </svg>
-    <script src="wasm_exec.js"></script>
+    <script src="` + html.EscapeString(base) + `wasm_exec.js"></script>
     <script>
       const go = new Go()
 `)
@@ -84,6 +90,7 @@ func webPage(c *Config, wasm, icon string, dev bool, locale string) string {
       // mygo dev: a new build reloads the page; one that failed shows why.
       const events = new EventSource("` + devEvents + `")
       events.addEventListener("reload", () => location.reload())
+      events.addEventListener("move", (e) => location.replace(e.data))
       events.addEventListener("build-error", (e) => {
         let pre = document.getElementById("mygo-build-error")
         if (!pre) {
@@ -95,7 +102,7 @@ func webPage(c *Config, wasm, icon string, dev bool, locale string) string {
       })
 `)
 	}
-	b.WriteString(`      WebAssembly.instantiateStreaming(fetch("` + wasm + `"), go.importObject)
+	b.WriteString(`      WebAssembly.instantiateStreaming(fetch("` + base + wasm + `"), go.importObject)
         .then((r) => go.run(r.instance))
         .catch((e) => {
           const p = document.createElement("p")
@@ -222,6 +229,7 @@ const devEvents = "/__mygo/events"
 // loader and the last build that compiled, with the events that reload
 // pages.
 type webDev struct {
+	origin string
 	loader []byte
 	locale string // of -lang, which the app reads as MYGO_LOCALE
 
@@ -233,33 +241,53 @@ type webDev struct {
 	clients map[chan [2]string]bool
 }
 
+func (d *webDev) url() string { return d.origin + cmp.Or(d.c.webBase(), "/") }
+
 func (d *webDev) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	c, icon, wasm := d.c, d.icon, d.wasm
 	d.mu.Unlock()
 	w.Header().Set("Cache-Control", "no-store")
-	switch r.URL.Path {
-	case "/", "/index.html":
-		iconName := ""
-		if icon != nil {
-			iconName = "icon" + filepath.Ext(c.Icon)
+	p := r.URL.Path
+	if p == devEvents {
+		d.events(w, r)
+		return
+	}
+	if base := strings.TrimSuffix(c.WebBasePath, "/"); base != "" {
+		if p != base && !strings.HasPrefix(p, base+"/") {
+			http.NotFound(w, r)
+			return
 		}
+		p = p[len(base):]
+	}
+	iconName := ""
+	if icon != nil {
+		iconName = "icon" + filepath.Ext(c.Icon)
+	}
+	page := func() {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write([]byte(webPage(c, "app.wasm", iconName, true, d.locale)))
+	}
+	switch p {
+	case "", "/", "/index.html":
+		page()
 	case "/wasm_exec.js":
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		_, _ = w.Write(d.loader)
 	case "/app.wasm":
 		w.Header().Set("Content-Type", "application/wasm")
 		_, _ = w.Write(wasm)
-	case devEvents:
-		d.events(w, r)
 	default:
-		if icon != nil && r.URL.Path == "/icon"+filepath.Ext(c.Icon) {
+		switch {
+		case icon != nil && p == "/"+iconName:
 			_, _ = w.Write(icon)
-			return
+		// A route of the app: what a tab opens, as "/files/a.md", but not
+		// a file a page asks for, which is missing.
+		case c.WebBasePath != "" && (path.Ext(strings.TrimRight(p, "/")) == "" || strings.Contains(r.Header.Get("Accept"), "text/html")):
+			page()
+		default:
+			http.NotFound(w, r)
 		}
-		http.NotFound(w, r)
 	}
 }
 
@@ -364,10 +392,16 @@ func (d *webDev) build(ctx context.Context, wasm, why string) bool {
 	}
 	t.done("Built " + c.Name + " for browsers " + dim("("+detail+")"))
 	d.mu.Lock()
+	moved := d.c.WebBasePath != c.WebBasePath
 	d.c, d.icon = c, icon
 	d.wasm, d.failure = data, ""
 	d.mu.Unlock()
-	d.broadcast("reload", "{}")
+	if moved {
+		con.println("  " + cyan(con.sym.arrow) + " Serving at " + bold(d.url()))
+		d.broadcast("move", cmp.Or(c.webBase(), "/"))
+	} else {
+		d.broadcast("reload", "{}")
+	}
 	return true
 }
 
@@ -393,10 +427,10 @@ func runWebDev(ctx context.Context, c *Config, port int, open bool, locale strin
 	if err != nil {
 		return err
 	}
+	d.origin = "http://localhost:" + strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
 	srv := &http.Server{Handler: d, ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = srv.Serve(ln) }()
 	defer srv.Close()
-	url := "http://localhost:" + strconv.Itoa(ln.Addr().(*net.TCPAddr).Port) + "/"
 
 	work, err := os.MkdirTemp("", "mygo-web-dev-")
 	if err != nil {
@@ -417,9 +451,9 @@ func runWebDev(ctx context.Context, c *Config, port int, open bool, locale strin
 		return err
 	}
 	d.build(ctx, wasm, "")
-	con.println("\n  " + cyan(con.sym.arrow) + " Serving at " + bold(url))
+	con.println("\n  " + cyan(con.sym.arrow) + " Serving at " + bold(d.url()))
 	if open {
-		openBrowser(url)
+		openBrowser(d.url())
 	}
 	msg := "  " + cyan(con.sym.arrow) + " Watching for changes\n"
 	if keys != nil {
@@ -444,7 +478,7 @@ func runWebDev(ctx context.Context, c *Config, port int, open bool, locale strin
 			case key == "r":
 				d.build(ctx, wasm, "")
 			case key == "o":
-				openBrowser(url)
+				openBrowser(d.url())
 			case key == "c":
 				con.clearScreen()
 			case key == "q":

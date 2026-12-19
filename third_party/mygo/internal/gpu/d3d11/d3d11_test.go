@@ -3,6 +3,7 @@
 package d3d11
 
 import (
+	"fmt"
 	"runtime"
 	"slices"
 	"syscall"
@@ -90,6 +91,13 @@ func TestDrawsAsTheCPURenderer(t *testing.T) {
 			}
 			pix, stride := r.readBack(t)
 			gputest.Compare(t, "d3d11-translated"+[]string{"", "-between-pixels"}[i], pix, stride, s)
+		}
+		for i, s := range gputest.ScaledGlyphsScenes() {
+			if err := r.draw(s); err != nil {
+				t.Fatal(err)
+			}
+			pix, stride := r.readBack(t)
+			gputest.Compare(t, fmt.Sprintf("d3d11-scaled-glyphs-%d", i), pix, stride, s)
 		}
 		s = gputest.MaskedClipScene()
 		for range 2 {
@@ -441,4 +449,36 @@ func TestComposed(t *testing.T) {
 		}
 		r.Release()
 	}
+}
+
+// An image larger than textures can be shows scaled down to fit (#3343):
+// one past the device's limit, and one past a limit lowered.
+func TestImageLargerThanTextures(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	r, err := New(hiddenWindow(t, 8, 8))
+	if err != nil {
+		t.Skip("no Direct3D 11:", err)
+	}
+	defer r.Release()
+	render := func(s *scene.Scene) []byte {
+		if err := r.draw(s); err != nil {
+			t.Fatal(err)
+		}
+		pix, stride := r.readBack(t)
+		rows := make([]byte, 0, 8*8*4)
+		for y := range 8 {
+			rows = append(rows, pix[y*stride:y*stride+8*4]...)
+		}
+		if err := r.present(1); err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	if r.maxTexture < 8192 {
+		t.Fatalf("textures of %d pixels a side", r.maxTexture)
+	}
+	gputest.LargeImage(t, r.maxTexture+2, render)
+	r.maxTexture = 16
+	gputest.LargeImage(t, 64, render)
 }

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -23,29 +24,20 @@ mygo.call("Greeter.WindowID").then((id) => { window.windowId = id; window.ready 
 // does, with the window as caller, clicks on the page reach it, those on
 // the popover over it do not, and a click on the page closes the popover.
 func TestContentWindowWebView(t *testing.T) {
-	var view *mygo.WebView
-	var open, frames, items atomic.Int32
-	w := newWindow(t, mygo.WindowOptions{Title: "Web view", Width: 400, Height: 300, Content: ui.View(func(c *ui.Context) {
-		frames.Add(1)
-		ui.Column(c).Fill().AlignItems(ui.Stretch).Children(func() {
-			menu := ui.Button(c, "Menu").Height(40).Width(100)
-			if menu.Clicked() {
-				open.Store(1)
-			}
-			shown := open.Load() == 1
-			ui.Popover(c, menu, &shown, func() {
-				if ui.Box(c).Size(150, 100).Background(ui.RGB(255, 0, 0)).Clicked() {
-					items.Add(1)
-				}
+	view := ui.NewSignal[*mygo.WebView](nil)
+	open := ui.NewSignal(false)
+	var frames, items, panel atomic.Int32
+	w := newWindow(t, mygo.WindowOptions{Title: "Web view", Width: 400, Height: 300, Content: ui.View(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch)).Draw(countFrames(&frames)).Children(func() {
+			menu := ui.Button("Menu").Style(style.Width(100), style.Height(40)).OnClick(func() { open.Set(true) })
+			ui.Popover(menu, open, func(ui.Element) {
+				ui.Box().Style(style.Width(150), style.Height(100), style.Background(style.RGB(255, 0, 0))).
+					Draw(countFrames(&panel)).OnClick(func() { items.Add(1) })
 			})
-			if !shown {
-				open.Store(0)
-			}
-			if view != nil {
-				ui.WebView(c, view).Grow(1)
-			}
+			webViewSlot(view, style.Grow(1))
 		})
 	})})
+	isOpen := func() bool { return onMain(open.Peek) }
 	eventually(t, "a frame", func() bool { return frames.Load() > 0 })
 	v, err := w.NewWebView(mygo.WebViewOptions{})
 	if err != nil {
@@ -54,7 +46,7 @@ func TestContentWindowWebView(t *testing.T) {
 	if v.Window() != w || v.Page().WebView() != v {
 		t.Error("the web view's window or page")
 	}
-	w.Update(func() { view = v })
+	mygo.RunOnMain(func() { view.Set(v) })
 	v.Page().LoadHTML(webViewPage, "")
 	waitForPage(t, v.Page(), "window.ready")
 	if id, err := mygo.EvalAs[float64](v.Page(), "window.windowId"); err != nil || int(id) != w.ID() {
@@ -72,7 +64,11 @@ func TestContentWindowWebView(t *testing.T) {
 	eventually(t, "the click on the page", func() bool { return clicks() == 1 })
 
 	click(w, 50, 20)
-	eventually(t, "the popover", func() bool { return open.Load() == 1 })
+	eventually(t, "the popover", isOpen)
+	// Opened by the click, before a frame laid it out: the frame that
+	// paints it places it over the page, which then leaves the pointer
+	// to the window there. A click before it reaches the page.
+	eventually(t, "the popover painted", func() bool { return panel.Load() > 0 })
 	click(w, 50, 80) // on the popover, over the page
 	eventually(t, "the click on the popover", func() bool { return items.Load() == 1 })
 	if n := clicks(); n != 1 {
@@ -80,7 +76,7 @@ func TestContentWindowWebView(t *testing.T) {
 	}
 	click(w, 300, 200)
 	eventually(t, "the second click on the page", func() bool { return clicks() == 2 })
-	eventually(t, "the popover closing", func() bool { return open.Load() == 0 })
+	eventually(t, "the popover closing", func() bool { return !isOpen() })
 
 	v.Destroy()
 	if !v.IsDestroyed() {
@@ -94,32 +90,33 @@ func TestContentWindowWebView(t *testing.T) {
 // to the native UI after the web view; Shift+Tab goes back through the
 // page from its last element.
 func TestContentWindowWebViewTab(t *testing.T) {
-	var view *mygo.WebView
-	var before, after string
+	view := ui.NewSignal[*mygo.WebView](nil)
+	before, after := ui.NewSignal(""), ui.NewSignal("")
 	var frames atomic.Int32
 	var native atomic.Value // the label of the input with the focus
-	w := newWindow(t, mygo.WindowOptions{Title: "Web view Tab", Width: 400, Height: 300, Content: ui.View(func(c *ui.Context) {
-		frames.Add(1)
-		focused := ""
-		ui.Column(c).Fill().AlignItems(ui.Stretch).Children(func() {
-			if ui.TextInput(c, &before).Label("Before").Focused() {
-				focused = "Before"
+	native.Store("")
+	focus := func(label string) func(bool) {
+		return func(in bool) {
+			if in {
+				native.Store(label)
+			} else if native.Load() == label {
+				native.Store("")
 			}
-			if view != nil {
-				ui.WebView(c, view).Grow(1)
-			}
-			if ui.TextInput(c, &after).Label("After").Focused() {
-				focused = "After"
-			}
+		}
+	}
+	w := newWindow(t, mygo.WindowOptions{Title: "Web view Tab", Width: 400, Height: 300, Content: ui.View(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch)).Draw(countFrames(&frames)).Children(func() {
+			ui.TextInput(before).Label("Before").OnFocus(focus("Before"))
+			webViewSlot(view, style.Grow(1))
+			ui.TextInput(after).Label("After").OnFocus(focus("After"))
 		})
-		native.Store(focused)
 	})})
 	eventually(t, "a frame", func() bool { return frames.Load() > 0 })
 	v, err := w.NewWebView(mygo.WebViewOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.Update(func() { view = v })
+	mygo.RunOnMain(func() { view.Set(v) })
 	v.Page().LoadHTML(`<input id=a> <input id=b><script>window.ready = true</script>`, "")
 	waitForPage(t, v.Page(), "window.ready")
 	w.Focus()
@@ -127,11 +124,7 @@ func TestContentWindowWebViewTab(t *testing.T) {
 		id, _ := mygo.EvalAs[string](v.Page(), "document.hasFocus() && document.activeElement ? document.activeElement.id : ''")
 		return id
 	}
-	nativeFocus := func() string {
-		w.Invalidate()
-		s, _ := native.Load().(string)
-		return s
-	}
+	nativeFocus := func() string { return native.Load().(string) }
 	tab := func(back bool) {
 		t.Helper()
 		if !pressTab(w, back) {
@@ -160,18 +153,13 @@ func TestContentWindowWebViewTab(t *testing.T) {
 // window of native UI, which gets them as it would in a window of its own,
 // and beside it, where the native UI does.
 func TestContentWindowWebViewDrop(t *testing.T) {
-	var view *mygo.WebView
-	var zone []string
+	view := ui.NewSignal[*mygo.WebView](nil)
+	var zone []string // main thread only
 	var frames atomic.Int32
-	w := newWindow(t, mygo.WindowOptions{Title: "Web view drop", Width: 400, Height: 300, Content: ui.View(func(c *ui.Context) {
-		frames.Add(1)
-		ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
-			if files := ui.Box(c).Width(100).Background(ui.RGB(200, 200, 200)).DroppedFiles(); files != nil {
-				zone = files
-			}
-			if view != nil {
-				ui.WebView(c, view).Grow(1)
-			}
+	w := newWindow(t, mygo.WindowOptions{Title: "Web view drop", Width: 400, Height: 300, Content: ui.View(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch)).Draw(countFrames(&frames)).Children(func() {
+			ui.Box().Style(style.Width(100), style.Background(style.RGB(200, 200, 200))).OnFileDrop(func(files []string) { zone = files })
+			webViewSlot(view, style.Grow(1))
 		})
 	})})
 	eventually(t, "a frame", func() bool { return frames.Load() > 0 })
@@ -179,7 +167,7 @@ func TestContentWindowWebViewDrop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.Update(func() { view = v })
+	mygo.RunOnMain(func() { view.Set(v) })
 	v.Page().LoadHTML(`<body style="margin:0;height:100vh"><script>
 document.addEventListener("dragover", (e) => e.preventDefault());
 document.addEventListener("dragleave", () => (window.left = true));
@@ -242,20 +230,18 @@ window.ready = true;
 // a frame, and edits its page through the Edit menu once the page has the
 // keyboard: the menu's actions go to the page, as in a window of its own.
 func TestContentWindowWebViewEditMenu(t *testing.T) {
-	var view *mygo.WebView
-	w := newWindow(t, mygo.WindowOptions{Title: "Web view edit", Width: 400, Height: 300, Content: ui.View(func(c *ui.Context) {
-		ui.Column(c).Fill().AlignItems(ui.Stretch).Children(func() {
-			ui.Button(c, "Native").Height(40)
-			if view != nil {
-				ui.WebView(c, view).Grow(1)
-			}
+	view := ui.NewSignal[*mygo.WebView](nil)
+	w := newWindow(t, mygo.WindowOptions{Title: "Web view edit", Width: 400, Height: 300, Content: ui.View(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch)).Children(func() {
+			ui.Button("Native").Style(style.Height(40))
+			webViewSlot(view, style.Grow(1))
 		})
 	})})
 	v, err := w.NewWebView(mygo.WebViewOptions{}) // before the first frame
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.Update(func() { view = v })
+	mygo.RunOnMain(func() { view.Set(v) })
 	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{{Role: mygo.RoleEditMenu}}))
 	defer mygo.App.SetMenu(nil)
 	clipboard := mygo.Clipboard.ReadText()
@@ -308,28 +294,20 @@ func TestContentWindowWebViewEditMenu(t *testing.T) {
 // its container scrolls and its page does not, and over the other one
 // its page scrolls and its container does not.
 func TestContentWindowWebViewScrollToContainer(t *testing.T) {
-	var reader, page *mygo.WebView
-	var readerScroll, pageScroll ui.ScrollState
-	var readerY, pageY atomic.Value // float32: where the containers are
-	readerY.Store(float32(0))
-	pageY.Store(float32(0))
-	w := newWindow(t, mygo.WindowOptions{Title: "Web view wheel", Width: 400, Height: 300, Content: ui.View(func(c *ui.Context) {
-		ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
-			ui.Scroll(c).Grow(1).TrackScroll(&pageScroll).Children(func() {
-				if page != nil {
-					ui.WebView(c, page).Height(600)
-				}
+	reader, page := ui.NewSignal[*mygo.WebView](nil), ui.NewSignal[*mygo.WebView](nil)
+	// The boxes the containers scroll, whose places tell how far.
+	var readerBox, pageBox ui.Element // main thread only
+	w := newWindow(t, mygo.WindowOptions{Title: "Web view wheel", Width: 400, Height: 300, Content: ui.View(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch)).Children(func() {
+			ui.ScrollView().Style(style.Grow(1)).Children(func() {
+				pageBox = ui.Column().Style(style.Align(style.Stretch)).Children(func() { webViewSlot(page, style.Height(600)) })
 			})
 			// On the right, where the wheel's point in the web view is
 			// not the same in the window.
-			ui.Scroll(c).Grow(1).TrackScroll(&readerScroll).Children(func() {
-				if reader != nil {
-					ui.WebView(c, reader).Height(600)
-				}
+			ui.ScrollView().Style(style.Grow(1)).Children(func() {
+				readerBox = ui.Column().Style(style.Align(style.Stretch)).Children(func() { webViewSlot(reader, style.Height(600)) })
 			})
 		})
-		readerY.Store(readerScroll.Y)
-		pageY.Store(pageScroll.Y)
 	})})
 	r, err := w.NewWebView(mygo.WebViewOptions{ScrollToContainer: true})
 	if err != nil {
@@ -339,7 +317,7 @@ func TestContentWindowWebViewScrollToContainer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.Update(func() { reader, page = r, p })
+	mygo.RunOnMain(func() { reader.Set(r); page.Set(p) })
 	// Ready once the page has drawn: a wheel that comes sooner, while its
 	// first frame is still on the way, can find nothing to scroll yet.
 	const tall = `<body style="margin:0;height:3000px"><script>requestAnimationFrame(() => requestAnimationFrame(() => { window.ready = true }))</script></body>`
@@ -347,9 +325,8 @@ func TestContentWindowWebViewScrollToContainer(t *testing.T) {
 	p.Page().LoadHTML(tall, "")
 	waitForPage(t, r.Page(), "window.ready")
 	waitForPage(t, p.Page(), "window.ready")
-	container := func(y *atomic.Value) float32 {
-		w.Invalidate()
-		return y.Load().(float32)
+	container := func(box *ui.Element) float32 {
+		return onMain(func() float32 { return -box.Bounds().Y })
 	}
 	scrolled := func(v *mygo.WebView) float64 {
 		y, _ := mygo.EvalAs[float64](v.Page(), "scrollY")
@@ -359,7 +336,7 @@ func TestContentWindowWebViewScrollToContainer(t *testing.T) {
 	if !wheel(w, 300, 150) {
 		t.Skip("wheel automation not available on this platform")
 	}
-	eventually(t, "the wheel over the reader to scroll its container", func() bool { return container(&readerY) > 0 })
+	eventually(t, "the wheel over the reader to scroll its container", func() bool { return container(&readerBox) > 0 })
 	if !wheel(w, 100, 150) {
 		t.Fatal("the second wheel")
 	}
@@ -367,7 +344,7 @@ func TestContentWindowWebViewScrollToContainer(t *testing.T) {
 	if y := scrolled(r); y != 0 {
 		t.Errorf("the reader's page scrolled to %v, want its container to take the wheel", y)
 	}
-	if y := container(&pageY); y != 0 {
+	if y := container(&pageBox); y != 0 {
 		t.Errorf("the page's container scrolled to %v, want the page to take the wheel", y)
 	}
 }
@@ -378,49 +355,48 @@ func TestContentWindowWebViewScrollToContainer(t *testing.T) {
 // window, as if the web view's element had the focus, while the page
 // keeps those it cancels and those typed into its text field.
 func TestContentWindowWebViewUnhandledKeys(t *testing.T) {
-	var view *mygo.WebView
+	view := ui.NewSignal[*mygo.WebView](nil)
 	var js, ks, ls, cmdKs, shown atomic.Int32
-	w := newWindow(t, mygo.WindowOptions{Title: "Web view keys", Width: 400, Height: 300, Content: ui.View(func(c *ui.Context) {
-		if c.Shortcut(ui.Cmd, ui.KeyK) {
-			cmdKs.Add(1)
-		}
-		if c.Shortcut(0, ui.KeyL) {
-			ls.Add(1)
-		}
-		ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
-			ui.Text(c, "List").Width(100)
-			reader := ui.Column(c).Grow(1).AlignItems(ui.Stretch).Children(func() {
-				if view != nil {
-					ui.WebView(c, view).Grow(1)
-					shown.Add(1)
+	var reader ui.Element // main thread only
+	w := newWindow(t, mygo.WindowOptions{Title: "Web view keys", Width: 400, Height: 300, Content: ui.View(func() {
+		ui.Shortcut(ui.Cmd, ui.KeyK, func() { cmdKs.Add(1) })
+		ui.Shortcut(0, ui.KeyL, func() { ls.Add(1) })
+		ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Stretch)).Children(func() {
+			ui.Text("List").Style(style.Width(100))
+			// The keys of the element around the web view.
+			reader = ui.Column().Style(style.Grow(1), style.Align(style.Stretch)).Draw(countFrames(&shown)).OnKey(func(k ui.KeyEvent) bool {
+				switch {
+				case k.Mods != 0:
+					return false
+				case k.Key == ui.KeyJ:
+					js.Add(1)
+				case k.Key == ui.KeyK:
+					ks.Add(1)
+				default:
+					return false
 				}
-			})
-			if reader.Shortcut(0, ui.KeyJ) {
-				js.Add(1)
-			}
-			if reader.Shortcut(0, ui.KeyK) {
-				ks.Add(1)
-			}
+				return true
+			}).Children(func() { webViewSlot(view, style.Grow(1)) })
 		})
 	})})
 	v, err := w.NewWebView(mygo.WebViewOptions{Page: mygo.PageOptions{Untrusted: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.Update(func() { view = v })
+	mygo.RunOnMain(func() { shown.Store(0); view.Set(v) })
 	v.Page().LoadHTML(`<p>Text to read.</p><input id=i>
 <script>
 addEventListener("keydown", (e) => { if (e.key === "l") { e.preventDefault(); window.took = (window.took || "") + "l"; } });
 window.ready = true;
 </script>`, "")
 	waitForPage(t, v.Page(), "window.ready")
-	count := func(n *atomic.Int32) int32 {
-		w.Invalidate()
-		return n.Load()
-	}
+	count := func(n *atomic.Int32) int32 { return n.Load() }
 	// The window learns where a frame showed the web view once it
 	// presented it: the frame after that one has.
-	eventually(t, "two frames showing the web view", func() bool { return count(&shown) >= 2 })
+	eventually(t, "a frame showing the web view", func() bool { return shown.Load() >= 1 })
+	n := shown.Load()
+	w.Update(func() { reader.Repaint() })
+	eventually(t, "the frame after it", func() bool { return shown.Load() > n })
 	w.Focus()
 	v.Focus()
 	waitForPage(t, v.Page(), "document.hasFocus()")
@@ -462,29 +438,25 @@ window.ready = true;
 // a web view's untrusted page, which the frame leaves unhandled: it
 // reaches the window's shortcut as the page's own keys do.
 func TestContentWindowWebViewUnhandledKeysInFrame(t *testing.T) {
-	var view *mygo.WebView
+	view := ui.NewSignal[*mygo.WebView](nil)
 	var js, shown atomic.Int32
-	w := newWindow(t, mygo.WindowOptions{Title: "Web view frame keys", Width: 400, Height: 300, Content: ui.View(func(c *ui.Context) {
-		if c.Shortcut(0, ui.KeyJ) {
-			js.Add(1)
-		}
-		if view != nil {
-			ui.WebView(c, view).Fill()
-			shown.Add(1)
-		}
+	var root ui.Element // main thread only
+	w := newWindow(t, mygo.WindowOptions{Title: "Web view frame keys", Width: 400, Height: 300, Content: ui.View(func() {
+		ui.Shortcut(0, ui.KeyJ, func() { js.Add(1) })
+		root = ui.Box().Style(fill).Draw(countFrames(&shown)).Children(func() { webViewSlot(view, fill) })
 	})})
 	v, err := w.NewWebView(mygo.WebViewOptions{Page: mygo.PageOptions{Untrusted: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.Update(func() { view = v })
+	mygo.RunOnMain(func() { shown.Store(0); view.Set(v) })
 	v.Page().LoadHTML(`<p>Outside the frame.</p><iframe srcdoc="<p id=x tabindex=0>In the frame.</p>"></iframe>
 <script>window.ready = true</script>`, "")
 	waitForPage(t, v.Page(), "window.ready && document.querySelector('iframe').contentDocument?.getElementById('x')")
-	eventually(t, "two frames showing the web view", func() bool {
-		w.Invalidate()
-		return shown.Load() >= 2
-	})
+	eventually(t, "a frame showing the web view", func() bool { return shown.Load() >= 1 })
+	n := shown.Load()
+	w.Update(func() { root.Repaint() })
+	eventually(t, "the frame after it", func() bool { return shown.Load() > n })
 	w.Focus()
 	v.Focus()
 	if _, err := v.Page().Eval("document.querySelector('iframe').contentDocument.getElementById('x').focus()"); err != nil {
@@ -494,8 +466,5 @@ func TestContentWindowWebViewUnhandledKeysInFrame(t *testing.T) {
 	if !pressLetter(w, 'J', false) {
 		t.Skip("key automation not available on this platform")
 	}
-	eventually(t, "J the frame leaves to reach the window's shortcut", func() bool {
-		w.Invalidate()
-		return js.Load() == 1
-	})
+	eventually(t, "J the frame leaves to reach the window's shortcut", func() bool { return js.Load() == 1 })
 }

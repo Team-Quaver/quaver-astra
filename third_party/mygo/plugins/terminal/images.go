@@ -117,18 +117,25 @@ func layerOf(z int32) int {
 	return aboveText
 }
 
-// drawImages draws the images of a layer, within the grid.
-func (v *view) drawImages(p *ui.Painter, layer int, ox, oy float32) {
+// drawImages draws the images of a layer in row y of the grid, whose
+// band of the view is band.
+func (v *view) drawImages(p *ui.Painter, layer int, ox, oy float32, y int, band ui.Rect) {
 	s := v.scale
-	grid := ui.Rect{X: ox, Y: oy, W: float32(v.cols*v.cellW) / s, H: float32(v.rows*v.cellH) / s}
+	grid := ui.Rect{X: ox, Y: oy, W: float32(v.cols*v.cellW) / s, H: float32(v.rows*v.cellH) / s}.Intersect(band)
+	if grid.Empty() {
+		return
+	}
 	for _, im := range v.images {
 		if im.layer != layer {
 			continue
 		}
 		dst := ui.Rect{X: ox + float32(im.x)/s, Y: oy + float32(im.y)/s, W: float32(im.w) / s, H: float32(im.h) / s}
-		p.Clip(grid, 0, func() { p.ImageRegion(im.bmp, im.src, dst, ui.ImageOptions{}) })
+		if dst.Intersect(grid).Empty() {
+			continue
+		}
+		p.Clip(grid, 0, func() { p.ImageRegion(im.bmp, im.src, dst) })
 	}
-	v.drawHolders(p, layer, ox, oy, grid)
+	v.drawHolders(p, layer, ox, oy, y, grid)
 }
 
 // decoded returns an image's pixels as an image.

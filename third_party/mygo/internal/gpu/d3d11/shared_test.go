@@ -5,11 +5,13 @@ package d3d11
 import (
 	"errors"
 	"runtime"
+	"sync/atomic"
 	"testing"
 
 	"github.com/egoist/mygo/internal/gpu/d3d11/device"
 	"github.com/egoist/mygo/internal/gpu/gputest"
 	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/internal/wait"
 )
 
 // newRendererFor makes a renderer drawing s into a window of its own.
@@ -237,4 +239,124 @@ func TestRendererLeavesDeviceRetiredByCompositor(t *testing.T) {
 		t.Fatal("releasing the old device displaced the replacement")
 	}
 	drawAndCompare(t, "d3d11 after compositor recovery", r, s)
+}
+
+// TestPrepareMakesTheDevice checks that Prepare makes the device off the
+// main thread where none is (#2688), tells once it is, and that the next
+// renderer draws on it, holding it in Prepare's place, so that it goes with
+// the last renderer as before; and that Prepare reports a device made.
+func TestPrepareMakesTheDevice(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	devices.Lock()
+	none := devices.current == nil
+	devices.Unlock()
+	if !none {
+		t.Skip("a renderer holds the device")
+	}
+	done := make(chan struct{})
+	if Prepare(func() { close(done) }) {
+		t.Fatal("Prepare reported a device made where none is")
+	}
+	wait.For(t, "the device Prepare makes", done)
+	devices.Lock()
+	d := devices.current
+	devices.Unlock()
+	if d == nil {
+		t.Skip("no Direct3D 11 device")
+	}
+	if !Prepare(nil) {
+		t.Fatal("Prepare did not report the device it made")
+	}
+	s := gputest.Scene()
+	r := newRendererFor(t, s)
+	if r.dev != d || d.refs != 1 {
+		r.Release()
+		t.Fatalf("the renderer made next draws on another device, or it counts %d holders", d.refs)
+	}
+	drawAndCompare(t, "d3d11 on the device Prepare made", r, s)
+	if !Prepare(nil) {
+		t.Error("Prepare did not report the device a renderer holds")
+	}
+	r.Release()
+	devices.Lock()
+	defer devices.Unlock()
+	if devices.current != nil || d.device != 0 {
+		t.Error("the device Prepare made outlived the last renderer")
+	}
+}
+
+// TestRendererWaitsForPrepare checks that a renderer made while Prepare
+// is making the device, as the first of a window shown through
+// DirectComposition is, waits for that device and takes it, rather than
+// make another at the same time (#3162).
+func TestRendererWaitsForPrepare(t *testing.T) {
+	devices.Lock()
+	none := devices.current == nil
+	devices.Unlock()
+	if !none {
+		t.Skip("a renderer holds the device")
+	}
+	makeDevice, awaiting := newDevice, awaitingPrepared
+	defer func() { newDevice, awaitingPrepared = makeDevice, awaiting }()
+	preparing, second, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	newDevice = func() (*device.Lease, error) {
+		switch calls.Add(1) {
+		case 1:
+			close(preparing)
+			<-release
+		case 2:
+			close(second)
+		}
+		return makeDevice()
+	}
+	waiting := make(chan struct{})
+	awaitingPrepared = func() { close(waiting) }
+
+	prepared := make(chan struct{})
+	if Prepare(func() { close(prepared) }) {
+		t.Fatal("Prepare reported a device made where none is")
+	}
+	wait.For(t, "Prepare to make the device", preparing)
+	type result struct {
+		d   *sharedDevice
+		err error
+	}
+	acquired := make(chan result, 1)
+	go func() {
+		d, err := acquireDevice() // as a renderer made now would
+		acquired <- result{d, err}
+	}()
+	select {
+	case <-waiting:
+		close(release)
+	case <-second:
+		close(release)
+		if res := <-acquired; res.d != nil {
+			releaseDevice(res.d)
+		}
+		t.Fatal("a renderer made while Prepare makes the device makes another")
+	}
+	res := wait.For(t, "the device", acquired)
+	wait.For(t, "Prepare to tell", prepared)
+	if res.err != nil {
+		t.Skip("no Direct3D 11:", res.err)
+	}
+	d := res.d
+	devices.Lock()
+	current := devices.current
+	devices.Unlock()
+	if n := calls.Load(); n != 1 {
+		t.Errorf("the device was made %d times, want once", n)
+	}
+	if d != current || d.refs != 1 {
+		t.Errorf("the renderer holds another device than Prepare's, or it counts %d holders", d.refs)
+	}
+	releaseDevice(d)
+	devices.Lock()
+	defer devices.Unlock()
+	if devices.current != nil || d.device != 0 {
+		t.Error("the device Prepare made outlived the last renderer")
+	}
 }

@@ -1,8 +1,9 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package linux
 
 import (
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -38,9 +39,7 @@ func TestDisableDMABUF(t *testing.T) {
 	wayland := map[string]string{"WAYLAND_DISPLAY": "wayland-1", "XDG_RUNTIME_DIR": runtime}
 	with := func(env map[string]string, more ...string) map[string]string {
 		e := map[string]string{}
-		for k, v := range env {
-			e[k] = v
-		}
+		maps.Copy(e, env)
 		for i := 0; i < len(more); i += 2 {
 			e[more[i]] = more[i+1]
 		}

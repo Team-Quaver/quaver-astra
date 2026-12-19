@@ -3,9 +3,12 @@
 package mygo
 
 import (
+	"errors"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/internal/wait"
 )
 
 // getCookie returns the cookie of name, domain and path.
@@ -196,5 +199,43 @@ func TestCookiesPastExpiry(t *testing.T) {
 	}
 	if _, ok := getCookie(t, c.Name, c.Domain, "/"); ok {
 		t.Fatal("expired cookie found")
+	}
+}
+
+// A native call stopped by quit fails with errLoopStopped and never
+// starts after that, and a backend answering late is ignored: the calls
+// of Cookies, Session.ClearData and ClearBrowsingData wait on it.
+func TestNativeCallFailsAtQuit(t *testing.T) {
+	onMain(func() { nativeCalls.stopped = true })
+	defer onMain(func() { nativeCalls.stopped = false })
+	started := false
+	r := nativeCall(func(func(nativeResult)) { started = true })
+	if started {
+		t.Fatal("a call started after stopNativeCalls")
+	}
+	if !errors.Is(r.err, errLoopStopped) {
+		t.Fatalf("a call after stopNativeCalls = %v, want %v", r.err, errLoopStopped)
+	}
+	onMain(func() { nativeCalls.stopped = false })
+
+	var answer func(nativeResult)
+	began := make(chan struct{})
+	done := make(chan nativeResult, 1)
+	go func() {
+		done <- nativeCall(func(f func(nativeResult)) {
+			answer = f
+			close(began)
+		})
+	}()
+	wait.For(t, "the call to start", began)
+	onMain(stopNativeCalls)
+	if r := wait.For(t, "the call to fail", done); !errors.Is(r.err, errLoopStopped) {
+		t.Fatalf("in-flight call at quit = %v, want %v", r.err, errLoopStopped)
+	}
+	onMain(func() { answer(nativeResult{err: errors.New("late")}) })
+	select {
+	case r := <-done:
+		t.Fatalf("a late answer delivered a second result %v", r)
+	default:
 	}
 }

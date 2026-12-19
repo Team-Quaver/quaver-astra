@@ -40,7 +40,9 @@ func In(locale string) Messages { return Messages{locale} }
 // in the language the app shows.
 //
 // The name of the app, in its windows' titles.
-func Title() string { return In(i18n.Locale()).Title() }
+func Title() string {
+	return Catalog.Say("title", nil)
+}
 
 // Title says "Notes"
 // in the language of msgs.
@@ -54,7 +56,9 @@ func (msgs Messages) Title() string {
 // in the language the app shows.
 //
 // The status bar, while files are selected.
-func FilesSelected(count int) string { return In(i18n.Locale()).FilesSelected(count) }
+func FilesSelected(count int) string {
+	return Catalog.Say("filesSelected", map[string]any{"count": count})
+}
 
 // FilesSelected says "{count, plural, =0 {No files selected} one {# file selected} other {# files selected}}"
 // in the language of msgs.
@@ -66,7 +70,9 @@ func (msgs Messages) FilesSelected(count int) string {
 
 // Greeting says "Hello, {name}!"
 // in the language the app shows.
-func Greeting(name string) string { return In(i18n.Locale()).Greeting(name) }
+func Greeting(name string) string {
+	return Catalog.Say("greeting", map[string]any{"name": name})
+}
 
 // Greeting says "Hello, {name}!"
 // in the language of msgs.
@@ -76,7 +82,9 @@ func (msgs Messages) Greeting(name string) string {
 
 // Replied says "{gender, select, female {She} male {He} other {They}} replied {when, date, short}."
 // in the language the app shows.
-func Replied(gender string, when time.Time) string { return In(i18n.Locale()).Replied(gender, when) }
+func Replied(gender string, when time.Time) string {
+	return Catalog.Say("replied", map[string]any{"gender": gender, "when": when})
+}
 
 // Replied says "{gender, select, female {She} male {He} other {They}} replied {when, date, short}."
 // in the language of msgs.
@@ -86,7 +94,9 @@ func (msgs Messages) Replied(gender string, when time.Time) string {
 
 // Progress says "{done, number, percent} done"
 // in the language the app shows.
-func Progress(done float64) string { return In(i18n.Locale()).Progress(done) }
+func Progress(done float64) string {
+	return Catalog.Say("progress", map[string]any{"done": done})
+}
 
 // Progress says "{done, number, percent} done"
 // in the language of msgs.
@@ -96,7 +106,9 @@ func (msgs Messages) Progress(done float64) string {
 
 // Place says "You came {n, selectordinal, one {#st} two {#nd} few {#rd} other {#th}}"
 // in the language the app shows.
-func Place(n int) string { return In(i18n.Locale()).Place(n) }
+func Place(n int) string {
+	return Catalog.Say("place", map[string]any{"n": n})
+}
 
 // Place says "You came {n, selectordinal, one {#st} two {#nd} few {#rd} other {#th}}"
 // in the language of msgs.
@@ -106,7 +118,9 @@ func (msgs Messages) Place(n int) string {
 
 // Guests says "{n, plural, offset:1 =0 {Nobody} =1 {{host}} one {{host} and # other} other {{host} and # others}}"
 // in the language the app shows.
-func Guests(host string, n float64) string { return In(i18n.Locale()).Guests(host, n) }
+func Guests(host string, n float64) string {
+	return Catalog.Say("guests", map[string]any{"host": host, "n": n})
+}
 
 // Guests says "{n, plural, offset:1 =0 {Nobody} =1 {{host}} one {{host} and # other} other {{host} and # others}}"
 // in the language of msgs.
@@ -116,7 +130,9 @@ func (msgs Messages) Guests(host string, n float64) string {
 
 // Positional says "{0} of {1}"
 // in the language the app shows.
-func Positional(arg0 string, arg1 string) string { return In(i18n.Locale()).Positional(arg0, arg1) }
+func Positional(arg0 string, arg1 string) string {
+	return Catalog.Say("positional", map[string]any{"0": arg0, "1": arg1})
+}
 
 // Positional says "{0} of {1}"
 // in the language of msgs.
@@ -127,7 +143,7 @@ func (msgs Messages) Positional(arg0 string, arg1 string) string {
 // Keyword says "{type} {default} {string} {any} {__proto__}"
 // in the language the app shows.
 func Keyword(type_ string, default_ string, string_ string, any_ string, __proto__ string) string {
-	return In(i18n.Locale()).Keyword(type_, default_, string_, any_, __proto__)
+	return Catalog.Say("keyword", map[string]any{"type": type_, "default": default_, "string": string_, "any": any_, "__proto__": __proto__})
 }
 
 // Keyword says "{type} {default} {string} {any} {__proto__}"
@@ -138,7 +154,9 @@ func (msgs Messages) Keyword(type_ string, default_ string, string_ string, any_
 
 // Untyped says "Value: {value}"
 // in the language the app shows.
-func Untyped(value string) string { return In(i18n.Locale()).Untyped(value) }
+func Untyped(value string) string {
+	return Catalog.Say("untyped", map[string]any{"value": value})
+}
 
 // Untyped says "Value: {value}"
 // in the language of msgs.
@@ -148,7 +166,9 @@ func (msgs Messages) Untyped(value string) string {
 
 // Object says "Item {item}"
 // in the language the app shows.
-func Object(item any) string { return In(i18n.Locale()).Object(item) }
+func Object(item any) string {
+	return Catalog.Say("object", map[string]any{"item": item})
+}
 
 // Object says "Item {item}"
 // in the language of msgs.
@@ -158,7 +178,9 @@ func (msgs Messages) Object(item any) string {
 
 // SaveAs says "Save As…"
 // in the language the app shows.
-func SaveAs() string { return In(i18n.Locale()).SaveAs() }
+func SaveAs() string {
+	return Catalog.Say("save_as", nil)
+}
 
 // SaveAs says "Save As…"
 // in the language of msgs.

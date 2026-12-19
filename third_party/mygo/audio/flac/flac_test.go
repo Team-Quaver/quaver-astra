@@ -2,6 +2,8 @@ package flac_test
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"testing"
 
 	"github.com/egoist/mygo/audio/flac"
@@ -31,13 +33,68 @@ func TestDecode(t *testing.T) {
 func TestID3(t *testing.T) {
 	b := audiotest.Read(t, "testdata/tone.flac")
 	want := audiotest.ReadAll(t, audiotest.Open(t, b, "flac"))
-	tag := append([]byte("ID3\x04\x00\x00\x00\x00\x01\x00"), make([]byte, 128)...)
-	d := audiotest.Open(t, append(tag, b...), "flac")
+	for _, size := range []int{128, 138, 10} {
+		tag := append([]byte{
+			'I', 'D', '3', 4, 0, 0,
+			byte((size >> 21) & 0x7f),
+			byte((size >> 14) & 0x7f),
+			byte((size >> 7) & 0x7f),
+			byte(size & 0x7f),
+		}, make([]byte, size)...)
+		d := audiotest.Open(t, append(tag, b...), "flac")
+		got := audiotest.ReadAll(t, d)
+		if len(got) != len(want) || audiotest.MaxDiff(got, want) != 0 {
+			t.Fatalf("size %d: decoded %d samples, off by up to %g", size, len(got), audiotest.MaxDiff(got, want))
+		}
+		audiotest.SeekLands(t, d, want, 0, 70000)
+	}
+}
+
+// Opening a FLAC must not read the bodies of metadata blocks after STREAMINFO.
+func TestOpenSkipsLargeMetadata(t *testing.T) {
+	b := audiotest.Read(t, "testdata/tone.flac")
+	want := audiotest.ReadAll(t, audiotest.Open(t, b, "flac"))
+
+	const paddingSize = 2 << 20
+	paddingLength := uint32(paddingSize)
+	padded := make([]byte, 0, len(b)+4+paddingSize)
+	padded = append(padded, b[:42]...)
+	padded = append(padded, 0x01, byte(paddingLength>>16), byte(paddingLength>>8), byte(paddingLength))
+	padded = append(padded, make([]byte, paddingSize)...)
+	padded = append(padded, b[42:]...)
+
+	r := &countingReadSeeker{ReadSeeker: bytes.NewReader(padded)}
+	d, err := flac.NewDecoder(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.read > 64<<10 {
+		t.Fatalf("read %d bytes while opening FLAC with %d-byte padding", r.read, paddingSize)
+	}
 	got := audiotest.ReadAll(t, d)
 	if len(got) != len(want) || audiotest.MaxDiff(got, want) != 0 {
 		t.Fatalf("decoded %d samples, off by up to %g", len(got), audiotest.MaxDiff(got, want))
 	}
-	audiotest.SeekLands(t, d, want, 0, 70000)
+}
+
+// Opening a FLAC reports a truncated body in its last metadata block.
+func TestOpenTruncatedLastMetadata(t *testing.T) {
+	b := audiotest.Read(t, "testdata/tone.flac")
+	truncated := b[:96]
+	if _, err := flac.NewDecoder(bytes.NewReader(truncated)); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("NewDecoder error = %v, want %v", err, io.ErrUnexpectedEOF)
+	}
+}
+
+type countingReadSeeker struct {
+	io.ReadSeeker
+	read int64
+}
+
+func (r *countingReadSeeker) Read(p []byte) (int, error) {
+	n, err := r.ReadSeeker.Read(p)
+	r.read += int64(n)
+	return n, err
 }
 
 // FLAC in a fragmented MP4, as a lossless DASH stream carries it, decodes

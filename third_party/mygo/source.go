@@ -260,6 +260,7 @@ func (w *Window) newSource(page, ctx context.Context, id int64, token string) *s
 		// Values the page sent before the call made its source, in order.
 		s.mu.Lock()
 		if early := st.early[id]; early != nil {
+			st.earlyBytes -= early.bytes
 			for _, e := range early.values {
 				if e.token != token {
 					continue
@@ -301,6 +302,11 @@ const maxEarlySourceBytes = 3*sourceWindow + 64<<10
 // on their way.
 const maxEarlySourceIDs = 1024
 
+// maxEarlySourceTotal bounds early values across all waiting sources:
+// eight sources' allowance at once. Calls in flight make their sources
+// promptly, so more waiting than that holds values nobody will take.
+const maxEarlySourceTotal = 8 * maxEarlySourceBytes
+
 // maxGoneSources bounds the ids of sources that are over, whose in-flight
 // values are dropped rather than kept: ids only go up, so the oldest are
 // the least likely to have any left in flight.
@@ -312,7 +318,9 @@ const maxGoneSources = 1024
 type sourceStore struct {
 	sources map[int64]*source
 	early   map[int64]*earlySource
-	gone    map[int64]bool
+	// earlyBytes is early's bytes in all, against maxEarlySourceTotal.
+	earlyBytes int
+	gone       map[int64]bool
 }
 
 // sourceStore returns the page's sources, making the store if needed.
@@ -348,6 +356,7 @@ func (w *Window) markSourceGone(st *sourceStore, id int64) {
 type earlySource struct {
 	values []earlySourceValue
 	bytes  int // as the method counts them when it takes them
+	ended  bool
 }
 
 // earlySourceValue is a value or end that arrived before its source.
@@ -391,15 +400,25 @@ func (w *Window) sourceMessage(id int64, token string, raw []byte, end bool) {
 		st.early[id] = early
 	}
 	if !end {
-		if early.bytes >= maxEarlySourceBytes {
-			// More than flow control lets a page hold for a source that
-			// does not exist: fail it instead of buffering more. An end
-			// is never a flood: the page sends it outside flow control.
+		// Charged before the value is kept, per source and in all:
+		// past either, fail this source instead of buffering more.
+		// An end is never a flood: the page sends it outside flow
+		// control.
+		size := len(raw) + sourceEnvelope
+		if early.bytes+size > maxEarlySourceBytes || st.earlyBytes+size > maxEarlySourceTotal {
+			st.earlyBytes -= early.bytes
 			delete(st.early, id)
 			w.markSourceGone(st, id)
 			return
 		}
-		early.bytes += len(raw) + sourceEnvelope
+		early.bytes += size
+		st.earlyBytes += size
+	}
+	if end {
+		if early.ended {
+			return // an end already waits for this source
+		}
+		early.ended = true
 	}
 	early.values = append(early.values, earlySourceValue{token: token, raw: bytes.Clone(raw), end: end})
 }
@@ -491,6 +510,10 @@ func (s *source) close(by int) {
 	if st := s.store; st != nil {
 		if st.sources[s.id] == s {
 			delete(st.sources, s.id)
+		}
+		if e := st.early[s.id]; e != nil {
+			st.earlyBytes -= e.bytes
+			delete(st.early, s.id)
 		}
 		s.w.markSourceGone(st, s.id)
 	}

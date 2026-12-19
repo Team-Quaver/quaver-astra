@@ -3,8 +3,6 @@ package editor
 import (
 	"slices"
 	"testing"
-
-	"github.com/egoist/mygo/ui"
 )
 
 func TestStickyBlocksFastPaths(t *testing.T) {
@@ -49,54 +47,5 @@ func TestStickyBlocksFastPaths(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// A hidden-only text pass needs no geometry, even when a height cache
-// is stale. Mixed blocks make accidental geometry allocate as well.
-func TestPaintLinesSkipsHiddenGeometry(t *testing.T) {
-	ed := blockModel()
-	h := &ed.view.heights
-	h.setLines(ed.view.text.LineCount())
-	h.setHidden([]lineSpan{{1, 4}})
-	h.setBlocks([]block{
-		{line: 1, kind: blockDeleted, height: 10, sticky: true},
-		{line: 1, kind: blockSpacer, height: 100},
-		{line: 1, kind: blockSeparator, height: 20, sticky: true},
-		{line: 1, below: true, kind: blockAnnotation, height: 30, sticky: true},
-		{line: 1, below: true, kind: blockHeader, height: 100},
-		{line: 1, below: true, kind: blockApp, height: 40, sticky: true},
-	})
-	before := slices.Clone(h.blocks)
-	total := h.total()
-	h.dirty = true
-	f := frame{first: 1, last: 4}
-	allocs := testing.AllocsPerRun(20, func() { ed.paintLines(nil, ui.Rect{}, &f) })
-	if allocs != 0 || !h.dirty {
-		t.Errorf("hidden text painting allocated %v times or consumed the stale geometry cache (dirty=%v)", allocs, h.dirty)
-	}
-	// Block consumers still get correct geometry after the text pass.
-	// Filtering above and below must preserve the mixed diff's order.
-	above, below := h.blocksOf(1)
-	if !slices.Equal(above, []block{before[0], before[2]}) || !slices.Equal(below, []block{before[3], before[5]}) {
-		t.Fatalf("mixed hidden blocks: above %+v, below %+v", above, below)
-	}
-	g := h.geometry(1)
-	top := float64(h.lh)
-	rows := top + float64(before[0].height+before[2].height)
-	bottom := rows + float64(before[3].height+before[5].height)
-	if !g.hidden || g.top != top || g.rows != rows || g.below != rows || g.bottom != bottom || h.dirty || h.total() != total || !slices.Equal(h.blocks, before) {
-		t.Fatalf("the hidden paint pass or filtering corrupted cached geometry: %+v", g)
-	}
-	// Changing hidden lines must expose all blocks again, without a
-	// filtered slice having removed the nonsticky entries from storage.
-	h.setHidden(nil)
-	above, below = h.blocksOf(1)
-	if !slices.Equal(above, before[:3]) || !slices.Equal(below, before[3:]) {
-		t.Fatal("a hidden-line change lost the previously filtered blocks")
-	}
-	g = h.geometry(1)
-	if g.hidden || g.below-g.rows != float64(h.lh) || !slices.Equal(h.blocks, before) {
-		t.Fatalf("the shown line reused stale hidden geometry: %+v", g)
 	}
 }

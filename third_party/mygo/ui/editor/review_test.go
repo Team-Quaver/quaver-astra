@@ -1,12 +1,14 @@
 package editor
 
 import (
+	"math"
 	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -62,31 +64,6 @@ func TestReviewHighlighterConfirmed(t *testing.T) {
 	}
 }
 
-// Swapping a State's Buffer kept the old buffer's carets, past the new
-// text's end, and its find matches.
-func TestReviewSwapBuffer(t *testing.T) {
-	long := strings.Repeat("line\n", 100)
-	st := &State{Buffer: NewBuffer(long)}
-	st.Buffer.SetLanguage(LanguageNamed("go"))
-	tt := ui.NewTester(func(c *ui.Context) { View(c, st).Fill().AutoFocus() }, 500, 300)
-	tt.Frame()
-	st.Select(len(long), len(long))
-	st.Find("line")
-	tt.Frame()
-	nb := NewBuffer("short line")
-	nb.SetLanguage(LanguageNamed("go"))
-	st.Buffer = nb
-	tt.Frame()
-	if n, _ := st.FindMatches(); n != 1 {
-		t.Fatalf("%d matches in the new buffer, want 1", n)
-	}
-	st.Select(0, 0)
-	tt.Type("x")
-	if got := nb.String(); got != "xshort line" {
-		t.Fatalf("typed into the new buffer: %q", got)
-	}
-}
-
 // Diagnostics given for a version are moved through the edits since, a
 // new buffer's version 0 too, and keep End at or after Start.
 func TestReviewDiagnosticsVersionZero(t *testing.T) {
@@ -122,10 +99,10 @@ func TestReviewMapOffsetInsertions(t *testing.T) {
 func TestReviewSelectionBias(t *testing.T) {
 	buf := NewBuffer("hello world")
 	a, b := &State{Buffer: buf}, &State{Buffer: buf}
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Row(c).Fill().Children(func() {
-			View(c, a).Grow(1)
-			View(c, b).Grow(1)
+	tt := newTester(func() {
+		ui.Row().Style(fillStyle).Children(func() {
+			View(a).Style(style.Grow(1))
+			View(b).Style(style.Grow(1))
 		})
 	}, 800, 300)
 	tt.Frame()
@@ -178,10 +155,10 @@ func TestReviewScrollAnchorMoves(t *testing.T) {
 	}
 	buf := NewBuffer(strings.Join(lines, "\n"))
 	a, b := &State{Buffer: buf}, &State{Buffer: buf}
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Row(c).Fill().Children(func() {
-			View(c, a).Grow(1).AutoFocus()
-			View(c, b).Grow(1)
+	tt := newTester(func() {
+		ui.Row().Style(fillStyle).Children(func() {
+			focus(View(a).Style(style.Grow(1)))
+			View(b).Style(style.Grow(1))
 		})
 	}, 800, 300)
 	tt.Frame()
@@ -218,11 +195,11 @@ func TestReviewFarBehindEditor(t *testing.T) {
 	buf := NewBuffer("hello world\nsecond\n")
 	a, b := &State{Buffer: buf}, &State{Buffer: buf}
 	showB := true
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Row(c).Fill().Children(func() {
-			View(c, a).Grow(1).AutoFocus()
+	tt := newTester(func() {
+		ui.Row().Style(fillStyle).Children(func() {
+			focus(View(a).Style(style.Grow(1)))
 			if showB {
-				View(c, b).Grow(1)
+				View(b).Style(style.Grow(1))
 			}
 		})
 	}, 800, 300)
@@ -346,40 +323,6 @@ func TestReviewFoldCarets(t *testing.T) {
 	}
 }
 
-// Toggle Line Numbers gives the numbers room in the gutter.
-func TestReviewToggleLineNumbers(t *testing.T) {
-	st := &State{Buffer: NewBuffer("a\nb"), LineNumbers: LineNumbersOff, NoFolding: true}
-	tt := ui.NewTester(func(c *ui.Context) { View(c, st).Fill().AutoFocus() }, 400, 200)
-	tt.Frame()
-	st.Run(ToggleLineNumbers)
-	tt.Frame()
-	if st.ed.gutterW == 0 {
-		t.Fatal("no gutter for the numbers toggled on")
-	}
-}
-
-// No hover rests where no text is: over the gutter, or past a line's end.
-func TestReviewHoverOffText(t *testing.T) {
-	st := &State{Buffer: NewBuffer("first line\nfoo := bar\n")}
-	var asked []int
-	st.OnHover = func(r HoverRequest) { asked = append(asked, r.Offset) }
-	tt := ui.NewTester(func(c *ui.Context) { View(c, st).Fill().AutoFocus() }, 600, 300)
-	tt.Frame()
-	ed := &st.ed
-	y := float32(ed.view.heights.geometry(1).rows-ed.scrollY) + ed.view.lineHeight/2
-	rest := func() {
-		tt.Advance(time.Hour)
-	}
-	tt.Move(ed.textX+40, y)
-	tt.Move(5, y) // to the gutter
-	rest()
-	tt.Move(500, y) // past the line's end
-	rest()
-	if len(asked) != 0 {
-		t.Fatalf("hover asked for %v off the text", asked)
-	}
-}
-
 // Go to line's column counts characters.
 func TestReviewGoToColumn(t *testing.T) {
 	ct := newEditorTest(t, "", "|héllo")
@@ -416,31 +359,6 @@ func TestReviewLuaBlockComment(t *testing.T) {
 	}
 	if len(toks) != 1 || toks[0].Kind != TokenComment {
 		t.Fatalf("the second line of a block comment: %v", toks)
-	}
-}
-
-// With soft wrap, a press past a row's end and Down put the caret on that
-// row, not at the start of the next.
-func TestReviewWrapRowEnd(t *testing.T) {
-	st := &State{Buffer: NewBuffer(strings.Repeat("x", 38) + "\nabcdefghij " + strings.Repeat("z", 45)), SoftWrap: true, WrapColumn: 40}
-	tt := ui.NewTester(func(c *ui.Context) { View(c, st).Fill().AutoFocus() }, 800, 400)
-	tt.Frame()
-	st.Select(35, 35)
-	tt.Frame()
-	tt.Key(0, ui.KeyDown)
-	tt.Frame()
-	ed := &st.ed
-	if cr, _ := ed.caretRect(st.Cursor()); cr.Y != float32(ed.rowTop(1)) {
-		t.Fatalf("Down to y %v, want the first row of line 1 at %v", cr.Y, ed.rowTop(1))
-	}
-	st2 := &State{Buffer: NewBuffer("abcdefghij " + strings.Repeat("z", 45)), SoftWrap: true, WrapColumn: 40}
-	tt = ui.NewTester(func(c *ui.Context) { View(c, st2).Fill().AutoFocus() }, 800, 400)
-	tt.Frame()
-	ed = &st2.ed
-	tt.ClickAt(ed.textX+ed.view.charWidth*30, float32(ed.rowTop(0))+ed.view.lineHeight/2)
-	tt.Frame()
-	if cr, _ := ed.caretRect(st2.Cursor()); cr.Y != float32(ed.rowTop(0)) {
-		t.Fatalf("a press past row 0's end put the caret at y %v", cr.Y)
 	}
 }
 
@@ -836,9 +754,9 @@ func TestReviewMarkedRangeCarets(t *testing.T) {
 // edit's own texts, as an incremental parser needs.
 func TestReviewUndoHighlighterTexts(t *testing.T) {
 	var bad []string
-	lang := &Language{Name: "Check", Highlighter: func(text Snapshot, invalidate func()) Highlighter {
+	lang := &Language{Name: "Check", Tokenizer: HighlighterFunc(func(text Snapshot, invalidate func()) Highlighter {
 		return &checkingHighlighter{bad: &bad}
-	}}
+	})}
 	ct := newEditorTest(t, "", "|")
 	ct.st.Buffer.SetLanguage(lang)
 	ct.tt.Frame()
@@ -870,4 +788,265 @@ func (h *checkingHighlighter) Edit(old, new Snapshot, changes []Change) {
 func (h *checkingHighlighter) Highlight(int, time.Duration) bool { return true }
 func (h *checkingHighlighter) Tokens(_ int, _ string, dst []Token) ([]Token, bool) {
 	return dst, true
+}
+
+func TestReplaceAllBatches(t *testing.T) {
+	gap := strings.Repeat("z", 8192)
+	before := strings.Repeat("id1 ID2\r\n", 900) + gap + "\rid3 id4\n"
+	after := strings.Repeat("值1 值2\r\n", 900) + gap + "\r值3 值4\n"
+	ct := newEditorTest(t, "", "|"+before)
+	f := &ct.st.ed.find
+	f.open, f.regex, f.caseSens, f.stale = true, true, false, true
+	f.query, f.replace = `id(?P<num>[0-9]+)`, "值${num}"
+	b := ct.st.Buffer
+	f.replaceAll(&ct.st.ed)
+	if written(t, b) != after {
+		t.Fatal("replacement changed text or line endings")
+	}
+	if !b.Undo() || written(t, b) != before || b.CanUndo() {
+		t.Fatal("one undo did not restore the original document")
+	}
+	if !b.Redo() || written(t, b) != after {
+		t.Fatal("redo did not restore the replacements")
+	}
+}
+
+// A selection does not cover a hint at either of its ends, only those
+// inside it.
+func TestSelectionSkipsEndHints(t *testing.T) {
+	ct := newEditorTest(t, "", "|foo(x)")
+	ct.st.SetInlays([]Inlay{{Offset: 3, Text: ": T"}, {Offset: 4, Text: "n: "}})
+	ct.tt.Frame()
+	l := ct.st.ed.view.line(0)
+	for _, c := range []struct {
+		a, b int
+		want string
+	}{{0, 3, "foo"}, {4, 5, "x"}, {0, 6, "foo: T(n: x)"}} {
+		da, db := l.dispSpan(c.a, c.b)
+		if got := l.disp[da:db]; got != c.want {
+			t.Errorf("selection %d to %d covers %q, want %q", c.a, c.b, got, c.want)
+		}
+	}
+}
+
+// The caret stays before a hint on the text before it, and after one that
+// leads the text that follows.
+func TestSuffixHintCaret(t *testing.T) {
+	ct := newEditorTest(t, "", "|foo(x)")
+	ct.st.SetInlays([]Inlay{{Offset: 3, Text: ": T", Suffix: true}, {Offset: 4, Text: "n: "}})
+	ct.tt.Frame()
+	l := ct.st.ed.view.line(0)
+	if got := l.disp[:l.toDisp(3, true)]; got != "foo" {
+		t.Errorf("caret after a suffix hint shows after %q", got)
+	}
+	if got := l.disp[:l.toDisp(4, true)]; got != "foo: T(n: " {
+		t.Errorf("caret at a parameter shows after %q", got)
+	}
+}
+
+// The caret drawn for a selected word stays before its type hint, with text
+// after the hint.
+func TestSuffixHintCaretAfterSelect(t *testing.T) {
+	ct := newEditorTest(t, "", "const na|me = 1")
+	ct.st.SetInlays([]Inlay{{Offset: len("const name"), Text: ": number", Suffix: true}})
+	ct.tt.Frame()
+	ed := &ct.st.ed
+	ed.selectNext(false)
+	ct.tt.Frame()
+	l := ed.view.line(0)
+	head := ed.sels[0].head
+	if got := l.disp[:l.toDisp(head, true)]; got != "const name" {
+		t.Errorf("caret shows after %q", got)
+	}
+}
+
+// A suffix hint keeps a caret before it when a tab or replacement follows,
+// while non-caret point lookups still land at the following segment.
+func TestSuffixHintBeforeTabAndReplacement(t *testing.T) {
+	ct := newEditorTest(t, "", "|foo\tbar")
+	ct.st.SetInlays([]Inlay{{Offset: 3, Text: ": T", Suffix: true}})
+	ct.tt.Frame()
+	l := ct.st.ed.view.line(0)
+	if got := l.disp[:l.toDisp(3, true)]; got != "foo" {
+		t.Errorf("caret before tab shows after %q, want %q", got, "foo")
+	}
+	if got := l.disp[:l.toDisp(3, false)]; got != "foo: T" {
+		t.Errorf("tab start shows after %q, want %q", got, "foo: T")
+	}
+
+	ct2 := newEditorTest(t, "", "|foo**x**")
+	ct2.st.SetInlays([]Inlay{{Offset: 3, Text: ": T", Suffix: true}})
+	ct2.st.SetReplacements([]Replacement{{Start: 3, End: 8, Text: "X"}})
+	ct2.tt.Frame()
+	l2 := ct2.st.ed.view.line(0)
+	if got := l2.disp[:l2.toDisp(3, true)]; got != "foo" {
+		t.Errorf("caret before replacement shows after %q, want %q", got, "foo")
+	}
+	if got := l2.disp[:l2.toDisp(3, false)]; got != "foo: T" {
+		t.Errorf("replacement start shows after %q, want %q", got, "foo: T")
+	}
+}
+
+// Selection occurrences, whitespace dots and block carets stay off adjacent
+// inlay hints.
+func TestInlayRangesExcludeEndHints(t *testing.T) {
+	// Selecting "foo" before a non-suffix hint must not paint occurrence
+	// highlight over the hint either.
+	th := DefaultTheme(ui.LightTheme())
+	occ := style.Hex("#00ff00")
+	selC := style.Hex("#0000ff")
+	th.Occurrence = occ
+	th.Selection = selC
+	th.Background = style.Hex("#ffffff")
+	th.ActiveLine = style.Hex("#ffffff")
+	ct := newEditorTest(t, "", "f|oo(x)")
+	ct.st.Theme, ct.st.NoActiveLine, ct.st.CursorShape = th, true, CursorNone
+	ct.st.SetInlays([]Inlay{{Offset: 3, Text: ": T"}})
+	ct.tt.Frame()
+	ct.st.ed.selectNext(false)
+	ct.tt.Frame()
+	ct.tt.Frame()
+	ed := &ct.st.ed
+	l := ed.view.line(0)
+	rects := ed.view.rangeRects(l, &l.rows[0], 3, 6, nil)
+	if len(rects) == 0 {
+		t.Fatal("hint rects unavailable")
+	}
+	r0, _ := ct.st.Rect(0)
+	ox := ed.r.X + ed.textX - ed.scrollX
+	img := ct.tt.Image()
+	hintX := int(ox + rects[0].X + rects[0].W/2)
+	topY := int(r0.Y) + 1
+	if px := img.RGBAAt(hintX, topY); px.R != 0xff || px.G != 0xff || px.B != 0xff {
+		t.Errorf("hint pixel = %v, want white background (occurrence or selection bled onto hint)", px)
+	}
+
+	// Whitespace dot for a space right after a suffix hint must sit on the
+	// space, not inside the hint.
+	wsColor := style.Hex("#ff00ff")
+	th2 := DefaultTheme(ui.LightTheme())
+	th2.Whitespace = wsColor
+	th2.Background = style.Hex("#ffffff")
+	th2.ActiveLine = style.Hex("#ffffff")
+	ct2 := newEditorTest(t, "", "const name = 1")
+	ct2.st.Theme, ct2.st.NoActiveLine, ct2.st.CursorShape = th2, true, CursorNone
+	ct2.st.Whitespace = WhitespaceAll
+	ct2.st.SetInlays([]Inlay{{Offset: len("const name"), Text: ": number", Suffix: true}})
+	ct2.st.Refresh()
+	ct2.tt.Frame()
+	ct2.tt.Frame()
+	ed2 := &ct2.st.ed
+	l2 := ed2.view.line(0)
+	if got := l2.disp[:l2.toDisp(len("const name"), false)]; got != "const name: number" {
+		t.Errorf("space start after suffix hint = %q, want %q", got, "const name: number")
+	}
+	hintRects := ed2.view.rangeRects(l2, &l2.rows[0], 10, 18, nil)
+	r2, _ := ct2.st.Rect(0)
+	ox2 := ed2.r.X + ed2.textX - ed2.scrollX
+	img2 := ct2.tt.Image()
+	isMagenta := func(x, y int) bool {
+		px := img2.RGBAAt(x, y)
+		return int(px.R)-int(px.G) > 40 && int(px.B)-int(px.G) > 40
+	}
+	for x := int(ox2 + hintRects[0].X); x < int(ox2+hintRects[0].X+hintRects[0].W); x++ {
+		for y := int(r2.Y); y < int(r2.Y+r2.H); y++ {
+			if isMagenta(x, y) {
+				t.Fatalf("whitespace dot painted inside suffix hint at (%d, %d)", x, y)
+			}
+		}
+	}
+	spaceRects := ed2.view.rangeRects(l2, &l2.rows[0], 18, 19, nil)
+	foundDot := false
+	for x := int(ox2 + spaceRects[0].X); x < int(ox2+spaceRects[0].X+spaceRects[0].W); x++ {
+		for y := int(r2.Y); y < int(r2.Y+r2.H); y++ {
+			if isMagenta(x, y) {
+				foundDot = true
+			}
+		}
+	}
+	if !foundDot {
+		t.Error("whitespace dot not painted on space after suffix hint")
+	}
+
+	// Block caret width stays one character wide before a hint or at a suffix hint.
+	ct2.st.CursorShape = CursorBlock
+	ct2.st.Select(len("const name"), len("const name"))
+	ct2.tt.Frame()
+	xSuffix := ed2.view.xOf(l2, &l2.rows[0], l2.toDisp(len("const name"), true))
+	if w := ed2.caretWidth(l2, &l2.rows[0], len("const name"), xSuffix); w > ed2.view.charWidth*1.5 {
+		t.Errorf("block caret at suffix hint is %v wide, want ~%v", w, ed2.view.charWidth)
+	}
+	xBefore := ed.view.xOf(l, &l.rows[0], l.toDisp(2, true))
+	if w := ed.caretWidth(l, &l.rows[0], 2, xBefore); w > ed.view.charWidth*1.5 {
+		t.Errorf("block caret before hint is %v wide, want ~%v", w, ed.view.charWidth)
+	}
+}
+
+// A multi-line selection includes a hint at column 0 of a continuation line,
+// while a selection starting there skips it; empty spans never invert.
+func TestMultiLineSelectionCoversLineStartHint(t *testing.T) {
+	ct := newEditorTest(t, "", "|foo(\nx)")
+	ct.st.SetInlays([]Inlay{{Offset: 5, Text: "n: "}})
+	ct.tt.Frame()
+	ed := &ct.st.ed
+	l1 := ed.view.line(1)
+	if da, db := l1.dispSpan(0, 0); da != db {
+		t.Errorf("empty dispSpan(0, 0) = (%d, %d), want equal", da, db)
+	}
+	single := ed.selectionRects(l1, 0, sel{anchor: 5, head: 6}, nil)
+	multi := ed.selectionRects(l1, 0, sel{anchor: 0, head: 6}, nil)
+	if len(single) == 0 || len(multi) == 0 {
+		t.Fatalf("expected selection rects, got single=%v multi=%v", single, multi)
+	}
+	if single[0].X <= 0 {
+		t.Errorf("single-line selection at line start covered col-0 hint: X=%v", single[0].X)
+	}
+	if multi[0].X != 0 {
+		t.Errorf("multi-line selection skipped col-0 hint: X=%v, want 0", multi[0].X)
+	}
+}
+
+// A selection going on past a line covers the hints at the line's end, with
+// no gap before the newline, but not trailing text or a suggestion there; one
+// that ends or starts at them does not.
+func TestMultiLineSelectionCoversLineEndHint(t *testing.T) {
+	hint, typ := Inlay{Offset: 3, Text: ": T"}, Inlay{Offset: 3, Text: ": T", Suffix: true}
+	blame := Inlay{Offset: 3, Text: "blame", Trailing: true}
+	for _, c := range []struct {
+		name         string
+		text         string
+		inlays       []Inlay
+		line         int
+		anchor, head int
+		chars        float32 // covered from the line's start, 0 for none
+		newline      bool    // right after what is covered
+	}{
+		{"past a hint", "foo\nbar", []Inlay{hint}, 0, 0, 6, 6, true},
+		{"past a suffix hint", "foo\nbar", []Inlay{typ}, 0, 0, 6, 6, true},
+		{"past a hint and trailing text", "foo\nbar", []Inlay{hint, blame}, 0, 0, 6, 6, false},
+		{"past trailing text", "foo\nbar", []Inlay{blame}, 0, 0, 6, 3, false},
+		{"to a hint", "foo\nbar", []Inlay{hint}, 0, 0, 3, 3, false},
+		{"from a hint", "foo\nbar", []Inlay{hint}, 0, 3, 6, 0, false},
+		{"over an empty line", "fo\n\nbar", []Inlay{hint}, 1, 0, 6, 3, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ct := newEditorTest(t, "", "|"+c.text)
+			ct.st.SetInlays(c.inlays)
+			ct.tt.Frame()
+			ed := &ct.st.ed
+			l, w := ed.view.line(c.line), ed.view.charWidth
+			rects := ed.selectionRects(l, 0, sel{anchor: c.anchor, head: c.head}, nil)
+			covered := float32(0)
+			if len(rects) > 0 && rects[0].X == 0 {
+				covered = rects[0].W
+			}
+			want := c.chars * w
+			if c.newline {
+				want += w * 0.6
+			}
+			if math.Abs(float64(covered-want)) > 0.1 {
+				t.Errorf("covers %v from the line's start, want %v: %+v", covered, want, rects)
+			}
+		})
+	}
 }

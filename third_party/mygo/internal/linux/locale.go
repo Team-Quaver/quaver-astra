@@ -1,4 +1,4 @@
-//go:build linux && !android && (amd64 || arm64)
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package linux
 
@@ -24,7 +24,7 @@ func (a appController) PreferredLanguages() []string {
 	locale := envLocale("LC_MESSAGES")
 	var out []string
 	if locale != "" {
-		for _, l := range strings.Split(os.Getenv("LANGUAGE"), ":") {
+		for l := range strings.SplitSeq(os.Getenv("LANGUAGE"), ":") {
 			if l != "" {
 				out = append(out, l)
 			}

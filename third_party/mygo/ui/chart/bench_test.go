@@ -5,6 +5,7 @@ import (
 	"math"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -24,7 +25,7 @@ func BenchmarkLine(b *testing.B) {
 	}
 }
 
-// BenchmarkStreamingFrame includes build, layout, paint and CPU fallback at 1x/2x.
+// BenchmarkStreamingFrame includes the chart's paint and the CPU's masks at 1x/2x.
 // The desktop example measures GPU submission and actual frame scheduling instead.
 func BenchmarkStreamingFrame(b *testing.B) {
 	for _, scale := range []float32{1, 2} {
@@ -32,15 +33,16 @@ func BenchmarkStreamingFrame(b *testing.B) {
 			xs, ys := make([]float32, 15000), make([]float32, 15000)
 			var dx, dy []float32
 			frame := 0
-			tt := ui.NewTester(func(c *ui.Context) {
-				for i := range xs {
-					xs[i] = float32(i) / 14999
-					ys[i] = .5 + .3*float32(math.Sin(float64(i+frame)/20))
-				}
-				ui.Box(c).Fill().Draw(func(p *ui.Painter, r ui.Rect) {
+			var area ui.Element
+			tt := ui.NewTester(func() {
+				area = ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Draw(func(p *ui.Painter, r ui.Rect) {
+					for i := range xs {
+						xs[i] = float32(i) / 14999
+						ys[i] = .5 + .3*float32(math.Sin(float64(i+frame)/20))
+					}
 					dx, dy = MinMax(dx, dy, xs, ys, int(r.W*p.Scale()))
 					for range 3 {
-						p.StrokePath(Line(r, dx, dy, CurveLinear), 2, ui.RGB(30, 100, 220))
+						p.StrokePath(Line(r, dx, dy, CurveLinear), 2, style.RGB(30, 100, 220))
 					}
 				})
 			}, 1280, 720)
@@ -48,6 +50,7 @@ func BenchmarkStreamingFrame(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				frame++
+				area.Repaint()
 				tt.Frame()
 			}
 		})

@@ -93,6 +93,12 @@ func (p *PowerModule) KeepAwake(reason string, display bool) (release func()) {
 // Windows again. Linux desktops don't slow an app out of sight. KeepAwake
 // keeps App Nap off too, but the computer awake as well, which an app that
 // stays in the menu bar all day should not do.
+//
+// Phones suspend an app soon after it leaves the screen: there KeepRunning
+// gives work the user started, as a transfer or an SSH session, time to
+// finish: iOS's background task, about 30 seconds, and Android's short
+// foreground service, about 3 minutes, whose notification shows reason.
+// Android starts one only while the app is in front.
 func (p *PowerModule) KeepRunning(reason string) (release func()) {
 	needsApp("Power.KeepRunning")
 	var r func()

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/ui"
 )
 
 func TestAuthHandler(t *testing.T) {
@@ -130,23 +131,6 @@ func TestClientCertificateHandler(t *testing.T) {
 	}
 }
 
-// The page of a web view in native UI has handlers of its own.
-func TestWebViewAuthHandlers(t *testing.T) {
-	show := true
-	_, v, _, fv := webViewWindow(t, &show)
-	v.Page().SetAuthHandler(func(AuthRequest) AuthResponse { return AuthResponse{Username: "u", Password: "p"} })
-	v.Page().SetCertificateErrorHandler(func(CertificateError) bool { return true })
-	if r := onMainValue(func() platform.AuthResponse { return fv.H.AuthRequested(platform.AuthRequest{Host: "h"}) }); r.Username != "u" {
-		t.Errorf("web view answer = %+v", r)
-	}
-	if !onMainValue(func() bool { return fv.H.CertificateError(platform.CertificateError{Host: "h"}) }) {
-		t.Error("the web view's certificate error handler was not asked")
-	}
-}
-
-// TestHandlesClientCertificates checks that the window says it answers
-// client certificate challenges only while a handler is set, until the
-// default is restored.
 func TestHandlesClientCertificates(t *testing.T) {
 	w, _ := testWindow(t, WindowOptions{Hidden: true})
 	h := &windowHandler{w}
@@ -162,5 +146,19 @@ func TestHandlesClientCertificates(t *testing.T) {
 	w.Page().SetClientCertificateHandler(nil)
 	if h.HandlesClientCertificates() {
 		t.Error("a window whose handler went away still answers client certificates")
+	}
+}
+
+// The page of a web view in native UI has handlers of its own.
+func TestWebViewAuthHandlers(t *testing.T) {
+	show := ui.NewSignal(true)
+	_, v, _, fv := webViewWindow(t, show)
+	v.Page().SetAuthHandler(func(AuthRequest) AuthResponse { return AuthResponse{Username: "u", Password: "p"} })
+	v.Page().SetCertificateErrorHandler(func(CertificateError) bool { return true })
+	if r := onMainValue(func() platform.AuthResponse { return fv.H.AuthRequested(platform.AuthRequest{Host: "h"}) }); r.Username != "u" {
+		t.Errorf("web view answer = %+v", r)
+	}
+	if !onMainValue(func() bool { return fv.H.CertificateError(platform.CertificateError{Host: "h"}) }) {
+		t.Error("the web view's certificate error handler was not asked")
 	}
 }

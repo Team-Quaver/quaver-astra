@@ -164,9 +164,16 @@ var unsupportedElems = map[string]bool{
 }
 
 // reportElems reports the elements of a document MyGo does not draw.
-func reportElems(root *elem, rep *report) {
+func reportElems(root *elem, rep *report, images map[*elem]*Doc) {
 	walk(root, func(e *elem) {
-		if unsupportedElems[e.name] {
+		if !unsupportedElems[e.name] {
+			return
+		}
+		if d := images[e]; d != nil {
+			for _, item := range d.unsupported {
+				rep.add(item)
+			}
+		} else {
 			rep.add("<" + e.name + ">")
 		}
 	})

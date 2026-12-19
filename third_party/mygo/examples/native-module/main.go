@@ -3,7 +3,8 @@
 // with Apple's NaturalLanguage framework, tells the language and the
 // sentences of the text typed; package places in modules/places shows a
 // map of MapKit, a view of the platform, in the window, and the system's
-// share menu.
+// share menu; package motion in modules/motion draws into a texture on
+// the GPU, which the window shows as any image.
 //
 //	go run ./cmd/mygo dev examples/native-module
 //
@@ -23,6 +24,7 @@ import (
 	"github.com/egoist/mygo/examples/native-module/modules/motion"
 	"github.com/egoist/mygo/examples/native-module/modules/places"
 	"github.com/egoist/mygo/native"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -30,12 +32,12 @@ type app struct {
 	win      *mygo.Window
 	analyzer language.Analyzer
 	err      error
-	text     string
+	text     *ui.Signal[string]
 
 	// The map, a view of the platform, made once and shown by the view.
 	m       places.Map
 	sharing places.Sharing
-	center  places.Place
+	center  *ui.Signal[places.Place]
 	moved   io.Closer
 
 	// A texture the motion module draws into on the GPU, which the view
@@ -44,30 +46,40 @@ type app struct {
 	animated io.Closer
 }
 
-func (a *app) view(c *ui.Context) {
-	t := c.Theme()
-	ui.Row(c).Fill().Padding(24).Gap(24).Children(func() {
-		ui.Column(c).Grow(1).AlignSelf(ui.Stretch).Gap(12).Children(func() { a.text_(c, t) })
+var (
+	page    = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Padding(24), s.Gap(24), s.Align(s.Stretch))
+	half    = s.Of(s.Grow(1), s.Gap(12))
+	mapView = s.Of(s.Grow(1), s.Radius(12))
+	coords  = s.Of(s.Position(s.Absolute), s.Right(8), s.Bottom(8), s.Padding(8), s.Background(s.Palette.Surface), s.Radius(6))
+	muted   = s.TextColor(s.Palette.TextMuted)
+	bold    = s.FontWeight(s.Bold)
+	disc    = s.Of(s.Width(160), s.Height(160))
+	gpu     = s.Of(s.Position(s.Absolute), s.Left(62), s.Top(68), s.FontWeight(s.Bold), s.TextColor(s.RGB(255, 255, 255)))
+)
+
+func (a *app) view() {
+	ui.Row().Style(page).Children(func() {
+		ui.Column().Style(half).Children(func() { a.analysis() })
 		if a.m == nil {
 			return
 		}
-		ui.Column(c).Grow(1).AlignSelf(ui.Stretch).Gap(12).Children(func() {
+		ui.Column().Style(half).Children(func() {
 			// What the view paints after the map shows over it.
-			ui.NativeView(c, a.m).Grow(1).Radius(12).Children(func() {
-				ui.Textf(c, "%.3f, %.3f", a.center.Latitude, a.center.Longitude).
-					Absolute().Right(8).Bottom(8).Padding(8).Background(t.Surface).Radius(6)
+			ui.NativeView(a.m).Style(mapView).Children(func() {
+				ui.Text(func() string {
+					p := a.center.Get()
+					return fmt.Sprintf("%.3f, %.3f", p.Latitude, p.Longitude)
+				}).Style(coords)
 			})
-			ui.Row(c).Gap(8).Children(func() {
-				share := ui.Button(c.Key("share"), "Share")
-				if share.Clicked() {
-					a.sharing.Share(a.win, share.Bounds(), a.text)
-				}
-				if ui.Button(c.Key("paris"), "Paris").Clicked() {
+			ui.Row().Style(s.Gap(8)).Children(func() {
+				var share ui.Element
+				share = ui.Button("Share").OnClick(func() { a.sharing.Share(a.win, share.Bounds(), a.text.Peek()) })
+				ui.Button("Paris").OnClick(func() {
 					a.visit(places.Place{Latitude: 48.8566, Longitude: 2.3522}, 0.2, "Bienvenue à Paris")
-				}
-				if ui.Button(c.Key("tokyo"), "Tokyo").Clicked() {
+				})
+				ui.Button("Tokyo").OnClick(func() {
 					a.visit(places.Place{Latitude: 35.6762, Longitude: 139.6503}, 0.3, "東京へようこそ")
-				}
+				})
 			})
 		})
 	})
@@ -82,39 +94,47 @@ func (a *app) visit(p places.Place, span float64, greeting string) {
 	}
 }
 
-func (a *app) text_(c *ui.Context, t *ui.Theme) {
+// analysis shows the text typed, its language and its sentences, made
+// again as the text changes.
+func (a *app) analysis() {
 	if a.hues != nil {
-		ui.Box(c).Width(160).Height(160).Children(func() {
-			ui.Image(c, a.hues).Fill().Radius(80)
-			ui.Text(c, "GPU").Bold().TextColor(ui.RGB(255, 255, 255)).Absolute().Left(62).Top(68)
+		ui.Box().Style(disc).Children(func() {
+			ui.Image(a.hues).Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(80))
+			ui.Text("GPU").Style(gpu)
 		})
 	}
-	ui.TextArea(c.Key("text"), &a.text).Placeholder("Type in any language…").Height(120).AutoFocus()
+	ui.TextArea(a.text).Placeholder("Type in any language…").Style(s.Height(120))
 	if a.err != nil {
-		ui.Text(c, a.err.Error()).TextColor(t.TextMuted)
+		ui.Text(a.err.Error()).Style(muted)
 		return
 	}
-	lang, err := a.analyzer.DetectLanguage(a.text)
-	switch {
-	case errors.Is(err, language.ErrUndetermined):
-		ui.Text(c, "Language: undetermined").TextColor(t.TextMuted)
-	case err != nil:
-		ui.Text(c, err.Error())
-	default:
-		ui.Textf(c, "Language: %s", lang).Bold()
-	}
-	n := 0
-	for tok, err := range a.analyzer.Tokens(context.Background(), a.text, language.Sentence) {
-		if err != nil {
-			break
+	ui.Dynamic(func() {
+		text := a.text.Get()
+		lang, err := a.analyzer.DetectLanguage(text)
+		switch {
+		case errors.Is(err, language.ErrUndetermined):
+			ui.Text("Language: undetermined").Style(muted)
+		case err != nil:
+			ui.Text(err.Error())
+		default:
+			ui.Textf("Language: %s", lang).Style(bold)
 		}
-		n++
-		ui.Text(c.Key(fmt.Sprint("s", n)), fmt.Sprintf("%d. %s", n, tok.Text))
-	}
+		n := 0
+		for tok, err := range a.analyzer.Tokens(context.Background(), text, language.Sentence) {
+			if err != nil {
+				break
+			}
+			n++
+			ui.Text(fmt.Sprintf("%d. %s", n, tok.Text))
+		}
+	})
 }
 
 func main() {
-	a := &app{text: "Bonjour tout le monde. Comment allez-vous ?"}
+	a := &app{
+		text:   ui.NewSignal("Bonjour tout le monde. Comment allez-vous ?"),
+		center: ui.NewSignal(places.Place{}),
+	}
 	// errors.ErrUnsupported where a module has no implementation.
 	a.analyzer, a.err = language.NewAnalyzer()
 	if anim, err := motion.NewAnimation(); err == nil {
@@ -127,11 +147,8 @@ func main() {
 			a.m = m
 			a.sharing, _ = places.NewSharing()
 			m.Show(places.Place{Latitude: 48.8566, Longitude: 2.3522}, 0.2)
-			a.center = m.Center()
-			a.moved = m.OnMove(func(p places.Place) {
-				a.center = p
-				a.win.Invalidate()
-			})
+			a.center.Set(m.Center())
+			a.moved = m.OnMove(a.center.Set)
 		}
 		a.win = mygo.NewWindow(mygo.WindowOptions{
 			Title:   "Native modules",

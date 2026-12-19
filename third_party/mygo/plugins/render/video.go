@@ -160,7 +160,7 @@ func Video(ctx context.Context, comp Composition, path string, o Options) error 
 		if o.Encoder == FFmpeg {
 			return newFFmpegSink(ctx, spec)
 		}
-		return newVideoSink(spec, d)
+		return newVideoSink(ctx, spec, d)
 	})
 	if err != nil {
 		os.Remove(tmp)

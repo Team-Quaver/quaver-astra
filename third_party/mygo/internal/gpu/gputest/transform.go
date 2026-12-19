@@ -105,3 +105,22 @@ func TranslatedScenes() []*scene.Scene {
 	}
 	return ss
 }
+
+// ScaledGlyphsScenes are the reference scene with its glyphs scaled
+// along the axes by a little, as an animation draws text from the mask
+// of a nearby size: shrunk by up to a tenth, or grown by less than half
+// a percent, which Direct3D samples by the area each pixel covers (#2713).
+func ScaledGlyphsScenes() []*scene.Scene {
+	var ss []*scene.Scene
+	for _, k := range [][2]float32{{0.96, 0.96}, {0.92, 0.99}, {1.004, 1.004}} {
+		s := Scene()
+		m := scene.Translation(3.25, 1.75).Mul(scene.Scaling(k[0], k[1]))
+		for i := range s.Ops {
+			if s.Ops[i].Kind == scene.OpGlyphs {
+				s.Ops[i].Transform = m
+			}
+		}
+		ss = append(ss, s)
+	}
+	return ss
+}

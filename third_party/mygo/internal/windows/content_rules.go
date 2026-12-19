@@ -3,7 +3,7 @@
 package windows
 
 import (
-	"net/http"
+	"net/textproto"
 	"strings"
 	"unsafe"
 
@@ -139,17 +139,17 @@ func (w *window) filterContent(rules []*contentrules.List, args, req uintptr, ur
 	r := contentrules.Match(rules, contentrules.Request{URL: target, TopURL: top, Type: resourceTypes(resource)})
 	switch {
 	case r.Block && resource == document:
-		w.respond(args, 0, http.StatusForbidden, nil, nil)
+		w.respond(args, 0, 403, nil, nil)
 		return true
 	case r.Block:
-		w.respond(args, 0, http.StatusTemporaryRedirect, http.Header{"Location": {"data:,"}}, nil)
+		w.respond(args, 0, 307, textproto.MIMEHeader{"Location": {"data:,"}}, nil)
 		return true
 	case r.MakeHTTPS && target == uri:
 		secure := "https:" + strings.TrimPrefix(uri, "http:")
-		if strings.HasPrefix(uri, "ws:") {
-			secure = "wss:" + strings.TrimPrefix(uri, "ws:")
+		if after, ok := strings.CutPrefix(uri, "ws:"); ok {
+			secure = "wss:" + after
 		}
-		w.respond(args, 0, http.StatusTemporaryRedirect, http.Header{"Location": {secure}}, nil)
+		w.respond(args, 0, 307, textproto.MIMEHeader{"Location": {secure}}, nil)
 		return true
 	case r.BlockCookies:
 		var headers uintptr

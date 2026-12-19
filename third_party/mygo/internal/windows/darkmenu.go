@@ -25,6 +25,7 @@ const (
 	objidMenu         = 0xFFFFFFFD // OBJID_MENU
 	dtHidePrefix      = 0x00100000
 	rdwFrame          = 0x0400
+	rdwErase          = 0x0004
 
 	odsSelected = 0x0001
 	odsGrayed   = 0x0002

@@ -33,7 +33,7 @@ func (e *coreText) shapeWhole(typesetter uintptr, text []rune, italic bool) *sha
 	}
 	attrs := ct.runGetAttributes(run)
 	w := &shapedWhole{
-		font:     e.runFont(ct.dictionaryGetValue(attrs, ct.fontAttributeName), italic || ct.dictionaryGetValue(attrs, e.italic) != 0),
+		font:     e.runFont(ct.dictionaryGetValue(attrs, ct.fontAttributeName), italic != (ct.dictionaryGetValue(attrs, e.italic) != 0)),
 		ids:      make([]uint32, n),
 		advances: make([]float32, n),
 		pens:     make([]float64, n+1),
@@ -145,4 +145,67 @@ func (e *coreText) wrapKept(kept *keptTypesetter, text []rune, style Style, widt
 		f.checked++
 	}
 	return lines
+}
+
+// measureWrappedLines counts the lines text wraps into at width using the
+// kept whole-line shaping, allocating nothing. Returns ok=false whenever Core
+// Text must wrap or validate the font.
+func (e *coreText) measureWrappedLines(text []rune, style Style, width float32, rtl, wholeWords bool) (int, *Font, bool) {
+	if len(text) == 0 || width <= 0 {
+		return 0, nil, false
+	}
+	lang := style.Lang
+	if ct.languageName == 0 || !languageShapes(text, lang) {
+		lang = ""
+	}
+	if !wrapsWhole(style, rtl, wholeWords, lang) {
+		return 0, nil, false
+	}
+	font := e.ctFont(style)
+	if font == 0 {
+		return 0, nil, false
+	}
+	key := typesetterKey{font, rtl, lang, style.LetterSpacing, noKerning(style.Features), textHash(e.textSeed, text)}
+	kept, ok := e.typesetters[key]
+	if !ok || !kept.latin || kept.whole == nil || len(kept.text) != len(text) {
+		return 0, nil, false
+	}
+	for i, r := range text {
+		if kept.text[i] != r {
+			return 0, nil, false
+		}
+	}
+	f := e.wrapFonts[kept.font]
+	if f == nil || f.disagreed || f.checked < wrapCheckedFirst || !f.spaceKnown || f.space < 0 {
+		return 0, nil, false
+	}
+	kept.used = e.frame
+	w := kept.whole
+	n := len(text)
+	limit := float64(width) + 1.0/1024
+	lines := 0
+	for start := 0; start < n; {
+		end, pen, plain := start, w.pens[start], true
+		for i := start; i < n; {
+			word := i
+			for i < n && text[i] != ' ' {
+				i++
+			}
+			fits := w.pens[i]-pen <= limit
+			plain = plainWord(text[word:i])
+			if !fits {
+				break
+			}
+			for i < n && text[i] == ' ' {
+				i++
+			}
+			end = i
+		}
+		if end == start || end < n && !plain {
+			return 0, nil, false
+		}
+		lines++
+		start = end
+	}
+	return lines, w.font, true
 }

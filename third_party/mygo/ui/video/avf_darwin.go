@@ -287,6 +287,8 @@ type avEngine struct {
 	// picture (videoTrack): the video fails.
 	noPicture error
 	rate      float32
+
+	follows, followsSeen uint64
 	// pictured is whether the output had a picture for Frame, which sets
 	// it before taking the picture, out of mu: a video that played to its
 	// end without one fails (poll).
@@ -373,9 +375,9 @@ func (e *avEngine) watch() {
 		}
 		pool := poolPush()
 		e.mu.Lock()
-		before, beforeErr := e.state, e.err
+		before, beforeErr, follows := e.state, e.err, e.follows
 		e.poll()
-		changed := e.state != before || e.err != beforeErr
+		changed := e.state != before || e.err != beforeErr || e.follows != follows
 		loading := e.state == media.Loading
 		wake := e.wake
 		e.mu.Unlock()
@@ -467,6 +469,10 @@ func (e *avEngine) poll() {
 	}
 	if e.state == media.Ended {
 		return
+	}
+	if on := msgFloat32(e.player, sel("rate")) != 0; on != e.playing {
+		e.playing = on
+		e.follows++
 	}
 	if e.playing && msgInt(e.player, sel("timeControlStatus")) == avWaitingToPlay {
 		e.state = media.Buffering
@@ -690,10 +696,40 @@ func (e *avEngine) SetRate(r float64) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.rate = float32(r)
+	// The system's play button, as picture in picture's, plays at it.
+	if objc.Send[bool](e.player, sel("respondsToSelector:"), sel("setDefaultRate:")) {
+		msgSetFloat32(e.player, sel("setDefaultRate:"), e.rate)
+	}
 	if e.playing && e.state != media.Ended && e.state != media.Failed {
 		msgSetFloat32(e.player, sel("setRate:"), e.rate)
 	}
 }
+
+// NativePlayer returns 0 once the engine is closed: Close releases the
+// player.
+func (e *avEngine) NativePlayer() uintptr {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return 0
+	}
+	return uintptr(e.player)
+}
+
+func (e *avEngine) Followed() (playing, changed bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	changed = e.follows != e.followsSeen
+	e.followsSeen = e.follows
+	return e.playing, changed
+}
+
+// The players of package ui reach these by type assertions, which fail
+// without a word when a method changes.
+var (
+	_ media.NativePlayer = (*avEngine)(nil)
+	_ media.Follower     = (*avEngine)(nil)
+)
 
 func (e *avEngine) SetVolume(v float64) { msgSetFloat32(e.player, sel("setVolume:"), float32(v)) }
 

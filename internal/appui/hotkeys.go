@@ -31,10 +31,12 @@ import (
 type hotkeyAction string
 
 const (
-	hkPlayPause hotkeyAction = "playPause" // 播放/暂停（切换）
-	hkPrev      hotkeyAction = "prev"
-	hkNext      hotkeyAction = "next"
-	hkQuit      hotkeyAction = "quit"
+	hkPlayPause  hotkeyAction = "playPause" // 播放/暂停（切换）
+	hkPrev       hotkeyAction = "prev"
+	hkNext       hotkeyAction = "next"
+	hkVolumeUp   hotkeyAction = "volumeUp"
+	hkVolumeDown hotkeyAction = "volumeDown"
+	hkQuit       hotkeyAction = "quit"
 )
 
 // hotkeyScope 是绑定的作用域。
@@ -54,9 +56,12 @@ func (s hotkeyScope) String() string {
 }
 
 // hotkeySpec 是一个动作的元数据：展示名、配置键后缀与两个作用域的出厂默认。
+// id 是交给桌面门户的稳定条目名（GlobalShortcutOptions.ID），不随组合键变化：
+// 桌面按它记住用户改过的键，也靠它区分条目。
 type hotkeySpec struct {
 	action        hotkeyAction
 	label         string
+	id            string
 	suffix        string
 	globalDefault string
 	localDefault  string
@@ -67,17 +72,20 @@ type hotkeySpec struct {
 //
 // 全局默认不再用媒体键：Astra 不走 XDG 桌面门户，媒体键在各桌面上的归属
 // 也不稳定（Wayland 下更是全归「正在播放」），出厂绑一组明确的 Ctrl+Alt
-// 组合更可预期。窗口内默认与全局保持同一组键：全局生效时按键被系统截走，
+// 组合更可预期。窗口内默认与全局保持同一组键（音量除外：窗口内用 Ctrl+上/下，
+// 避开全局的 Ctrl+Alt+上/下，也方便单手调音量）：全局生效时按键被系统截走，
 // 窗口内那条只是让「全局不可用」（Wayland 或关掉全局开关）时仍能按同样的
 // 键操作；同动作同键不算冲突，见 syncHotkeys。
 //
 // 「退出」只给窗口内：它是关闭应用而不是播放动作，绑到全局容易在后台
 // 误触，也会和桌面/终端自带的 Ctrl+Q 抢键。
 var hotkeySpecs = []hotkeySpec{
-	{action: hkPlayPause, label: "播放/暂停", suffix: "PlayPause", globalDefault: "CmdOrCtrl+Alt+P", localDefault: "CmdOrCtrl+Alt+P"},
-	{action: hkPrev, label: "上一曲", suffix: "Prev", globalDefault: "CmdOrCtrl+Alt+Left", localDefault: "CmdOrCtrl+Alt+Left"},
-	{action: hkNext, label: "下一曲", suffix: "Next", globalDefault: "CmdOrCtrl+Alt+Right", localDefault: "CmdOrCtrl+Alt+Right"},
-	{action: hkQuit, label: "退出 Astra", suffix: "Quit", localDefault: "CmdOrCtrl+Q"},
+	{action: hkPlayPause, label: "播放/暂停", id: "play-pause", suffix: "PlayPause", globalDefault: "CmdOrCtrl+Alt+P", localDefault: "CmdOrCtrl+Alt+P"},
+	{action: hkPrev, label: "上一曲", id: "previous-track", suffix: "Prev", globalDefault: "CmdOrCtrl+Alt+Left", localDefault: "CmdOrCtrl+Alt+Left"},
+	{action: hkNext, label: "下一曲", id: "next-track", suffix: "Next", globalDefault: "CmdOrCtrl+Alt+Right", localDefault: "CmdOrCtrl+Alt+Right"},
+	{action: hkVolumeUp, label: "增大音量", id: "volume-up", suffix: "VolumeUp", globalDefault: "CmdOrCtrl+Alt+Up", localDefault: "CmdOrCtrl+Up"},
+	{action: hkVolumeDown, label: "减小音量", id: "volume-down", suffix: "VolumeDown", globalDefault: "CmdOrCtrl+Alt+Down", localDefault: "CmdOrCtrl+Down"},
+	{action: hkQuit, label: "退出 Astra", id: "quit", suffix: "Quit", localDefault: "CmdOrCtrl+Q"},
 }
 
 const (
@@ -375,7 +383,7 @@ func (b hotkeyBinding) toUI() (ui.Modifiers, ui.Key, error) {
 
 // hotkeyFromEvent 把录制控件收到的一次按键换成规范的 accelerator 字符串。
 // 只按下修饰键时收到 KeyUnknown，返回 error 让调用方继续等下一个键。
-func hotkeyFromEvent(ev ui.InputEvent) (string, error) {
+func hotkeyFromEvent(ev ui.KeyEvent) (string, error) {
 	name, ok := hkUIToKey[ev.Key]
 	if !ok {
 		return "", fmt.Errorf("这个键不能用作快捷键")
@@ -473,15 +481,17 @@ func hotkeyDisplay(acc string) string {
 // hotkeyRegistrar 是全局快捷键的注册面：生产用 mygo.GlobalShortcut，
 // 单测注入假实现（MyGo 在 App.Run 之前不允许注册，会直接 panic）。
 type hotkeyRegistrar interface {
-	Register(acc string, fn func()) error
+	Register(acc, id, description string, fn func()) error
 	UnregisterAll()
 }
 
 // mygoHotkeys 把接口接到 MyGo 的真实实现上。
 type mygoHotkeys struct{}
 
-func (mygoHotkeys) Register(acc string, fn func()) error {
-	return mygo.GlobalShortcut.Register(acc, fn)
+func (mygoHotkeys) Register(acc, id, description string, fn func()) error {
+	// 带上稳定的条目 ID 与动作说明：门户确认框和桌面快捷键设置里展示的是
+	// 动作名，不是一串组合键；用户改键后桌面也能凭 ID 找回同一条目。
+	return mygo.GlobalShortcut.RegisterWith(acc, mygo.GlobalShortcutOptions{ID: id, Description: description}, fn)
 }
 func (mygoHotkeys) UnregisterAll() { mygo.GlobalShortcut.UnregisterAll() }
 
@@ -600,7 +610,7 @@ func (a *App) syncHotkeys() {
 			}
 			globalTaken[acc] = spec.action
 			action := spec.action
-			if err := reg.Register(acc, func() { a.runHotkeyAction(action) }); err != nil {
+			if err := reg.Register(acc, spec.id, spec.label, func() { a.runHotkeyAction(action) }); err != nil {
 				delete(globalTaken, acc)
 				notes[conf] = hotkeyRegisterProblem(err)
 				continue
@@ -740,7 +750,36 @@ func (a *App) runHotkeyAction(action hotkeyAction) {
 		a.PL.Prev()
 	case hkNext:
 		a.PL.Next(false)
+	case hkVolumeUp:
+		a.adjustVolume(hotkeyVolumeStep)
+	case hkVolumeDown:
+		a.adjustVolume(-hotkeyVolumeStep)
 	}
+}
+
+// hotkeyVolumeStep 是一次音量快捷键的步进（5%，与常见播放器一致）。
+const hotkeyVolumeStep = 0.05
+
+// adjustVolume 按快捷键步进调整播放器音量并夹到 0..1。
+// 静音状态下调整音量顺带解除静音：与系统媒体中心设置音量走同一口径，
+// 否则用户按「增大音量」听到的仍然是静音。
+func (a *App) adjustVolume(delta float64) {
+	if a.PL == nil {
+		return
+	}
+	v := a.PL.Volume() + delta
+	if v < 0 {
+		v = 0
+	}
+	if v > 1 {
+		v = 1
+	}
+	if v > 0 && a.PL.Muted() {
+		a.PL.SetVolume(v)
+		a.PL.ToggleMute()
+		return
+	}
+	a.PL.SetVolume(v)
 }
 
 // quitApp 走 MyGo 的应用退出流程（与托盘「退出」一致）：OnBeforeQuit 置
@@ -759,16 +798,16 @@ func (a *App) quitApp() {
 // 录制中整段让路：ui.Context.Shortcut 的注册会让按键在 keyDown 阶段被
 // 「窗口快捷键」判定截走，录制控件（HandleInput）就拿不到用户按下的键了。
 // 见 third_party/mygo/ui/input.go 的 keyDown / routeKeys。
-func (a *App) localHotkeys(c *ui.Context) {
+func (a *App) localHotkeys() {
 	if a.hotkeys.record != nil || len(a.hotkeys.local) == 0 {
 		return
 	}
 	for _, b := range a.hotkeys.local {
-		if c.Shortcut(b.mods, b.key) {
+		ui.Shortcut(b.mods, b.key, func() {
 			a.runHotkeyAction(b.action)
 			// 不 break：一次按键只可能命中一条绑定（解析阶段已去重），
 			// 继续轮询只是把剩下的注册项照常登记进这一帧。
-		}
+		})
 	}
 }
 
@@ -778,22 +817,27 @@ const hotkeyRecordTimeout = 10 * time.Second
 // startRecording 进入录制态并起超时表。
 func (a *App) startRecording(scope hotkeyScope, spec hotkeySpec) {
 	a.hotkeys.record = &hotkeyTarget{scope: scope, action: spec.action}
-	a.hotkeys.recordAt = time.Now()
+	if onViewThread() {
+		a.hotkeys.recordAt = ui.Current().Now()
+	} else {
+		a.hotkeys.recordAt = time.Now()
+	}
 }
 
 // expireRecording 收尾录制态：离开这一页、或超时。返回是否仍在录制，
 // 并把下一次重绘排到超时那一刻（不然没有事件就永远停在「按下新快捷键…」）。
-func (a *App) expireRecording(c *ui.Context) bool {
+func (a *App) expireRecording() bool {
+	c := ui.Current()
 	if a.hotkeys.record == nil {
 		return false
 	}
-	offPage := a.Router == nil || a.Router.Path() != "/settings" || a.settings.tab != hotkeysTab
+	offPage := a.Router == nil || a.Router.Path() != "/settings" || a.settings.tabSig().Get() != hotkeysTab
 	deadline := a.hotkeys.recordAt.Add(hotkeyRecordTimeout)
 	if offPage || !c.Now().Before(deadline) {
 		a.hotkeys.record = nil
 		return false
 	}
-	c.After(time.Until(deadline))
+	c.After(deadline.Sub(c.Now()), a.invalidate)
 	return true
 }
 

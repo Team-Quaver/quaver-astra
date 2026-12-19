@@ -79,8 +79,11 @@ func (s *devSession) buildAndLaunchMobile(ctx context.Context, t *task, running 
 	if err != nil {
 		return nil, sum, err
 	}
-	if s.device.platform == "android" {
+	switch s.device.platform {
+	case "android":
 		c = c.forAndroid()
+	case "ios":
+		c = c.forIOS()
 	}
 	dc := devConfig(c)
 	dir := filepath.Join(s.root, ".mygo", "dev", s.device.platform)

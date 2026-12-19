@@ -2,8 +2,8 @@
 // plugins' packages (@mygo-plugins/*), the platform
 // packages of mygo-cli with freshly built binaries, then mygo-cli, which
 // depends on them, once npm serves them. Versions already on npm are
-// skipped, so a release that failed halfway can run again, and prereleases
-// get the next dist-tag. Arguments go to npm publish, e.g. --dry-run or
+// skipped, so a release that failed halfway can run again. Every release,
+// betas too, becomes the latest dist-tag. Arguments go to npm publish, e.g. --dry-run or
 // --provenance.
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -14,25 +14,73 @@ import { pluginPackages } from "./version.ts";
 const root = join(import.meta.dir, "..");
 const flags = process.argv.slice(2);
 
-// npm serves a package minutes after accepting it (one to five for 0.2.11),
-// so each package goes out as soon as it can, alongside the others: the
-// runtime and the plugins while the binaries build, and each platform
-// package once its binary is built.
-await writeManifests(await version());
-const libraries = [join(root, "packages", "runtime"), ...pluginPackages.map((p) => join(root, p))];
-const publishing = libraries.map(publish);
-for (const platform of platforms) {
-  await buildBinary(platform);
-  publishing.push(publish(platformDir(platform)));
+export interface ReleasePublisher {
+  runtimeDir: string;
+  pluginDirs: string[];
+  cliDir: string;
+  platforms: readonly string[];
+  platformDir: (platform: string) => string;
+  dryRun: boolean;
+  version: () => Promise<string>;
+  writeManifests: (v: string) => Promise<void>;
+  buildBinary: (platform: string) => Promise<void>;
+  publish: (pkg: string) => Promise<boolean>;
+  waitUntilServed: (pkg: string) => Promise<void>;
 }
-if (!(await Promise.all(publishing)).every(Boolean)) process.exit(1);
-// A package manager installs mygo-cli without the platform packages it
-// cannot fetch: bun then keeps them out of later installs while its lockfile
-// lacks them. The projects mygo init creates depend on mygo-runtime too.
-if (!flags.includes("--dry-run")) {
-  for (const pkg of [...libraries, ...platforms.map(platformDir)]) await waitUntilServed(await manifest(pkg));
+
+/**
+ * Publishes a release's npm packages. mygo-cli waits only on mygo-runtime and
+ * its platform packages (what mygo-cli and mygo init depend on), so a plugin
+ * package failing to publish does not hold back mygo-cli; returns false if any
+ * package failed.
+ */
+export async function publishRelease(p: ReleasePublisher): Promise<boolean> {
+  // npm serves a package minutes after accepting it (one to five for 0.2.11),
+  // so each package goes out as soon as it can, alongside the others: the
+  // runtime and the plugins while the binaries build, and each platform
+  // package once its binary is built.
+  await p.writeManifests(await p.version());
+  const runtimePub = p.publish(p.runtimeDir);
+  const pluginPubs = p.pluginDirs.map((dir) => p.publish(dir));
+  const platformDirs: string[] = [];
+  const platformPubs: Promise<boolean>[] = [];
+  for (const platform of p.platforms) {
+    await p.buildBinary(platform);
+    const dir = p.platformDir(platform);
+    platformDirs.push(dir);
+    platformPubs.push(p.publish(dir));
+  }
+  const coreOk = (await Promise.all([runtimePub, ...platformPubs])).every(Boolean);
+  let cliOk = false;
+  if (coreOk) {
+    // A package manager installs mygo-cli without the platform packages it
+    // cannot fetch: bun then keeps them out of later installs while its lockfile
+    // lacks them. The projects mygo init creates depend on mygo-runtime too.
+    if (!p.dryRun) {
+      for (const pkg of [p.runtimeDir, ...platformDirs]) await p.waitUntilServed(pkg);
+    }
+    cliOk = await p.publish(p.cliDir);
+  }
+  const pluginsOk = (await Promise.all(pluginPubs)).every(Boolean);
+  return coreOk && cliOk && pluginsOk;
 }
-if (!(await publish(cliDir))) process.exit(1);
+
+if (import.meta.main) {
+  const ok = await publishRelease({
+    runtimeDir: join(root, "packages", "runtime"),
+    pluginDirs: pluginPackages.map((p) => join(root, p)),
+    cliDir,
+    platforms,
+    platformDir,
+    dryRun: flags.includes("--dry-run"),
+    version,
+    writeManifests,
+    buildBinary,
+    publish,
+    waitUntilServed: async (pkg) => waitUntilServed(await manifest(pkg)),
+  });
+  if (!ok) process.exit(1);
+}
 
 async function manifest(pkg: string): Promise<{ name: string; version: string }> {
   return JSON.parse(await readFile(join(pkg, "package.json"), "utf8"));
@@ -50,8 +98,7 @@ async function publish(pkg: string): Promise<boolean> {
     console.log(`${name}@${version} is already published`);
     return true;
   }
-  const tag = version.includes("-") ? ["--tag", "next"] : [];
-  const npm = Bun.spawn(["npm", "publish", "--access", "public", ...tag, ...flags], {
+  const npm = Bun.spawn(["npm", "publish", "--access", "public", "--tag", "latest", ...flags], {
     cwd: pkg,
     stdout: "pipe",
     stderr: "pipe",

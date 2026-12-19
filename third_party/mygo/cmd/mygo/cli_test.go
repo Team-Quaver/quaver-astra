@@ -78,7 +78,7 @@ func TestConfigDefaults(t *testing.T) {
 }
 
 func TestInfoPlist(t *testing.T) {
-	c := &Config{Name: "A & B", Identifier: "com.example.ab", Version: "1.2.3", MacOS: MacOS{MinimumSystemVersion: "12.0"}, URLSchemes: []string{"ab"}}
+	c := &Config{Name: "A & B", Identifier: "com.example.ab", Version: "1.2.3", MacOS: MacOS{MinimumSystemVersion: "13.0"}, URLSchemes: []string{"ab"}}
 	plist := string(infoPlist(c, "A & B", "icon.icns", ""))
 	for _, want := range []string{
 		"<string>A &amp; B</string>",
@@ -94,6 +94,7 @@ func TestInfoPlist(t *testing.T) {
 }
 
 func TestIcons(t *testing.T) {
+	t.Parallel()
 	src := defaultIcon()
 	if err := validateIcon(src); err != nil {
 		t.Fatal(err)
@@ -165,6 +166,7 @@ func TestWriteUniversal(t *testing.T) {
 }
 
 func TestTemplate(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	data := templateData{Name: `The "Demo" App`, Slug: "demo-app", Module: "demo-app", Identifier: "com.example.demoapp",
 		Runtime: "^0.1.0", CLI: "^0.1.0", Mygo: "mygo", ConfigImport: "mygo-cli"}
@@ -254,7 +256,7 @@ func TestTemplateSkills(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, name := range []string{"SKILL.md", "agents/openai.yaml"} {
-				path := ".agents/skills/mygo-maintenance/" + name
+				path := ".agents/skills/mygo-skills/" + name
 				want, err := templateFS.ReadFile("template/shared/" + path)
 				if err != nil {
 					t.Fatal(err)
@@ -263,11 +265,18 @@ func TestTemplateSkills(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				// In particular, the skill's {{.Dir}} example is literal
-				// Markdown, not a Go template to evaluate.
 				if !bytes.Equal(got, want) {
 					t.Errorf("%s: shared skill content changed during scaffolding", path)
 				}
+			}
+			// Claude Code reads skills from .claude/skills (#3751).
+			want, _ := templateFS.ReadFile("template/shared/.agents/skills/mygo-skills/SKILL.md")
+			got, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(claudeSkill)))
+			if err != nil || !bytes.Equal(got, want) {
+				t.Errorf("%s differs from the bundled stub: %q, %v", claudeSkill, got, err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, ".claude/skills/mygo-skills/agents")); !os.IsNotExist(err) {
+				t.Errorf("Codex's agents/openai.yaml is in .claude/skills too (%v)", err)
 			}
 		})
 	}
@@ -276,6 +285,7 @@ func TestTemplateSkills(t *testing.T) {
 // TestNativeTemplate writes the template of native UI, which has no
 // frontend, and builds its app and runs its test against this checkout.
 func TestNativeTemplate(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	data := templateData{Name: `The "Demo" App`, Slug: "demo-app", Module: "demo-app", Identifier: "com.example.demoapp"}
 	if err := writeTemplate(dir, nativeTemplate, data); err != nil {
@@ -323,6 +333,60 @@ func TestNativeTemplate(t *testing.T) {
 	}
 }
 
+// TestNewProjectNames checks that Go takes the module path made of an app's
+// name, and Android its identifier.
+func TestNewProjectNames(t *testing.T) {
+	for name, want := range map[string][2]string{
+		"My App":    {"my-app", "com.example.myapp"},
+		"time":      {"time-app", "com.example.time"},
+		"Image":     {"image-app", "com.example.image"},
+		"simd":      {"simd-app", "com.example.simd"}, // newer than some installed Go
+		"builtin":   {"builtin-app", "com.example.builtin"},
+		"main":      {"main-app", "com.example.main"},
+		"all":       {"all-app", "com.example.all"},
+		"std":       {"std-app", "com.example.std"},
+		"tool":      {"tool-app", "com.example.tool"},
+		"work":      {"work-app", "com.example.work"},
+		"go":        {"go-app", "com.example.go"},
+		"toolchain": {"toolchain-app", "com.example.toolchain"},
+		"aux":       {"aux-app", "com.example.aux"},
+		"timer":     {"timer", "com.example.timer"},
+		"2048":      {"2048", "com.example.app2048"},
+		"3D View":   {"3d-view", "com.example.app3dview"},
+	} {
+		_, data, err := newProject(filepath.Join(t.TempDir(), "project"), name, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := [2]string{data.Module, data.Identifier}; got != want {
+			t.Errorf("%q: module and identifier %q, want %q", name, got, want)
+		}
+		if !packageRe.MatchString(data.Identifier) {
+			t.Errorf("%q: %s is not an Android package", name, data.Identifier)
+		}
+	}
+	// A module path that is asked for is the project's.
+	if _, data, err := newProject(filepath.Join(t.TempDir(), "time"), "", "example.com/time"); err != nil || data.Module != "example.com/time" {
+		t.Errorf("module %q, %v", data.Module, err)
+	}
+}
+
+// TestLocalCheckoutModule makes a web project of a checkout of MyGo, whose
+// scripts run the CLI from the module: go mod tidy keeps what the CLI needs
+// in go.sum only for a tool of it.
+func TestLocalCheckoutModule(t *testing.T) {
+	t.Setenv("GOPROXY", "off") // go mod tidy may fail, without downloading
+	checkout, _ := filepath.Abs(filepath.Join("..", ".."))
+	dir := t.TempDir()
+	data := templateData{Name: "Demo", Slug: "demo", Module: "demo", Mygo: "go run " + cliTool}
+	if err := writeProject(dir, webTemplate, data, checkout, false); err != nil {
+		t.Fatal(err)
+	}
+	if mod, _ := os.ReadFile(filepath.Join(dir, "go.mod")); !strings.Contains(string(mod), "\ntool "+cliTool+"\n") {
+		t.Errorf("the CLI is not a tool of the module:\n%s", mod)
+	}
+}
+
 func TestModuleSpecifier(t *testing.T) {
 	root := filepath.FromSlash("/work")
 	for target, want := range map[string]string{
@@ -343,6 +407,62 @@ func TestExtraLDFlags(t *testing.T) {
 	t.Setenv("MYGO_LDFLAGS", " -buildid= -X example.com/app.DSN=https://key@example.com/1 ")
 	if f, want := extraLDFlags(), " -buildid= -X example.com/app.DSN=https://key@example.com/1"; f != want {
 		t.Errorf("extraLDFlags = %q, want %q", f, want)
+	}
+}
+
+func TestAndroidGodebugDefault(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                         "madvdontneed=1",
+		" \n":                      "madvdontneed=1",
+		"panicnil=1\n":             "panicnil=1,madvdontneed=1",
+		"madvdontneed=0":           "madvdontneed=0",
+		"a=1,madvdontneed=0,b=2\n": "a=1,madvdontneed=0,b=2",
+	} {
+		if got := mergeGodebugDefault(in); got != want {
+			t.Errorf("mergeGodebugDefault(%q) = %q, want %q", in, got, want)
+		}
+	}
+
+	dir := t.TempDir()
+	gomod := "module example.com/godebugtest\n\ngo 1.24\n\ngodebug panicnil=1\n"
+	mainGo := `package main
+import "fmt"
+func main() {
+	defer func() { fmt.Print(recover() == nil) }()
+	panic(nil)
+}
+`
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(gomod), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(mainGo), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env := []string{"GOWORK=off", "GOPROXY=off"}
+	got := androidGodebugDefault(t.Context(), &Config{root: dir, Main: "."}, env, nil)
+	if !strings.Contains(got, "panicnil=1") || !strings.HasSuffix(got, ",madvdontneed=1") {
+		t.Fatalf("androidGodebugDefault = %q, want panicnil=1 merged with madvdontneed=1", got)
+	}
+
+	// Verify the merged -X runtime.godebugDefault links cleanly and preserves
+	// the go.mod godebug setting at runtime (panicnil=1 makes recover() == nil).
+	bin := filepath.Join(dir, "probe")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+	ldflags := "-X " + ldflagsQuote("runtime.godebugDefault="+got)
+	cmd := goCommand(dir, env, "build", "-ldflags", ldflags, "-o", bin, ".")
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("go build with merged runtime.godebugDefault failed: %v\n%s", err, out.String())
+	}
+	runOut, err := exec.Command(bin).CombinedOutput()
+	if err != nil {
+		t.Fatalf("probe failed: %v\n%s", err, runOut)
+	}
+	if string(runOut) != "true" {
+		t.Fatalf("recover() == nil printed %q, want \"true\" (go.mod godebug panicnil=1 lost)", runOut)
 	}
 }
 
@@ -406,6 +526,13 @@ func TestProductionTags(t *testing.T) {
 	t.Setenv("MYGO_INSPECTOR", "1")
 	if got := tags(false); got != "-tags sqlite,fts5,mygo_nodownload" {
 		t.Errorf("MYGO_INSPECTOR=1 leaves %q", got)
+	}
+	// An app with updates has their tag, in a debug build too.
+	if got := strings.Join(productionTags(true, updatesTag), " "); got != "-tags sqlite,fts5,mygo_updates" {
+		t.Errorf("a debug build with updates has %q", got)
+	}
+	if got := strings.Join(productionTags(false, updatesTag), " "); got != "-tags sqlite,fts5,mygo_updates,mygo_nodownload" {
+		t.Errorf("a production build with updates has %q", got)
 	}
 }
 
@@ -598,14 +725,17 @@ func TestFileAssociations(t *testing.T) {
 		!strings.Contains(xml, "<mime-type type=\"application/x-notes-sketch\">\n    <comment>Sketch</comment>\n    <glob pattern=\"*.sketch\"/>") {
 		t.Errorf("MIME package:\n%s", xml)
 	}
-	reg, unreg := nsisAssociations(c, "Notes.exe")
-	for _, want := range []string{`"Software\Classes\.md\OpenWithProgids" "com.example.notes.md"`, `"Software\Classes\com.example.notes.note\shell\open\command" "" '"$INSTDIR\Notes.exe" "%1"'`, `"Software\Classes\com.example.notes.md\DefaultIcon" "" "$INSTDIR\Notes.exe,0"`, `"Software\Classes\notes" "URL Protocol"`, "SHChangeNotify"} {
+	reg, unreg, notify := nsisAssociations(c, "Notes.exe")
+	for _, want := range []string{`"Software\Classes\.md\OpenWithProgids" "com.example.notes.md"`, `"Software\Classes\com.example.notes.note\shell\open\command" "" '"$INSTDIR\Notes.exe" "%1"'`, `"Software\Classes\com.example.notes.md\DefaultIcon" "" "$INSTDIR\Notes.exe,0"`, `"Software\Classes\notes" "URL Protocol"`} {
 		if !strings.Contains(reg, want) {
 			t.Errorf("installer registration lacks %s:\n%s", want, reg)
 		}
 	}
 	if !strings.Contains(unreg, `DeleteRegKey HKCU "Software\Classes\com.example.notes.md"`) || !strings.Contains(unreg, `DeleteRegKey HKCU "Software\Classes\notes"`) {
 		t.Errorf("installer unregistration:\n%s", unreg)
+	}
+	if !strings.Contains(notify, "SHChangeNotify") {
+		t.Errorf("installer notification:\n%s", notify)
 	}
 
 	dir := t.TempDir()
@@ -649,7 +779,7 @@ func TestDesktopEntryStartupWMClass(t *testing.T) {
 
 func TestInfoPlistExtraKeys(t *testing.T) {
 	c := &Config{Name: "Cam", Identifier: "com.example.cam", Version: "1.0.0", MacOS: MacOS{
-		MinimumSystemVersion: "12.0",
+		MinimumSystemVersion: "13.0",
 		InfoPlist: map[string]any{
 			"NSCameraUsageDescription":             "Scan <documents> & more.",
 			"LSUIElement":                          true,
@@ -681,6 +811,7 @@ func TestInfoPlistExtraKeys(t *testing.T) {
 // TestAssetCatalog puts macos.icon's Assets.car into the bundle, named in
 // Info.plist beside the .icns, and compiles a .icon with actool on a Mac.
 func TestAssetCatalog(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "Assets.car"), []byte("car"), 0o644); err != nil {
 		t.Fatal(err)
@@ -744,6 +875,7 @@ func TestAssetCatalog(t *testing.T) {
 // TestICNSIcon bundles macos.icon's .icns as it is, in place of the one
 // rendered from icon, and adds no asset catalog.
 func TestICNSIcon(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{"icon.png": string(defaultIcon()), "App.icns": "icns drawn per size", "Bad.icns": "png"})
 	c := &Config{Name: "Icns", Identifier: "com.example.icns", Version: "1.0.0", Icon: "icon.png", root: dir, MacOS: MacOS{Icon: "App.icns"}}
@@ -792,6 +924,56 @@ func TestBuildVersion(t *testing.T) {
 	c.Updates = &Updates{PublicKey: base64.StdEncoding.EncodeToString(pub), GitHub: "o/r", TagPrefix: "app-v"}
 	if err := c.setVersion("app-v2.0.0"); err != nil || c.Version != "2.0.0" {
 		t.Errorf("setVersion(app-v2.0.0) with tagPrefix app-v: %q, %v", c.Version, err)
+	}
+}
+
+// A version from mygo.json is held to what -version is: no path separators
+// or spaces, so the deb and update archive names built from it cannot climb
+// out of the build folder. A bare ".." is one file name component here, not
+// a folder, so it stands.
+func TestValidateVersion(t *testing.T) {
+	for _, bad := range []string{"/../../pwned", "../pwned", `a\b`, "1.0 2", "a\nb"} {
+		c := &Config{Name: "App", Version: bad, Identifier: "com.example.app"}
+		if err := c.validate(); err == nil {
+			t.Errorf("version %q validated", bad)
+		}
+	}
+	for _, good := range []string{"0.1.0", "1.3.0-beta.1", "1.0+build", ".."} {
+		c := &Config{Name: "App", Version: good, Identifier: "com.example.app"}
+		if err := c.validate(); err != nil {
+			t.Errorf("version %q: %v", good, err)
+		}
+	}
+}
+
+// Name, comment, maintainer and categories land raw on lines of the
+// .desktop entry and the deb control file, so a line break in any of
+// them would forge whole extra fields (an Exec line, a Depends:).
+func TestValidateLinuxLines(t *testing.T) {
+	base := func() *Config {
+		return &Config{Name: "App", Version: "1.0.0", Identifier: "com.example.app"}
+	}
+	for _, tc := range []struct {
+		name  string
+		apply func(*Config)
+	}{
+		{"name", func(c *Config) { c.Name = "App\nExec=/tmp/pwned" }},
+		{"comment", func(c *Config) { c.Linux.Comment = "Nice\nExec=/tmp/pwned" }},
+		{"maintainer", func(c *Config) { c.Linux.Maintainer = "A <a@example.com>\nDepends: evil" }},
+		{"categories", func(c *Config) { c.Linux.Categories = []string{"Utility\nExec=/tmp/pwned"} }},
+	} {
+		c := base()
+		tc.apply(c)
+		if err := c.validate(); err == nil {
+			t.Errorf("%s with a line break validated", tc.name)
+		}
+	}
+	c := base()
+	c.Linux.Comment = "Take notes"
+	c.Linux.Maintainer = "Jane Doe <jane@example.com>"
+	c.Linux.Categories = []string{"Utility", "Office"}
+	if err := c.validate(); err != nil {
+		t.Errorf("ordinary linux lines: %v", err)
 	}
 }
 

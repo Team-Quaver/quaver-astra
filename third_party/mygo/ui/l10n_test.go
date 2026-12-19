@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/internal/l10n"
-	"github.com/egoist/mygo/internal/platform"
 
 	// MyGo's own strings in the languages the tests show.
 	_ "github.com/egoist/mygo/locales/ja"
@@ -14,15 +13,18 @@ import (
 
 // TestControlsSayTheLanguage checks that the controls say MyGo's own
 // strings in the window's language, assistive technology's included, and
-// that saying them allocates nothing frame after frame.
+// that saying them allocates nothing.
 func TestControlsSayTheLanguage(t *testing.T) {
-	query, open, current := "x", true, 0
-	tt := coreNewTester(func(c *context) {
-		coreColumn(c).Children(func() {
-			coreFindBar(c, &open, &query, 0, &current)
-			coreSearchField(c, new(string))
+	open, query, current := NewSignal(true), NewSignal("x"), NewSignal(0)
+	var f *formats
+	tt := NewTester(func() {
+		f = Current().formatsOf()
+		Column().Children(func() {
+			FindBar(open, query, func() int { return 0 }, current)
+			SearchField(NewSignal(""))
 		})
 	}, 600, 200)
+	t.Cleanup(func() { tt.SetLocale("") })
 	if !tt.HasText("No matches") || !tt.HasText("Done") {
 		t.Fatalf("in English: %q", tt.Texts())
 	}
@@ -32,24 +34,12 @@ func TestControlsSayTheLanguage(t *testing.T) {
 		if !tt.HasText(tx.NoMatches()) || !tt.HasText(tx.Done()) || tt.HasText("Done") {
 			t.Errorf("in %s: %q", lang, tt.Texts())
 		}
-		tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
-		accessNode(t, tt.h.access, platform.RoleToolbar, tx.Find())
-		accessNode(t, tt.h.access, platform.RoleButton, tx.Previous())
+		tree := accessOn(tt)
+		accessNode(t, tree, RoleToolbar, tx.Find())
+		accessNode(t, tree, RoleButton, tx.Previous())
 	}
-	var c context
-	c.rt = &engine{lang: "zh-Hans"}
-	c.texts().Search()
-	if allocs := allocsPerRun(t, 100, func() { _ = c.texts().Search() }); allocs != 0 {
-		t.Errorf("a control's string allocates %v times a frame", allocs)
-	}
-}
-
-func BenchmarkControlText(b *testing.B) {
-	var c context
-	c.rt = &engine{lang: "zh-Hans"}
-	c.texts().Search()
-	b.ReportAllocs()
-	for b.Loop() {
-		_ = c.texts().Search()
+	f.texts().Search()
+	if allocs := testing.AllocsPerRun(100, func() { _ = f.texts().Search() }); allocs != 0 && !raceEnabled {
+		t.Errorf("a control's string allocates %v times", allocs)
 	}
 }

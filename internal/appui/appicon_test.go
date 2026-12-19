@@ -27,7 +27,8 @@ func TestAppIconAssetsAreSquare(t *testing.T) {
 // 必须位于标题/简介的左侧，而不是只显示两行文字。
 func TestSettingsAboutShowsAppIconLeftOfCopy(t *testing.T) {
 	app, tester := testApp(t)
-	app.settings.tab = aboutTab
+	app.settings.tabSig().Set(aboutTab)
+	app.invalidate()
 	tester.Frame()
 
 	title := mustFind(t, tester, "Quaver Astra")

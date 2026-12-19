@@ -8,3 +8,5 @@ import (
 )
 
 func newBackend() platform.Backend { return web.New() }
+
+func systemFileManager() platform.FileManager { return nil }

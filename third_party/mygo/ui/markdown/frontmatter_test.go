@@ -3,12 +3,14 @@ package markdown
 import (
 	"fmt"
 	"image"
+	"image/color"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
@@ -32,6 +34,13 @@ func fmShows(tt *ui.Tester, s string) bool {
 	return slices.ContainsFunc(tt.Texts(), func(t string) bool { return strings.Contains(t, s) })
 }
 
+// fmView shows src in a view of 600 by h.
+func fmView(src string, o *Options, h float32) *ui.Tester {
+	tt := ui.NewTester(func() { View(src, o) }, 600, h)
+	tt.Frame()
+	return tt
+}
+
 func TestEnableFrontmatter(t *testing.T) {
 	for _, ext := range []parser.Extensions{0, parser.ExtMath, parser.Default} {
 		o := &Options{Extensions: ext}
@@ -52,33 +61,28 @@ func TestEnableFrontmatter(t *testing.T) {
 
 func TestFrontmatterParserOnlyView(t *testing.T) {
 	o := &Options{Extensions: parser.Default | parser.ExtFrontmatter}
-	var st *viewState
-	tt := ui.NewTester(func(c *ui.Context) {
-		el := View(c, fmDoc, o)
-		st = *ui.Local(el, stateKey{}, newState)
-	}, 600, 400)
+	tt, st := rvView(t, fmDoc, o)
 	if st.doc.Block(1).Kind != parser.Frontmatter || st.doc.Lines(1) != fmMeta {
 		t.Fatal("metadata was not parsed")
 	}
 	if fmShows(tt, "Front matter") || fmShows(tt, "Secret") || !fmShows(tt, "Some body text.") {
 		t.Errorf("parser-only view shows %q", tt.Texts())
 	}
-	o.Block = func(c *ui.Context, d *parser.Document, i int) bool {
+	o.Block = func(d *parser.Document, i int) bool {
 		if d.Block(i).Kind != parser.Frontmatter {
 			return false
 		}
-		ui.Text(c, "Custom metadata")
+		ui.Text("Custom metadata")
 		return true
 	}
-	tt.Frame()
+	tt = fmView(fmDoc, o, 400)
 	if !fmShows(tt, "Custom metadata") {
 		t.Fatal("parser-only view ignored Block")
 	}
 }
 
 func TestViewFrontmatterCollapsed(t *testing.T) {
-	o := fmOptions()
-	tt := ui.NewTester(func(c *ui.Context) { View(c, fmDoc, o) }, 600, 800)
+	tt := fmView(fmDoc, fmOptions(), 800)
 	for _, s := range []string{"Front matter", "Title", "Some body text."} {
 		if !fmShows(tt, s) {
 			t.Errorf("no %q in %q", s, tt.Texts())
@@ -89,25 +93,120 @@ func TestViewFrontmatterCollapsed(t *testing.T) {
 			t.Errorf("shows %q in %q", s, tt.Texts())
 		}
 	}
+	closed, _ := tt.Find("Front matter")
 	// The header opens and closes it.
 	toggleFrontmatter(t, tt)
 	tt.Advance(time.Second) // it opens in a moment
 	if !fmShows(tt, "title: Secret") || !fmShows(tt, "tags: [a, b]") {
 		t.Errorf("no metadata once opened, in %q", tt.Texts())
 	}
+	open, _ := tt.Find("Front matter")
+	if open.H <= closed.H {
+		t.Errorf("the block is %v high open, %v closed", open.H, closed.H)
+	}
+	if a, ok := tt.AccessByRole(ui.RoleDisclosure, "Front matter"); !ok || !a.Expanded {
+		t.Errorf("the header is not an expanded disclosure: %+v", a)
+	}
 	toggleFrontmatter(t, tt)
 	tt.Advance(time.Second)
 	if fmShows(tt, "Secret") {
 		t.Errorf("shows the metadata once closed, in %q", tt.Texts())
 	}
+	if again, _ := tt.Find("Front matter"); again.H != closed.H {
+		t.Errorf("the block is %v high closed again, %v at first", again.H, closed.H)
+	}
+}
+
+// TestViewFrontmatterLooks checks the block wears the look of a code
+// block, its background, and that its chevron points along the line
+// closed, right or left, and turns down as the block opens.
+func TestViewFrontmatterLooks(t *testing.T) {
+	for _, rtl := range []bool{false, true} {
+		tt := ui.NewTester(func() {
+			col := ui.Column().Style(style.Padding(8))
+			if rtl {
+				col.Direction(ui.RightToLeft)
+			}
+			col.Children(func() { View(fmDoc, fmOptions()) })
+		}, 300, 160)
+		tt.Frame()
+		r, _ := tt.Find("Front matter")
+		// The background of a code block's.
+		code := fmView("```\nx\n```\n", nil, 160)
+		cr, _ := code.Find("x")
+		bg := code.Image().RGBAAt(int(cr.X+200), int(cr.Y+cr.H/2))
+		got := tt.Image().RGBAAt(int(r.X+r.W/2), int(r.Y+r.H-4))
+		if d := colorDist(got.R, bg.R) + colorDist(got.G, bg.G) + colorDist(got.B, bg.B); d > 6 {
+			t.Fatalf("rtl %v: the block's background %v, want %v", rtl, got, bg)
+		}
+		// The chevron is in its square at the header's start, darker than the
+		// background (outside the corners is lighter).
+		ink := func(c color.RGBA) bool {
+			return int(bg.R)+int(bg.G)+int(bg.B)-int(c.R)-int(c.G)-int(c.B) > 90
+		}
+		th := DefaultTheme(ui.LightTheme())
+		size := th.em(1)
+		lead := r.X + 1 + th.em(th.CodeBlockPadding) - th.em(0.2)
+		if rtl {
+			lead = r.X + r.W - 1 - (th.em(th.CodeBlockPadding) - th.em(0.2)) - size
+		}
+		x0, x1 := int(lead)-1, int(lead+size)+1
+		box := func(y0, y1 int) image.Rectangle {
+			img := tt.Image()
+			var b image.Rectangle
+			for y := y0; y < y1; y++ {
+				for x := x0; x < x1; x++ {
+					if ink(img.RGBAAt(x, y)) {
+						b = b.Union(image.Rect(x, y, x+1, y+1))
+					}
+				}
+			}
+			if b.Empty() {
+				t.Fatalf("rtl %v: no chevron drawn", rtl)
+			}
+			return b
+		}
+		closed := box(int(r.Y)+2, int(r.Y)+28)
+		if closed.Dx() >= closed.Dy() {
+			t.Errorf("rtl %v: the closed chevron is %v, not pointing along the line", rtl, closed)
+		}
+		// Which way: its ends, the ink of its top rows, lie behind its tip.
+		img := tt.Image()
+		sum, n := 0, 0
+		for y := closed.Min.Y; y < closed.Min.Y+2; y++ {
+			for x := closed.Min.X; x < closed.Max.X; x++ {
+				if ink(img.RGBAAt(x, y)) {
+					sum, n = sum+x, n+1
+				}
+			}
+		}
+		if right := float32(sum)/float32(n) < float32(closed.Min.X+closed.Max.X)/2; right == rtl {
+			t.Errorf("rtl %v: the chevron in %v points the wrong way", rtl, closed)
+		}
+		toggleFrontmatter(t, tt)
+		tt.Advance(time.Second)
+		// It turns about its center, within the square of its size.
+		cy := (closed.Min.Y + closed.Max.Y) / 2
+		half := int(size/2) + 1
+		if open := box(cy-half, cy+half); open.Dx() <= open.Dy() {
+			t.Errorf("rtl %v: the open chevron is %v, not pointing down", rtl, open)
+		}
+	}
+}
+
+func colorDist(a, b uint8) int {
+	if a > b {
+		return int(a - b)
+	}
+	return int(b - a)
 }
 
 // TestViewFrontmatterHidden reads front matter without EnableFrontmatter,
 // which hides it.
 func TestViewFrontmatterHidden(t *testing.T) {
 	o := &Options{Extensions: parser.Default | parser.ExtFrontmatter}
-	tt := ui.NewTester(func(c *ui.Context) { View(c, fmDoc, o) }, 600, 800)
-	body := ui.NewTester(func(c *ui.Context) { View(c, fmBody, o) }, 600, 800)
+	tt := fmView(fmDoc, o, 800)
+	body := fmView(fmBody, o, 800)
 	for _, s := range []string{"Secret", "Front matter", "yaml", "---"} {
 		if fmShows(tt, s) {
 			t.Errorf("shows %q in %q", s, tt.Texts())
@@ -126,15 +225,14 @@ func TestViewFrontmatterHidden(t *testing.T) {
 
 func TestViewFrontmatterOff(t *testing.T) {
 	// Without the extension, it reads as CommonMark does.
-	tt := ui.NewTester(func(c *ui.Context) { View(c, fmDoc, nil) }, 600, 800)
+	tt := fmView(fmDoc, nil, 800)
 	if !fmShows(tt, "title: Secret") || fmShows(tt, "Front matter") {
 		t.Errorf("shows %q", tt.Texts())
 	}
 }
 
 func TestViewFrontmatterTOML(t *testing.T) {
-	src := "+++\ntitle = \"x\"\n+++\ntext\n"
-	tt := ui.NewTester(func(c *ui.Context) { View(c, src, fmOptions()) }, 600, 800)
+	tt := fmView("+++\ntitle = \"x\"\n+++\ntext\n", fmOptions(), 800)
 	if !fmShows(tt, "Front matter") || fmShows(tt, "toml") || fmShows(tt, `title = "x"`) {
 		t.Errorf("shows %q", tt.Texts())
 	}
@@ -148,16 +246,16 @@ func TestViewFrontmatterTOML(t *testing.T) {
 func TestViewFrontmatterBlock(t *testing.T) {
 	o := fmOptions()
 	var formats, lines []string
-	o.Block = func(c *ui.Context, d *parser.Document, i int) bool {
+	o.Block = func(d *parser.Document, i int) bool {
 		b := d.Block(i)
 		if b.Kind != parser.Frontmatter {
 			return false
 		}
 		formats, lines = append(formats, b.Info()), append(lines, d.Lines(i))
-		ui.Text(c, "meta: "+strings.ReplaceAll(strings.TrimSpace(d.Lines(i)), "\n", "; "))
+		ui.Text("meta: " + strings.ReplaceAll(strings.TrimSpace(d.Lines(i)), "\n", "; "))
 		return true
 	}
-	tt := ui.NewTester(func(c *ui.Context) { View(c, fmDoc, o) }, 600, 800)
+	tt := fmView(fmDoc, o, 800)
 	if !fmShows(tt, "meta: title: Secret; tags: [a, b]") || !fmShows(tt, "Title") || !fmShows(tt, "Some body text.") {
 		t.Errorf("shows %q", tt.Texts())
 	}
@@ -170,14 +268,14 @@ func TestViewFrontmatterBlock(t *testing.T) {
 
 	// A Block that leaves it to the view gets the style's block, or none
 	// and no room where it is hidden.
-	o.Block = func(*ui.Context, *parser.Document, int) bool { return false }
-	tt = ui.NewTester(func(c *ui.Context) { View(c, fmDoc, o) }, 600, 800)
+	o.Block = func(*parser.Document, int) bool { return false }
+	tt = fmView(fmDoc, o, 800)
 	if !fmShows(tt, "Front matter") {
 		t.Errorf("shows %q", tt.Texts())
 	}
 	o = &Options{Extensions: parser.Default | parser.ExtFrontmatter, Block: o.Block}
-	tt = ui.NewTester(func(c *ui.Context) { View(c, fmDoc, o) }, 600, 800)
-	body := ui.NewTester(func(c *ui.Context) { View(c, fmBody, o) }, 600, 800)
+	tt = fmView(fmDoc, o, 800)
+	body := fmView(fmBody, o, 800)
 	if fmShows(tt, "Front matter") || fmShows(tt, "Secret") {
 		t.Errorf("shows %q", tt.Texts())
 	}
@@ -193,33 +291,27 @@ func TestViewFrontmatterBlock(t *testing.T) {
 func TestStreamFrontmatter(t *testing.T) {
 	o := fmOptions()
 	o.Reveal = &Reveal{Unit: AtOnce}
-	var text string
-	done := false
-	tt := ui.NewTester(func(c *ui.Context) {
-		if done {
-			View(c, text, o)
-		} else {
-			Stream(c, text, o)
-		}
-	}, 600, 800)
+	text := ui.NewSignal("")
+	done := ui.NewSignal(false)
+	tt := ui.NewTester(func() { Stream(text, done, o) }, 600, 800)
 	closed := len("---\n" + fmMeta + "---\n")
 	for i := 0; i < len(fmDoc); {
 		_, n := utf8.DecodeRuneInString(fmDoc[i:])
 		i += n
-		text = fmDoc[:i]
+		text.Set(fmDoc[:i])
 		tt.Frame()
 		// Once the closing fence has come, the metadata shows as such, not
 		// as a thematic break and a heading.
 		if i >= closed && !fmShows(tt, "Front matter") {
-			t.Fatalf("after %q: shows %q", text, tt.Texts())
+			t.Fatalf("after %q: shows %q", fmDoc[:i], tt.Texts())
 		}
 		if i < closed && fmShows(tt, "Front matter") {
-			t.Fatalf("after %q: shows front matter before its closing fence, %q", text, tt.Texts())
+			t.Fatalf("after %q: shows front matter before its closing fence, %q", fmDoc[:i], tt.Texts())
 		}
 	}
-	done = true
-	tt.Frame()
-	whole := ui.NewTester(func(c *ui.Context) { View(c, fmDoc, o) }, 600, 800)
+	done.Set(true)
+	tt.Advance(time.Second)
+	whole := fmView(fmDoc, o, 800)
 	if got, want := tt.Texts(), whole.Texts(); !slices.Equal(got, want) {
 		t.Errorf("streamed shows\n%q\nwhole shows\n%q", got, want)
 	}
@@ -228,9 +320,9 @@ func TestStreamFrontmatter(t *testing.T) {
 // TestViewFrontmatterCopy checks that Copy as Markdown, with nothing
 // selected, copies the whole document, front matter included.
 func TestViewFrontmatterCopy(t *testing.T) {
-	tt := ui.NewTester(func(c *ui.Context) { View(c, fmDoc, fmOptions()) }, 600, 800)
+	tt := fmView(fmDoc, fmOptions(), 800)
 	r, _ := tt.Find("Some body text.")
-	tt.ClickAt(r.X+2, r.Y+r.H/2)
+	tt.ClickAt(ui.Point{X: r.X + 2, Y: r.Y + r.H/2})
 	tt.Key(ui.Cmd|ui.Shift, ui.KeyC)
 	if got := tt.Clipboard(); got != fmDoc {
 		t.Errorf("copied as Markdown %q, want %q", got, fmDoc)
@@ -245,7 +337,7 @@ func toggleFrontmatter(t *testing.T, tt *ui.Tester) {
 	if !ok {
 		t.Fatalf("no front matter in %q", tt.Texts())
 	}
-	tt.ClickAt(r.X+r.W/2, r.Y+12)
+	tt.ClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + 12})
 }
 
 // copied returns the representations of what the tester copied last.
@@ -269,11 +361,11 @@ func copied(t *testing.T, tt *ui.Tester) (text, html, md string) {
 // the text of r, which has n lines, to its end.
 func selectLines(tt *ui.Tester, r ui.Rect, n, from, to int) {
 	lh := r.H / float32(n)
-	x0, y0 := r.X+1, r.Y+float32(from)*lh+lh/2
-	x1, y1 := r.X+r.W-1, r.Y+float32(to)*lh-lh/2
-	tt.Press(x0, y0)
-	tt.Move(x1, y1)
-	tt.Release(x1, y1)
+	p0 := ui.Point{X: r.X + 1, Y: r.Y + float32(from)*lh + lh/2}
+	p1 := ui.Point{X: r.X + r.W - 1, Y: r.Y + float32(to)*lh - lh/2}
+	tt.Press(p0, 0)
+	tt.MoveTo(p1)
+	tt.Release(p1)
 }
 
 // TestViewFrontmatterCopyMetadata checks that the metadata selected and
@@ -281,10 +373,13 @@ func selectLines(tt *ui.Tester, r ui.Rect, n, from, to int) {
 // code block's lines selected in part do, not as front matter that the
 // HTML of a selection leaves out.
 func TestViewFrontmatterCopyMetadata(t *testing.T) {
-	tt := ui.NewTester(func(c *ui.Context) { View(c, fmDoc, fmOptions()) }, 600, 400)
+	tt := fmView(fmDoc, fmOptions(), 400)
 	toggleFrontmatter(t, tt)
 	tt.Advance(time.Second)
-	r, _ := tt.Find("title: Secret\ntags: [a, b]")
+	r, ok := tt.Find("title: Secret\ntags: [a, b]")
+	if !ok {
+		t.Fatalf("no metadata in %q", tt.Texts())
+	}
 	selectLines(tt, r, 2, 0, 2)
 	tt.Command("copy")
 	text, html, md := copied(t, tt)
@@ -308,15 +403,15 @@ func TestViewFrontmatterCopyLiteral(t *testing.T) {
 		"# a note\ntags:\n  - a\n  - b",
 		"name: \"<b>bold</b> & *more*\"",
 	} {
-		src := "---\n" + meta + "\n---\nbody\n"
-		tt := ui.NewTester(func(c *ui.Context) { View(c, src, fmOptions()) }, 600, 400)
+		tt := fmView("---\n"+meta+"\n---\nbody\n", fmOptions(), 400)
 		toggleFrontmatter(t, tt)
 		tt.Advance(time.Second)
 		r, ok := tt.Find(meta)
 		if !ok {
 			t.Fatalf("no %q in %q", meta, tt.Texts())
 		}
-		selectLines(tt, r, strings.Count(meta, "\n")+1, 0, strings.Count(meta, "\n")+1)
+		n := strings.Count(meta, "\n") + 1
+		selectLines(tt, r, n, 0, n)
 		tt.Command("copy")
 		text, html, _ := copied(t, tt)
 		if text != meta {
@@ -338,35 +433,33 @@ func TestSharedFrontmatterCopy(t *testing.T) {
 		depth := tc.depth
 		t.Run(fmt.Sprintf("%s/%d", tc.format, depth), func(t *testing.T) {
 			const meta = "# a note\nname: \"<b> & *text*\""
-			var outer *viewState
-			var inner *viewState
-			var build func(*ui.Context, int) ui.Element
-			build = func(c *ui.Context, level int) ui.Element {
+			var outer, inner *viewState
+			var build func(level int) *ViewElement
+			build = func(level int) *ViewElement {
 				if level == depth {
 					o := fmOptions()
 					o.ShareSelection = true
-					el := View(c, tc.fence+"\n"+meta+"\n"+tc.fence+"\nChild body", o)
-					inner = *ui.Local(el, stateKey{}, newState)
-					return el
+					v := View(tc.fence+"\n"+meta+"\n"+tc.fence+"\nChild body", o)
+					inner = v.st
+					return v
 				}
 				o := &Options{ShareSelection: level > 0}
-				o.Block = func(c *ui.Context, d *parser.Document, i int) bool {
+				o.Block = func(d *parser.Document, i int) bool {
 					if d.Block(i).Kind != parser.Quote {
 						return false
 					}
-					build(c, level+1)
+					build(level + 1)
 					return true
 				}
-				return View(c, "Intro\n\n> child\n\nOutro", o)
+				return View("Intro\n\n> child\n\nOutro", o)
 			}
-			tt := ui.NewTester(func(c *ui.Context) {
-				outer = *ui.Local(build(c, 0), stateKey{}, newState)
-			}, 600, 600)
+			tt := ui.NewTester(func() { outer = build(0).st }, 600, 600)
+			tt.Frame()
 			toggleFrontmatter(t, tt)
 			tt.Advance(time.Second)
 			r, ok := tt.Find(meta)
 			if !ok {
-				t.Fatal("no child metadata")
+				t.Fatalf("no child metadata in %q", tt.Texts())
 			}
 			selectLines(tt, r, 2, 0, 2)
 			tt.Command("copy")
@@ -375,8 +468,8 @@ func TestSharedFrontmatterCopy(t *testing.T) {
 				t.Errorf("metadata copied as text %q, Markdown %q, HTML %q", text, md, html)
 			}
 			parts := []ui.SelectedText{
-				rvPart(inner, rvElemOf(t, inner, 1), meta, 0, utf8.RuneCountInString(meta)),
-				rvPart(outer, rvElemOf(t, outer, 4), "Outro", 0, 5),
+				rvPart(rvElemOf(t, inner, 1), meta, 0, utf8.RuneCountInString(meta)),
+				rvPart(rvElemOf(t, outer, 4), "Outro", 0, 5),
 			}
 			if got := outer.copyMarkdown(parts); got != meta+"\n\nOutro" {
 				t.Errorf("mixed selection: %q", got)
@@ -393,11 +486,11 @@ func TestSharedFrontmatterCopy(t *testing.T) {
 // TestViewFrontmatterCopyWithBody checks that a selection of the metadata
 // and what follows it is still the HTML of its Markdown.
 func TestViewFrontmatterCopyWithBody(t *testing.T) {
-	tt := ui.NewTester(func(c *ui.Context) { View(c, fmDoc, fmOptions()) }, 600, 400)
+	tt := fmView(fmDoc, fmOptions(), 400)
 	toggleFrontmatter(t, tt)
 	tt.Advance(time.Second)
 	r, _ := tt.Find("Some body text.")
-	tt.ClickAt(r.X+2, r.Y+r.H/2)
+	tt.ClickAt(ui.Point{X: r.X + 2, Y: r.Y + r.H/2})
 	tt.Command("selectAll")
 	tt.Command("copy")
 	_, html, _ := copied(t, tt)
@@ -410,9 +503,11 @@ func TestViewFrontmatterCopyWithBody(t *testing.T) {
 // are fences of front matter, copies its HTML too: a selection is not a
 // document, whose start the parser would read as front matter.
 func TestViewCopyCodeOfRules(t *testing.T) {
-	src := "```yaml\n---\na: b\n---\nc: d\n```\n"
-	tt := ui.NewTester(func(c *ui.Context) { View(c, src, fmOptions()) }, 600, 400)
-	r, _ := tt.Find("---\na: b\n---\nc: d")
+	tt := fmView("```yaml\n---\na: b\n---\nc: d\n```\n", fmOptions(), 400)
+	r, ok := tt.Find("---\na: b\n---\nc: d")
+	if !ok {
+		t.Fatalf("no code in %q", tt.Texts())
+	}
 	selectLines(tt, r, 4, 0, 3)
 	tt.Command("copy")
 	text, html, md := copied(t, tt)
@@ -421,61 +516,5 @@ func TestViewCopyCodeOfRules(t *testing.T) {
 	}
 	if !strings.Contains(html, "a: b") {
 		t.Errorf("HTML copied %q: the code is gone", html)
-	}
-}
-
-// arrowPointsRight reports whether the arrow drawn in the left or right
-// 30 DIPs of the first 40 rows of img points right: its ends, at the top
-// of its ink, lie to the left of its tip.
-func arrowPointsRight(t *testing.T, img *image.RGBA, right bool) bool {
-	t.Helper()
-	x0, x1 := 8, 34
-	if right {
-		x0, x1 = img.Bounds().Dx()-36, img.Bounds().Dx()-8
-	}
-	box := image.Rectangle{Min: image.Pt(x1, 40), Max: image.Pt(x0, 0)}
-	for y := 8; y < 40; y++ {
-		for x := x0; x < x1; x++ {
-			c := img.RGBAAt(x, y)
-			if c.R < 200 && c.R > 90 && int(c.B)-int(c.R) < 30 {
-				box.Min.X, box.Min.Y = min(box.Min.X, x), min(box.Min.Y, y)
-				box.Max.X, box.Max.Y = max(box.Max.X, x+1), max(box.Max.Y, y+1)
-			}
-		}
-	}
-	if box.Empty() {
-		t.Fatal("no arrow found")
-	}
-	// The ink of the top rows, against the middle of the arrow.
-	sum, n := 0, 0
-	for y := box.Min.Y; y < box.Min.Y+2; y++ {
-		for x := box.Min.X; x < box.Max.X; x++ {
-			if c := img.RGBAAt(x, y); c.R < 200 {
-				sum, n = sum+x, n+1
-			}
-		}
-	}
-	return n > 0 && float64(sum)/float64(n) < float64(box.Min.X+box.Max.X)/2
-}
-
-// TestViewFrontmatterArrowRTL checks that the arrow of a collapsed block
-// points the way of the line where it is: right in a left-to-right
-// container, and left in a right-to-left one in a window that is not.
-func TestViewFrontmatterArrowRTL(t *testing.T) {
-	shot := func(rtl bool) *image.RGBA {
-		tt := ui.NewTester(func(c *ui.Context) {
-			col := ui.Column(c).Fill().Padding(8)
-			if rtl {
-				col.Direction(ui.RightToLeft)
-			}
-			col.Children(func() { View(c, fmDoc, fmOptions()) })
-		}, 300, 120)
-		return tt.Image()
-	}
-	if !arrowPointsRight(t, shot(false), false) {
-		t.Error("the arrow does not point right in a left-to-right block")
-	}
-	if arrowPointsRight(t, shot(true), true) {
-		t.Error("the arrow points right in a right-to-left block")
 	}
 }

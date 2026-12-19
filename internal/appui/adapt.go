@@ -69,6 +69,7 @@ func toPlayerSong(s backend.Song) player.Song {
 		out.AlbumPmid = s.Album.Pmid
 		out.AlbumMid = s.Album.Mid
 	}
+	out.MediaMid = s.MediaMidOf()
 	return out
 }
 
@@ -127,6 +128,7 @@ func (a apiAdapter) Resolve(mid, mediaMid string, songType int64, tier string, d
 		Degraded:  r.Degraded,
 		Size:      r.Size,
 		Token:     r.Token,
+		Mime:      r.Mime,
 	}, nil
 }
 
@@ -144,6 +146,7 @@ func (a apiAdapter) ResolveCloud(mid, fileID, name string, durationMs int64) (*p
 		Degraded:  r.Degraded,
 		Size:      r.Size,
 		Token:     r.Token,
+		Mime:      r.Mime,
 	}, nil
 }
 
@@ -199,6 +202,6 @@ func (a apiAdapter) GuessSongs(rounds int) ([]player.Song, error) {
 	return toPlayerSongs(res.Songs), nil
 }
 
-func (a apiAdapter) LikeSong(songID, writeType int64, like bool) error {
-	return a.c.SongLike(songID, writeType, like)
+func (a apiAdapter) LikeSong(songID, songType int64, like bool) error {
+	return a.c.SongLike(songID, songType, like)
 }

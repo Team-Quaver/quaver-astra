@@ -419,3 +419,169 @@ func TestStopClearsLoaded(t *testing.T) {
 		t.Fatalf("Stop left a load error: %s", e.LoadError())
 	}
 }
+
+// formatSpyBackend 记录每次 Open 收到的容器提示（decode.Source.Format）。
+type formatSpyBackend struct {
+	mu     sync.Mutex
+	opened []string
+}
+
+const formatSpyName = "astrafmtspy"
+
+func (b *formatSpyBackend) Name() string          { return formatSpyName }
+func (b *formatSpyBackend) Priority() int         { return -1 }
+func (b *formatSpyBackend) Probe() (bool, string) { return true, "records the format hint" }
+
+func (b *formatSpyBackend) Open(_ context.Context, src decode.Source, _ decode.Options) (decode.Stream, error) {
+	b.mu.Lock()
+	b.opened = append(b.opened, src.Format)
+	b.mu.Unlock()
+	return &fakeStream{total: pcm.DefaultSampleRate * 2, seekable: true}, nil
+}
+
+func (b *formatSpyBackend) formats() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.opened...)
+}
+
+// TestDecodeFormatHint 锁住 mime → 容器提示的收口：mime 是第一依据，档位 id
+// 兜底，认不出来就留空——宁可让解码器自己探测，也不要给一个错的容器名把
+// 本来能播的流钉死。
+func TestDecodeFormatHint(t *testing.T) {
+	for _, tc := range []struct {
+		mime, tier, want string
+	}{
+		{"audio/flac", "flac", "flac"},
+		{"audio/ogg", "320ogg", "ogg"},
+		{"audio/opus", "atmos71", "ogg"},
+		{"audio/mpeg", "320", "mp3"},
+		{"audio/mp4", "128", "mov,mp4,m4a,3gp,3g2,mj2"},
+		{"audio/x-m4a", "128", "mov,mp4,m4a,3gp,3g2,mj2"},
+		{"audio/aac", "128", "aac"},
+		{"audio/x-wav", "flac", "wav"},
+		// mime 缺失或被 CDN 写成通用二进制：按档位猜。
+		{"", "flac", "flac"},
+		{"", "master", "flac"},
+		{"", "atmos2", "flac"},
+		{"", "atmos51", "flac"},
+		{"", "atmos71", "ogg"}, // 7.1.4 = 12ch Opus
+		{"", "640ogg", "ogg"},
+		{"", "320", "mp3"},
+		{"application/octet-stream", "128", "mp3"},
+		// 认不出来就别给。
+		{"", "weiyun", ""},
+		{"", "", ""},
+	} {
+		if got := decodeFormatHint(tc.mime, tc.tier); got != tc.want {
+			t.Errorf("decodeFormatHint(%q, %q) = %q, want %q", tc.mime, tc.tier, got, tc.want)
+		}
+	}
+}
+
+// TestFormatHintAppliesToNextOpenOnly 提示只服务下一次 Open：第二次没给就必须
+// 空着，不能拿上一首的容器名去套下一首（错误的容器提示会把能探测出来的流
+// 钉死成打不开）。
+func TestFormatHintAppliesToNextOpenOnly(t *testing.T) {
+	spy := &formatSpyBackend{}
+	decode.Register(spy)
+	t.Cleanup(func() { decode.Unregister(formatSpyName) })
+
+	e := newEngine(liino.Config{
+		Decoder:         formatSpyName,
+		Driver:          "null",
+		RingFrames:      pcm.DefaultSampleRate,
+		PrerollFrames:   pcm.ChunkFrames,
+		PeriodFrames:    pcm.ChunkFrames / 2,
+		MonitorInterval: 5 * time.Millisecond,
+		DevicePolling:   time.Hour,
+		FadeOut:         0,
+	})
+	t.Cleanup(e.Close)
+
+	e.SetFormatHint("audio/flac", "flac")
+	if err := e.OpenURL("fake://tone", 0, 2, true); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "first open", 2*time.Second, func() bool { return len(spy.formats()) >= 1 })
+
+	if err := e.OpenURL("fake://tone", 0, 2, true); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "second open", 2*time.Second, func() bool { return len(spy.formats()) >= 2 })
+
+	got := spy.formats()
+	if got[0] != "flac" {
+		t.Fatalf("首次载入应带上容器提示，实得 %q", got[0])
+	}
+	if last := got[len(got)-1]; last != "" {
+		t.Fatalf("提示只该服务下一次 Open，第二次载入实得 %q", last)
+	}
+}
+
+// TestFormatHintConsumedOnRejectedOpen：引擎关闭/初始化失败提前返回时也必须
+// 消耗掉容器提示，否则下一首会带着上一首的错提示被钉死。
+func TestFormatHintConsumedOnRejectedOpen(t *testing.T) {
+	e := &Engine{closed: true}
+	e.SetFormatHint("audio/flac", "flac")
+	if err := e.OpenURL("fake://tone", 0, 2, true); err == nil {
+		t.Fatal("closed engine should reject OpenURL")
+	}
+	e.mu.Lock()
+	hint := e.formatHint
+	e.mu.Unlock()
+	if hint != "" {
+		t.Fatalf("OpenURL 提前返回后仍留着容器提示 %q", hint)
+	}
+}
+
+// TestRealOutputRapidSwitch 走默认输出驱动（Linux 是 PipeWire）连续切歌，
+// 且开启自适应采样率让输出会话在 44.1/48 kHz 之间反复重建。旧
+// purego-pipewire 用 pw_loop_lock 包住 pw_stream_set_active，在 PipeWire 1.6
+// 上会和内部 data loop 锁互相等待，表现就是切歌后卡在加载/无声。
+// 默认跳过；本地自检：
+//
+//	QAA_TEST_AUDIO=1 go test -run TestRealOutputRapidSwitch -v ./internal/audio/
+func TestRealOutputRapidSwitch(t *testing.T) {
+	if os.Getenv("QAA_TEST_AUDIO") != "1" {
+		t.Skip("设置 QAA_TEST_AUDIO=1 才跑真实音频设备")
+	}
+	files := []string{
+		"../../third_party/Liino/testdata/tone-44100-stereo.mp3",
+		"../../third_party/Liino/testdata/tone-48000-stereo.ogg",
+		"../../third_party/Liino/testdata/tone-48000-51.flac",
+	}
+	for _, f := range files {
+		if _, err := os.Stat(f); err != nil {
+			t.Skipf("缺少测试音频 %s", f)
+		}
+	}
+	cfg := defaultConfig(Options{AdaptiveRate: true, SwitchDeviceRate: true})
+	// 明确走真实解码后端；测试包里注册的合成 fake 优先级更高，不能让它遮住
+	// PipeWire 输出链路。
+	cfg.Decoder = "ffgo"
+	e := newEngine(cfg)
+	t.Cleanup(e.Close)
+	e.SetVolume(0)
+	e.SetFade(0, 0)
+	for i := 0; i < 18; i++ {
+		if err := e.OpenURL(files[i%len(files)], 0, 2, true); err != nil {
+			t.Fatal(err)
+		}
+		switch i % 3 {
+		case 0:
+			time.Sleep(time.Millisecond)
+		case 1:
+			time.Sleep(25 * time.Millisecond)
+		default:
+			time.Sleep(80 * time.Millisecond)
+		}
+	}
+	waitFor(t, "rapid switch load", 5*time.Second, func() bool { return e.Loaded() || e.LoadError() != "" })
+	if msg := e.LoadError(); msg != "" {
+		t.Fatalf("load failed after rapid switch: %s", msg)
+	}
+	waitFor(t, "rapid switch playing", 8*time.Second, e.IsPlaying)
+	start := e.Position()
+	waitFor(t, "rapid switch clock", 5*time.Second, func() bool { return e.Position() > start+0.1 })
+}

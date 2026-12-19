@@ -5,16 +5,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // RuleX is a vertical line at x along the plot, centered on it.
 func TestRuleX(t *testing.T) {
 	var bx ui.Rect
-	tt := ui.NewTester(func(c *ui.Context) {
-		Plot(c, Axes{}, func(area ui.Element) {
-			RuleX(c, 0.5, 4).Label("rule")
-		}).Size(400, 200)
+	tt := ui.NewTester(func() {
+		Plot(Axes{}, func(area ui.Element) {
+			RuleX(0.5, 4).Label("rule")
+		}).Style(style.Width(400), style.Height(200))
 	}, 400, 200)
 	tt.Frame()
 	if b, ok := tt.Find("rule"); !ok {

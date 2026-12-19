@@ -10,6 +10,7 @@
 | `mygo.Share` | The system's share sheet of text, a link and files |
 | `mygo.Network` | Whether it is online, and whether that costs |
 | `mygo.Power.Battery` | The battery's level, and the low power mode |
+| `mygo.Power.KeepRunning` | Time to finish work the user started once the app leaves the screen: iOS's background task, Android's short foreground service |
 | `mygo.SetBarItems` | The buttons of a window's system navigation bar |
 | `Context.SafeArea` | What covers the window's edges, to draw in the `Overlay` |
 

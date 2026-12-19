@@ -15,7 +15,7 @@ import (
 // title bar, under the translucent content.
 func TestContentWindowMaximizedMaterialFrame(t *testing.T) {
 	w := newWindow(t, mygo.WindowOptions{X: 80, Y: 80, Width: 480, Height: 320, Vibrancy: mygo.VibrancyMica,
-		Content: ui.View(func(c *ui.Context) { ui.Text(c, "native") })})
+		Content: ui.View(func() { ui.Text("native") })})
 	allOver := func() bool {
 		top, _ := frameExtension(w)
 		return top == -1

@@ -111,7 +111,7 @@ func (s *sources) resolvePackages(pkgs []string) {
 	if err != nil {
 		return
 	}
-	for _, line := range strings.Split(string(out), "\n") {
+	for line := range strings.SplitSeq(string(out), "\n") {
 		pkg, dir, ok := strings.Cut(line, " ")
 		if ok && dir != "" {
 			s.pkgDir[pkg] = dir

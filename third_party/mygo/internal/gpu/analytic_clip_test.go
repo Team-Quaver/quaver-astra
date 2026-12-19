@@ -26,7 +26,11 @@ func TestStationaryRoundedClipUsesFrameCoordinates(t *testing.T) {
 				outer := scene.Op{Kind: scene.OpPushClip, Rect: scene.Rect{W: 256, H: 256}}
 				card := scene.Op{Kind: scene.OpPushClip, Rect: scene.Rect{X: 10, Y: 10, W: 200, H: 150}, Radii: [4]float32{17, 17, 17, 17}}
 				ops := []scene.Op{outer, card}
-				wantScissor := Scissor{10, 10, 210, 160}
+				// The card's corners cover nothing beyond its rectangle:
+				// the frame's scissor rectangle cuts what it does
+				// (sharedScissor), the integer child's what the card
+				// leaves to it.
+				wantScissor := Scissor{0, 0, 256, 256}
 				if inner {
 					ops = append(ops, scene.Op{Kind: scene.OpPushClip, Rect: scene.Rect{X: 20, Y: 20, W: 120, H: 100}})
 					wantScissor = Scissor{20, 20, 140, 120}
@@ -52,7 +56,7 @@ func TestStationaryRoundedClipUsesFrameCoordinates(t *testing.T) {
 				}
 				for _, batch := range b.Batches {
 					if batch.ClipMask != 0 || batch.Scissor != wantScissor {
-						t.Fatalf("analytic card lost exact hard scissor: mask %v scissor %v, want %v", batch.ClipMask, batch.Scissor, wantScissor)
+						t.Fatalf("analytic card has mask %v scissor %v, want %v", batch.ClipMask, batch.Scissor, wantScissor)
 					}
 				}
 			})

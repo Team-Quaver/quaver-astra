@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/internal/wait"
 	win "github.com/egoist/mygo/internal/windows"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -37,14 +38,14 @@ func TestContentWindowUncloaksBeforeBecomingChild(t *testing.T) {
 	x, y := work.X+40, work.Y+40
 	parent := newWindow(t, mygo.WindowOptions{
 		X: x, Y: y, Width: 440, Height: 240, Frameless: true, AlwaysOnTop: true,
-		Content: ui.View(func(c *ui.Context) { c.Root().Background(ui.RGB(0, 0, 255)) }),
+		Content: ui.View(func() { setBackground(style.RGB(0, 0, 255)) }),
 	})
 	eventually(t, "the parent shown with its first frame", func() bool { return nativeFrameRevealed(parent) })
 
 	const width, height = 200, 120
-	view := ui.View(func(c *ui.Context) {
-		c.Root().Background(ui.Transparent)
-		ui.Box(c).Absolute().Left(80).Top(20).Size(80, 80).Background(ui.RGB(255, 0, 0))
+	view := ui.View(func() {
+		clearBackground()
+		ui.Box().Style(style.Position(style.Absolute), style.Left(80), style.Top(20), style.Width(80), style.Height(80), style.Background(style.RGB(255, 0, 0)))
 	})
 	user32 := syscall.NewLazyDLL("user32.dll")
 	getLong, setLong := user32.NewProc("GetWindowLongPtrW"), user32.NewProc("SetWindowLongPtrW")
@@ -183,7 +184,7 @@ func TestContentWindowTransparentTopLevelStaysCloakedUntilComposed(t *testing.T)
 		release = win.TestHoldReveal()
 		w = newWindow(t, mygo.WindowOptions{
 			Width: 200, Height: 120, Hidden: true, Frameless: true, Transparent: true,
-			Content: ui.View(func(c *ui.Context) { c.Root().Background(ui.RGB(255, 0, 0)) }),
+			Content: ui.View(func() { setBackground(style.RGB(255, 0, 0)) }),
 		})
 		if c, drawn := win.TestCloaked(w.NativeHandle()); !c || drawn {
 			t.Errorf("before ShowInactive: cloaked %t, drawn %t, want cloaked and undrawn", c, drawn)

@@ -42,3 +42,25 @@ func TestRegisterFontBeforeBackend(t *testing.T) {
 		t.Fatalf("the host got %q", h.fonts)
 	}
 }
+
+// A font registered before the glue started Go with its host, as an app's
+// init functions do, waits for the host.
+func TestRegisterFontBeforeHost(t *testing.T) {
+	old := current.Swap(nil)
+	t.Cleanup(func() { current.Store(old) })
+	theHost = nil
+	t.Cleanup(func() { theHost = nil; earlyFonts.fonts = nil })
+	family, err := RegisterFont([]byte("font"), "Brand")
+	if err != nil || family != "Brand" {
+		t.Fatalf("RegisterFont = %q, %v", family, err)
+	}
+	if _, err := RegisterFont([]byte("font"), ""); err == nil {
+		t.Fatal("a font with no family registered before the host")
+	}
+	h := &glueHost{}
+	theHost = h
+	registerEarlyFonts(h)
+	if len(h.fonts) != 1 || h.fonts[0] != "Brand" {
+		t.Fatalf("the host got %q", h.fonts)
+	}
+}

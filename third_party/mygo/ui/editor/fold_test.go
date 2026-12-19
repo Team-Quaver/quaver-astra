@@ -1,6 +1,9 @@
 package editor
 
 import (
+	"math/rand/v2"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -103,5 +106,62 @@ func TestFoldAtPastFolds(t *testing.T) {
 	}
 	if len(ed.folds) != before {
 		t.Fatalf("folds %v", ed.folds)
+	}
+}
+
+// foldRanges answers indent folds from one pass over the lines
+// (indentEnds) and must find the folds foldEnd finds line by line:
+// mixed tabs and spaces, blank and whitespace-only lines, brackets
+// and imports, in languages with and without them.
+func TestFoldRangesMatchesFoldEnd(t *testing.T) {
+	pieces := []string{"x", "f() {", "}", "g(", ")", "import \"a\"", "import (", "y := 1", "// c"}
+	indents := []string{"", " ", "  ", "    ", "\t", "\t ", "\t\t", "  \t"}
+	rng := rand.New(rand.NewPCG(1, 2))
+	for _, lang := range []string{"", "go"} {
+		for range 60 {
+			var b strings.Builder
+			for n := 1 + rng.IntN(40); n > 0; n-- {
+				switch rng.IntN(8) {
+				case 0:
+					b.WriteString("\n")
+				case 1:
+					b.WriteString(indents[rng.IntN(len(indents))] + "\n")
+				default:
+					b.WriteString(indents[rng.IntN(len(indents))] + pieces[rng.IntN(len(pieces))] + "\n")
+				}
+			}
+			text := strings.TrimSuffix(b.String(), "\n")
+			if rng.IntN(2) == 0 {
+				text += "\n"
+			}
+			ct := newEditorTest(t, lang, text)
+			ed := &ct.st.ed
+			r := &ed.view.text
+			// The folds as foldRanges found them before indentEnds:
+			// foldEnd, scanning forward, for every line.
+			var want []fold
+			var wantDepths []int
+			var stack []fold
+			for line := 0; line < r.LineCount()-1; line++ {
+				for len(stack) > 0 && stack[len(stack)-1].end < line {
+					stack = stack[:len(stack)-1]
+				}
+				if !ed.foldable(line) {
+					if _, ok := ed.trailingOpener(line, r.Line(line)); !ok {
+						continue
+					}
+				}
+				if end, ok := ed.foldEnd(line); ok {
+					f := fold{line, end}
+					want = append(want, f)
+					wantDepths = append(wantDepths, len(stack)+1)
+					stack = append(stack, f)
+				}
+			}
+			got, depths := ed.foldRanges()
+			if !slices.Equal(got, want) || !slices.Equal(depths, wantDepths) {
+				t.Fatalf("%q in %q: folds %v at %v, want %v at %v", text, lang, got, depths, want, wantDepths)
+			}
+		}
 	}
 }

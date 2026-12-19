@@ -1,0 +1,25 @@
+// Package transitions has elements' transitions as the old ui made them:
+// ui.ElementTransition literals, which become ui.Transition attributes
+// animating what they animated, and one with a Motion, left to do.
+package transitions
+
+import (
+	"time"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+func rows(items []string) {
+	for _, it := range items {
+		// Naming nothing, it animated position, size, colors and shadows,
+		// over 200 ms easing out.
+		ui.Row().Key(it).Style(ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut}, Position: true, Size: true, Colors: true, Shadow: true}), s.Padding(4))
+	}
+	ui.Box().Style(ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 300, Ease: ui.Linear}, Colors: true, Shadow: true}))
+	ui.Box().Style(ui.Animate(&ui.Transition{Animation: ui.Snappy, ExitDuration: 100, Height: true}))
+	// TODO(mygo 1.0): transitions are the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…), in 1.0
+	// TODO(mygo 1.0): an element's transition is the attribute ui.Animate(&ui.Transition{…}), with s.Enter(…) and s.Exit(…) in 1.0: as the old one, name Position, Size, Colors and Shadow where it named nothing, and give it Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: ui.EaseOut} where it had no Duration (see docs/ui/migration.md#animation)
+	// TODO(mygo 1.0): ui.Motion is gone: an element enters and exits with the attributes s.Enter(…) and s.Exit(…), animated by ui.Animate(…) (see docs/ui/migration.md#animation)
+	ui.Box().Transition(ui.ElementTransition{Enter: &ui.Motion{}})
+}

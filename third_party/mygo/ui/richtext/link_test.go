@@ -3,17 +3,20 @@ package richtext
 import (
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 func linkTester(t *testing.T, doc *Document, width int) (*ui.Tester, *[]string) {
 	t.Helper()
 	opened := new([]string)
-	tt := ui.NewTester(func(c *ui.Context) {
-		EditorBase(c, doc, EditorOptions{OnLink: func(url string) {
-			*opened = append(*opened, url)
-		}}).Fill()
-	}, width, 200)
+	tt := ui.NewTester(func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			EditorBase(doc, EditorOptions{OnLink: func(url string) {
+				*opened = append(*opened, url)
+			}})
+		})
+	}, float32(width), 200)
 	tt.Frame()
 	return tt, opened
 }
@@ -32,8 +35,8 @@ func linkCaret(t *testing.T, doc *Document, tt *ui.Tester, i int) ui.Rect {
 
 func hoverLink(t *testing.T, tt *ui.Tester, x, y float32, want string) {
 	t.Helper()
-	tt.Move(x, y)
-	if got := tt.Cursor(); (got == ui.CursorPointer) != (want != "") {
+	tt.MoveTo(ui.Point{X: x, Y: y})
+	if got := tt.Cursor(); (got == style.CursorPointer) != (want != "") {
 		t.Fatalf("hover at (%v, %v) has cursor %v, want link %q", x, y, got, want)
 	}
 }
@@ -42,7 +45,7 @@ func clickLink(t *testing.T, tt *ui.Tester, opened *[]string, x, y float32, want
 	t.Helper()
 	hoverLink(t, tt, x, y, want)
 	before := len(*opened)
-	tt.ClickAt(x, y)
+	tt.ClickAt(ui.Point{X: x, Y: y})
 	if want == "" {
 		if len(*opened) != before {
 			t.Fatalf("click at (%v, %v) opened %q", x, y, (*opened)[before:])
@@ -73,8 +76,8 @@ func TestRichTextWrappedLinkHitBounds(t *testing.T) {
 	const url = "https://example.com"
 	doc := NewDocument(TextOf(Paragraph{Runs: []Run{{Text: "abcdefghij", Attributes: Attributes{Link: url}}}}))
 	tt, opened := linkTester(t, doc, 55)
-	tt.Press(1, 1)
-	tt.Release(1, 1)
+	tt.Press(ui.Point{X: 1, Y: 1}, 0)
+	tt.Release(ui.Point{X: 1, Y: 1})
 	first := linkCaret(t, doc, tt, 0)
 	wrapped := -1
 	for i := 1; i <= 10; i++ {
@@ -92,8 +95,8 @@ func TestRichTextWrappedLinkHitBounds(t *testing.T) {
 	firstY := first.Y + first.H/2
 	hoverLink(t, tt, center, firstY, url)
 	beforeOpened := len(*opened)
-	tt.Press(center, firstY)
-	tt.Release(center, firstY)
+	tt.Press(ui.Point{X: center, Y: firstY}, 0)
+	tt.Release(ui.Point{X: center, Y: firstY})
 	if got := (*opened)[beforeOpened:]; len(got) != 1 || got[0] != url {
 		t.Fatalf("click on the first line opened %q, want %q", got, url)
 	}
@@ -130,7 +133,7 @@ func TestRichTextComposedLinkHitBounds(t *testing.T) {
 	nextEnd := linkCaret(t, doc, tt, 9)
 	// Focus the editor, place caret inside the first link, and start an active composition.
 	lineY := before.Y + before.H/2
-	tt.ClickAt(end.X+40, lineY)
+	tt.ClickAt(ui.Point{X: end.X + 40, Y: lineY})
 	doc.SetSelection(2, 2)
 	tt.Frame()
 	tt.Compose("你好", 2)

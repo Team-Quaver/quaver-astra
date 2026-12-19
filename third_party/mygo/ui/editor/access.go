@@ -2,6 +2,7 @@ package editor
 
 import (
 	"sort"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/internal/platform"
 )
@@ -16,7 +17,7 @@ import (
 // accessView returns the part of the content the last frame showed, and
 // false when it did not paint the editor as built, as one out of view.
 func (ed *editor) accessView() (y0, y1 float64, ok bool) {
-	if ed.r.W <= 0 || ed.r.H <= 0 || ed.paintedBuild != ed.builds {
+	if ed.r.W <= 0 || ed.r.H <= 0 {
 		return 0, 0, false
 	}
 	if ed.o.fitContent {
@@ -26,25 +27,26 @@ func (ed *editor) accessView() (y0, y1 float64, ok bool) {
 }
 
 // accessBox returns where a part of the content from top, height high,
-// shows in the window, across the text right of the gutter, and false
+// shows in the window, across the text right of the gutter, the editor
+// showing at field (its node's bounds, as the tree is read), and false
 // when it is out of the view, y0 to y1.
-func (ed *editor) accessBox(top, height, y0, y1 float64) (platform.RectF, bool) {
+func (ed *editor) accessBox(field platform.RectF, top, height, y0, y1 float64) (platform.RectF, bool) {
 	if height <= 0 || top+height <= y0 || top >= y1 {
 		return platform.RectF{}, false
 	}
 	return platform.RectF{
-		X: float64(ed.r.X + ed.gutterW), Y: float64(ed.r.Y) + top - ed.scrollY,
+		X: field.X + float64(ed.gutterW), Y: field.Y + top - ed.scrollY,
 		W: float64(max(ed.r.W-ed.gutterW, 0)), H: height,
 	}, true
 }
 
 // lineBoxes returns the boxes of the lines in view from first to last,
-// numbered from first, as the lines of a Value starting at first: a new
-// slice, which the tree keeps. A run of lines collapsed has one box: the
-// separator of a diff standing for it, or the line a fold hides it under,
-// so that a range in it shows where it is folded rather than as the
-// whole editor.
-func (ed *editor) lineBoxes(first, last int) []platform.AccessLineBox {
+// the editor showing at field, numbered from first, as the lines of a
+// Value starting at first: a new slice, which the tree keeps. A run of
+// lines collapsed has one box: the separator of a diff standing for it,
+// or the line a fold hides it under, so that a range in it shows where
+// it is folded rather than as the whole editor.
+func (ed *editor) lineBoxes(field platform.RectF, first, last int) []platform.AccessLineBox {
 	y0, y1, ok := ed.accessView()
 	if !ok {
 		return nil
@@ -71,7 +73,7 @@ func (ed *editor) lineBoxes(first, last int) []platform.AccessLineBox {
 	separators := func(blks []block, top float64) {
 		for i := range blks {
 			if b := &blks[i]; b.kind == blockSeparator && b.to > b.from {
-				if box, ok := ed.accessBox(top, float64(b.height), y0, y1); ok {
+				if box, ok := ed.accessBox(field, top, float64(b.height), y0, y1); ok {
 					add(b.from, b.to-1, box)
 				}
 			}
@@ -96,7 +98,7 @@ func (ed *editor) lineBoxes(first, last int) []platform.AccessLineBox {
 		}
 		folded = nil
 		prev = platform.RectF{}
-		if box, ok := ed.accessBox(g.rows, g.below-g.rows, y0, y1); ok {
+		if box, ok := ed.accessBox(field, g.rows, g.below-g.rows, y0, y1); ok {
 			add(line, line, box)
 			prev = box
 		}
@@ -128,7 +130,7 @@ func (ed *editor) accessLines(parent *platform.AccessNode, add func(platform.Acc
 		for i := range blks {
 			b := &blks[i]
 			if b.kind == blockDeleted && b.hunk < len(d.deletedTops) {
-				ed.accessDeleted(s, b, top, y0, y1, parent.ID, add)
+				ed.accessDeleted(s, b, top, y0, y1, parent, add)
 			}
 			top += float64(b.height)
 		}
@@ -159,7 +161,7 @@ func (ed *editor) accessLines(parent *platform.AccessNode, add func(platform.Acc
 		above, below := h.blocksOf(line)
 		blocks(above, g.top)
 		if own && !g.hidden {
-			if box, ok := ed.accessBox(g.rows, g.below-g.rows, y0, y1); ok {
+			if box, ok := ed.accessBox(parent.Bounds, g.rows, g.below-g.rows, y0, y1); ok {
 				role := platform.RoleText
 				if s.hunkOf(line) >= 0 {
 					role = platform.RoleInsertion
@@ -183,7 +185,7 @@ func (ed *editor) accessLines(parent *platform.AccessNode, add func(platform.Acc
 // the same number: those from the
 // first whose top is in view, found by halves, as a run as long as a file
 // deleted is not walked from its first line.
-func (ed *editor) accessDeleted(s *diffSide, b *block, top, y0, y1 float64, parent uint64, add func(platform.AccessNode)) {
+func (ed *editor) accessDeleted(s *diffSide, b *block, top, y0, y1 float64, parent *platform.AccessNode, add func(platform.AccessNode)) {
 	d := s.d
 	tops := d.deletedTops[b.hunk]
 	if len(tops) < b.to-b.from {
@@ -192,7 +194,7 @@ func (ed *editor) accessDeleted(s *diffSide, b *block, top, y0, y1 float64, pare
 	lh := float64(ed.view.lineHeight)
 	first := b.from + max(0, sort.Search(b.to-b.from, func(i int) bool { return top+tops[i] > y0 })-1)
 	for line := first; line < b.to && top+tops[line-b.from] < y1; line++ {
-		box, ok := ed.accessBox(top+tops[line-b.from], float64(d.oldView.heights.wraps.rows(line))*lh, y0, y1)
+		box, ok := ed.accessBox(parent.Bounds, top+tops[line-b.from], float64(d.oldView.heights.wraps.rows(line))*lh, y0, y1)
 		if !ok {
 			continue
 		}
@@ -201,7 +203,7 @@ func (ed *editor) accessDeleted(s *diffSide, b *block, top, y0, y1 float64, pare
 			n = pt.fileLine(true, line) + 1
 		}
 		add(platform.AccessNode{
-			ID: lineNodeID(parent, true, line), Role: platform.RoleDeletion, Bounds: box,
+			ID: lineNodeID(parent.ID, true, line), Role: platform.RoleDeletion, Bounds: box,
 			Label: d.oldView.text.Line(line), Description: ed.texts.OldLine(n),
 		})
 	}
@@ -222,4 +224,30 @@ func lineNodeID(parent uint64, deleted bool, line int) uint64 {
 	x *= 0x94d049bb133111eb
 	x ^= x >> 31
 	return max(x, 1)
+}
+
+// accessibility describes the editor to assistive technology, while it
+// reads the window: a text area with its text, the newest selection in
+// runes, and where its lines in view are.
+func (ed *editor) accessibility(n *platform.AccessNode) {
+	n.States |= platform.AccessMultiline
+	if ed.o.readOnly {
+		n.States |= platform.AccessReadOnly
+	}
+	r := &ed.view.text
+	if r.Len() > 4<<20 {
+		// Assistive technology gets the lines in view of a very large text.
+		last := min(r.LineCount()-1, ed.anchorLine+200)
+		n.Value = ed.slice(r.LineStart(ed.anchorLine), r.LineEnd(last))
+		n.LineBoxes = ed.lineBoxes(n.Bounds, ed.anchorLine, last)
+		return
+	}
+	n.Value = r.String()
+	n.LineBoxes = ed.lineBoxes(n.Bounds, 0, r.LineCount()-1)
+	p := ed.primary()
+	n.SelStart = utf8.RuneCountInString(n.Value[:min(p.start(), len(n.Value))])
+	n.SelEnd = n.SelStart + utf8.RuneCountInString(n.Value[min(p.start(), len(n.Value)):min(p.end(), len(n.Value))])
+	if n.Placeholder == "" {
+		n.Placeholder = ed.o.placeholder
+	}
 }

@@ -9,7 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 )
 
 // What a language server gives an editor, as Zed shows it: completions,
@@ -95,6 +95,10 @@ type Inlay struct {
 	// a blame: the caret stays before it and a selection to the end of
 	// the line does not cover it, as for a suggestion.
 	Trailing bool
+	// Suffix marks a hint on the text before it, as an inferred type: the
+	// caret at Offset stays before it. Without it the caret is after, as
+	// for a parameter's name, which leads the text that follows.
+	Suffix bool
 	// Ellipsis shortens trailing text to the room left on its last display
 	// row rather than wrapping it onto another row. Empty disables elision.
 	Ellipsis string
@@ -339,7 +343,7 @@ type hover struct {
 	shown   bool
 	start   int
 	end     int
-	build   func(c *ui.Context)
+	build   func()
 	text    string
 	asked   int // the offset a request was made for
 	restAt  time.Time
@@ -412,7 +416,7 @@ func (ed *editor) diagnosticsAt(off int) []Diagnostic {
 }
 
 // SeverityColor returns the color of diagnostics of a severity.
-func (ct *Theme) SeverityColor(s Severity) ui.Color {
+func (ct *Theme) SeverityColor(s Severity) style.Color {
 	switch s {
 	case SeverityWarning:
 		return ct.Warning
@@ -513,7 +517,7 @@ func (ed *editor) setInlays(hints []Inlay) {
 		if h.Trailing {
 			kind = inlayTrailing
 		}
-		ed.view.inlays = append(ed.view.inlays, inlay{at: h.Offset, text: h.Text, kind: kind, ellipsis: h.Ellipsis})
+		ed.view.inlays = append(ed.view.inlays, inlay{at: h.Offset, text: h.Text, kind: kind, suffix: h.Suffix, ellipsis: h.Ellipsis})
 	}
 	sortInlays(ed.view.inlays)
 	ed.view.inlaysChanged(old)

@@ -9,6 +9,12 @@ private final class PlayerView: UIView {
     var observers: [NSKeyValueObservation] = []
     var timeObserver: Any?
     var ended = false
+    // What was asked of it: the player's own rate is 0 while it stands still,
+    // and setting it plays.
+    var playing = false
+    var rate: Float = 1
+
+    func update() { player.rate = playing ? rate : 0 }
 
     func send() {
         let item = player.currentItem
@@ -57,13 +63,15 @@ final class VideoPlayerPlugin: NSObject, MyGoPlugin {
             guard let v else { return }
             if v.loop {
                 v.player.seek(to: .zero)
-                v.player.play()
+                v.update()
             } else {
                 v.ended = true
+                v.playing = false
                 v.send()
             }
         }
-        if args["autoPlay"] as? Bool ?? false { v.player.play() }
+        v.playing = args["autoPlay"] as? Bool ?? false
+        v.update()
     }
 
     func call(_ method: String, _ args: [String: Any], _ reply: @escaping PluginReply) {
@@ -73,15 +81,22 @@ final class VideoPlayerPlugin: NSObject, MyGoPlugin {
         }
         switch method {
         case "play":
+            // From the start again after the end, as on Android.
+            if v.ended { v.player.seek(to: .zero) }
             v.ended = false
-            v.player.play()
-        case "pause": v.player.pause()
+            v.playing = true
+            v.update()
+        case "pause":
+            v.playing = false
+            v.update()
         case "seek":
             v.ended = false
             let ms = args["ms"] as? Double ?? Double(args["ms"] as? Int ?? 0)
             v.player.seek(to: CMTime(seconds: ms / 1000, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         case "volume": v.player.volume = Float(args["volume"] as? Double ?? 1)
-        case "rate": v.player.rate = Float(args["rate"] as? Double ?? 1)
+        case "rate":
+            v.rate = Float(args["rate"] as? Double ?? 1)
+            v.update()
         case "dispose":
             v.player.pause()
             if let t = v.timeObserver { v.player.removeTimeObserver(t) }

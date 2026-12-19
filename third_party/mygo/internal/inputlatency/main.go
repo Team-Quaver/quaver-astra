@@ -2,7 +2,7 @@
 // native UI on macOS: from when an event arrives to when the frame showing
 // it reaches the display. It needs a desktop session.
 //
-//	go run ./internal/inputlatency [-mode type,scroll,drag,anim] [-runs 8] [-events 300]
+//	go run ./internal/inputlatency [-mode type,scroll,drag,anim] [-runs 8] [-events 300] [-glass]
 //
 // Each run is a process of its own with a window of native UI, shown
 // without activating the app, so it takes neither the keyboard nor the
@@ -58,10 +58,11 @@ func main() {
 	x := flag.Int("x", 0, "where the window opens, as WindowOptions.X")
 	y := flag.Int("y", 0, "where the window opens, as WindowOptions.Y")
 	boxes := flag.Int("boxes", 30, "how many boxes heavy draws")
+	onGlass := flag.Bool("glass", false, "put the content on a pane of the system's glass (macOS 26 and later)")
 	child := flag.String("run", "", "run one measurement of this mode in this process, printing its figures")
 	flag.Parse()
 	if *child != "" {
-		if err := measure(*child, *events, *warmup, *x, *y, *boxes); err != nil {
+		if err := measure(*child, *events, *warmup, *x, *y, *boxes, *onGlass); err != nil {
 			fmt.Fprintln(os.Stderr, "inputlatency:", err)
 			os.Exit(1)
 		}
@@ -76,7 +77,7 @@ func main() {
 		var all []figures
 		for i := range *runs {
 			out, err := exec.Command(self, "-run", mode, "-events", strconv.Itoa(*events), "-warmup", strconv.Itoa(*warmup),
-				"-x", strconv.Itoa(*x), "-y", strconv.Itoa(*y), "-boxes", strconv.Itoa(*boxes)).Output()
+				"-x", strconv.Itoa(*x), "-y", strconv.Itoa(*y), "-boxes", strconv.Itoa(*boxes), "-glass="+strconv.FormatBool(*onGlass)).Output()
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "inputlatency: %s run %d: %v\n", mode, i+1, err)
 				os.Exit(1)

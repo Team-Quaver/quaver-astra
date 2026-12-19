@@ -31,6 +31,13 @@ export function omitRepositoryOnly(tree: Root) {
   })
 }
 
+const cliCommandVersion = /(github\.com\/egoist\/mygo\/cmd\/mygo@)v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]*[0-9A-Za-z])?/g
+
+/** Rewrites pinned `cmd/mygo@v...` commands in docs to the given version. */
+export function rewriteCliVersion(source: string, version?: string): string {
+  return version ? source.replace(cliCommandVersion, `$1v${version}`) : source
+}
+
 /** Links between docs stay on the site; links to repository files go to GitHub. */
 export function rewriteHref(href: string, file: string, links: LinkOptions, markdown = false) {
   if (/^[a-z][a-z0-9+.-]*:|^\/\/|^#|^\//i.test(href)) return href

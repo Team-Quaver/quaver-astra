@@ -61,7 +61,10 @@ func setupSavePanel(panel id, title, message, button, defaultPath string, filter
 			send(panel, "setDirectoryURL:", uintptr(fileURL(defaultPath)))
 		} else {
 			send(panel, "setDirectoryURL:", uintptr(fileURL(filepath.Dir(defaultPath))))
-			send(panel, "setNameFieldStringValue:", uintptr(nsString(filepath.Base(defaultPath))))
+			// The name goes in after the types the panel allows: given
+			// them after it, an expanded panel showing extensions adds
+			// the type's to the name again ("Untitled.txt.txt").
+			defer send(panel, "setNameFieldStringValue:", uintptr(nsString(filepath.Base(defaultPath))))
 		}
 	}
 	var exts, mimes []string

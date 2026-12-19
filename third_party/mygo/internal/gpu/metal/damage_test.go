@@ -47,8 +47,18 @@ func TestPartialFramesMatchWhole(t *testing.T) {
 		if partial < frames/3 {
 			t.Errorf("wide %v: %d frames of %d drawn in part", wide, partial, frames)
 		}
+		// Most ops of a frame are the last one's, which the builder took
+		// from it (gpu.Builder.Differ).
+		if partialReplayed == 0 {
+			t.Errorf("wide %v: no op was replayed", wide)
+		}
+		t.Logf("wide %v: %d ops replayed", wide, partialReplayed)
+		partialReplayed = 0
 	}
 }
+
+// partialReplayed counts the ops partialFrames's frames replayed.
+var partialReplayed int
 
 // partialFrames draws frames of s, changed by change before each but the
 // first, into three targets in turn, each only where it changed, and
@@ -67,6 +77,16 @@ func partialFrames(t *testing.T, r *Renderer, s *scene.Scene, wide bool, frames 
 	cur := r.cur
 	r.forgetFrames()
 	defer r.forgetFrames()
+	// The frames drawn whole, to compare with, by a renderer of their own:
+	// r's builder replays the last frame it built (gpu.Builder.Differ).
+	ref, err := newRenderer()
+	if err != nil {
+		unavailable(t, err)
+	}
+	defer ref.Release()
+	if wide && !ref.SetWide(true) {
+		t.Skip("no float16 drawables")
+	}
 	var targets [3]id
 	pool(func() {
 		for i := range targets {
@@ -109,6 +129,7 @@ func partialFrames(t *testing.T, r *Renderer, s *scene.Scene, wide bool, frames 
 				err = e
 				return
 			}
+			partialReplayed += r.b.Replayed
 			part = "whole"
 			if r.redrew == redrewPart {
 				partial++
@@ -125,7 +146,7 @@ func partialFrames(t *testing.T, r *Renderer, s *scene.Scene, wide bool, frames 
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := renderRaw(t, r, s, wide)
+		want := renderRaw(t, ref, s, wide)
 		if n := differing(got, want); n != 0 {
 			var at []string
 			for i := range got {

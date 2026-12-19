@@ -142,7 +142,7 @@ func (a *Atlas) ResetTransient() {
 func (a *Atlas) Put(x, y, w, h int, src []byte, stride int) {
 	bpp := a.BPP
 	row := w * bpp
-	for j := 0; j < h; j++ {
+	for j := range h {
 		i := ((y+j)*a.W + x) * bpp
 		copy(a.Pix[i:][:row], src[j*stride:][:row])
 		if x+w < a.W {

@@ -108,6 +108,26 @@ mygo.NewNotification(mygo.NotificationOptions{
 }).Show()
 ```
 
+`Level` 设定通知打扰用户的程度。默认的 `mygo.NotificationActive` 会显示横幅并播放声音。`mygo.NotificationPassive` 把通知直接放进系统的通知历史，不显示横幅，也不播放声音，应用在前台时也是如此：适合已经在自己的窗口里提醒过用户的应用，例如托盘应用的面板（专注模式不会把它挡住），同时仍为离开过的用户留下每个事件。不这样做的话，用户会看到两次提醒：
+
+```go
+showAlertPanel(event) // the app's own alert
+mygo.NewNotification(mygo.NotificationOptions{
+	ID:    "event:" + event.ID,
+	Title: "Blocked",
+	Body:  event.Summary,
+	Level: mygo.NotificationPassive, // to Notification Center only
+}).Show()
+```
+
+| 级别 | macOS 12+、iOS 15+ | Android | Windows | Linux |
+| --- | --- | --- | --- | --- |
+| `NotificationActive` | `interruptionLevel` 为 active：横幅和声音 | 默认渠道 | 气泡，显示为 toast | 通知 |
+| `NotificationPassive` | `interruptionLevel` 为 passive：只进通知中心 | 最低重要性的渠道：只在通知栏里，没有状态栏图标、声音或弹出 | 没有声音的气泡：它的 toast 仍会弹出，因为气泡没有只进历史的模式 | 忽略：通知 |
+| `NotificationTimeSensitive` | `interruptionLevel` 为 time-sensitive：穿过允许它的专注模式，需要 `com.apple.developer.usernotifications.time-sensitive` 权限 | 同 active | 同 active | 忽略：通知 |
+
+更早的 macOS 和 iOS 版本忽略该级别。
+
 ### macOS 上的发送者头像
 
 在 macOS 12 及更高版本上，收到的私信可以提供发送者，从而显示一个醒目的头像，并附上应用的小图标：
@@ -125,6 +145,8 @@ mygo.NewNotification(mygo.NotificationOptions{
 `Sender.ID` 是应用内部的发送者标识，MyGo 不会将其当作电子邮件地址或电话号码。`Name` 默认为 `Title`。`Avatar` 保存 PNG、JPEG 或 SVG 等编码后的图像数据，macOS 会先将其光栅化为 PNG，再用于向 SiriKit 提交消息信息（donation）。图像由应用获取，是否将发送者和消息内容共享给系统也由应用决定。`NewNotification` 会复制发送者信息和图像，因此应用可以重用原缓冲区。`Group` 指定对话标识，未指定时使用通知 ID。此 API 仅用于收到的私信，不适用于群聊或发出的消息。通信通知的布局由 macOS 决定，副标题显示在消息正文上方。
 
 为应用的 Apple App ID 启用 **Communication Notifications**，并把 `INSendMessageIntent` 添加到 `macos.infoPlist.NSUserActivityTypes`。使用 `com.apple.developer.usernotifications.communication` 签名，并嵌入匹配的描述文件，即使通过 Developer ID 分发也要如此：设置 `macos.provisioningProfile`，`mygo build` 会在签名前把它复制到 `Contents/embedded.provisionprofile`（见[描述文件](distribution.md#描述文件)）。描述文件必须授权应用的标识符、证书和各项权限。不要给 ad-hoc 构建添加这项受限权限：macOS 可能拒绝启动它。
+
+`mygo.NotificationSendersSupported()` 以只读方式报告当前运行的应用包是否具备发送者头像所需的授权与 `NSUserActivityTypes`（含 `INSendMessageIntent`）配置，不会触发权限弹窗；在其他平台返回 `false`。
 
 MyGo 会先检查签名中的授权，再向 SiriKit 提交收到的消息信息，并更新通知内容。如果缺少所需授权、发送者信息不完整、头像无效，或提交信息、转换内容失败，则回退为普通通知。Windows、Linux 和其他不支持的平台仍按原有方式显示通知。无论采用哪种方式，ID、声音、分组、点击处理器、`Close` 和 `ClearNotifications` 都遵循同一套通知生命周期。
 
@@ -157,7 +179,17 @@ mygo.Shell.PreviewItem(path)                   // Quick Look, as the space bar d
 mygo.Shell.Beep()
 ```
 
-`TrashItem` 从不永久删除：某项无法移入废纸篓时，它就会失败，并把该项留在原处。在 Windows 上，这指的是大到回收站放不下的项，或位于没有回收站的驱动器上的项（网络共享和许多可移动驱动器就是如此），否则 Windows 会不经询问就删除它。
+要在文件管理器中选中文件或目录，并在失败时提示用户，可以使用 `RevealItem`。相对路径以当前工作目录为准。路径为空或目标不存在时，调用会在请求发给文件管理器之前返回错误。
+
+```go
+if err := mygo.Shell.RevealItem(path); err != nil {
+	log.Printf("Cannot show %q in its folder: %v", path, err)
+}
+```
+
+返回 `nil` 表示系统已接受请求，此时 Finder 或资源管理器可能还在打开窗口。Linux 桌面不支持 `org.freedesktop.FileManager1.ShowItems` 时，只要成功打开父目录，即使没有选中目标也会返回 `nil`。文件管理器拒绝请求或打开父目录失败时会返回错误。在手机和浏览器中，返回的错误与 `errors.ErrUnsupported` 匹配。
+
+某项无法移入废纸篓时，`TrashItem` 会失败，并把该项留在原处。在 Windows 上，这指的是大到回收站放不下的项，或位于没有回收站的驱动器上的项（网络共享和许多可移动驱动器就是如此），否则 Windows 会不经询问就删除它。少数情况下 Windows 仍会把它永久删除，这时 `TrashItem` 会失败，并说明该项已被删除。
 
 `PreviewItem` 在 Quick Look 面板中显示文件，即 Finder 用空格键打开的预览：面板会一直打开，直到用户关闭它；再次请求会替换它当前显示的项。它只在 macOS 上可用；其他平台返回 `ErrUnsupported`。面板不是模态的：应用继续运行，调用在项设置好后返回。
 
@@ -200,6 +232,29 @@ go func() {
 | Linux | 菜单显示的桌面条目（不是 `NoDisplay`、`Hidden` 或为其他桌面准备的） | 桌面文件 ID，如 `org.gnome.Nautilus.desktop` | 该桌面条目 |
 
 从其他 goroutine 调用 `InstalledApps` 不会阻塞主线程，通常几十毫秒即可返回。每个图标的绘制需要占用主线程几毫秒，因此只应绘制可见项的图标，并缓存结果。
+
+### 启动新进程
+
+当 `Args` 和 `Dir` 为空且 `Env` 为 nil 时，`Shell.LaunchAppWithOptions(app, opts)` 的行为与 `LaunchApp` 相同。指定其中任一选项，即使只设置 `Env: []string{}`，也会请求启动新进程。要直接按路径启动，无需列出已安装的应用，可以使用 `LaunchExecutable`。即使所有选项都为零值，它也会启动新进程。
+
+```go
+opts := mygo.LaunchOptions{
+	Args: []string{"--open", "meeting notes.txt"},
+	Env:  append(os.Environ(), "EDITOR_MODE=review"),
+	Dir:  projectDir,
+}
+err := mygo.Shell.LaunchExecutable(editorPath, opts)
+```
+
+可执行文件的相对路径以调用方的工作目录为基准。MyGo 不搜索 `PATH`。每个参数都作为单独的值传给程序，不经过 shell 展开。省略程序名，也无需像在终端中那样给参数加引号。
+
+`Env` 遵循 Go 的 `os/exec` 规则。nil 切片继承当前环境，此时设置 `Dir` 还会在 macOS 和 Linux 上更新 `PWD`。非 nil 切片用给定的 `KEY=value` 列表替换环境，每个键以最后一个值为准。空切片不继承任何变量。Windows 会补上缺失的 `SYSTEMROOT`。请在可信的 Go 代码中选择可执行文件和传给它的变量。
+
+- **macOS** 支持可执行文件和 `.app` 包。`.app` 包经 LaunchServices 作为新实例启动（同 `open -n`），以自己的身份申请隐私权限。它从 `/` 启动，所以设置 `Dir` 会返回匹配 `errors.ErrUnsupported` 的错误，需要工作目录时请启动 `Contents/MacOS` 中的可执行文件。它的 `Env` 会加到环境中，而不是替换环境。调用在应用向 LaunchServices 报到后返回，期间不占用主线程。可执行文件直接运行，不会请求焦点。激活正在运行的应用无法更改其参数、环境或工作目录。
+- **Windows** 需要 `.exe` 文件的路径。Go 按常见的 `CommandLineToArgvW` 规则为参数加引号。开始菜单项、快捷方式和批处理文件无法使用这些选项。
+- **Linux** 需要可执行文件本身。对于 `.desktop` 条目，请使用 `LaunchApp`。MyGo 将其 `Exec` 行和 D-Bus 激活交给 GIO 处理。
+
+不支持的目标会返回匹配 `errors.ErrUnsupported` 的错误。调用会报告启动错误，返回时无需等待进程退出。程序自身可能将请求转发给已运行的实例后退出。
 
 ## 显示器
 
@@ -247,7 +302,7 @@ p.HighContrast       // the desktop asks for more contrast
 p.TextScale          // how many times larger text should be; 1 is the usual size
 ```
 
-强调色是带非预乘 alpha 的 8 位 sRGB；`ui.RGB(p.Accent.R, p.Accent.G, p.Accent.B)` 把它变成 `ui.Color`，供你自己的绘制使用。
+强调色是带非预乘 alpha 的 8 位 sRGB；`style.RGB(p.Accent.R, p.Accent.G, p.Accent.B)` 把它变成 `style.Color`，供你自己的绘制使用。
 
 `ReduceMotion` 对应 macOS 的“减弱动态效果”、Windows 关闭动画效果、GNOME 关闭动画，以及 KDE 的动画速度设为“即时”（设置门户的减少动效）；`ReduceTransparency` 对应 macOS 的“降低透明度”和 Windows 关闭透明效果——Linux 桌面没有这些，因此在那里为 false；`HighContrast` 对应 macOS 的“增强对比度”、Windows 的对比度主题，以及 Linux 上设置门户提供的更高对比度（或 HighContrast GTK 主题）。macOS 没有文本缩放，因此那里的 `TextScale` 为 1。在设置门户不提供强调色的 Linux 桌面上，以及浏览器中，没有强调色。
 
@@ -278,6 +333,8 @@ idle := mygo.Power.IdleTime() // since the last keyboard or mouse input
 传给 `KeepAwake` 的原因会显示在系统列出保持唤醒项的地方。
 
 macOS 会在一分钟内把没有任何窗口显示的应用——窗口被隐藏、最小化、被遮挡，或位于锁屏之后——置于 App Nap：它降低应用的优先级，合并计时器并限制 I/O，这会拖慢在后台提供网络服务、串流或同步的应用。托盘图标只要还显示在菜单栏上，就算作一个正在显示的窗口。`KeepRunning` 会在释放之前一直阻止 App Nap，并让计算机在空闲时仍能休眠，正如整天待在菜单栏里的应用所希望的那样；`KeepAwake` 也会阻止 App Nap，但同时让计算机保持唤醒。Windows 对看不见的进程也做类似的节流：EcoQoS 会放慢它的线程，在混合架构处理器上还会把它们移到能效核心上。`KeepRunning` 会在释放之前关掉这种节流，释放后再把节流交还给 Windows，于是重新显示窗口的应用会和其他应用一样由 Windows 决定。Linux 桌面不会放慢看不见的应用，对 `KeepRunning` 不做任何事。
+
+手机会在应用离开屏幕后不久把它挂起，这会断开用户刚开始的 SSH 会话或传输的连接。`KeepRunning` 在手机上给它时间完成：在 iOS 上是一个后台任务（`beginBackgroundTask`），约 30 秒，在 iOS 挂起应用之前结束；在 Android 上是一个短时前台服务，约 3 分钟，它的通知会显示原因。Android 只在应用位于前台时才会启动它，所以要在工作开始时持有它。可以等系统安排的工作属于 background 插件。
 
 在 Linux 上，`OnLockScreen` 会在屏幕保护程序启动时被调用（它通常会锁定屏幕）；在不上报空闲时间的桌面上，`IdleTime` 为 0。
 
@@ -315,6 +372,16 @@ defer release()
 ```
 
 `Control` 会监听播放器的播放结束；应用自己播放、暂停或跳转播放位置之后，用 `NowPlaying.Sync` 把状态显示出来。在浏览器中，`NowPlaying` 就是页面的 Media Session。
+
+有多位艺术家的曲目在 `Artists` 中列出他们，只要其中有名字，它就优先于 `Artist`：MPRIS 客户端会逐一列出，macOS、Windows 和浏览器只显示一位艺术家，因此会用 ", " 把他们连起来显示。
+
+```go
+mygo.NowPlaying.Set(mygo.NowPlayingInfo{
+	Title: "Get Lucky", Artists: []string{"Daft Punk", "Pharrell Williams", "Nile Rodgers"},
+})
+```
+
+在 Linux 上，MPRIS 客户端可以唤起播放器（`Raise`），GNOME 和 KDE 的媒体控制在被点击时就会这样做：应用中最后拥有键盘焦点的窗口会显示出来（如果它被隐藏），并获得键盘焦点。
 
 ## 网络
 
@@ -365,7 +432,9 @@ client := &http.Client{Transport: netproxy.Transport(), Timeout: time.Minute}
 2. 如果设置了 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 或 `NO_PROXY`（或其小写名称），则由环境变量决定，与 `http.ProxyFromEnvironment` 相同，因此只为应用某次运行设置的代理会优先。
 3. 否则由系统针对该 URL 的设置决定：在 Windows 上是由 WinHTTP 读取的用户设置，带自动检测（WPAD）和设置脚本；在 macOS 上是由 CFNetwork 读取的“系统设置 > 网络 > 代理”中的设置，带设置脚本；在 Linux 上是 GIO 的默认代理解析器，如同 WebKitGTK。系统没有答案时，请求直接连接。
 
-系统针对特定 URL 协议 和主机返回的代理设置会缓存 5 秒，因此应用运行期间开启、关闭或修改代理后，后续请求会采用新设置。正在进行的下载或流等请求仍使用原连接。Go 的传输层 支持 HTTP、HTTPS 代理和 SOCKS5，不支持 SOCKS4；只有系统返回的设置中包含代理密码时，才会发送密码，GNOME 的设置就可能包含密码。在浏览器中，Go 的请求由浏览器通过自己的代理发出。
+应用可以在自定义的 `http.Transport.Proxy` 函数中调用 `netproxy.System(req.URL)`。这个函数直接查询系统的代理解析器，应用可先应用自己的代理和绕过规则，再查询系统。需要直连时（包括回环地址）返回 `nil`。
+
+系统针对某个 URL 协议和主机返回的代理设置会缓存 5 秒，因此应用运行期间开启、关闭或修改代理后，后续请求会采用新设置。正在进行的下载或流等请求仍使用原连接。Go 的传输层支持 HTTP、HTTPS 代理和 SOCKS5，不支持 SOCKS4；只有系统返回的设置中包含代理密码时，才会发送密码，GNOME 的设置就可能包含密码。在浏览器中，Go 的请求由浏览器通过自己的代理发出。
 
 ## 机密
 
@@ -394,6 +463,24 @@ token, err := mygo.Secrets.Service("MyApp").Get("refresh-token")
 ```
 
 机密能防的是其他用户和被盗磁盘，而不是同一用户的其他应用：macOS 在另一个应用读取它们之前会询问用户，重新构建的应用没有用相同身份签名时也会询问；Linux 和 Windows 则允许它们读取。`mygo dev` 用用户的 Apple Development 身份为每次构建签名，因此“始终允许”在多次重新构建后依然有效；以 ad hoc 方式签名的应用，例如没有可用身份时，或使用 `-sign -`、`go run` 时，在每次构建后都会被再次询问。
+
+### 只属于本设备及其用户的机密
+
+`Set` 接受 `mygo.SecretOptions`：`ThisDeviceOnly` 让机密不会同步到用户的其他设备，在 iOS、macOS 和 Android 上也不会通过备份或迁移恢复到另一台设备上（在 Linux 和 Windows 上机密留在这台电脑上，但可能随用户配置文件的备份一起被恢复到另一台电脑）；`Presence`（`SecretPresenceUser`：生物识别或设备密码；`SecretPresenceBiometry`：保存时已登记的生物识别）让系统只在它自己的提示通过后才交出机密，有 presence 时也隐含 `ThisDeviceOnly`。读取时的理由由 `Secrets.Prompt` 给出：
+
+```go
+err := mygo.Secrets.Set("signing-key", key, mygo.SecretOptions{Presence: mygo.SecretPresenceBiometry})
+
+key, err := mygo.Secrets.Prompt("Sign the release").Get("signing-key")
+switch {
+case errors.Is(err, mygo.ErrSecretCanceled):
+	// The user dismissed the prompt: offer to try again.
+case errors.Is(err, mygo.ErrSecretInvalidated):
+	// Fingers or faces changed since it was stored: no one can read it.
+}
+```
+
+`Set` 从不显示 presence 的提示（在 macOS 上，修改另一个应用或签名不同的构建保存在登录钥匙串中的项时，它可能像 `Get` 一样询问用户）。设备无法确认用户时（没有设备密码，Android 上没有屏幕锁，或者 `SecretPresenceBiometry` 没有登记生物识别），带 presence 的 `Set` 会失败，错误信息说明“can't confirm the user”，不是 `ErrSecretCanceled`、`ErrSecretInvalidated` 或 `errors.ErrUnsupported`，之前保存的机密保持不变。iOS 和 macOS 用钥匙串的访问控制（macOS 上是数据保护钥匙串，需要用其描述文件授予的钥匙串访问组签名的应用：`macos.entitlements` 和 `macos.provisioningProfile`；未签名或 ad hoc 签名的构建，例如 `go run`，会得到 `errors.ErrUnsupported`），Android 11 及以上用一个只有在 `BiometricPrompt` 通过后才能解密的 Android 密钥库密钥（需要在 `android.permissions` 中声明 `USE_BIOMETRIC`；iOS 使用 Face ID 需要 `ios.infoPlist` 中的 `NSFaceIDUsageDescription`）。Windows 上 `ThisDeviceOnly` 让凭据只留在这台电脑上；Linux 和 Windows 没有 presence，返回 `errors.ErrUnsupported`。详见英文文档。
 
 在没有凭据存储的地方，这些方法会失败，并返回满足 `errors.Is(err, errors.ErrUnsupported)` 的错误：在浏览器中，以及在 Linux 上没有 libsecret（Debian 和 Ubuntu 上的 `libsecret-1-0` 包）、没有会话总线或会话总线上没有 Secret Service 时都是如此——服务器和精简桌面就是这种情况。应用可以退而求其次，例如每次都向用户询问机密：
 
@@ -480,3 +567,54 @@ err := mygo.GlobalShortcut.Register("CmdOrCtrl+Shift+Space", func() {
 函数在主线程上运行。快捷键使用[加速键](menus.md#快捷键)的语法；`Unregister`、`UnregisterAll` 和 `IsRegistered` 管理它们。快捷键已被占用时 `Register` 会失败：占用者可能是应用自己，也可能是另一个应用（如果系统会告知的话）。
 
 在 X11 下的 Linux 上，应用自己抓取按键。在 Wayland 下应用无法这样做，桌面会通过 XDG 桌面门户为应用绑定快捷键，KDE Plasma 6 和 GNOME 48 及更高版本提供该门户；在 Wayland 会话中通过 XWayland 运行的应用（`GDK_BACKEND=x11`）也是如此，因为它自己抓取的按键只有在它拥有焦点时才能收到：桌面可能要求用户确认新快捷键，并允许他们改选其他按键；它需要应用已安装，因为它按桌面条目识别应用。快捷键在 `Register` 返回后不久生效。函数显示或聚焦的窗口，在桌面提供激活令牌时（GNOME 就是如此）会借助按键的激活令牌获得焦点；在 XWayland 下，GNOME 会显示这些窗口但不给它们焦点，焦点留在用户正在使用的窗口上。
+
+这样的桌面会向用户显示应用的快捷键，在请求确认时和它的设置中都会显示；用户可以拒绝某个快捷键，此后它什么也不做，也可以给它换其他按键。`RegisterWith` 告诉桌面这个快捷键做什么，并告诉应用快捷键最终得到的按键：
+
+```go
+err := mygo.GlobalShortcut.RegisterWith("CmdOrCtrl+Alt+.", mygo.GlobalShortcutOptions{
+	Description: "Stop all",
+	OnKeys: func(keys string) {
+		// "Ctrl+Alt+.", other keys the user picked, or "" for none.
+		stopKeys = keys
+	},
+}, stopAll)
+```
+
+没有描述时，桌面在描述的位置显示加速键。`OnKeys` 在桌面作出回答后在主线程上运行一次，用户更改按键时会再次运行；它拿到的是桌面写出的按键形式，所以按原样显示即可。在应用自己抓取按键的地方（macOS、Windows、X11），它不会被调用，快捷键使用其加速键的按键。
+
+## 测试
+
+`apptest` 包在一个假的桌面上运行应用自己的测试，使把应用接到系统上的代码按原样得到测试：显示对话框和通知、设置角标、打开 URL 和创建窗口的那些函数。屏幕上什么也不显示，而且只有测试导入它，所以构建出的应用不链接它的任何部分。在 `TestMain` 中调用 `apptest.Run`，就会像 `main` 运行应用那样，在应用内部运行测试，`App.Run` 位于主 goroutine 上：
+
+```go
+func TestMain(m *testing.M) {
+	os.Exit(apptest.Run(m))
+}
+```
+
+测试先回答应用将要显示的对话框，再调用应用自己的函数，然后读取它向桌面请求了什么：
+
+```go
+func TestArchive(t *testing.T) {
+	apptest.Reset()
+	apptest.AnswerOpen([]string{"a.pdf"})                // the picker returns this
+	apptest.AnswerMessage(mygo.MessageResult{Button: 1}) // Delete
+	app.archiveSelected()                                // the app's real function
+
+	got := apptest.Dialogs() // the picker, then the question
+	if len(got) != 2 || got[1].Message.Parent != app.main {
+		t.Fatalf("dialogs = %+v", got)
+	}
+	if got := apptest.Badge(); got != "3" {
+		t.Errorf("badge = %q", got)
+	}
+}
+```
+
+- **对话框。** `AnswerOpen`、`AnswerSave` 和 `AnswerMessage` 回答下一个同类对话框，每个对话框调用一次，按顺序使用；没有回答的对话框会被取消，消息对话框则如同按下 Escape，选择它的 `CancelButton`。`Dialogs` 返回显示过的对话框，每个都带有它显示时的选项（`Open`、`Save` 或 `Message`，包括其 `Parent`），以及是否得到了回答。
+- **通知。** `Notifications` 按顺序返回已显示且未关闭的通知及其 ID；`ClickNotification(id)` 像用户一样单击其中一个，并在应用的 `OnClick` 和 `App.OnNotificationClick` 监听器运行后返回；应用没有显示过的 ID 视为之前某次运行留下的通知。`FailNotifications(mygo.ErrNotificationsDenied)` 让通知被拒绝。
+- **文件管理器。** `Revealed` 记录 `Shell.RevealItem` 请求定位的绝对路径和 `Shell.ShowItemInFolder` 收到的原始路径。`FailReveals(err)` 让 `RevealItem` 返回指定错误，调用 `FailReveals(nil)` 可恢复正常响应。
+- **应用启动。** `Launches` 记录路径和选项，不会真的启动应用。`NewProcess` 表示是否请求了新进程。
+- **其余部分。** `Badge` 是 `App.SetBadgeCount` 和 `App.Dock.SetBadge` 显示在图标上的文本，`OpenedURLs` 是 `Shell.OpenExternal` 打开的 URL，`Trashed` 是 `Shell.TrashItem` 的路径（文件留在原处），`Windows` 是应用创建过的窗口，包括已关闭的。
+
+测试共用同一个应用，就像它们共用同一个进程：`Reset` 会忘掉对话框、剩下的回答、URL、启动请求、请求定位或移到废纸篓的路径和窗口，让每个测试只读到自己的部分。应用的状态保持不变：它的窗口、通知和角标。最后一个窗口关闭时应用会继续运行，如同注册了 `App.OnWindowAllClosed` 监听器的应用；退出应用的测试会让之后的测试无应用可用。原生 UI 的视图用 [`Tester`](ui/testing.md) 测试。

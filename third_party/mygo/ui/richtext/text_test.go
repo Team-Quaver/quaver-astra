@@ -1,10 +1,11 @@
 package richtext
 
 import (
-	"github.com/egoist/mygo/ui"
 	"math/rand/v2"
 	"strings"
 	"testing"
+
+	"github.com/egoist/mygo/style"
 )
 
 // cell is a rune of a naive attributed text: its attributes and the style
@@ -109,8 +110,8 @@ func compareNaive(t *testing.T, at Text, want naive) {
 	}
 }
 
-var testAttrs = []Attributes{{}, {Weight: 700}, {Italic: true}, {Link: "https://a"}, {Weight: 700, Italic: true}, {Color: ui.RGB(200, 0, 0)}}
-var testStyles = []ParagraphStyle{{}, {Heading: 1}, {List: Bullets}, {List: Numbers, Indent: 1}, {Align: ui.Center}}
+var testAttrs = []Attributes{{}, {Weight: 700}, {Italic: true}, {Link: "https://a"}, {Weight: 700, Italic: true}, {Color: style.RGB(200, 0, 0)}}
+var testStyles = []ParagraphStyle{{}, {Heading: 1}, {List: Bullets}, {List: Numbers, Indent: 1}, {Align: AlignCenter}}
 
 func randomText(rnd *rand.Rand) Text {
 	var paras []Paragraph
@@ -362,4 +363,47 @@ func runsEqual(a, b Text) bool {
 		}
 	}
 	return true
+}
+
+// Embedded newlines split a paragraph without carrying its ID to
+// the next one. Explicit empty paragraphs still add their own breaks.
+func TestTextOfMixedBreaks(t *testing.T) {
+	got := TextOf(Paragraph{}, Paragraph{Style: ParagraphStyle{ID: "title", Heading: 1}, Runs: []Run{
+		{Text: "甲\n\n", Attributes: Attributes{Weight: 700}}, {Text: "乙\n", Attributes: Attributes{Italic: true}},
+	}}, Paragraph{})
+	checkInvariants(t, got)
+	if got.String() != "\n甲\n\n乙\n\n" || got.ParagraphCount() != 6 {
+		t.Fatalf("got %q (%d paragraphs)", got.String(), got.ParagraphCount())
+	}
+	if got.ParagraphStyleAt(1).ID != "title" || got.ParagraphStyleAt(4).ID != "" || !got.AttributesAt(4).Italic {
+		t.Fatal("lost paragraph or run boundaries")
+	}
+}
+
+// Replacing text must not rewrite paragraph IDs or styles in a source
+// shared with another document or an undo snapshot.
+func TestReplaceKeepsSourceParagraphs(t *testing.T) {
+	src := TextOf(
+		Paragraph{Style: ParagraphStyle{ID: "a"}, Runs: []Run{{Text: "one"}}},
+		Paragraph{Style: ParagraphStyle{ID: "b"}, Runs: []Run{{Text: "two", Attributes: Attributes{Italic: true}}}},
+		Paragraph{Style: ParagraphStyle{ID: "c"}, Runs: []Run{{Text: "three"}}},
+	)
+	ids := [3]uint64{}
+	for i := range ids {
+		ids[i] = seqAt(src.seq(), i).id
+	}
+	got := NewText("[]").Replace(1, 1, src)
+	checkInvariants(t, got)
+	if got.String() != "[one\ntwo\nthree]" || !got.AttributesAt(5).Italic || got.ParagraphStyleAt(5).ID != "" {
+		t.Fatal("incorrect inserted text or style")
+	}
+	for i, want := range []string{"a", "b", "c"} {
+		p := seqAt(src.seq(), i)
+		if p.id != ids[i] || p.style.ID != want {
+			t.Fatalf("source paragraph %d changed", i)
+		}
+	}
+	if src.String() != "one\ntwo\nthree" || !src.AttributesAt(4).Italic {
+		t.Fatal("source text changed")
+	}
 }

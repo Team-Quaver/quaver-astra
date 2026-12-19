@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/internal/wait"
 )
 
 // readAll reads p as WebView2 reads a response stream: in blocks, until a
@@ -88,7 +90,7 @@ func TestPipeWriteWaitsForReader(t *testing.T) {
 	if n, err := p.Read(buf, 0); n != 6 || err != nil {
 		t.Fatalf("Read = %d, %v", n, err)
 	}
-	if err := <-wrote; err != nil {
+	if err := wait.For(t, "the write to end", wrote); err != nil {
 		t.Fatalf("Write after a read: %v", err)
 	}
 }
@@ -107,7 +109,7 @@ func TestPipeReadWaitsForFullBlock(t *testing.T) {
 	case <-time.After(30 * time.Millisecond):
 	}
 	p.Write(body(6))
-	if n := <-done; n != 10 {
+	if n := wait.For(t, "the read to return", done); n != 10 {
 		t.Fatalf("Read = %d, want 10", n)
 	}
 }
@@ -156,7 +158,7 @@ func TestPipeReleaseFailsWrites(t *testing.T) {
 	go func() { wrote <- p.Write(body(4)) }() // waits: full
 	time.Sleep(20 * time.Millisecond)
 	p.Release()
-	if err := <-wrote; !errors.Is(err, ErrReleased) {
+	if err := wait.For(t, "the waiting Write to end", wrote); !errors.Is(err, ErrReleased) {
 		t.Fatalf("a waiting Write after Release: %v, want ErrReleased", err)
 	}
 	if err := p.Write(body(1)); !errors.Is(err, ErrReleased) {
@@ -175,7 +177,7 @@ func TestPipeFail(t *testing.T) {
 	}()
 	time.Sleep(10 * time.Millisecond)
 	p.Fail(boom)
-	if err := <-done; err != boom {
+	if err := wait.For(t, "the read to end", done); err != boom {
 		t.Fatalf("Read after Fail: %v, want boom", err)
 	}
 	if err := p.Write([]byte("x")); err != boom {

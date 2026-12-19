@@ -22,6 +22,15 @@ func ClipMask(dst *scene.Image, clips []scene.ClipShape, area image.Rectangle) *
 	} else if dst.W != w || dst.H != h {
 		dst.Resize(w, h)
 	}
+	if !linearClipMask(dst, clips, area) {
+		rasterClipMask(dst, clips, area)
+	}
+	dst.Changed()
+	return dst
+}
+
+func rasterClipMask(dst *scene.Image, clips []scene.ClipShape, area image.Rectangle) {
+	w, h := area.Dx(), area.Dy()
 	m := &clipMasker{dst: dst, area: area, clips: make([]maskClip, len(clips))}
 	for i := range clips {
 		c := &clips[i]
@@ -54,8 +63,6 @@ func ClipMask(dst *scene.Image, clips []scene.ClipShape, area image.Rectangle) *
 		t.do = m.row
 		t.run(workers, h)
 	}
-	dst.Changed()
-	return dst
 }
 
 type clipMasker struct {

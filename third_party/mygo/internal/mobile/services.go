@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/internal/mobile/wire"
@@ -18,6 +19,30 @@ type appController struct {
 }
 
 func (a appController) IsActive() bool { return a.b.front() != nil }
+
+// SetBadge shows the count label holds on the app's icon; "" clears it.
+// The icon shows only numbers: other text is ignored. A push's badge sets
+// the same number, so this also corrects one a missed push left behind.
+func (a appController) SetBadge(label string) {
+	n := 0
+	if label != "" {
+		v, err := strconv.Atoi(label)
+		if err != nil || v < 0 {
+			return
+		}
+		n = v
+	}
+	a.b.badge = n
+	a.b.call(&wire.SetAppBadge{Count: n}, nil)
+}
+
+// Badge returns the label SetBadge last showed.
+func (a appController) Badge() string {
+	if a.b.badge > 0 {
+		return strconv.Itoa(a.b.badge)
+	}
+	return ""
+}
 
 func (a appController) PreferredLanguages() []string {
 	if l := a.b.appInfo().Languages; len(l) > 0 {
@@ -262,7 +287,9 @@ func (t theme) Preferences() platform.Preferences {
 	var r wire.ThemeReply
 	t.b.call(&wire.Theme{}, &r)
 	return platform.Preferences{Accent: colorOf(r.Accent), ReduceMotion: r.ReduceMotion,
-		ReduceTransparency: r.ReduceTransparency, HighContrast: r.IncreaseContrast, TextScale: r.TextScale}
+		ReduceTransparency: r.ReduceTransparency, HighContrast: r.IncreaseContrast, TextScale: r.TextScale,
+		Touch: platform.TouchConfig{Slop: r.TouchSlop, PagingSlop: r.PagingTouchSlop, LongPress: int(r.LongPressTimeout),
+			MinFling: r.MinimumFling, MaxFling: r.MaximumFling}}
 }
 
 type power struct {
@@ -270,12 +297,28 @@ type power struct {
 	b *Backend
 }
 
+// KeepRunning keeps the app running a while once it goes to the
+// background, for the work the user started finishing: iOS's background
+// task (beginBackgroundTask), about 30 seconds, and Android's short
+// foreground service, with reason in its notification, about 3 minutes.
+// The host holds one for all of the app's holds, from the first to the
+// last release. Work that must wait for the system goes to
+// plugins/background.
+func (p power) KeepRunning(reason string) func() {
+	p.b.keepRunning++
+	if p.b.keepRunning == 1 {
+		p.b.call(&wire.KeepRunning{On: true, Reason: reason}, nil)
+	}
+	return func() {
+		p.b.keepRunning--
+		if p.b.keepRunning == 0 {
+			p.b.call(&wire.KeepRunning{On: false}, nil)
+		}
+	}
+}
+
 // KeepAwake keeps the screen on, as phones keep apps running while their
 // screens show them.
-// KeepRunning does nothing: the systems suspend an app in the
-// background as they choose (plugins/background schedules work).
-func (power) KeepRunning(string) func() { return func() {} }
-
 func (p power) KeepAwake(_ bool, _ string) func() {
 	p.b.call(&wire.KeepAwake{On: true}, nil)
 	return func() { p.b.call(&wire.KeepAwake{On: false}, nil) }
@@ -305,22 +348,92 @@ type secrets struct {
 	b *Backend
 }
 
-func (s secrets) SetSecret(service, account string, value []byte) error {
+// SetSecret stores the secret, and when the host says it does that off
+// its UI thread (Android, making a keystore key), waits for its
+// SecretResult.
+func (s secrets) SetSecret(service, account string, value []byte, options platform.SecretOptions) error {
+	req, ch := s.b.secretRequest()
 	var r wire.SecretSetReply
-	s.b.call(&wire.SecretSet{Service: service, Account: account, Value: value}, &r)
-	return errorOf(r.Error)
+	s.b.call(&wire.SecretSet{Service: service, Account: account, Value: value,
+		ThisDeviceOnly: options.ThisDeviceOnly, Presence: int(options.Presence), Req: req}, &r)
+	if r.Pending {
+		e := <-ch
+		return secretError(e.Error, e.Code)
+	}
+	s.b.secretForget(req)
+	return secretError(r.Error, r.Code)
 }
 
-func (s secrets) Secret(service, account string) ([]byte, error) {
+// Secret reads the secret, and when the host says that takes the user,
+// waits for its SecretResult: the host asks them off its UI thread (iOS)
+// or with the system's prompt (Android).
+func (s secrets) Secret(service, account, prompt string) ([]byte, error) {
+	req, ch := s.b.secretRequest()
 	var r wire.SecretGetReply
-	s.b.call(&wire.SecretGet{Service: service, Account: account}, &r)
-	if err := errorOf(r.Error); err != nil {
+	s.b.call(&wire.SecretGet{Service: service, Account: account, Req: req, Prompt: prompt}, &r)
+	e := wire.SecretResultEvent{Value: r.Value, Found: r.Found, Error: r.Error, Code: r.Code}
+	if r.Pending {
+		e = <-ch
+	} else {
+		s.b.secretForget(req)
+	}
+	if err := secretError(e.Error, e.Code); err != nil {
 		return nil, err
 	}
-	if !r.Found {
+	if !e.Found {
 		return nil, platform.ErrSecretNotFound
 	}
-	return r.Value, nil
+	return e.Value, nil
+}
+
+// secretRequest returns a request of a SecretGet or SecretSet, and where
+// its SecretResult comes if the host answers Pending.
+func (b *Backend) secretRequest() (int, chan wire.SecretResultEvent) {
+	ch := make(chan wire.SecretResultEvent, 1)
+	b.secretMu.Lock()
+	defer b.secretMu.Unlock()
+	if b.secretReads == nil {
+		b.secretReads = map[int]chan wire.SecretResultEvent{}
+	}
+	b.nextSecretReq++
+	b.secretReads[b.nextSecretReq] = ch
+	return b.nextSecretReq, ch
+}
+
+// secretForget forgets a request the host answered at once.
+func (b *Backend) secretForget(req int) {
+	b.secretMu.Lock()
+	delete(b.secretReads, req)
+	b.secretMu.Unlock()
+}
+
+// secretAnswered hands a SecretResult to the call waiting for it.
+func (b *Backend) secretAnswered(msg []byte) {
+	r := wire.Reader{Buf: msg}
+	r.Uvarint()
+	var e wire.SecretResultEvent
+	e.Decode(&r)
+	b.secretMu.Lock()
+	ch := b.secretReads[e.Req]
+	delete(b.secretReads, e.Req)
+	b.secretMu.Unlock()
+	if ch != nil {
+		ch <- e
+	}
+}
+
+// secretError is the error of a host's answer about a secret: its
+// message, and its code (SecretGet).
+func secretError(msg string, code int) error {
+	switch code {
+	case 1:
+		return platform.ErrSecretCanceled
+	case 2:
+		return platform.ErrSecretInvalidated
+	case 3:
+		return platform.Unsupported(msg)
+	}
+	return errorOf(msg)
 }
 
 func (s secrets) DeleteSecret(service, account string) error {

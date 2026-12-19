@@ -507,6 +507,61 @@ describe("sources", () => {
     await expect(p).rejects.toThrow();
     expect(src.closed).toBe(true);
   });
+
+  test("close ends the sending after the values waiting for room", async () => {
+    const { sent, runtime, internal } = setup();
+    const src = runtime.source<string>();
+    const p = runtime.call("Svc.Upload", src);
+    const { id, k } = sent[0] as CallMsg;
+    const sends = ["a", "b", "c", "d"].map((v) => src.send(v.repeat(700 << 10)));
+    src.close();
+    expect(src.closed).toBe(true);
+    await expect(src.send("late")).rejects.toThrow("closed");
+
+    // What Go was told: each value by its first letter, and the end.
+    const told = () => sent.slice(1).map((m) => (m.t === "src-push" ? (m.p as string)[0] : m.t));
+    expect(told()).toEqual(["a", "b"]);
+    internal.receive({ t: "src-ack", c: 1, k, n: 1 });
+    expect(told()).toEqual(["a", "b", "c"]);
+    internal.receive({ t: "src-ack", c: 1, k, n: 2 });
+    expect(told()).toEqual(["a", "b", "c", "d", "src-end"]);
+    await Promise.all(sends);
+
+    // Acknowledgments of the last values do not end it again.
+    internal.receive({ t: "src-ack", c: 1, k, n: 4 });
+    expect(told()).toEqual(["a", "b", "c", "d", "src-end"]);
+    internal.receive({ t: "reply", id, k, ok: true });
+    await p;
+  });
+
+  for (const over of ["src-close", "reply", "abort"] as const) {
+    test(`values waiting after close are rejected by ${over}`, async () => {
+      const { sent, runtime, internal } = setup();
+      const src = runtime.source<string>();
+      const controller = new AbortController();
+      const p = runtime.callWith("Svc.Upload", [src], { signal: controller.signal });
+      p.catch(() => {});
+      const { id, k } = sent[0] as CallMsg;
+      const big = "x".repeat(700 << 10);
+      await src.send(big);
+      await src.send(big);
+      const t = src.send(big);
+      let rejected: unknown;
+      t.catch((e) => (rejected = e));
+      src.close();
+      await Promise.resolve();
+      expect(rejected).toBeUndefined(); // still waiting for room
+
+      if (over === "src-close") internal.receive({ t: "src-close", c: 1, k });
+      else if (over === "reply") internal.receive({ t: "reply", id, k, ok: true });
+      else controller.abort();
+      await expect(t).rejects.toThrow("closed");
+      // A late acknowledgment sends neither the value nor an end.
+      internal.receive({ t: "src-ack", c: 1, k, n: 2 });
+      expect(sent.filter((m) => m.t === "src-push").length).toBe(2);
+      expect(sent.some((m) => m.t === "src-end")).toBe(false);
+    });
+  }
 });
 
 describe("locale", () => {

@@ -24,7 +24,7 @@
 // coverage, as ICU and Intl write them; Months, Weekdays and DayPeriods
 // give their names, FirstWeekday and HourCycle a region's week and clock,
 // and Autonym the name of a language in itself. The data is linked into
-// an app only when it formats something.
+// an app only when it formats something. FormatList joins strings in a locale's way.
 package i18n
 
 import (

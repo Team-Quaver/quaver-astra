@@ -6,7 +6,7 @@ own. It is all Go. Native UI draws a game as it draws the rest: package
 `game` runs its loop in an element and looks at its world through a
 camera, package `game/gamepad` reads its controllers, and core packages
 draw its pixel art ([Pixelated bitmaps](../ui/image.md) and
-[parts of them](../ui/drawing.md#parts-of-bitmaps)) and play its sound
+[parts of them](../ui/drawing.md#images-and-icons)) and play its sound
 ([`audio`](../audio.md)).
 
 [examples/mayoi](../../examples/mayoi), a little survivor game after the
@@ -27,7 +27,12 @@ the player's input, and `Draw` draws it. `game.View` runs it in an
 element:
 
 ```go
-import "github.com/egoist/mygo/plugins/game"
+import (
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/game"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
 type farm struct {
 	x, y   float32 // the player, in the world
@@ -53,7 +58,7 @@ func (f *farm) Draw(p *ui.Painter, r ui.Rect, alpha float64) {
 
 mygo.NewWindow(mygo.WindowOptions{
 	Title:   "Farm",
-	Content: ui.View(func(c *ui.Context) { game.View(c, f).Fill() }),
+	Content: ui.View(func() { game.View(f).Style(s.Width(s.Fill), s.Height(s.Fill)) }),
 })
 ```
 
@@ -85,17 +90,18 @@ them.
 Keys are by position: `KeyW` is the key in W's place on any layout, as
 WASD wants. The view takes the keyboard focus as it appears and when
 clicked, leaves keys with ⌘, Ctrl or Alt to the menus' shortcuts, and lets
-go of everything held when the window loses the keyboard, whose releases
-never come. Outside the view, as for a cheat sheet of the game's keys,
-[`c.KeyDown`](../ui/input.md#keys-held) tells the keys held in the window
-whichever element has the focus.
+go of everything held when another element takes the keyboard; the
+platform lets go of the keys held as the window loses it. It hears
+presses with `OnKey` and releases with `OnKeyUp`, by `KeyEvent.Physical`.
+A frame runs the steps due and draws (`Painter.AnimationFrame`): no
+binding runs and nothing lays out.
 
 ### Testing
 
 A game's `Update` is plain Go: test its world without a window. The view
-runs in a `ui.Tester`, as any element: `KeyDown` and `KeyUp` hold a key
-between frames, and a step runs once a frame comes a step's time after
-the last.
+runs in a `ui.Tester`, as any element: `KeyPress` and `KeyRelease` hold
+a key between frames, and a step runs once a frame comes a step's time
+after the last.
 
 ## The camera
 
@@ -108,7 +114,7 @@ it, clipped to the view:
 cam := game.Camera{X: player.x, Y: player.y, Zoom: 3}
 cam.Draw(p, r, func() {
 	for _, t := range tiles {
-		p.ImageRegion(sheet, t.src, t.box, ui.ImageOptions{}) // culled where the camera does not look
+		p.ImageRegion(sheet, t.src, t.box) // culled where the camera does not look
 	}
 })
 wx, wy := cam.ToWorld(r, px, py) // the pointer, in the world
@@ -118,32 +124,25 @@ Unturned, the world moves by whole pixels of the screen, so that tiles
 drawn at whole units keep their edges on them, while parts of bitmaps,
 placed where they are under a transform, glide. `Visible` returns the
 world's part in view, for a game that iterates its tiles itself, and
-`Transform` the camera's transform, for `Painter.Transform`.
+`Transform` the camera's transform, a `ui.Matrix` for `Painter.Transform`.
 
 Zooms that are whole numbers give each of a `Pixelated` bitmap's pixels
 the same whole number of the screen's; others keep them square, with
 edges blended across one screen pixel. For a whole number at any window
-size, draw into a canvas (below).
+size, fit a pixel buffer with `IntegerFit` (below).
 
 ## Pixel-perfect scaling
 
 For pixel art that is pixel-perfect at any window size, as Godot's
-viewport stretch and Stardew Valley draw it, a game draws its world into a
-[`ui.Canvas`](../ui/drawing.md#canvases) of a logical size and shows it at
-the largest whole multiple of that size that fits, letterboxed
-(`game.IntegerFit`):
+viewport stretch and Stardew Valley draw it, `game.IntegerFit` returns the
+centered destination rectangle inside `r` at the largest whole multiple `k`
+of a logical `w×h` pixel size that fits (letterboxed):
 
 ```go
-world := ui.NewCanvas(480, 270)
-world.Bitmap().Pixelated()
-
+// world is a pixelated *ui.Bitmap of 480×270 pixels updated each frame.
 func (f *farm) Draw(p *ui.Painter, r ui.Rect, alpha float64) {
-	world.Draw(p, func(cp *ui.Painter) {
-		cam := game.Camera{X: f.x, Y: f.y}
-		cam.Draw(cp, ui.Rect{W: 480, H: 270}, f.drawWorld)
-	})
 	dst, _ := game.IntegerFit(p, 480, 270, r)
-	p.Image(world.Bitmap(), dst, ui.FillBox)
+	p.Image(world, dst, ui.FillBox)
 }
 ```
 

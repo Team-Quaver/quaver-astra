@@ -10,10 +10,10 @@
 //	go run ./examples/render -preview           # plays it in a window
 //
 // The view is package ui's: text, boxes and real widgets, a switch, a
-// slider and a progress bar, moved by the frame's number (Interpolate,
-// Spring) and by ui's own animations, which follow the video's clock. The
-// sound is made here too: plucks of a sine, played where the scenes
-// start.
+// slider and a progress bar, moved by the frame (Interpolate, Spring),
+// which their bindings follow as they follow signals, and by ui's own
+// animations, which follow the video's clock. The sound is made here
+// too: plucks of a sine, played where the scenes start.
 package main
 
 import (
@@ -29,6 +29,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/render"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -38,9 +39,15 @@ const (
 )
 
 var (
-	accent = ui.Hex("#22d3ee")
-	ink    = ui.Hex("#0b1120")
-	muted  = ui.Hex("#94a3b8")
+	accent = s.Hex("#22d3ee")
+	ink    = s.Hex("#0b1120")
+	muted  = s.Hex("#94a3b8")
+
+	// centered fills a scene and centers what it holds.
+	centered = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center))
+	card     = s.Of(s.Width(460), s.Padding(28), s.Gap(20), s.Radius(24), s.Background(s.Hex("#111827")),
+		s.BorderWidth(1), s.BorderColor(s.Hex("#1f2937")), s.Shadow(s.BoxShadow{Y: 24, Blur: 60, Color: s.RGBA(0, 0, 0, 0.5)}))
+	chip = s.Of(s.FontSize(26), s.TextColor(accent), s.Padding(10, 18), s.Radius(14), s.Background(s.RGBA(34, 211, 238, 0.12)))
 )
 
 // promo is the composition: a title, a card of widgets, and where its
@@ -49,71 +56,84 @@ func promo(pluck *render.Sound) render.Composition {
 	return render.Composition{
 		Width: 1920, Height: 1080, FPS: fps, Frames: frames, Scale: 2,
 		Dark: true, Background: ink,
-		View: func(c *ui.Context, f render.Frame) {
-			f.Sequence(c, 0, 75, func(f render.Frame) { title(c, f, pluck) })
-			f.Sequence(c, 60, 75, func(f render.Frame) { card(c, f, pluck) })
-			f.Sequence(c, 125, 0, func(f render.Frame) { outro(c, f, pluck) })
+		View: func(f render.Frame) {
+			f.Sequence(0, 75, func(f render.Frame) { title(f, pluck) })
+			f.Sequence(60, 75, func(f render.Frame) { scene(f, pluck) })
+			f.Sequence(125, 0, func(f render.Frame) { outro(f, pluck) })
 		},
 	}
 }
 
 // title springs the name in, and fades the scene out at its end.
-func title(c *ui.Context, f render.Frame, pluck *render.Sound) {
+func title(f render.Frame, pluck *render.Sound) {
 	f.Audio(pluck)
-	in := f.Spring(ui.Bouncy.Spring)
-	out := f.Interpolate([]float64{60, 74}, []float64{1, 0})
-	tag, _ := f.Shift(12, 0)
-	ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Gap(14).Opacity(float32(out)).Children(func() {
-		scale := float32(0.6 + 0.4*in)
-		ui.Text(c, "MyGo").FontSize(120).Bold().LetterSpacing(-3).Scale(scale, scale).Opacity(float32(min(in*1.5, 1)))
-		ui.Text(c, "Native UI, rendered to video").FontSize(30).TextColor(muted).
-			Opacity(float32(tag.Interpolate([]float64{0, 12}, []float64{0, 1}))).
-			Translate(0, float32(tag.Interpolate([]float64{0, 12}, []float64{24, 0}, render.Interpolation{Easing: ui.EaseOut})))
+	tag := f.Shift(12, 0)
+	ui.Column().Style(s.Dynamic(func() s.Attr {
+		return s.Of(centered, s.Gap(14), s.Opacity(float32(f.Interpolate([]float64{60, 74}, []float64{1, 0}))))
+	})).Children(func() {
+		ui.Text("MyGo").Style(s.Dynamic(func() s.Attr {
+			in := f.Spring(ui.Bouncy.Spring)
+			return s.Of(s.FontSize(120), s.FontWeight(s.Bold), s.LetterSpacing(-3),
+				s.Scale(float32(0.6+0.4*in)), s.Opacity(float32(min(in*1.5, 1))))
+		}))
+		ui.Text("Native UI, rendered to video").Style(s.Dynamic(func() s.Attr {
+			return s.Of(s.FontSize(30), s.TextColor(muted),
+				s.Opacity(float32(tag.Interpolate([]float64{0, 12}, []float64{0, 1}))),
+				s.Y(float32(tag.Interpolate([]float64{0, 12}, []float64{24, 0}, render.Interpolation{Easing: ui.EaseOut}))))
+		}))
 	})
 }
 
-// card shows widgets at work: the slider and the bar follow the frame,
+// scene shows widgets at work: the slider and the bar follow the frame,
 // and the switch turns on halfway, with ui's own animation.
-func card(c *ui.Context, f render.Frame, pluck *render.Sound) {
+func scene(f render.Frame, pluck *render.Sound) {
 	f.Audio(pluck, render.AudioOptions{Volume: 0.7})
-	rise := f.Spring(ui.Snappy.Spring)
-	out := f.Interpolate([]float64{60, 74}, []float64{1, 0})
-	level := f.Interpolate([]float64{8, 50}, []float64{0.1, 0.85}, render.Interpolation{Easing: ui.EaseInOut})
-	on := f.Index >= 30
-	ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Opacity(float32(out)).Children(func() {
-		ui.Column(c).Width(460).Padding(28).Gap(20).Radius(24).Background(ui.Hex("#111827")).
-			Border(1, ui.Hex("#1f2937")).Shadow(0, 24, 60, 0, ui.RGBA(0, 0, 0, 0.5)).
-			Translate(0, float32(80*(1-rise))).Opacity(float32(min(rise*2, 1))).Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "Export").FontSize(26).Bold()
-				ui.Spacer(c)
-				ui.Switch(c, &on)
+	// The widgets take signals, which follow the frame.
+	on := ui.NewSignal(false)
+	level := ui.NewSignal(0.0)
+	ui.Watch(func() bool { return f.Index() >= 30 }, func(v, _ bool) { on.Set(v) })
+	ui.Watch(func() float64 {
+		return f.Interpolate([]float64{8, 50}, []float64{0.1, 0.85}, render.Interpolation{Easing: ui.EaseInOut})
+	}, func(v, _ float64) { level.Set(v) })
+	ui.Column().Style(s.Dynamic(func() s.Attr {
+		return s.Of(centered, s.Opacity(float32(f.Interpolate([]float64{60, 74}, []float64{1, 0}))))
+	})).Children(func() {
+		ui.Column().Style(s.Dynamic(func() s.Attr {
+			rise := f.Spring(ui.Snappy.Spring)
+			return s.Of(card, s.Y(float32(80*(1-rise))), s.Opacity(float32(min(rise*2, 1))))
+		})).Children(func() {
+			ui.Row().Style(s.Align(s.Center)).Children(func() {
+				ui.Text("Export").Style(s.FontSize(26), s.FontWeight(s.Bold))
+				ui.Spacer()
+				ui.Switch(on, "").Label("Export")
 			})
-			ui.Text(c, fmt.Sprintf("Quality %.0f%%", level*100)).TextColor(muted)
-			ui.Slider(c, &level, 0, 1)
-			done := f.Interpolate([]float64{20, 70}, []float64{0, 1})
-			ui.Progress(c, done)
-			ui.Row(c).Gap(10).Children(func() {
-				ui.Badge(c, fmt.Sprintf("frame %d", f.Index))
-				ui.Spacer(c)
-				ui.Button(c, "Cancel")
-				ui.PrimaryButton(c, "Render")
+			ui.Text(func() string { return fmt.Sprintf("Quality %.0f%%", level.Get()*100) }).Style(s.TextColor(muted))
+			ui.Slider(level, 0, 1).Label("Quality")
+			ui.ProgressBar(func() float64 { return f.Interpolate([]float64{20, 70}, []float64{0, 1}) })
+			ui.Row().Style(s.Gap(10)).Children(func() {
+				ui.Badge(func() string { return fmt.Sprintf("frame %d", f.Index()) })
+				ui.Spacer()
+				ui.Button("Cancel")
+				ui.PrimaryButton("Render")
 			})
 		})
 	})
 }
 
 // outro names the renderers, one after another.
-func outro(c *ui.Context, f render.Frame, pluck *render.Sound) {
+func outro(f render.Frame, pluck *render.Sound) {
 	f.Audio(pluck, render.AudioOptions{Volume: 0.8})
-	ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Gap(18).Children(func() {
-		ui.Text(c, "Drawn on the GPU").FontSize(56).Bold().Opacity(float32(f.Interpolate([]float64{0, 10}, []float64{0, 1})))
-		ui.Row(c).Gap(16).Children(func() {
+	ui.Column().Style(centered, s.Gap(18)).Children(func() {
+		ui.Text("Drawn on the GPU").Style(s.Dynamic(func() s.Attr {
+			return s.Of(s.FontSize(56), s.FontWeight(s.Bold), s.Opacity(float32(f.Interpolate([]float64{0, 10}, []float64{0, 1}))))
+		}))
+		ui.Row().Style(s.Gap(16)).Children(func() {
 			for i, name := range []string{"Metal", "Direct3D 11", "OpenGL", "CPU"} {
-				g, _ := f.Shift(8+5*i, 0)
-				s := g.Spring(ui.Snappy.Spring)
-				ui.Text(c, name).FontSize(26).TextColor(accent).Padding(10, 18).Radius(14).
-					Background(ui.RGBA(34, 211, 238, 0.12)).Opacity(float32(min(s*2, 1))).Translate(0, float32(30*(1-s)))
+				g := f.Shift(8+5*i, 0)
+				ui.Text(name).Style(s.Dynamic(func() s.Attr {
+					st := g.Spring(ui.Snappy.Spring)
+					return s.Of(chip, s.Opacity(float32(min(st*2, 1))), s.Y(float32(30*(1-st))))
+				}))
 			}
 		})
 	})
@@ -135,9 +155,9 @@ func main() {
 	out := flag.String("o", "promo.mp4", "the video (.mp4, .mov, .webm), or images with a verb for the frame's number (frames/%04d.png)")
 	codec := flag.String("codec", "", "h264, hevc, prores, prores4444 or vp9")
 	renderer := flag.String("renderer", "auto", "auto, gpu or cpu")
-	preview := flag.Bool("preview", false, "play the video in a window")
 	ffmpeg := flag.Bool("ffmpeg", false, "encode with ffmpeg")
 	workers := flag.Int("workers", 0, "how many frames draw at once, 0 to choose")
+	preview := flag.Bool("preview", false, "play the video in a window")
 	flag.Parse()
 
 	comp := promo(newPluck())
@@ -185,7 +205,7 @@ func previewWindow(comp render.Composition) {
 	mygo.App.WhenReady(func() {
 		mygo.NewWindow(mygo.WindowOptions{
 			Title: "Render preview", Width: 1000, Height: 640,
-			Content: ui.View(func(c *ui.Context) { previewView(c, player) }),
+			Content: ui.View(func() { previewView(player) }),
 		})
 	})
 	if err := mygo.App.Run(); err != nil {
@@ -194,26 +214,34 @@ func previewWindow(comp render.Composition) {
 	os.Exit(0)
 }
 
-func previewView(c *ui.Context, p *ui.VideoPlayer) {
-	ui.Column(c).Fill().Padding(16).Gap(12).Children(func() {
-		ui.Video(c, p).Grow(1).FillWidth()
-		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-			label := "Pause"
-			if !p.Playing() {
-				label = "Play"
-			}
-			if ui.Button(c, label).Clicked() {
+func previewView(p *ui.VideoPlayer) {
+	seek := ui.NewSignal(0.0)
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Gap(12)).Children(func() {
+		ui.Video(p).Style(s.Grow(1), s.Width(s.Fill))
+		ui.Row().Style(s.Gap(12), s.Align(s.Center)).Children(func() {
+			ui.Button(func() string {
+				if p.IsPlaying() {
+					return "Pause"
+				}
+				return "Play"
+			}).Style(s.Width(72)).OnClick(func() {
 				if p.Playing() {
 					p.Pause()
 				} else {
 					p.Play()
 				}
-			}
-			at := p.Position().Seconds()
-			if ui.Slider(c, &at, 0, p.Duration().Seconds()).Grow(1).Changed() {
-				p.Seek(time.Duration(at * float64(time.Second)))
-			}
-			ui.Text(c, fmt.Sprintf("frame %d", int(p.Position().Seconds()*fps))).TextColor(muted).Width(90)
+			})
+			// The slider follows the video, and seeks it as it is dragged.
+			ui.Watch(func() float64 { return p.Position().Seconds() }, func(v, _ float64) { seek.Set(v) })
+			ui.Watch(seek.Get, func(v, _ float64) {
+				if math.Abs(v-p.Position().Seconds()) > 0.3 {
+					p.Seek(time.Duration(v * float64(time.Second)))
+				}
+			})
+			// The composition's length, known from the start.
+			ui.Slider(seek, 0, ui.Untrack(func() float64 { return p.Duration().Seconds() })).Label("Position").Style(s.Grow(1))
+			ui.Text(func() string { return fmt.Sprintf("frame %d", int(p.Position().Seconds()*fps)) }).
+				Style(s.Width(90), s.TextColor(muted))
 		})
 	})
 }

@@ -136,7 +136,13 @@ func TypeFromBinaryOp(op Op, lhst, rhst Type, lhsConst, rhsConst constant.Value)
 			return Type{}, false
 		}
 
-		if op == EqualOp || op == NotEqualOp || op == LessThanOp || op == LessThanEqualOp || op == GreaterThanOp || op == GreaterThanEqualOp {
+		if op == EqualOp || op == NotEqualOp {
+			return Type{Main: Bool}, true
+		}
+		if op == LessThanOp || op == LessThanEqualOp || op == GreaterThanOp || op == GreaterThanEqualOp {
+			if lhsConst.Kind() == constant.Bool || rhsConst.Kind() == constant.Bool {
+				return Type{}, false
+			}
 			return Type{Main: Bool}, true
 		}
 

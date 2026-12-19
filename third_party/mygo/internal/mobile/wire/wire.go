@@ -6,9 +6,9 @@
 // Integers are zigzag varints, floats 8 bytes little endian, booleans a
 // byte, strings and bytes a uvarint length and their bytes, lists of
 // strings a uvarint count and the strings, lists of floats a count and
-// the floats. msgs.go, Wire.swift and
-// Wire.kt are generated from the spec (go generate), so the three sides
-// agree on every message.
+// the floats, lists of booleans a count and the booleans. msgs.go,
+// Wire.swift and Wire.kt are generated from the spec (go generate), so the
+// three sides agree on every message.
 package wire
 
 import (
@@ -65,6 +65,13 @@ func (w *Writer) Strings(s []string) {
 	w.Uvarint(uint64(len(s)))
 	for _, v := range s {
 		w.String(v)
+	}
+}
+
+func (w *Writer) Bools(b []bool) {
+	w.Uvarint(uint64(len(b)))
+	for _, v := range b {
+		w.Bool(v)
 	}
 }
 
@@ -169,4 +176,17 @@ func (r *Reader) Floats() []float64 {
 		f[i] = r.Float()
 	}
 	return f
+}
+
+func (r *Reader) Bools() []bool {
+	n := r.Uvarint()
+	if n > uint64(len(r.Buf)) {
+		r.fail()
+		return nil
+	}
+	b := make([]bool, 0, n)
+	for range n {
+		b = append(b, r.Bool())
+	}
+	return b
 }

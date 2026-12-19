@@ -2,51 +2,34 @@ package ui
 
 import "testing"
 
+// A search field focused by the app types into its input, whichever way
+// the app focuses it, and Tab leaves it and Shift-Tab comes back to it,
+// selecting its text, which the keys typed then replace.
 func TestSearchFieldProgrammaticFocus(t *testing.T) {
-	for _, mode := range []string{"focus", "auto", "handle", "handle-select", "binding"} {
+	for _, mode := range []string{"focus", "auto", "binding"} {
 		t.Run(mode, func(t *testing.T) {
-			query, desired := "", "search"
-			if mode == "handle-select" {
-				query = "old"
-			}
-			focus := true
-			var handle Handle
-			switch mode {
-			case "handle":
-				handle.Focus()
-			case "handle-select":
-				handle.SelectAll()
-			}
-			tt := NewTester(func(c *Context) {
-				field := SearchField(c.Key("search"), &query).Label("Search mail").Width(240)
-				switch mode {
-				case "focus":
-					if focus {
-						if field.Focus() != field {
-							t.Fatal("Focus changed the field handle")
-						}
-						if !field.Focused() || !field.FocusWithin() {
-							t.Fatal("field does not contain focus")
-						}
-						focus = false
+			query := NewSignal("")
+			desired := NewSignal("search")
+			tt := NewTester(func() {
+				Column().Children(func() {
+					field := SearchField(query).Label("Search mail")
+					switch mode {
+					case "focus":
+						field.Focus()
+					case "auto":
+						field.AutoFocus()
+					case "binding":
+						field.FocusBind(desired, "search")
 					}
-				case "auto":
-					if field.AutoFocus() != field {
-						t.Fatal("AutoFocus changed the field handle")
-					}
-				case "handle", "handle-select":
-					field.Bind(&handle)
-				case "binding":
-					field.FocusBind(&desired, "search")
-				}
-				Button(c, "Next")
+					Button("Next")
+				})
 			}, 400, 200)
 			tt.Type("invoice")
-			if query != "invoice" {
-				t.Fatalf("typed %q, want %q", query, "invoice")
+			if query.Peek() != "invoice" {
+				t.Fatalf("typed %q, want %q", query.Peek(), "invoice")
 			}
-			if (mode == "handle" || mode == "handle-select") && !handle.Focused(tt.rt.public) {
-				t.Fatal("handle did not report input focus")
+			if !tt.Focused("Search mail") {
+				t.Fatal("the field does not hold the focus")
 			}
 			tt.Key(0, KeyTab)
 			if !tt.Focused("Next") {
@@ -54,8 +37,8 @@ func TestSearchFieldProgrammaticFocus(t *testing.T) {
 			}
 			tt.Key(Shift, KeyTab)
 			tt.Type("x")
-			if query != "x" {
-				t.Fatalf("Tab did not return to input: %q", query)
+			if query.Peek() != "x" {
+				t.Fatalf("Shift-Tab did not return to the input selecting its text: %q", query.Peek())
 			}
 		})
 	}

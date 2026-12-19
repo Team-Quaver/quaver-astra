@@ -24,23 +24,32 @@ func Chars(a, b string) (ra, rb []Range, same float64) {
 }
 
 func tokens(a, b string, split func(string, []Range) []Range) (ra, rb []Range, same float64) {
-	ta, tb := split(a, nil), split(b, nil)
-	ids := make(map[string]int32, len(ta)+len(tb))
-	conv := func(s string, t []Range) []int32 {
-		out := make([]int32, len(t))
-		for i, r := range t {
-			v := s[r.Start:r.End]
-			id, ok := ids[v]
-			if !ok {
-				id = int32(len(ids))
-				ids[v] = id
-			}
-			out[i] = id
-		}
-		return out
+	if a == b {
+		return nil, nil, 1
 	}
-	ia, ib := conv(a, ta), conv(b, tb)
-	hunks := Ints(ia, ib)
+	ta, tb := split(a, nil), split(b, nil)
+	ids := make(map[string]int32, max(len(ta), len(tb)))
+	buf := make([]int32, len(ta)+len(tb))
+	ia, ib := buf[:len(ta):len(ta)], buf[len(ta):]
+	for i, r := range ta {
+		v := a[r.Start:r.End]
+		id, ok := ids[v]
+		if !ok {
+			id = int32(len(ids))
+			ids[v] = id
+		}
+		ia[i] = id
+	}
+	for i, r := range tb {
+		v := b[r.Start:r.End]
+		id, ok := ids[v]
+		if !ok {
+			id = int32(len(ids))
+			ids[v] = id
+		}
+		ib[i] = id
+	}
+	hunks := intsWithDense(ia, ib, len(ids))
 	changed := 0
 	for _, h := range hunks {
 		if h.A0 < h.A1 {

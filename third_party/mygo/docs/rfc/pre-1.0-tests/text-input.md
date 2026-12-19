@@ -1,0 +1,185 @@
+# Pre-1.0 tests: text input
+
+The tests of text inputs and areas, carets, input methods and
+compositions, pasting and copying, max length, placeholders, decimal
+inputs, the selection of text, text layouts' lines and range boxes,
+elements inline in a text, text strokes, and ui/editor's input that the
+1.0 rewrite deleted, and what became of each. Old files are at
+53e31139c.
+
+Recorded decisions applied: elements inline in a text are
+`Element.Inline` (children of a text panic); a `RichText` is built of
+runs (`ui.RichText(func() {…})`); a `ui.Span` keeps one flat look;
+`DrawObjects`, `TextAnchorCaret`, `Painter.TextLayout`,
+`Span.NoLetterSpacing` and a text area's `Lines` are gone, as
+docs/ui/migration.md records; `TextRanges` takes a list (or a function,
+signal or memo of one) and `TrackLines()` returns a reader.
+
+- TestCaretShowsAfterTheAppMovesIt (ui/caret_blink_test.go): ported → TestCaretShowsAfterTheAppMovesIt (ui/caret_test.go); its last part, the app setting the caret where it is in every frame, is the immediate mode's (components run once)
+- TestRightAlignedCaretShows (ui/caret_end_test.go): regression fixed → TestRightAlignedCaretShows (ui/caret_test.go): text inputs and areas ignored TextAlign and right to left
+- TestCaretWidthDoesNotChangeEditingIMEOrCandidateGeometry (ui/caret_width_test.go): regression fixed → TestCaretWidthDoesNotChangeEditingIMEOrCandidateGeometry (ui/caret_test.go), with TestComposingEventsUndoOnce (ui/textinput_compose_test.go): a composition over a selection through events was two steps of undo
+- TestCaretWidthIgnoresNonEditableReusedKey (ui/caret_width_test.go): ported → TestCaretWidthIgnoresNonEditableText (ui/caret_test.go); keys reused between kinds of element are the immediate mode's, so it checks a Text with an input's style
+- TestCaretWidthOverrideDoesNotAffectNeighborOrAnotherWindow (ui/caret_width_test.go): regression fixed → TestCaretWidthOverrideDoesNotAffectNeighborOrAnotherWindow (ui/caret_test.go): a caret could not be hidden (a negative CaretWidth, as 0 is unset in 1.0)
+- TestCaretWidthRasterizesDIPsForInputAndArea (ui/caret_width_test.go): regression fixed → TestCaretWidthRasterizesDIPsForInputAndArea (ui/caret_test.go): the caret was not on whole device pixels (0.1 DIP painted nothing), and could not be hidden
+- TestCaretWidthRemovalAndBlinkUseTheFrameClock (ui/caret_width_test.go): ported → TestCaretWidthRemovalAndBlinkUseTheFrameClock (ui/caret_test.go)
+- TestComposingEnterSubmitsNothing (ui/compose_keys_test.go): regression fixed → TestComposingEnterSubmitsNothing (ui/textinput_compose_test.go): a Tester sent keys to the content while an input method composed
+- TestComposingEscapeClosesNoDialog (ui/compose_keys_test.go): regression fixed → TestComposingEscapeClosesNoDialog (ui/textinput_compose_test.go): the same, Escape closed the dialog
+- TestComposingKeyPressesNoShortcut (ui/compose_keys_test.go): regression fixed → TestComposingKeyPressesNoShortcut (ui/textinput_compose_test.go): the same, F5 ran its shortcut
+- TestSelectableCopyNothingDisabled (ui/copynothing_test.go): ported → TestSelectableCopyNothingDisabled (ui/copynothing_test.go)
+- TestSelectableCopyNothingGoesToShortcuts (ui/copynothing_test.go): regression fixed → TestSelectableCopyNothingGoesToShortcuts (ui/copynothing_test.go): the same, Edit › Copy with nothing selected ran no Cmd+C shortcut
+- TestDecimalInputAppSets (ui/decimal_test.go): regression fixed → TestDecimalInputAppSets (ui/decimal_test.go): the value the app set was rewritten as the input showed it ("2.5" became "2.50")
+- TestDecimalInputChanged (ui/decimal_test.go): ported → TestDecimalInputChanged (ui/decimal_test.go), the value's changes counted by a Watch in place of Changed
+- TestDecimalInputBounds (ui/decimal_test.go): regression fixed → TestDecimalInputBounds (ui/number_test.go): the input told assistive technology no step; the checks of what assistive technology reads, dropped as it was first ported, are back (its messages show below the input only in a Field, so HasText is not)
+- TestDecimalInputDecimals (ui/decimal_test.go): ported → TestDecimalInputDecimals (ui/number_test.go)
+- TestDecimalInputExact (ui/decimal_test.go): regression fixed → TestDecimalInputExact (ui/number_test.go): the input told assistive technology no step (its check of the access node, dropped as it was first ported, is back)
+- TestDecimalInputLimits (ui/decimal_test.go): ported → TestDecimalInputLimits (ui/decimal_test.go)
+- TestDecimalInputOutsideField (ui/decimal_test.go): ported → TestDecimalInputOutsideField (ui/decimal_test.go)
+- TestDecimalInputSteps (ui/decimal_test.go): ported → TestDecimalInputSteps (ui/decimal_test.go)
+- TestDecimalInputWholeNumbers (ui/decimal_test.go): ported → TestDecimalInputWholeNumbers (ui/number_test.go)
+- TestParseDecimal (ui/decimal_test.go): ported → TestParseDecimal (ui/decimal_test.go)
+- TestInputReachesLocalCopies (ui/eager_input_test.go): dropped: components run once, and widgets bind signals in place of local copies compared within a build (retained-ui.md, "Views": Clicked() and bound *strings go); each widget's input reaching its signal is in its own tests (TestRadioGroup, TestCheckbox, TestSelect, TestSlider, TestTextInputWords)
+- TestInputReachesLocalCopiesOfParts (ui/eager_input_test.go): dropped: the same, for a SelectBase's Item; choosing an item sets the select's signal in TestSelect
+- TestListChangedInSplit (ui/eager_input_test.go): ported → TestListChangedInSplit (ui/list_input_test.go), the selection's changes counted by a Watch in place of Changed
+- TestListClickThenTypeInOneFrame (ui/eager_input_test.go): ported → TestListClickThenTypeInOneFrame (ui/list_input_test.go)
+- TestCodeEditorScrollbarThemeWidth (ui/editor/editor_test.go): regression fixed → TestCodeEditorScrollbarThemeWidth (ui/editor/editor_test.go): the editor's bars ignored the theme's ScrollbarStyle and ScrollbarWidth (porting.md's reason, a Theme without them, no longer held)
+- TestWidgetBidiSelectionCopyReplaceAndUndo (ui/editor_input_test.go): regression fixed in #2833 → TestTextInputBidiSelection (ui/textedit_bidi_test.go): the arrow keys moved the caret in the text's order through right-to-left words, not as they show, and a selection across directions selected the runes between its ends in the text's order, not those it covers
+- TestWidgetCompositionCancel (ui/editor_input_test.go): renamed → TestInputCompositionCancel (ui/textinput_ime_test.go)
+- TestWidgetCompositionCancelLeavesNoUndoStep (ui/editor_input_test.go): ported → TestWidgetCompositionCancelLeavesNoUndoStep (ui/textinput_client_test.go); its second half, Undo disabled after a cancelled composition alone, is in TestInputCompositionCancel
+- TestWidgetCompositionHasOneUndoTransaction (ui/editor_input_test.go): renamed → TestInputCompositionHasOneUndoStep (ui/textinput_ime_test.go)
+- TestWidgetInputPrivacyAndReadonly (ui/editor_input_test.go): ported → TestWidgetInputPrivacyAndReadonly (ui/textinput_client_test.go); a 1.0 password field gives input methods no client, its typing comes as events
+- TestWidgetInputUsesClientBetweenFrames (ui/editor_input_test.go): ported → TestWidgetInputUsesClientBetweenFrames (ui/textinput_client_test.go)
+- TestWidgetNativeQueryDoesNotRetainOldDocument (ui/editor_input_test.go): regression fixed → TestWidgetNativeQueryDoesNotRetainOldDocument (ui/textinput_client_test.go): each step of undo kept a whole copy of the text
+- TestWidgetNativeQueryMalformedUTF8 (ui/editor_input_test.go): ported → TestWidgetNativeQueryMalformedUTF8 (ui/textinput_client_test.go)
+- TestWidgetSingleLineLayoutReleasesOldDocument (ui/editor_input_test.go): regression fixed → TestWidgetSingleLineLayoutReleasesOldDocument (ui/textinput_client_test.go): the same
+- TestRangeSpansSame (ui/editor_layout_spans_test.go): ported → TestRangeSpansSame (ui/textranges_test.go)
+- TestRangesPaintWithoutAllocating (ui/editor_layout_spans_test.go): ported → TestRangesPaintWithoutAllocating (ui/textranges_test.go), the frame repainted with markAll
+- TestSortRangesAsApplied (ui/editor_layout_spans_test.go): ported → TestSortRangesAsApplied (ui/textranges_test.go)
+- TestSortRangesKeepsBoxBoundaries (ui/editor_layout_spans_test.go): ported → TestSortRangesKeepsBoxBoundaries (ui/textranges_test.go)
+- TestSortRangesMergesThem (ui/editor_layout_spans_test.go): ported → TestSortRangesMergesThem (ui/textranges_test.go)
+- TestTextRangesCalledForEach (ui/editor_layout_spans_test.go): ported → TestTextRangesCalledForEach (ui/textranges_test.go), a call for each range adding up as before
+- TestTypingEndsTheDragOfAPress (ui/editor_press_typing_test.go): ported → TestTypingEndsTheDragOfAPress (ui/textinput_press_test.go)
+- TestExitCopyKeepsTheChildren (ui/exitcopy_test.go): ported → TestExitCopyKeepsWhatTheElementShowed (ui/exitcopy_test.go), its nested case
+- TestExitCopyKeepsWhatTheElementShowed (ui/exitcopy_test.go): ported → TestExitCopyKeepsWhatTheElementShowed (ui/exitcopy_test.go), with Show's other branch in its place
+- TestWidgetCompositionUndoesOnce (ui/ime_undo_test.go): renamed → TestInputCompositionUndoesOnce (ui/textinput_ime_test.go)
+- TestInlineFade (ui/inline_test.go): regression fixed → TestInlineFade (ui/richtext_runs_test.go): a run's Opacity and Invisible no longer faded or hid its words
+- TestInlineFadeNested (ui/inline_test.go): dropped: runs of a RichText do not nest, each has one flat look (recorded: ui.Span keeps one flat look); a run's own fade is TestInlineFade
+- TestInlineInteraction (ui/inline_test.go): regression fixed → TestInlineInteraction (ui/richtext_runs_test.go): a disabled run of a RichText still ran its OnClick; its tooltip is TestRichTextRunTooltip
+- TestInlineLink (ui/inline_test.go): ported → TestInlineLink (ui/richtext_wrap_test.go), a link wrapped over lines; its access tree and keys are TestRichTextLinksAccess and TestRichTextLinksKeyboard (ui/richtext_links_test.go)
+- TestInlineOnlyText (ui/inline_test.go): renamed → TestTextHasNoChildren (ui/richtext_compose_test.go)
+- TestInlineRadiusPadding (ui/inline_test.go): ported → TestInlineRadiusPadding (ui/richtext_runs_test.go), the run's Style.Radius and Padding (recorded in porting.md)
+- TestInlineStyles (ui/inline_test.go): ported → TestInlineStyles (ui/richtext_runs_test.go), runs styled each in place of nested texts inheriting (recorded: a RichText is composed of runs, ui.Span keeps one flat look)
+- TestLinkHoverSolidUnderline (ui/inline_test.go): ported → TestLinkHoverSolidUnderline (ui/richtext_runs_test.go), a Link run's hover underline beside a run underlined of its own (a link holds no RichText of its own in 1.0)
+- TestMaxLengthLeavesValueSetByApp (ui/maxlength_test.go): ported → TestMaxLengthLeavesValueSetByApp (ui/textlimit_test.go)
+- TestMaxLengthNewline (ui/maxlength_test.go): renamed → TestMaxLength (ui/textlimit_test.go), its text area typing a newline as one unit
+- TestOnPasteReplaceText (ui/paste_test.go): regression fixed → TestOnPasteReplaceText (ui/replacetext_test.go): ReplaceText was gone; the app's reading of the clipboard's image and files is package mygo's in 1.0, so fn takes a paste without text
+- TestPasteCommandShortcut (ui/paste_test.go): regression fixed → TestPasteCommandShortcut (ui/paste_test.go): on macOS the Edit menu's commands no longer reached the shortcuts of their keys
+- TestPasteIsItsOwnUndoStep (ui/paste_test.go): ported → TestPasteIsItsOwnUndoStep (ui/paste_test.go)
+- TestPasteLoneCR (ui/paste_test.go): ported → TestPasteLoneCR (ui/paste_test.go)
+- TestPlaceholderColorDefaultMatchesExplicitThemeTextMuted (ui/placeholder_color_test.go): ported → TestPlaceholderColorDefaultMatchesExplicitThemeTextMuted (ui/placeholder_test.go), with Style.PlaceholderColor
+- TestPlaceholderColorDoesNotChangeEnteredTextOrIMEComposition (ui/placeholder_color_test.go): ported → TestPlaceholderColorDoesNotChangeEnteredTextOrIMEComposition (ui/placeholder_test.go), with Style.PlaceholderColor
+- TestPlaceholderColorIgnoresNonEditableReusedKeys (ui/placeholder_color_test.go): ported → TestPlaceholderColorIgnoresNonEditableText (ui/placeholder_test.go); keys reused between kinds of element are the immediate mode's, so it checks a Text with an input's style
+- TestPlaceholderColorOverrideChangesOnlyTargetPlaceholder (ui/placeholder_color_test.go): ported → TestPlaceholderColorOverrideChangesOnlyTargetPlaceholder (ui/placeholder_test.go), with Style.PlaceholderColor
+- TestPlaceholderColorRemovalResetsTheSameKeyNextFrame (ui/placeholder_color_test.go): ported → TestPlaceholderColorRemovalResetsTheSameKeyNextFrame (ui/placeholder_test.go), with Style.PlaceholderColor
+- TestPlaceholderColorStaysWithinItsWindow (ui/placeholder_color_test.go): ported → TestPlaceholderColorStaysWithinItsWindow (ui/placeholder_test.go), with Style.PlaceholderColor
+- TestPlaceholderColorTransparentIsAnExplicitOverride (ui/placeholder_color_test.go): ported → TestPlaceholderColorTransparentIsAnExplicitOverride (ui/placeholder_test.go), with Style.PlaceholderColor
+- TestReplaceTextAfterTyping (ui/replace_text_test.go): regression fixed → TestReplaceTextAfterTyping (ui/replacetext_test.go): TextInput's and TextArea's ReplaceText was gone
+- TestReplaceTextBuffer (ui/replace_text_test.go): regression fixed → TestReplaceTextBuffer (ui/replacetext_test.go): the same
+- TestReplaceTextCRLF (ui/replace_text_test.go): regression fixed → TestReplaceTextCRLF (ui/replacetext_test.go): the same
+- TestReplaceTextLimits (ui/replace_text_test.go): regression fixed → TestReplaceTextLimits (ui/replacetext_test.go): the same
+- TestReplaceTextRange (ui/replace_text_test.go): regression fixed → TestReplaceTextRange (ui/replacetext_test.go): the same
+- TestReplaceTextSame (ui/replace_text_test.go): regression fixed → TestReplaceTextSame (ui/replacetext_test.go): the same
+- TestReplaceTextUndo (ui/replace_text_test.go): regression fixed → TestReplaceTextUndo (ui/replacetext_test.go): the same
+- TestMeasureTextAgain (ui/richtext_test.go): ported → TestMeasureTextAgain (ui/richtext_lines_test.go), with ShapeRichText in place of Context.MeasureText; its allocation check was of measuring in every build, which components running once do not do
+- TestPainterRichTextKeepsSpans (ui/richtext_test.go): ported → TestPainterRichTextKeepsSpans (ui/richtext_lines_test.go), rich texts composed of runs whose colors follow a signal in place of Painter.RichText in a Draw
+- TestSpanNoLetterSpacing (ui/richtext_test.go): dropped: Span.NoLetterSpacing is gone, recorded in docs/ui/migration.md (a run's zero LetterSpacing is the text's)
+- TestTextBufferEditAllocationIsBounded (ui/text_buffer_bench_test.go): ported → TestTextBufferEditAllocationIsBounded (ui/richtext_lines_test.go)
+- TestCompositionTaken (ui/text_input_client_test.go): regression fixed → TestCompositionTaken (ui/textclient_test.go): every composition went untaken, so macOS gave up each one typed into a TextClient (the terminal); a TextClient refuses one with RefusesComposition
+- TestFocusRevealsClientCaret (ui/text_input_client_test.go): ported → TestFocusRevealsClientCaret (ui/textclient_test.go)
+- TestKeyboardMovesShiftSelection (ui/text_input_client_test.go): ported → TestKeyboardMovesShiftSelection (ui/textclient_test.go)
+- TestSpaceInTextClientDoesNotScroll (ui/text_input_client_test.go): regression fixed → TestSpaceInTextClientDoesNotScroll (ui/textclient_test.go): Page Down an app's editor left no longer scrolled the view around it
+- TestSpaceScrollsOnlyWithoutTextFocus (ui/text_input_client_test.go): regression fixed → TestSpaceScrollsOnlyWithoutTextFocus (ui/textclient_test.go): Space in a read-only text input no longer paged the view around it
+- TestTextInputClientCompositionAndReplacement (ui/text_input_client_test.go): ported → TestTextInputClientCompositionAndReplacement (ui/textclient_test.go)
+- TestTextInputClientEditMenu (ui/text_input_client_test.go): ported → TestTextInputClientEditMenu (ui/textclient_test.go)
+- TestTextInputClientNativeCancel (ui/text_input_client_test.go): ported → TestTextInputClientNativeCancel (ui/textclient_test.go)
+- TestTextInputClientNativeEndBeforeCommit (ui/text_input_client_test.go): ported → TestTextInputClientNativeEndBeforeCommit (ui/textclient_test.go)
+- TestTextInputClientQueriesGeometryAndLifetime (ui/text_input_client_test.go): ported → TestTextInputClientQueriesGeometryAndLifetime (ui/textclient_test.go)
+- TestTextInputClientSwappingAndTypedNil (ui/text_input_client_test.go): ported → TestTextInputClientSwapping (ui/textclient_test.go); its typed nil client is gone with HandleTextInput taking one each frame (components run once): an element without one is checked instead
+- TestTextInputInsertWhileWindowBlurred (ui/text_input_client_test.go): regression fixed → TestTextInputInsertWhileWindowBlurred (ui/textclient_test.go): input methods stayed on, and compositions started, in a window without the keyboard
+- TestTextInputSurroundingUnicodeAndReversedSelection (ui/text_input_client_test.go): ported → TestTextInputSurroundingUnicodeAndReversedSelection (ui/textclient_test.go)
+- TestTextLayoutUTF16GraphemesAndBidiRanges (ui/text_input_client_test.go): ported → TestTextLayoutGraphemesAndBidiRanges (ui/textclient_test.go), in runes (recorded in porting.md: ShapeText's layout counts runes, no TextLayout counting UTF-16); a caret asked for inside a grapheme is the layout's even split, so the moves are checked to skip it
+- TestTextLayoutVisualCaretUTF16 (ui/text_input_client_test.go): ported → TestTextLayoutVisualCaret (ui/textclient_test.go), in runes (recorded: no TextLayout counting UTF-16)
+- TestKeyHandled (ui/text_input_keys_test.go): ported → TestKeyHandled (ui/textinput_keys_test.go); an arrow a text input moves its caret with is Handled now, as 1.0's engine edits with the keys that reach it (architecture guide, "Text input") rather than the input method's commands
+- TestTextFieldsLeaveModifiedPageKeysToShortcuts (ui/text_input_keys_test.go): regression fixed → TestTextFieldsLeaveModifiedPageKeysToShortcuts (ui/textinput_keys_test.go): PageUp/PageDown with a modifier no shortcut took did nothing in a field, and Alt with them on macOS went to shortcuts instead of paging the text
+- TestBaselineShiftObjects (ui/text_layout_test.go): ported → TestBaselineShiftObjects (ui/textlayout_test.go)
+- TestShapedLineHeight (ui/text_layout_test.go): ported → TestShapedLineHeight (ui/textlayout_test.go), the style's LineHeight in place of the Font's (1.0's Font has none)
+- TestTextLayoutLines (ui/text_layout_test.go): ported → TestTextLayoutLines (ui/textlayout_test.go), in runes (recorded: no TextLayout counting UTF-16)
+- TestTextRangeBox (ui/text_range_box_test.go): ported → TestTextRangeBox (ui/textranges_test.go)
+- TestTextRangeBoxAcrossParagraphs (ui/text_range_box_test.go): ported → TestTextRangeBoxAcrossParagraphs (ui/textranges_test.go)
+- TestTextRangeBoxWrap (ui/text_range_box_test.go): ported → TestTextRangeBoxWrap (ui/textranges_test.go), the area growing by default in place of Lines(1, 4)
+- TestTextRangeBoxWraps (ui/text_range_box_test.go): ported → TestTextRangeBoxWraps (ui/textranges_test.go)
+- TestTextRangeOneBox (ui/text_range_box_test.go): ported → TestTextRangeOneBox (ui/textranges_test.go)
+- TestEllipsisZeroAndNarrowWidth (ui/text_test.go): regression fixed → TestEllipsisZeroAndNarrowWidth (ui/ellipsis_test.go): a cut text given no width laid out uncut and painted over its neighbors, and a word wider than a narrow box ran over them
+- TestDisabledFocusedHandlerDoesNotTakeKeys (ui/text_view_keys_test.go): ported → TestDisabledFocusedHandlerDoesNotTakeKeys (ui/textclient_test.go)
+- TestKeyViewKeysHandled (ui/text_view_keys_test.go): renamed → TestTextClientTakenKeysType (ui/textclient_keys_test.go), its element without a TextClient
+- TestTextViewKeysNotHandled (ui/text_view_keys_test.go): renamed → TestTextClientTakenKeysType (ui/textclient_keys_test.go)
+- TestTextAreaNoWrapCaretInView (ui/textarea_nowrap_test.go): regression fixed in #2832 → TestTextAreaNoWrapCaretInView (ui/textarea_nowrap_test.go): a TextArea's NoWrap (`Style.NoWrap`) wrapped its lines anyway, with no sideways scrolling
+- TestTextAreaNoWrapDrag (ui/textarea_nowrap_test.go): regression fixed in #2832 → TestTextAreaNoWrapDrag (ui/textarea_nowrap_test.go): a TextArea's NoWrap (`Style.NoWrap`) wrapped its lines anyway, with no sideways scrolling
+- TestTextAreaNoWrapEditsExtent (ui/textarea_nowrap_test.go): regression fixed in #2832 → TestTextAreaNoWrapEditsExtent (ui/textarea_nowrap_test.go): a TextArea's NoWrap (`Style.NoWrap`) wrapped its lines anyway, with no sideways scrolling
+- TestTextAreaNoWrapKeepsLines (ui/textarea_nowrap_test.go): regression fixed in #2832 → TestTextAreaNoWrapKeepsLines (ui/textarea_nowrap_test.go): a TextArea's NoWrap (`Style.NoWrap`) wrapped its lines anyway, with no sideways scrolling
+- TestTextAreaNoWrapRTL (ui/textarea_nowrap_test.go): regression fixed in #2832 → TestTextAreaNoWrapRTL (ui/textarea_nowrap_test.go): a TextArea's NoWrap (`Style.NoWrap`) wrapped its lines anyway, with no sideways scrolling
+- TestTextAreaNoWrapStateless (ui/textarea_nowrap_test.go): regression fixed in #2832 → TestTextAreaNoWrapBuffer (ui/textarea_nowrap_test.go): a TextArea's NoWrap (`Style.NoWrap`) wrapped its lines anyway, with no sideways scrolling
+- TestTextAreaNoWrapWheel (ui/textarea_nowrap_test.go): regression fixed in #2832 → TestTextAreaNoWrapWheel (ui/textarea_nowrap_test.go): a TextArea's NoWrap (`Style.NoWrap`) wrapped its lines anyway, with no sideways scrolling
+- TestBufferEdits (ui/textarea_test.go): renamed → TestTextMatchesString (internal/rope/rope_test.go): the text area's buffer is rope.Text, edited at random there against a string
+- TestBufferGraphemes (ui/textarea_test.go): regression fixed → TestTextEditGraphemes (ui/textedit_buffer_test.go): a caret stopped between a CR and its newline
+- TestBufferSetUTF8 (ui/textarea_test.go): ported → TestTextEditParagraphsOfUTF8 (ui/textedit_buffer_test.go)
+- TestBufferWords (ui/textarea_test.go): regression fixed → TestTextEditWords (ui/textedit_buffer_test.go): word moves stopped at a line's leading spaces and on empty lines
+- TestHeights (ui/textarea_test.go): ported → TestRowHeights (ui/textedit_buffer_test.go), the paragraphs' heights being rowHeights, a list's, in 1.0
+- TestInputPasswordToggles (ui/textarea_test.go): renamed → TestPassword (ui/password_test.go)
+- TestInputPlaceholderStaysOnItsLine (ui/textarea_test.go): ported → TestInputPlaceholderStaysOnItsLine (ui/textarea_more_test.go)
+- TestInputShowsItsStartUnfocused (ui/textarea_test.go): regression fixed → TestInputShowsItsStartUnfocused (ui/textarea_regress_test.go): an input whose text overflows kept showing its end once it lost the focus
+- TestInputTextAlign (ui/textarea_test.go): ported → TestInputTextAlign (ui/textarea_more_test.go)
+- TestPlaceholderWithFixedLineHeight (ui/textarea_test.go): ported → TestPlaceholderWithFixedLineHeight (ui/textarea_more_test.go)
+- TestTextAnchorCaret (ui/textarea_test.go): ported → TestTextSelection (ui/textarea_more_test.go): `TextAnchorCaret` is gone (docs/ui/migration.md), and its selection backwards is `SetTextSelection`'s
+- TestTextAreaAppTextWhileDragging (ui/textarea_test.go): regression fixed → TestTextAreaAppTextWhileDragging (ui/textarea_regress_test.go): a drag going on as the app shortened the text selected past its end
+- TestTextAreaClipsToCorners (ui/textarea_test.go): ported → TestTextAreaClipsToCorners (ui/textarea_more_test.go)
+- TestTextAreaDragReleaseBeforeFrame (ui/textarea_test.go): ported → TestTextAreaDragReleaseBeforeFrame (ui/textarea_more_test.go)
+- TestTextAreaInForm (ui/textarea_test.go): regression fixed → TestTextAreaInForm (ui/textarea_regress_test.go): a Form centered a field's label on its whole control, half way down a text area, not on its first line
+- TestTextAreaKeepsViewOnAppText (ui/textarea_test.go): regression fixed → TestTextAreaKeepsViewOnAppText (ui/textarea_regress_test.go): the app setting the text scrolled the area to the caret
+- TestTextAreaLaysOutAsWholeText (ui/textarea_test.go): ported → TestTextAreaLaysOutAsWholeText (ui/textarea_more_test.go)
+- TestTextAreaLineEndsAtWrap (ui/textarea_test.go): regression fixed → TestTextAreaLineEndsAtWrap (ui/textarea_regress_test.go): a click past the end of a line wrapped at a space put the caret at the start of the next line
+- TestTextAreaLinesFollowWrappedText (ui/textarea_test.go): ported → TestTextAreaGrowsWithWrappedText (ui/textarea_more_test.go), with MinHeight and MaxHeight for `Lines` (docs/ui/migration.md)
+- TestTextAreaPassword (ui/textarea_test.go): renamed → TestPasswordNotInTextArea (ui/password_test.go)
+- TestTextAreaRevealsWrapped (ui/textarea_test.go): regression fixed → TestTextAreaRevealsWrapped (ui/textarea_regress_test.go): the caret was brought into view by estimated heights, so Ctrl+End below long wrapped paragraphs left it under the view
+- TestTextAreaSharesValue (ui/textarea_test.go): not ported: the immediate mode compared the app's string with the editor's in every frame, which sharing them made quick; 1.0's value Effect runs only when the value changes, and compares nothing in between
+- TestTextAreaShowsThroughPadding (ui/textarea_test.go): regression fixed → TestTextAreaShowsThroughPadding (ui/textarea_regress_test.go): the paragraphs scrolled into the padding above and below the view were not drawn
+- TestTextAreaUndoAppLog (ui/textarea_test.go): ported → TestTextAreaUndoAppLog (ui/textarea_more_test.go)
+- TestTextInputCJKWords (ui/textarea_test.go): ported → TestTextInputCJKWords (ui/textedit_buffer_test.go)
+- TestTextRanges (ui/textarea_test.go): ported → TestTextRanges (ui/textranges_test.go), the ranges following a signal
+- TestTextRangesOfParagraphs (ui/textarea_test.go): ported → TestTextRangesOfParagraphs (ui/textranges_test.go)
+- TestTextRangesWhileComposing (ui/textarea_test.go): ported → TestTextRangesWhileComposing (ui/textranges_test.go)
+- TestTextSelection (ui/textarea_test.go): ported → TestTextSelection (ui/textarea_more_test.go)
+- TestBufferInputBindingSwapAndStringCompatibility (ui/textbuffer_input_test.go): ported → TestBufferInputBindingSwapAndStringCompatibility (ui/textbuffer_test.go)
+- TestTextLines (ui/textlines_test.go): ported → TestTextLines (ui/textlines_test.go), with the area's Origin and scroll
+- TestTextLinesBeforeLayout (ui/textlines_test.go): ported → TestTextLinesBeforeLayout (ui/textlines_test.go)
+- TestDrawObjects (ui/textobject_test.go): dropped: DrawObjects is gone, recorded in docs/ui/migration.md (an element inside the RichText with its own Draw, which TestInlineObjectElement covers)
+- TestTextObjectDescent (ui/textobject_test.go): ported → TestTextObjectDescent (ui/textlayout_test.go), the glyphs marked Object
+- TestTextObjects (ui/textobject_test.go): ported → TestTextObjects (ui/textlayout_test.go), the glyphs marked Object in place of TextLayout.Objects (recorded in docs/ui/migration.md)
+- TestContentTransitionSelectionPaintOrder (ui/textselection_test.go): regression fixed → TestContentTransitionSelectionPaintOrder (ui/content_test.go): a text under a content transition painted no selection (nor, fading or rolling, its background) until the change was over
+- TestInputBackgroundPreservesCompositionAndCaret (ui/textselection_test.go): ported → TestInputBackgroundPreservesCompositionAndCaret (ui/textselect_more_test.go)
+- TestInputSelectionShowsOverTextBackground (ui/textselection_test.go): ported → TestInputSelectionShowsOverTextBackground (ui/textselect_more_test.go)
+- TestLinkContextMenuEditItems (ui/textselection_test.go): regression fixed → TestLinkContextMenuCopiesSelection (ui/richtext_linkmenu_test.go): a link's EditItems in a Selectable container asked the link's paragraph, so Copy was disabled over the container's selection
+- TestSelectableContainerChangingOtherText (ui/textselection_test.go): renamed → TestSelectableContainerTextChanges (ui/textselect_test.go)
+- TestSelectableContainerFocusAndDisable (ui/textselection_test.go): renamed → TestSelectableContainerInactiveWindowAndDisable (ui/textselect_test.go); Select All with a text disabled now selects the others, as the container keeps the focus (398b059a8)
+- TestSelectableContainerInlineAndRebuild (ui/textselection_test.go): renamed → TestSelectableContainerTextChanges (ui/textselect_test.go)
+- TestSelectableContainerOrderAndOverlap (ui/textselection_test.go): ported → TestSelectableContainerOrderAndOverlap (ui/textselect_more_test.go)
+- TestSelectableInlineParagraphRebuild (ui/textselection_test.go): regression fixed → TestSelectableInlineParagraphRebuild (ui/textselect_alone_test.go): a run changing font laid the RichText out again and dropped its selection though its words were the same
+- TestSelectableSelecting (ui/textselection_test.go): regression fixed → TestSelectableTextSelecting (ui/textselect_alone_test.go), the container's part in TestSelectableSelectedTextsAndCopyData (ui/textselect_test.go): Selecting answered false for a Selectable text alone
+- TestSelectableTextContextMenu (ui/textselection_test.go): ported → TestSelectableTextContextMenu (ui/textselect_more_test.go)
+- TestSelectableTripleClickSelectsParagraph (ui/textselection_test.go): ported → TestSelectableTripleClickSelectsParagraph (ui/textselect_more_test.go)
+- TestSelectionShowsUnderItsPopoverMenu (ui/textselection_test.go): regression fixed → TestSelectionShowsUnderItsPopoverMenu, TestInputSelectionShowsUnderItsDrawnMenu (ui/selection_menu_test.go): a menu drawn in the window took the focus and hid the selection it opened on
+- TestTextInputContextMenuEditItems (ui/textselection_test.go): renamed → TestTextInputContextMenu (ui/textedit_more_test.go)
+- TestTransformedSelectionShowsOverSpanBackground (ui/textselection_test.go): regression fixed → TestTransformedSelectionShowsOverSpanBackground (ui/spanpaint_test.go): a Selectable container hit its texts by their layout boxes, so a text a Pose moved took no press where it showed
+- TestInlineStroke (ui/textstroke_test.go): ported → TestInlineStroke (ui/textstyle_test.go)
+- TestInlineStrokeHidden (ui/textstroke_test.go): ported → TestInlineStrokeHidden (ui/textstyle_test.go)
+- TestMorphStroke (ui/textstroke_test.go): regression fixed → TestMorphStroke, TestMorphShadow (ui/textstyle_test.go): a morphing text cross-faded its strokes and shadows in place while its glyphs moved
+- TestTextStrokeLayout (ui/textstroke_test.go): dropped: Painter.TextLayout is gone, an app's layout paints with p.Text or p.TextColored in its colors alone (docs/ui/migration.md, "p.TextLayout(…), ui.TextLayout")

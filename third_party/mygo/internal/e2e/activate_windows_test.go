@@ -17,7 +17,7 @@ func TestAppFocusKeepsFront(t *testing.T) {
 	for i := range 3 {
 		ws = append(ws, newWindow(t, mygo.WindowOptions{
 			Title: fmt.Sprint("Window ", i), Width: 300, Height: 200, X: 100 + 40*i, Y: 100 + 40*i,
-			Content: ui.View(func(c *ui.Context) { ui.Text(c, "window") }),
+			Content: ui.View(func() { ui.Text("window") }),
 		}))
 	}
 	for _, w := range ws {

@@ -1,0 +1,96 @@
+// Package features has what migrate-ui rewrites and what it leaves to do,
+// one of each.
+package features
+
+import (
+	"fmt"
+	"io"
+
+	"github.com/egoist/mygo/ui"
+)
+
+type app struct {
+	count int
+	draft string
+	on    bool
+	el    ui.Handle
+	feed  ui.ScrollState
+}
+
+var red = ui.Hex("#f00")
+
+// glow is kept for later: a TODO says what it is now.
+var glow = ui.NewTextShadow(0, 0, 4, red)
+
+// header takes the context, as its callers give it.
+func header(c *ui.Context, title string) ui.Element {
+	return ui.Text(c, title).FontSize(20).Bold()
+}
+
+// caption takes the old text styles, now Style's fields.
+func caption(c *ui.Context, text string) ui.Element {
+	return ui.Text(c, text).WavyUnderline().DecorationColor(red).TextShadow(0, 1, 2, red).TextStroke(2, red).FontFeatures("tnum", "liga=0").Balance().Ellipsis("…")
+}
+
+func (a *app) view(c *ui.Context) {
+	t := c.Theme()
+	s := fmt.Sprint(a.count) // s is taken: package style goes by its name
+	header(c, s)
+	if c.Shortcut(ui.Cmd, ui.KeyN) {
+		a.count = 0
+	}
+	ui.Column(c).Fill().Padding(16).PaddingTop(24).Gap(8).Background(t.Surface).Children(func() {
+		ui.Text(c, fmt.Sprintf("%d clicks", a.count)).TextColor(t.TextMuted).Wrap()
+		ui.Text(c.Key("k"), "keyed").Width(120).MinWidth(0).Radius(0).Opacity(0.5)
+		ui.Box(c).Shadow(0, 2, 8, 0, ui.RGBA(0, 0, 0, 0.2)).Border(1, red).PassThrough().Center()
+		ui.Text(c, "one line").SingleLine().AlignSelf(ui.End).Cursor(ui.CursorPointer)
+		if ui.Button(c, "+").Width(44).Clicked() {
+			a.count++
+		}
+		if ui.Button(c, "Reset").Clicked() {
+			a.count = 0
+		} else {
+			a.on = true
+		}
+		if ui.Button(c, "Quit").Clicked() {
+			return
+		}
+		if ui.TextInput(c, &a.draft).Placeholder("Draft").Submitted() {
+			c.Post(func() {})
+		}
+		row := ui.Row(c).Gap(4)
+		if row.Hovered() {
+			row.Background(t.SurfaceHover)
+		}
+		for i := range a.count {
+			ui.Text(c, fmt.Sprint(i)).Margin(4).MarginLeft(8).ZIndex(2).Sticky().Top(0).BorderWidth(0, 1).BorderStyle(ui.BorderDashed)
+		}
+		ui.Row(c).Gap(13).Dividers(1, red).Debug()
+		panel := ui.Column(c)
+		if panel.PressedOutside() {
+			a.on = false
+		}
+		if panel.OverlayShortcut(0, ui.KeyEscape) {
+			a.on = false
+		}
+		if _, pressure, ok := panel.PressedPointer(); ok {
+			a.count = int(pressure)
+		}
+		ui.Box(c).Height(100).ScrollbarInsets(64, 0, 0, 0).KeepScrollbars(true).TrackScroll(&a.feed).ScrollSnap(ui.SnapProximity)
+		ui.Scroll(c).Children(func() {
+			ui.Progress(c, 0.5).FillWidth()
+		})
+	})
+	ui.View(func(c *ui.Context) {
+		ui.Text(c, "inner").Italic()
+	})
+	_ = ui.Local(c, "x", func() io.Closer { return nil })
+	ui.Batch(func() { a.on = true })
+	ui.ErrorBoundary(func(err error, reset func()) {}, func() {})
+	var _ *ui.Resource[string]
+}
+
+// drag keeps the offset in a field: 1.0 takes a signal.
+func drag(c *ui.Context, at ui.Point) ui.Element {
+	return ui.Box(c).Draggable(&at, ui.DraggableOptions{})
+}

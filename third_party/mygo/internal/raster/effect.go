@@ -19,8 +19,11 @@ type drawer struct {
 	// blurred holds, by op, the images of the scene drawn that blur theirs
 	// (blurImages).
 	blurred []*blurredImage
-	fold    scene.TranslationFolder
-	inst    instancer
+	// blurCache keeps blurred images between scenes, by their key,
+	// only while a scene drawn here blurs them (blurImages).
+	blurCache map[blurKey]*blurredImage
+	fold      scene.TranslationFolder
+	inst      instancer
 	// over draws over what the image holds (Layer.Over).
 	over bool
 }
@@ -251,13 +254,13 @@ func (r *renderer) maskedEffect(op *scene.Op, fx *scene.EffectOp, px scene.Effec
 		return
 	}
 	opacity := opacityOf(op.Opacity)
-	text := r.s.Text
 	for _, g := range r.s.Glyphs[fx.Glyphs[0]:fx.Glyphs[1]] {
 		if g.Colored || g.Subpixel {
 			continue
 		}
+		text := r.s.Text.Of(&g)
 		boost := float32(0)
-		if g.Thin {
+		if g.Thin && !g.Shape {
 			boost = scene.ThinBoost
 		}
 		box := scene.Rect{X: float32(math.Round(float64(g.X))), Y: float32(math.Round(float64(g.Y))), W: float32(g.UW), H: float32(g.VH)}
@@ -302,7 +305,7 @@ func (r *renderer) maskedEffect(op *scene.Op, fx *scene.EffectOp, px scene.Effec
 					continue
 				}
 				lx, ly := inv.Point(wx, wy)
-				s := atlasSample(atlas, float32(g.U)+lx-box.X, float32(g.V)+ly-box.Y, int(g.U), int(g.V), int(g.UW), int(g.VH))
+				s := atlasSample(atlas, lx-box.X, ly-box.Y, int(g.U), int(g.V), int(g.UW), int(g.VH))
 				c := px.Color(lx, ly, nil)
 				a := scene.TextCoverage(s[0], unpremul(c), text.Contrast, boost, text.GammaRatios)
 				blend(r.dst.Pix[y*r.dst.Stride+4*x:][:4], c, cov*a)

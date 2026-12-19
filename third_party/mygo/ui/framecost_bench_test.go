@@ -2,215 +2,324 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
-	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/internal/reactive"
+	"github.com/egoist/mygo/style"
 )
 
-// liveRows is a view of n rows built whole, none of them virtualized as
-// a List's are, each a label and a button, under a text input: the
-// fixture of the frame-cost benchmarks, which change one thing of a
-// large tree and measure what the frame costs.
+// liveRows is the frame-cost fixture: n rows, none virtualized, each a
+// label bound to a signal of its own and a button, in a scroll view under
+// a text input.
 type liveRows struct {
-	labels []string
-	query  string
-	list   bool
-	builds int
-	// keyed is how the rows are keyed: none, late (with a Key after they
-	// are built) or early (with a Key before they are built).
-	keyed int
-	// at is where a step points, found as it first does.
-	at Rect
+	labels []*Signal[string]
+	query  *Signal[string]
 }
 
-// How the rows of the fixture are keyed.
-const (
-	rowsNotKeyed = iota
-	rowsKeyedLate
-	rowsKeyedEarly
-)
-
 func newLiveRows(n int) *liveRows {
-	v := &liveRows{}
+	v := &liveRows{query: NewSignal("")}
 	for i := range n {
-		v.labels = append(v.labels, fmt.Sprintf("Row %d", i))
+		v.labels = append(v.labels, NewSignal(fmt.Sprintf("Row %d", i)))
 	}
 	return v
 }
 
-func (v *liveRows) row(c *context, i int) {
-	if v.keyed == rowsKeyedEarly {
-		c.nextKey, c.keySet = i, true
-	}
-	r := coreRow(c).Gap(8).Padding(4, 8)
-	if v.keyed == rowsKeyedLate {
-		// The key of a row that is already built: the identity takes the
-		// node the row was built in.
-		r.Key(i)
-	}
-	r.Children(func() {
-		coreText(c, v.labels[i]).Grow(1)
-		coreButton(c, "Open")
-	})
-}
-
-func (v *liveRows) view(c *context) {
-	v.builds++
-	coreColumn(c).Grow(1).Children(func() {
-		coreTextInput(c, &v.query)
-		if v.list {
-			coreList(c, nil, len(v.labels), func(i int) { v.row(c, i) }).Grow(1)
-			return
-		}
-		coreScroll(c).Grow(1).Children(func() {
-			for i := range v.labels {
-				v.row(c, i)
+func (v *liveRows) view() {
+	Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		TextInput(v.query).Placeholder("Search")
+		ScrollView().Children(func() {
+			for _, l := range v.labels {
+				Row().Style(style.Gap(8), style.Padding(4, 8)).Children(func() {
+					Text(l).Style(style.Grow(1))
+					Button("Open")
+				})
 			}
 		})
 	})
 }
 
-// hostEvent sends ev as a window's surface does: the frame it asks for,
-// if any, comes as the surface's next, which paints the last frame's
-// elements again when only drawings changed, and builds anew otherwise.
-func (t *Tester) hostEvent(ev platform.SurfaceEvent) {
-	t.h.requested.Store(false)
-	t.rt.event(ev)
-	for i := 0; i < 20 && t.asked(); i++ {
-		t.h.requested.Store(false)
-		t.runLater()
-		t.rt.surfaceFrame()
-	}
-}
-
-func benchLiveRows(b *testing.B, n int, list bool, step func(tt *Tester, v *liveRows, i int)) {
-	benchRows(b, n, list, rowsNotKeyed, step)
-}
-
-// benchRows is the fixture of the frame-cost benchmarks: n rows built
-// whole, keyed as keyed says.
-func benchRows(b *testing.B, n int, list bool, keyed int, step func(tt *Tester, v *liveRows, i int)) {
+func benchRows(b *testing.B, n int, step func(t *Tester, v *liveRows, i int)) {
 	v := newLiveRows(n)
-	v.list = list
-	v.keyed = keyed
-	tt := coreNewTester(v.view, 980, 720)
-	for range 3 {
-		tt.Frame()
+	t := NewTester(v.view, 800, 600)
+	before := t.Stats()
+	b.ResetTimer()
+	for i := 0; b.Loop(); i++ {
+		step(t, v, i)
 	}
-	v.builds = 0
+	d := diff(t.Stats(), before)
+	per := func(n int) float64 { return float64(n) / float64(b.N) }
+	b.ReportMetric(per(d.Bindings), "bindings/op")
+	b.ReportMetric(per(d.Measured), "measured/op")
+	b.ReportMetric(per(d.Shaped), "shaped/op")
+	b.ReportMetric(per(d.Painted), "painted/op")
+}
+
+// One label of the rows changes.
+func changeLabel(t *Tester, v *liveRows, i int) {
+	v.labels[len(v.labels)/2].Set(fmt.Sprint("Changed ", i%2))
+	t.Frame()
+}
+
+// The pointer moves from one button to another.
+func crossRows(t *Tester, v *liveRows, i int) {
+	t.MoveTo(Point{760, float32(46 + 36*(i%5))})
+}
+
+// A key is typed into the input.
+func typeKey(t *Tester, v *liveRows, i int) {
+	if i == 0 {
+		t.Focus("Search")
+	}
+	if i%2 == 0 {
+		t.Type("a")
+	} else {
+		t.Key(0, KeyBackspace)
+	}
+}
+
+func BenchmarkRows1000Change(b *testing.B) { benchRows(b, 1000, changeLabel) }
+func BenchmarkRows3000Change(b *testing.B) { benchRows(b, 3000, changeLabel) }
+func BenchmarkRows3000Hover(b *testing.B)  { benchRows(b, 3000, crossRows) }
+func BenchmarkRows3000Type(b *testing.B)   { benchRows(b, 3000, typeKey) }
+
+// Making the 3,000 rows and laying out and painting their first frame.
+func BenchmarkRows3000Mount(b *testing.B) {
+	v := newLiveRows(3000)
+	b.ReportAllocs()
+	for b.Loop() {
+		t := NewTester(v.view, 800, 600)
+		t.e.close()
+	}
+}
+
+// storeRows is the frame-cost fixture backed by a store: the same rows,
+// made by a For over the store's slice, each binding its label with a
+// Select of its row's store.
+type storeRows struct {
+	st    *Store[rowsModel]
+	rows  []*Store[rowItem]
+	query *Signal[string]
+}
+
+type rowItem struct {
+	ID    int
+	Label string
+}
+
+type rowsModel struct {
+	Rows []rowItem
+}
+
+func newStoreRows(n int) *storeRows {
+	var m rowsModel
+	for i := range n {
+		m.Rows = append(m.Rows, rowItem{ID: i, Label: fmt.Sprintf("Row %d", i)})
+	}
+	return &storeRows{st: NewStore(m), rows: make([]*Store[rowItem], n), query: NewSignal("")}
+}
+
+func (v *storeRows) view() {
+	rows := v.st.Field(func(m *rowsModel) *[]rowItem { return &m.Rows })
+	Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		TextInput(v.query).Placeholder("Search")
+		ScrollView().Children(func() {
+			ForStore(rows, func(r rowItem) int { return r.ID }, func(r *Store[rowItem]) {
+				v.rows[r.Peek().ID] = r
+				Row().Style(style.Gap(8), style.Padding(4, 8)).Children(func() {
+					Text(r.Select(func(r *rowItem) string { return r.Label })).Style(style.Grow(1))
+					Button("Open")
+				})
+			})
+		})
+	})
+}
+
+// forRows is the fixture with a signal per row, as liveRows, made by a
+// For as storeRows is.
+func (v *liveRows) forView() {
+	ids := make([]int, len(v.labels))
+	for i := range ids {
+		ids[i] = i
+	}
+	Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		TextInput(v.query).Placeholder("Search")
+		ScrollView().Children(func() {
+			For(ids, func(i int) int { return i }, func(i int) {
+				Row().Style(style.Gap(8), style.Padding(4, 8)).Children(func() {
+					Text(v.labels[i]).Style(style.Grow(1))
+					Button("Open")
+				})
+			})
+		})
+	})
+}
+
+func benchStore(b *testing.B, n int, step func(v *storeRows, i int)) {
+	v := newStoreRows(n)
+	t := NewTester(v.view, 800, 600)
+	// What a release build does: the check of stray writes is for
+	// development.
+	reactive.StoreWrittenOutside = nil
+	defer watchGraph()
+	before := t.Stats()
 	b.ReportAllocs()
 	b.ResetTimer()
-	i := 0
+	for i := 0; b.Loop(); i++ {
+		step(v, i)
+		t.Frame()
+	}
+	d := diff(t.Stats(), before)
+	per := func(n int) float64 { return float64(n) / float64(b.N) }
+	b.ReportMetric(per(d.Bindings), "bindings/op")
+	b.ReportMetric(per(d.Painted), "painted/op")
+}
+
+// One row's label changes with an Update of the whole store, which diffs
+// every row.
+func BenchmarkRows3000StoreChange(b *testing.B) {
+	benchStore(b, 3000, func(v *storeRows, i int) {
+		v.st.Update(func(m *rowsModel) { m.Rows[1500].Label = fmt.Sprint("Changed ", i%2) })
+	})
+}
+
+// One row's label changes with an Update of its row's store.
+func BenchmarkRows3000StoreRowChange(b *testing.B) {
+	benchStore(b, 3000, func(v *storeRows, i int) {
+		v.rows[1500].Update(func(r *rowItem) { r.Label = fmt.Sprint("Changed ", i%2) })
+	})
+}
+
+// One row's label changes as a fresh copy of the rows is reconciled.
+func BenchmarkRows3000StoreReconcile(b *testing.B) {
+	v := newStoreRows(3000)
+	fresh := [2][]rowItem{}
+	for k := range fresh {
+		fresh[k] = slices.Clone(v.st.Peek().Rows)
+		fresh[k][1500].Label = fmt.Sprint("Changed ", k)
+	}
+	benchStore(b, 3000, func(v *storeRows, i int) {
+		v.st.Update(func(m *rowsModel) { Reconcile(&m.Rows, fresh[i%2], func(r rowItem) int { return r.ID }) })
+	})
+}
+
+// The signal-per-row fixture, made by a For as the store's is.
+func BenchmarkRows3000ForChange(b *testing.B) {
+	v := newLiveRows(3000)
+	t := NewTester(v.forView, 800, 600)
+	before := t.Stats()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; b.Loop(); i++ {
+		changeLabel(t, v, i)
+	}
+	d := diff(t.Stats(), before)
+	b.ReportMetric(float64(d.Bindings)/float64(b.N), "bindings/op")
+	b.ReportMetric(float64(d.Painted)/float64(b.N), "painted/op")
+}
+
+// Making the 3,000 rows of the store and their first frame.
+func BenchmarkRows3000StoreMount(b *testing.B) {
+	v := newStoreRows(3000)
+	b.ReportAllocs()
 	for b.Loop() {
-		step(tt, v, i)
-		i++
+		t := NewTester(v.view, 800, 600)
+		t.e.close()
 	}
-	b.ReportMetric(float64(v.builds)/float64(i), "builds/op")
 }
 
-// changeLabel changes the text of one row and asks for a frame, as an app
-// does after changing its state (Window.Update).
-func changeLabel(tt *Tester, v *liveRows, i int) {
-	v.labels[5] = fmt.Sprintf("Row 5 (%d)", i)
-	tt.Frame()
-}
-
-// sameFrame asks for a frame with nothing changed, as an app does that
-// calls Window.Update after writing a value equal to the last.
-func sameFrame(tt *Tester, v *liveRows, i int) { tt.Frame() }
-
-// hoverButton moves the pointer onto a row's button and off it again,
-// one or the other each time.
-func hoverButton(tt *Tester, v *liveRows, i int) {
-	if i == 0 {
-		v.at, _ = tt.Find("Open")
+// Making the 3,000 rows of signals by a For, and their first frame.
+func BenchmarkRows3000ForMount(b *testing.B) {
+	v := newLiveRows(3000)
+	b.ReportAllocs()
+	for b.Loop() {
+		t := NewTester(v.forView, 800, 600)
+		t.e.close()
 	}
-	r := v.at
-	x := r.X + 5
-	if i%2 == 1 {
-		x = r.X - 300
+}
+
+// The reactive work alone of changing one label, without the frame: the
+// diff of the store, or the signal's write, and the binding it runs.
+func BenchmarkRows3000UpdateOnly(b *testing.B) {
+	b.Run("signal", func(b *testing.B) {
+		v := newLiveRows(3000)
+		NewTester(v.forView, 800, 600)
+		b.ReportAllocs()
+		for i := 0; b.Loop(); i++ {
+			v.labels[1500].Set(labels2[i%2])
+		}
+	})
+	b.Run("store", func(b *testing.B) {
+		v := newStoreRows(3000)
+		NewTester(v.view, 800, 600)
+		reactive.StoreWrittenOutside = nil
+		defer watchGraph()
+		b.ReportAllocs()
+		for i := 0; b.Loop(); i++ {
+			v.st.Update(func(m *rowsModel) { m.Rows[1500].Label = labels2[i%2] })
+		}
+	})
+	b.Run("row", func(b *testing.B) {
+		v := newStoreRows(3000)
+		NewTester(v.view, 800, 600)
+		reactive.StoreWrittenOutside = nil
+		defer watchGraph()
+		b.ReportAllocs()
+		for i := 0; b.Loop(); i++ {
+			v.rows[1500].Update(func(r *rowItem) { r.Label = labels2[i%2] })
+		}
+	})
+}
+
+var labels2 = [2]string{"Changed 0", "Changed 1"}
+
+// groupRows is the fixture of rows whose actions show while the row is
+// hovered: by a group style (group), or by a signal OnHover sets and a
+// style function of the actions reads, the way without groups.
+func groupRows(n int, group bool) func() {
+	act := style.Of(style.Width(20), style.Height(20), style.Opacity(0), style.GroupHover(style.Opacity(1)))
+	plain := style.Of(style.Width(20), style.Height(20), style.Opacity(0))
+	shown := style.Of(plain, style.Opacity(1))
+	return func() {
+		ScrollView().Children(func() {
+			for i := range n {
+				row := Row().Style(style.Gap(8), style.Padding(4, 8), style.Height(36))
+				if group {
+					row.Group().Children(func() {
+						Text(fmt.Sprint("Row ", i)).Style(style.Grow(1))
+						Box().Style(act)
+					})
+					continue
+				}
+				hovered := NewSignal(false)
+				row.OnHover(hovered.Set).Children(func() {
+					Text(fmt.Sprint("Row ", i)).Style(style.Grow(1))
+					Box().Style(style.Dynamic(func() style.Attr {
+						if hovered.Get() {
+							return shown
+						}
+						return plain
+					}))
+				})
+			}
+		})
 	}
-	tt.hostEvent(platform.SurfaceEvent{Kind: platform.PointerMove, X: float64(x), Y: float64(r.Y + 5)})
 }
 
-// crossRows moves the pointer from one row's label to the next one's and
-// back, inside the scroll container that holds them.
-func crossRows(tt *Tester, v *liveRows, i int) {
-	if i == 0 {
-		v.at, _ = tt.Find("Row 5")
+func benchGroupHover(b *testing.B, group bool) {
+	t := NewTester(groupRows(3000, group), 800, 600)
+	before := t.Stats()
+	b.ResetTimer()
+	for i := 0; b.Loop(); i++ {
+		t.MoveTo(Point{40, float32(18 + 36*(i%5))})
 	}
-	r := v.at
-	y := r.Y + 5
-	if i%2 == 1 {
-		y += r.H + 8
-	}
-	tt.hostEvent(platform.SurfaceEvent{Kind: platform.PointerMove, X: float64(r.X + 5), Y: float64(y)})
+	d := diff(t.Stats(), before)
+	per := func(n int) float64 { return float64(n) / float64(b.N) }
+	b.ReportMetric(per(d.Bindings), "bindings/op")
+	b.ReportMetric(per(d.Restyled), "restyled/op")
+	b.ReportMetric(per(d.Painted), "painted/op")
 }
 
-// typeKey types a letter into the text input above the rows, once
-// focused.
-func typeKey(tt *Tester, v *liveRows, i int) {
-	if i == 0 {
-		tt.ClickAt(20, 15)
-		v.builds = 0
-	}
-	if len(v.query) > 64 {
-		v.query = ""
-	}
-	tt.Type("a")
-}
-
-// BenchmarkLiveRows1000Change changes one label of 1,000 rows built whole.
-func BenchmarkLiveRows1000Change(b *testing.B) { benchLiveRows(b, 1000, false, changeLabel) }
-
-// BenchmarkLiveRows3000Change changes one label of 3,000 rows built whole:
-// with BenchmarkLiveRows1000Change, how a frame's cost grows with what the
-// view builds while the change stays the same.
-func BenchmarkLiveRows3000Change(b *testing.B) { benchLiveRows(b, 3000, false, changeLabel) }
-
-// BenchmarkLiveRows3000Same asks for a frame of 3,000 rows built whole
-// with nothing changed.
-func BenchmarkLiveRows3000Same(b *testing.B) { benchLiveRows(b, 3000, false, sameFrame) }
-
-// BenchmarkLiveRows3000Hover moves the pointer onto a button of 3,000 rows
-// built whole, and off it, as a window's surface sends the moves.
-func BenchmarkLiveRows3000Hover(b *testing.B) { benchLiveRows(b, 3000, false, hoverButton) }
-
-// BenchmarkLiveRows3000Cross moves the pointer across the labels of 3,000
-// rows built whole, inside the scroll container holding them, which shows
-// its scroll bars on hover.
-func BenchmarkLiveRows3000Cross(b *testing.B) { benchLiveRows(b, 3000, false, crossRows) }
-
-// BenchmarkLiveRows3000Type types into a text input above 3,000 rows built
-// whole.
-func BenchmarkLiveRows3000Type(b *testing.B) { benchLiveRows(b, 3000, false, typeKey) }
-
-// BenchmarkListRows3000Change changes one label of 3,000 rows of a List,
-// which builds those in view.
-func BenchmarkListRows3000Change(b *testing.B) { benchLiveRows(b, 3000, true, changeLabel) }
-
-// BenchmarkLiveRows3000KeyedLateChange changes one label of 3,000 rows
-// built whole, each keyed late, with a Key after the row is built: the
-// identity of a row takes the node the row was built in.
-func BenchmarkLiveRows3000KeyedLateChange(b *testing.B) {
-	benchRows(b, 3000, false, rowsKeyedLate, changeLabel)
-}
-
-// BenchmarkLiveRows3000KeyedEarlyChange changes one label of 3,000 rows
-// built whole, each keyed before it is built, with a Context.Key.
-func BenchmarkLiveRows3000KeyedEarlyChange(b *testing.B) {
-	benchRows(b, 3000, false, rowsKeyedEarly, changeLabel)
-}
-
-// BenchmarkLiveRows1000KeyedLateChange is BenchmarkLiveRows3000KeyedLateChange
-// with 1,000 rows: with it, how the cost of rows keyed late grows with
-// their number.
-func BenchmarkLiveRows1000KeyedLateChange(b *testing.B) {
-	benchRows(b, 1000, false, rowsKeyedLate, changeLabel)
-}
-
-// BenchmarkLiveRows1000KeyedEarlyChange is BenchmarkLiveRows3000KeyedEarlyChange
-// with 1,000 rows.
-func BenchmarkLiveRows1000KeyedEarlyChange(b *testing.B) {
-	benchRows(b, 1000, false, rowsKeyedEarly, changeLabel)
-}
+// The pointer moves from row to row, each showing its actions.
+func BenchmarkRows3000GroupHover(b *testing.B)   { benchGroupHover(b, true) }
+func BenchmarkRows3000OnHoverStyle(b *testing.B) { benchGroupHover(b, false) }

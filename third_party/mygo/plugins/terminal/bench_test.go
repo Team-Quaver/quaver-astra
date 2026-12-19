@@ -4,17 +4,19 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-
-	"github.com/egoist/mygo/ui"
 )
 
 // BenchmarkOutput measures how fast the terminal takes a program's output:
 // lines of text with some colors.
 func BenchmarkOutput(b *testing.B) {
+	benchmarkOutput(b, Options{Conn: newPipe()})
+}
+
+func benchmarkOutput(b *testing.B, opts Options) {
 	if err := Load(); err != nil {
 		b.Skip(err)
 	}
-	term, err := New(Options{Conn: newPipe()})
+	term, err := New(opts)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -30,6 +32,46 @@ func BenchmarkOutput(b *testing.B) {
 	}
 }
 
+// BenchmarkProgramStatus measures observation on ordinary output, an
+// unchanged report, and one job progressing in a full set of records.
+func BenchmarkProgramStatus(b *testing.B) {
+	if err := Load(); err != nil {
+		b.Skip(err)
+	}
+	options := func() Options {
+		return Options{Conn: newPipe(), OnProgramStatus: func([]ProgramStatus) {}}
+	}
+	b.Run("Output", func(b *testing.B) { benchmarkOutput(b, options()) })
+	b.Run("Repeated", func(b *testing.B) {
+		term, err := New(options())
+		if err != nil {
+			b.Fatal(err)
+		}
+		defer term.Close()
+		data := []byte(report7501("state=working:progress=50"))
+		term.Feed(data)
+		for b.Loop() {
+			term.Feed(data)
+		}
+	})
+	b.Run("Progress256", func(b *testing.B) {
+		term, err := New(options())
+		if err != nil {
+			b.Fatal(err)
+		}
+		defer term.Close()
+		for i := range 256 {
+			term.Feed([]byte(report7501(fmt.Sprintf("state=working:id=job%d", i))))
+		}
+		data := []byte(report7501("state=working:id=job0:progress=50"))
+		next := []byte(report7501("state=working:id=job0:progress=51"))
+		for b.Loop() {
+			term.Feed(data)
+			data, next = next, data
+		}
+	})
+}
+
 // BenchmarkFrame measures a frame of a 1600×1000 window whose every row
 // changed, as while a program scrolls.
 func BenchmarkFrame(b *testing.B) {
@@ -41,7 +83,7 @@ func BenchmarkFrame(b *testing.B) {
 		b.Fatal(err)
 	}
 	defer term.Close()
-	tt := ui.NewTester(func(c *ui.Context) { View(c, term).Fill() }, 1600, 1000)
+	tt := newTester(func() { View(term).Style(fill) }, 1600, 1000)
 	tt.SetScale(2)
 	i := 0
 	for b.Loop() {
@@ -68,7 +110,7 @@ func BenchmarkScroll(b *testing.B) {
 				b.Fatal(err)
 			}
 			defer term.Close()
-			tt := ui.NewTester(func(c *ui.Context) { View(c, term).Fill() }, 1600, 1000)
+			tt := newTester(func() { View(term).Style(fill) }, 1600, 1000)
 			tt.SetScale(2)
 			i := 0
 			line := func() []byte {
@@ -84,6 +126,36 @@ func BenchmarkScroll(b *testing.B) {
 					term.write(line())
 				}
 				tt.Frame()
+			}
+		})
+	}
+}
+
+// BenchmarkRightClick measures a secondary click with the scrollback selected.
+func BenchmarkRightClick(b *testing.B) {
+	if err := Load(); err != nil {
+		b.Skip(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		action RightClickAction
+	}{{"ignore", RightClickIgnore}, {"copy", RightClickCopy}} {
+		b.Run(tc.name, func(b *testing.B) {
+			term, err := New(Options{Conn: newPipe(), RightClick: tc.action})
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer term.Close()
+			tt := newTester(func() { show(term) }, 800, 600)
+			term.Feed([]byte(strings.Repeat("the quick brown fox jumps over the lazy dog\r\n", 1000)))
+			tt.Frame()
+			x, y := cellCenter(term, 1, 0)
+			tt.Command("selectAll")
+			for b.Loop() {
+				tt.RightClickAt(x, y)
+				if tc.action == RightClickCopy {
+					tt.Command("selectAll")
+				}
 			}
 		})
 	}

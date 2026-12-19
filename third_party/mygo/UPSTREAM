@@ -1,0 +1,10 @@
+upstream: https://github.com/egoist/mygo
+tag: v1.0.0-beta.14
+commit: de401c21db371f73ddabc8e84c596c78105f31ac
+tarball: https://github.com/egoist/mygo/archive/de401c21db371f73ddabc8e84c596c78105f31ac.tar.gz
+tarball-sha256: d47a1c80933c42c930cde9c2b7a73147d8b5c8e0110c9f514fd628ca6d1b9616
+team-patches: ../../mygo-team-patches.diff
+note: >
+  third_party/mygo 是 vendored 源码，不是 submodule。团队改动单独保存在
+  mygo-team-patches.diff；benchmarks/dashboard/mygo-old/ 是已知的本地保留
+  例外（独立 module 的 benchmark，不参与主构建），不在上游基线里。

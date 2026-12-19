@@ -4,14 +4,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 )
 
 // Line backgrounds fill the rows of their lines across the text, not the
 // gutter: those a fold hides take no rows, and a wrapped line's every row.
 func TestLineBackgrounds(t *testing.T) {
-	white := &Theme{Background: ui.RGB(255, 255, 255)}
-	blue := ui.RGB(0, 0, 255)
+	white := &Theme{Background: style.RGB(255, 255, 255)}
+	blue := style.RGB(0, 0, 255)
 	ct := newEditorTest(t, "go", "func a() {\n\tx()\n\ty()\n}\nfunc b() {}\nz|")
 	ct.st.Theme, ct.st.NoActiveLine = white, true
 	ct.st.LineBackgrounds = []LineBackground{{First: 0, Last: 4, Color: blue}}
@@ -102,8 +102,8 @@ func (ct *editorTest) anyBlue() bool {
 // the rows a line wraps into, over tabs, scrolled sideways, under the
 // selections, and not in lines folds hide.
 func TestTextBackgrounds(t *testing.T) {
-	theme := &Theme{Background: ui.RGB(255, 255, 255), Selection: ui.RGB(0, 200, 0), InactiveSelection: ui.RGB(0, 200, 0)}
-	blue := ui.RGB(0, 0, 255)
+	theme := &Theme{Background: style.RGB(255, 255, 255), Selection: style.RGB(0, 200, 0), InactiveSelection: style.RGB(0, 200, 0)}
+	blue := style.RGB(0, 0, 255)
 	ct := newEditorTest(t, "", "abc def ghi\nz|")
 	ct.st.Theme, ct.st.NoActiveLine = theme, true
 	ct.st.TextBackgrounds = []TextBackground{{Start: 4, End: 7, Color: blue}}

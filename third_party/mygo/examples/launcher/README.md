@@ -20,8 +20,7 @@ Cmd+Alt+Shift+Space (Ctrl+Alt+Shift+Space on Linux and Windows).
 On macOS the panel takes the keyboard without activating the launcher:
 the app you were in keeps its menu bar, and has the keyboard back once the
 panel hides. There is no Dock icon or taskbar button. The tray icon's menu
-opens the panel, starts the launcher at login, and quits it; on Linux it
-needs `libayatana-appindicator3`.
+opens the panel, starts the launcher at login, and quits it.
 
 The example needs Go alone. To package it, as an app without a Dock icon
 from the start (`LSUIElement` in `mygo.json`):

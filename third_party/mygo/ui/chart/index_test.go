@@ -11,10 +11,10 @@ import (
 
 func TestMinMaxIndexReference(t *testing.T) {
 	rng := rand.New(rand.NewPCG(17, 42))
-	for trial := 0; trial < 100; trial++ {
+	for trial := range 100 {
 		var index MinMaxIndex
 		var xs, ys, dx, dy []float32
-		for frame := 0; frame < 40; frame++ {
+		for frame := range 40 {
 			for range rng.IntN(40) {
 				x := float32(0)
 				if len(xs) > 0 {
@@ -66,6 +66,74 @@ func TestMinMaxIndexReuse(t *testing.T) {
 	dx, dy = index.Query(dx, dy, 0, 1, 10)
 	if len(dx) != 1 || dy[0] != ys[0] {
 		t.Fatal(dx, dy)
+	}
+}
+
+func TestMinMaxIndexYExtent(t *testing.T) {
+	var index MinMaxIndex
+	inf, nan := float32(math.Inf(1)), float32(math.NaN())
+	xs := []float32{0, 1, 1, 2, 3, 4, nan, 0, 1, 2, inf}
+	ys := []float32{-1000, 2, 8, inf, 4, 1000, 500, -900, -3, 6, -500}
+	index.Update(xs, ys)
+	for _, test := range []struct {
+		lo, hi   float32
+		min, max float32
+		ok       bool
+	}{
+		{1, 3, -3, 8, true},
+		{1, 1, -3, 8, true},
+		{2, 2, 6, 6, true},
+		{1.25, 1.75, 0, 0, false},
+		{5, 6, 0, 0, false},
+		{-math.MaxFloat32, math.MaxFloat32, -1000, 1000, true},
+		{3, 1, 0, 0, false},
+		{0, inf, 0, 0, false},
+		{nan, 2, 0, 0, false},
+	} {
+		lo, hi, ok := index.YExtent(test.lo, test.hi)
+		if lo != test.min || hi != test.max || ok != test.ok {
+			t.Errorf("YExtent(%g, %g) = (%g, %g, %v), want (%g, %g, %v)", test.lo, test.hi, lo, hi, ok, test.min, test.max, test.ok)
+		}
+	}
+	index.Reset()
+	if lo, hi, ok := index.YExtent(0, 5); lo != 0 || hi != 0 || ok {
+		t.Fatalf("extent after reset = (%g, %g, %v)", lo, hi, ok)
+	}
+}
+
+func TestMinMaxIndexYExtentAppends(t *testing.T) {
+	const samples = 8192
+	rng := rand.New(rand.NewPCG(23, 51))
+	xs, ys := indexSignal(samples, "duplicate")
+	for i := range ys {
+		ys[i] = float32(rng.IntN(1000) - 500)
+		if rng.IntN(200) == 0 {
+			ys[i] = float32(math.NaN())
+		}
+	}
+	var index MinMaxIndex
+	for _, n := range []int{1, 15, 16, 17, 64, 65, 256, 8191, 8192} {
+		index.Update(xs[:n], ys[:n])
+		for range 200 {
+			lo := float32(rng.IntN(n/4+10) - 5)
+			hi := lo + float32(rng.IntN(n/4+1))
+			var wantLo, wantHi float32
+			var wantOK bool
+			for i, x := range xs[:n] {
+				y := ys[i]
+				if x < lo || x > hi || math.IsNaN(float64(y)) {
+					continue
+				}
+				if !wantOK {
+					wantLo, wantHi, wantOK = y, y, true
+				}
+				wantLo, wantHi = min(wantLo, y), max(wantHi, y)
+			}
+			gotLo, gotHi, gotOK := index.YExtent(lo, hi)
+			if gotLo != wantLo || gotHi != wantHi || gotOK != wantOK {
+				t.Fatalf("n = %d, range [%g, %g], got (%g, %g, %v), want (%g, %g, %v)", n, lo, hi, gotLo, gotHi, gotOK, wantLo, wantHi, wantOK)
+			}
+		}
 	}
 }
 
@@ -187,6 +255,37 @@ func indexSignal(n int, kind string) ([]float32, []float32) {
 
 var indexSink float32
 
+func BenchmarkIndexYExtent(b *testing.B) {
+	xs, ys := indexSignal(1_000_000, "noise")
+	var index MinMaxIndex
+	index.Update(xs, ys)
+	const first = 123_457
+	for _, count := range []int{32, 500_000} {
+		b.Run(fmt.Sprintf("%d/Index", count), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				lo, hi, _ := index.YExtent(xs[first], xs[first+count-1])
+				indexSink = lo + hi
+			}
+		})
+		b.Run(fmt.Sprintf("%d/Scan", count), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				lo, hi := ys[first], ys[first]
+				for _, y := range ys[first+1 : first+count] {
+					if y < lo {
+						lo = y
+					}
+					if y > hi {
+						hi = y
+					}
+				}
+				indexSink = lo + hi
+			}
+		})
+	}
+}
+
 // Query timings include normalization for the stateless implementations.
 func BenchmarkIndexQuery(b *testing.B) {
 	for _, n := range []int{15000, 100000, 1000000} {
@@ -274,7 +373,7 @@ func BenchmarkIndexStreaming(b *testing.B) {
 							index.Update(xs[:now], ys[:now])
 							dx, dy = index.Query(dx, dy, lo, hi, width)
 						} else {
-							for i := 0; i < now; i++ {
+							for i := range now {
 								work[i] = (xs[i] - lo) / (hi - lo)
 							}
 							dx, dy = MinMax(dx, dy, work[:now], ys[:now], width)

@@ -54,41 +54,41 @@ func TestTrailer(t *testing.T) {
 	if err := tt.Click("Watch the trailer"); err != nil {
 		t.Fatal(err)
 	}
-	if errors.Is(s.trailerErr, video.ErrUnsupported) {
-		if !tt.HasText(s.trailerErr.Error()) {
+	if errors.Is(s.openErr, video.ErrUnsupported) {
+		if !tt.HasText(s.openErr.Error()) {
 			t.Fatal("the error does not show")
 		}
-		t.Skip(s.trailerErr)
+		t.Skip(s.openErr)
 	}
-	if s.trailer == nil || s.waves.Playing() {
-		t.Fatalf("watching: error %v, the background playing %v", s.trailerErr, s.waves.Playing())
+	if s.trailer.Peek() == nil || s.waves.Playing() {
+		t.Fatalf("watching: error %v, the background playing %v", s.openErr, s.waves.Playing())
 	}
 	wait.Until(t, "the trailer's first picture", func() bool {
 		tt.Frame()
-		if err := s.trailer.Err(); err != nil {
+		if err := s.trailer.Peek().Err(); err != nil {
 			t.Skip("the system does not play the trailer:", err)
 		}
-		return s.trailer.Ready()
+		return s.trailer.Peek().Ready()
 	})
 	// The trailer is six seconds long, and a slow machine takes most of
 	// them to show its first picture: looping keeps it playing for the
 	// clicks below, where it would end and Pause would show Play, or a
 	// click on the last frame's Pause would play it again.
-	s.trailer.SetLoop(true)
+	s.trailer.Peek().SetLoop(true)
 	tt.Frame()
-	if w, h := s.trailer.Size(); w != 480 || h != 270 {
+	if w, h := s.trailer.Peek().Size(); w != 480 || h != 270 {
 		t.Errorf("the trailer is %d×%d", w, h)
 	}
-	if d := s.trailer.Duration(); d < 5*time.Second || d > 7*time.Second {
+	if d := s.trailer.Peek().Duration(); d < 5*time.Second || d > 7*time.Second {
 		t.Errorf("the trailer is %v long", d)
 	}
-	if err := tt.Click("Mute"); err != nil || !s.trailer.Muted() {
+	if err := tt.Click("Mute"); err != nil || !s.trailer.Peek().Muted() {
 		t.Fatalf("mute: %v", err)
 	}
-	if err := tt.Click("Pause"); err != nil || s.trailer.Playing() {
+	if err := tt.Click("Pause"); err != nil || s.trailer.Peek().Playing() {
 		t.Fatalf("pause: %v", err)
 	}
-	if err := tt.Click("Close"); err != nil || s.trailer != nil || !s.waves.Playing() {
+	if err := tt.Click("Close"); err != nil || s.trailer.Peek() != nil || !s.waves.Playing() {
 		t.Fatalf("close: %v", err)
 	}
 }

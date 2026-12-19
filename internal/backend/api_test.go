@@ -342,16 +342,45 @@ func TestWeiyunAuthPending(t *testing.T) {
 	}
 }
 
-// TestSonglistWriteTypeMapping 锁住读侧 song_type → 写侧 songType 的映射，
-// 特殊类型必须原样透传，不能简单 -1（上游会静默空操作）。
-func TestSonglistWriteTypeMapping(t *testing.T) {
-	cases := []struct{ read, write int64 }{
-		{0, 0}, {1, 0}, {2, 1}, {5, 5}, {111, 111}, {112, 112}, {113, 113}, {-1, 1},
-	}
-	for _, c := range cases {
-		if got := SonglistWriteType(c.read); got != c.write {
-			t.Errorf("SonglistWriteType(%d) = %d, want %d", c.read, got, c.write)
+// TestSonglistRenameRequest 锁住重命名接口契约：POST /songlist/rename，body 只有
+// tid 与 name；响应带回 tid/dirid/name/verified，未确认的结果必须当失败。
+func TestSonglistRenameRequest(t *testing.T) {
+	var method, path string
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method, path = r.Method, r.URL.Path
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Errorf("decode body: %v", err)
 		}
+		_, _ = w.Write([]byte(`{"code":0,"msg":"ok","data":{"ok":true,"tid":88,"dirid":77,"name":"新名字","verified":true}}`))
+	}))
+	defer srv.Close()
+
+	res, err := NewClient(srv.URL).SonglistRename(88, "新名字")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if method != http.MethodPost || path != "/songlist/rename" {
+		t.Fatalf("rename request = %s %s", method, path)
+	}
+	if len(got) != 2 || got["tid"] != float64(88) || got["name"] != "新名字" {
+		t.Fatalf("rename body = %#v，应只带 tid/name", got)
+	}
+	if !res.OK || res.ID != 88 || res.DirID != 77 || res.Title != "新名字" || !res.Verified {
+		t.Fatalf("rename result = %+v", res)
+	}
+
+	for name, resp := range map[string]string{
+		"ok=false":       `{"code":0,"msg":"ok","data":{"ok":false,"verified":false}}`,
+		"verified=false": `{"code":0,"msg":"ok","data":{"ok":true,"tid":88,"name":"新名字","verified":false}}`,
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(resp))
+		}))
+		if _, err := NewClient(srv.URL).SonglistRename(88, "新名字"); err == nil {
+			t.Fatalf("%s: want error", name)
+		}
+		srv.Close()
 	}
 }
 
@@ -401,5 +430,131 @@ func TestSonglistReorderBackendRejects(t *testing.T) {
 
 	if err := NewClient(srv.URL).SonglistReorder(9, 77, []SonglistReorderSong{{SongID: 1}}); err == nil {
 		t.Fatal("want error when backend returns ok=false")
+	}
+}
+
+// TestSonglistAddDelSongsSendReadType 锁住增删歌曲的 song_type 契约：
+// 请求体必须带读侧 Song.type 原值，写侧枚举转换由 Typhoeus-go 的 SDK 统一完成。
+// 在客户端再做一次映射（读侧 -1）会让特殊类型静默失败。
+func TestSonglistAddDelSongsSendReadType(t *testing.T) {
+	type body struct {
+		SongID   int64 `json:"song_id"`
+		SongType int64 `json:"song_type"`
+		Tid      int64 `json:"tid"`
+	}
+	var method, path string
+	var got body
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method, path = r.Method, r.URL.Path
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Errorf("decode body: %v", err)
+		}
+		_, _ = w.Write([]byte(`{"code":0,"msg":"ok","data":{"ok":true}}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL)
+	if err := c.SonglistAddSong(77, 88, 100, 113); err != nil {
+		t.Fatal(err)
+	}
+	if method != http.MethodPost || path != "/songlist/77/songs" {
+		t.Fatalf("add request = %s %s", method, path)
+	}
+	if got.SongID != 100 || got.SongType != 113 || got.Tid != 88 {
+		t.Fatalf("add body = %+v，song_type 必须原样上行", got)
+	}
+
+	got = body{}
+	if err := c.SonglistDelSong(77, 88, 100, 5); err != nil {
+		t.Fatal(err)
+	}
+	if method != http.MethodDelete || path != "/songlist/77/songs" {
+		t.Fatalf("del request = %s %s", method, path)
+	}
+	if got.SongID != 100 || got.SongType != 5 || got.Tid != 88 {
+		t.Fatalf("del body = %+v，song_type 必须原样上行", got)
+	}
+}
+
+// TestSongLikeSendsReadType 锁住收藏接口的 song_type 契约：同样发读侧原值，
+// 不再由客户端做 -1。
+func TestSongLikeSendsReadType(t *testing.T) {
+	var path string
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Errorf("decode body: %v", err)
+		}
+		_, _ = w.Write([]byte(`{"code":0,"msg":"ok","data":{"ok":true}}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL)
+	if err := c.SongLike(100, 113, true); err != nil {
+		t.Fatal(err)
+	}
+	if path != "/song/like" || got["song_id"] != float64(100) || got["song_type"] != float64(113) {
+		t.Fatalf("like request = %s %+v", path, got)
+	}
+
+	got = nil
+	if err := c.SongLike(100, 2, false); err != nil {
+		t.Fatal(err)
+	}
+	if path != "/song/unlike" || got["song_type"] != float64(2) {
+		t.Fatalf("unlike request = %s %+v", path, got)
+	}
+}
+
+// TestSongParsesFileMediaMid 锁住 search/歌单列表的上游结构：
+// media_mid 在 file 下，与歌曲 mid 不是一回事；漏解析会让高档位取流
+// 只剩歌曲 mid 可用，无损被上游回退成 320ogg。
+func TestSongParsesFileMediaMid(t *testing.T) {
+	const raw = `{"mid":"004GecVY3pnHa3","name":"Take My Soul","interval":301,
+		"file":{"media_mid":"003WHNKV1CpO4Y","size_flac":64708982,"size_new":[0,0,0,13058582]}}`
+	var s Song
+	if err := json.Unmarshal([]byte(raw), &s); err != nil {
+		t.Fatal(err)
+	}
+	if s.File == nil || s.File.MediaMid != "003WHNKV1CpO4Y" {
+		t.Fatalf("file.media_mid = %+v, want 003WHNKV1CpO4Y", s.File)
+	}
+	if got := s.File.AvailableTiers(); len(got) != 2 || got[0] != "320ogg" || got[1] != "flac" {
+		t.Fatalf("AvailableTiers() = %v, want [320ogg flac]", got)
+	}
+
+	var noFile Song
+	if err := json.Unmarshal([]byte(`{"mid":"m"}`), &noFile); err != nil {
+		t.Fatal(err)
+	}
+	if noFile.File != nil {
+		t.Fatalf("缺少 file 时应为 nil，实得 %+v", noFile.File)
+	}
+}
+
+// TestSongMediaMidOf 锁住取流 media_mid 的优先级：file.media_mid 优先，顶层
+// media_mid 兜底（上游 Quaver Music 的取链也是这个三级顺序），都没有时留空
+// 交给后端退回歌曲 mid。取流路径只认这个方法，不直接读字段。
+func TestSongMediaMidOf(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"file 优先", `{"mid":"m","media_mid":"top","file":{"media_mid":"003WHNKV1CpO4Y"}}`, "003WHNKV1CpO4Y"},
+		{"顶层兜底", `{"mid":"m","media_mid":"003WHNKV1CpO4Y"}`, "003WHNKV1CpO4Y"},
+		{"file 为空串时回落顶层", `{"mid":"m","media_mid":"003WHNKV1CpO4Y","file":{"media_mid":""}}`, "003WHNKV1CpO4Y"},
+		{"都没有", `{"mid":"m"}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var s Song
+			if err := json.Unmarshal([]byte(tc.raw), &s); err != nil {
+				t.Fatal(err)
+			}
+			if got := s.MediaMidOf(); got != tc.want {
+				t.Fatalf("MediaMidOf() = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

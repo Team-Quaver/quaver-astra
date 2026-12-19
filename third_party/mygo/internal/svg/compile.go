@@ -108,6 +108,9 @@ type compiler struct {
 	using []*elem
 	// budget is how many more nodes the document may compile to.
 	budget int
+	// images holds self-contained SVGs compiled in their own documents.
+	images         map[*elem]*Doc
+	dark, embedded bool
 	// vw and vh are the size of the viewport, for percentages.
 	vw, vh float64
 	base   style
@@ -121,11 +124,13 @@ type compiler struct {
 	ext *extras
 }
 
+const maxCompiledNodes = 1 << 17
+
 func newCompiler(root *elem, rep *report, ext *extras) *compiler {
 	c := &compiler{
 		root: root, ids: map[string]*elem{}, styles: map[*elem]*style{},
 		grads: map[*elem]*gradient{}, clips: map[*elem]*clipDef{}, masks: map[*elem]*maskDef{},
-		budget: 1 << 17, base: initialStyle(), rep: rep, ext: ext,
+		budget: maxCompiledNodes, base: initialStyle(), rep: rep, ext: ext,
 	}
 	walk(root, func(e *elem) {
 		if id := e.attrs["id"]; id != "" {
@@ -150,7 +155,14 @@ func (c *compiler) length(e *elem, name string, base, def float64) float64 {
 	return def
 }
 
-func (c *compiler) style(e *elem, parent *style) style { return computeStyle(e, parent, c.vw, c.vh) }
+func (c *compiler) style(e *elem, parent *style) style {
+	s := computeStyle(e, parent, c.vw, c.vh)
+	if c.embedded && !s.colorSet {
+		// The initial color of a separate SVG document is black.
+		s.color, s.colorSet = black, true
+	}
+	return s
+}
 
 // domStyle returns the style of e where the document has it: for the
 // content of gradients, clip paths and masks, which inherit from where
@@ -202,8 +214,35 @@ func (c *compiler) doc() *Doc {
 	n := &node{m: identity}
 	c.group(n, root, &st)
 	c.finish(n, &st)
+	n.m = c.transform(&st, n.bbox, n.hasBox)
 	d.root, d.current = n, c.current
 	return d
+}
+
+// transform returns the element's transform matrix, applied around its
+// transform-origin relative to its transform-box.
+func (c *compiler) transform(st *style, bbox box, hasBox bool) matrix {
+	if st.transform == "" {
+		return identity
+	}
+	ref := box{0, 0, c.vw, c.vh}
+	if st.transformBox == transformBoxFill && hasBox {
+		ref = bbox
+	}
+	m, ok := parseTransformBox(st.transform, ref.w, ref.h, st.fontSize)
+	if !ok || m == identity {
+		return identity
+	}
+	ox, oy := ref.x, ref.y
+	if st.transformOrigin != "" {
+		if x, y, ok := parseTransformOrigin(st.transformOrigin, ref, st.fontSize); ok {
+			ox, oy = x, y
+		}
+	}
+	if ox == 0 && oy == 0 {
+		return m
+	}
+	return translate(ox, oy).mul(m).mul(translate(-ox, -oy))
 }
 
 // absLength parses an absolute length, ignoring percentages.
@@ -253,7 +292,7 @@ func (c *compiler) finish(n *node, st *style) {
 // elem compiles a graphics element, or returns nil for others.
 func (c *compiler) elem(e *elem, parent *style) *node {
 	switch e.name {
-	case "g", "a", "switch", "svg", "use", "text", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon":
+	case "g", "a", "switch", "svg", "image", "use", "text", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon":
 	default:
 		return nil
 	}
@@ -289,6 +328,10 @@ func (c *compiler) elem(e *elem, parent *style) *node {
 			return nil
 		}
 		n.kids = c.viewport(e, &st, x, y, w, h)
+	case "image":
+		if c.ext == nil || !st.visible || !c.ext.image(c, n, e, &st) {
+			return nil
+		}
 	case "use":
 		if !c.use(n, e, &st) {
 			return nil
@@ -323,23 +366,21 @@ func (c *compiler) elem(e *elem, parent *style) *node {
 			body := &node{m: identity, shape: n.shape}
 			c.finish(body, &c.base)
 			n.shape, n.kids = nil, append([]*node{body}, ms...)
-			if t, ok := e.attrs["transform"]; ok {
-				n.m = parseTransform(t)
-			}
 			c.finish(n, &st)
 			// What is in its objectBoundingBox units spans the shape
 			// alone.
 			n.bbox, n.hasBox = body.bbox, body.hasBox
+			n.m = c.transform(&st, n.bbox, n.hasBox)
 			return n
 		}
 	}
 	if n.shape == nil && n.text == nil && len(n.kids) == 0 {
 		return nil
 	}
-	if t, ok := e.attrs["transform"]; ok {
-		n.m = parseTransform(t).mul(n.m)
-	}
 	c.finish(n, &st)
+	if m := c.transform(&st, n.bbox, n.hasBox); m != identity {
+		n.m = m.mul(n.m)
+	}
 	return n
 }
 
@@ -360,14 +401,18 @@ func (c *compiler) viewport(e *elem, st *style, x, y, w, h float64) []*node {
 		return nil
 	}
 	c.finish(inner, &c.base)
-	var r path
-	r.rect(0, 0, w, h, 0, 0)
 	clipped := &node{m: translate(x, y), kids: []*node{inner}}
 	cs := c.base
 	c.finish(clipped, &cs)
-	clipped.clip = &clipDef{m: identity, kids: []*node{{m: identity, shape: &shape{path: r}}}}
+	clipped.clip = viewportClip(w, h)
 	clipped.flat = true
 	return []*node{clipped}
+}
+
+func viewportClip(w, h float64) *clipDef {
+	var r path
+	r.rect(0, 0, w, h, 0, 0)
+	return &clipDef{m: identity, kids: []*node{{m: identity, shape: &shape{path: r}}}}
 }
 
 // use compiles the element a use element e draws into n.
@@ -641,8 +686,8 @@ func (c *compiler) clipRef(id string) *clipDef {
 		return cd // nil while it is being compiled: it clips itself
 	}
 	c.clips[el] = nil
-	cd := &clipDef{m: parseTransform(el.attrs["transform"]), bbox: strings.TrimSpace(el.attrs["clipPathUnits"]) == "objectBoundingBox"}
 	st := c.domStyle(el)
+	cd := &clipDef{m: c.transform(st, box{}, false), bbox: strings.TrimSpace(el.attrs["clipPathUnits"]) == "objectBoundingBox"}
 	for _, k := range el.kids {
 		if n := c.clipKid(k, st, 0); n != nil {
 			cd.kids = append(cd.kids, n)
@@ -664,7 +709,7 @@ func (c *compiler) clipKid(k *elem, parent *style, depth int) *node {
 	if !st.display || !st.visible {
 		return nil
 	}
-	n := &node{m: parseTransform(k.attrs["transform"])}
+	n := &node{m: identity}
 	switch {
 	case k.name == "use":
 		ref := c.ids[hrefID(k)]
@@ -675,13 +720,15 @@ func (c *compiler) clipKid(k *elem, parent *style, depth int) *node {
 		if kid == nil {
 			return nil
 		}
-		n.m = n.m.mul(translate(c.length(k, "x", c.vw, 0), c.length(k, "y", c.vh, 0)))
+		n.m = c.transform(&st, box{}, false).mul(translate(c.length(k, "x", c.vw, 0), c.length(k, "y", c.vh, 0)))
 		n.kids = []*node{kid}
 	case isShape(k.name):
 		pa := c.shapePath(k)
 		if len(pa.ops) == 0 {
 			return nil
 		}
+		bbox, hasBox := pa.bounds()
+		n.m = c.transform(&st, bbox, hasBox)
 		n.shape = &shape{path: pa, evenOdd: st.clipEvenOdd}
 	case k.name == "text":
 		c.rep.add("<text> in <clipPath>")

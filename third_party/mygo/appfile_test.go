@@ -74,7 +74,7 @@ func TestAppFileInUse(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for i := 0; i < 200; i++ {
+		for i := range 200 {
 			if err := writeAppFile(path, func(w io.Writer) error { _, err := io.WriteString(w, "x"); return err }); err != nil {
 				t.Errorf("write %d: %v", i, err)
 				return

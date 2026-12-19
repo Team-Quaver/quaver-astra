@@ -8,186 +8,301 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/internal/reactive"
+	sa "github.com/egoist/mygo/internal/styleattr"
+	"github.com/egoist/mygo/style"
 )
 
 // Router keeps the history of the pages of a window, or of a part of one,
 // as a browser does for a tab: the page shown, those before it that Back
 // returns to, and those after it that Forward goes to again. A page is a
-// path, as "/notes/42?tab=info", and View builds the one shown. Make a
-// router once, in a field of the app's state, and build its pages in the
-// view:
-//
-//	type notesApp struct{ router *ui.Router }
+// path, as "/notes/42?tab=info", and View makes the one shown. Make a
+// router once, in the app's state, and show its pages in the view:
 //
 //	app := &notesApp{router: ui.NewRouter("/notes")}
 //
-//	func (app *notesApp) view(c *ui.Context) {
-//		app.router.View(c, func(r *ui.Route) {
+//	func (app *notesApp) view() {
+//		app.router.View(func(r *ui.Route) {
 //			switch {
 //			case r.Match("/notes"):
 //				r.Title("Notes")
-//				app.notes(c)
+//				app.notes()
 //			case r.Match("/notes/{id}"):
 //				r.Title("Note")
-//				app.note(c, r.Param("id"))
+//				app.note(r.Param("id"))
 //			default:
-//				ui.Text(c, "Not found")
+//				ui.Text("Not found")
 //			}
 //		})
 //	}
 //
-// Push goes to a page and Back comes back, as do Cmd+[ and Cmd+] on macOS,
-// Alt+Left and Alt+Right elsewhere, the back and forward buttons of a
-// mouse, BackButton and ForwardButton, and Links to paths in its pages.
+// The function given to View runs once for each page, as the router first
+// shows it, and makes its elements: a page's path does not change, and
+// what changes in it follows signals, as anywhere in a view. Push goes to
+// a page and Back comes back, as do Cmd+[ and Cmd+] on macOS, Alt+Left and
+// Alt+Right elsewhere, the back and forward buttons of a mouse,
+// BackButton and ForwardButton, and Links to paths in its pages.
 //
 // A page can be a layout around the pages of the rest of the path, which
-// Route.View builds: the layout stays, keeping its state, as they change
+// Route.View shows: the layout stays, keeping its state, as they change
 // inside it.
 //
-// A page keeps the state of its elements while it is in the history:
-// going back to one finds it scrolled where it was, with what was typed,
-// and the keyboard focus where it was. Going to a page moves the focus
-// into it, unless the focus is outside the page that changes, as in a
-// sidebar choosing the pages, where it stays: screen readers then hear
-// the title of the page. Pages slide or fade in (Transition).
+// By default the router keeps the elements of the ten hidden pages
+// nearest the one shown in the history, on both sides: going back to one
+// finds it scrolled where it was, with what was typed, and the keyboard
+// focus where it was. Going to a page moves the focus into it, unless the focus
+// is outside the router, as in a sidebar choosing the pages, where it
+// stays. Showing a page lays out and paints only the router's box.
 //
-// In a browser, the first router a window shows follows the history of
-// the browser's tab, in the URL's fragment, as "#/notes/42": going to a
-// page adds an entry to it, the browser's back and forward buttons go
-// through the router's pages, and a URL with a fragment opens the app at
-// its page.
+// The zero Router shows "/". Its methods that read where it is (Path,
+// Location, Query, Title, CanGoBack, CanGoForward) are read as signals
+// are: a binding reading them follows the router. Change it on the main
+// thread: from another goroutine, in Context.Post.
 //
-// The zero Router shows "/". As the rest of the app's state, it is read
-// and changed on the main thread: from another goroutine, change it in
-// Window.Update.
+// Pages slide or fade in (Transition). On phones a finger takes the page
+// shown back as it swipes from the screen's edge on iOS, and as Android's
+// predictive back goes, the page before showing beneath it.
 type Router struct {
-	Handle
-
 	// Transition is how pages replace each other, and Animation, if set,
-	// how they move then: as a spring (Snappy, …) or a curve, rather than
-	// easing out over 250 ms as they slide, 150 ms as they fade, and 300
-	// ms as they fade into each other (TransitionMatch).
-	Transition Transition
+	// how they move: by default easing out over 250 ms as they slide,
+	// 150 ms as they fade, and 300 ms as they fade into each other
+	// (PageMatch). Route.Transition and Route.Animation override them
+	// for a page.
+	Transition PageTransition
 	Animation  *Animation
+
+	// HistoryMode chooses how the router follows the browser's history.
+	// BasePath is the directory holding the app with HistoryPath, as
+	// "/app" (default "/"). Set both before View. Elsewhere they have no effect.
+	HistoryMode HistoryMode
+	BasePath    string
+
+	// MaxKeepAlive is how many pages each View keeps besides the one
+	// shown, those nearest it in the history: ten when zero, none when
+	// negative.
+	MaxKeepAlive int
 
 	// SystemStack has phones show the pages as the system's own stack of
 	// screens: the history up to the page shown is the stack, under the
-	// system's navigation bar, which shows the title of the page (Route.Title)
-	// and a back button. On iOS the system moves the pages, as UIKit's
-	// navigation controller does, with its swipe back from the left edge;
-	// on Android the bar is Material's toolbar, over the pages as the router
-	// moves them. Set it for the window's first router, whose View fills the
-	// window, and show no bar of your own while InSystemStack reports it:
+	// system's navigation bar, which shows the title of the page
+	// (Route.Title) and a back button. On iOS the system moves the pages,
+	// as UIKit's navigation controller does, with its swipe back from the
+	// left edge; on Android the bar is Material's toolbar, over the pages
+	// as the router moves them. Set it before the View of the window's
+	// first router, which fills the window, and show no bar of your own
+	// while InSystemStack reports it:
 	//
 	//	app.router.SystemStack = true
-	//	if !app.router.InSystemStack(c) {
-	//		ui.Row(c).Children(func() {
-	//			ui.BackButton(c, app.router)
-	//			ui.Text(c, app.router.Title())
+	//	if !app.router.InSystemStack() {
+	//		ui.Row().Children(func() {
+	//			ui.BackButton(app.router)
+	//			ui.Text(app.router.Title)
 	//		})
 	//	}
-	//	app.router.View(c, app.page)
+	//	app.router.View(app.page)
 	//
 	// Elsewhere, as on desktops and in browsers, it changes nothing.
 	SystemStack bool
 
+	// DisableEdgeSwipe leaves drags from the leading edge to the page,
+	// for example to open a drawer. It turns off only MyGo's swipe back.
+	// The back key, BeginBack and the system's own gestures still work.
+	DisableEdgeSwipe bool
+
+	// BeforeNavigate, when set, is asked before the router goes to another
+	// page, whatever asks for it: Push and the router's other methods,
+	// Links, BackButton and ForwardButton, the keys, a swipe back, the
+	// system's stack (SystemStack) and a browser's own buttons and address
+	// bar. Returning false stays on the page shown. Going to another page
+	// in it, as to a sign-in, which does not ask again, takes the place of
+	// what it was asked about, whatever it returns.
+	BeforeNavigate func(NavigationEvent) bool
+
 	entries []*routeEntry
 	at      int
 	// base numbers entries[0] among all the entries the history had, as
-	// the oldest go: a browser's history refers to them by number.
+	// the oldest go.
 	base  int
 	pages uint64
-	// rt is the window showing the router, which a change asks for a
-	// frame.
-	rt *engine
-	// view is the state of View; the views of Route.View keep theirs in
-	// their elements.
-	view routeView
-	// swipe is how far, from 0 to 1, a gesture has taken the page shown back
-	// over the one before it (touch_back.go), while swiping; settle takes it
-	// back to 0 as the gesture is given up.
-	swipe    float32
-	swiping  bool
-	settle   channel
-	settling bool
-	// resume is where the slide of the next page starts, a gesture having
-	// gone that far of it.
-	resume float32
-	// stackMoves is set while the system's stack moves the pages
-	// (router_stack.go), and keyed counts the keys of entries.
-	stackMoves bool
-	keyed      uint64
+	// rev changes as the router does, waking what reads it, and made as
+	// it makes and drops pages.
+	rev, made *reactive.Signal[uint64]
+	// live are the pages made, by id, at every level; layouts the parts
+	// of the path the pages holding a Route.View take.
+	live    map[uint64]*routePage
+	layouts map[uint64]int
+	// views are the views showing the router's pages, at every level,
+	// which a gesture going back finds the page it moves in.
+	views []*routeView
+	// stacked is set while the window shows the pages as the system's
+	// stack (router_stack.go), stackMoves while the system moves them
+	// itself.
+	stacked, stackMoves bool
+	// popChanged wakes the stack when a page adds or removes a PreventPop binding.
+	popChanged *reactive.Signal[struct{}]
+	// step is the way the latest page change went in the history, which
+	// PageSlide slides by. Push, Forward, ReplaceForward and Reset go
+	// forward (above 0), Back goes back (below 0) and Replace stays at 0.
+	step int
+	// asking is set while BeforeNavigate runs.
+	asking bool
 }
+
+// NavigationEvent is where a Router is about to go (Router.BeforeNavigate).
+type NavigationEvent struct {
+	// From and To are the locations of the page shown and of the one asked
+	// for, as "/notes/42?tab=info".
+	From, To string
+	Kind     NavigationKind
+}
+
+// NavigationKind is how a Router goes to a page.
+type NavigationKind uint8
+
+const (
+	// NavigatePush goes to a page after the one shown: Push, a Link, or an
+	// address typed into a browser.
+	NavigatePush NavigationKind = iota
+	// NavigateReplace shows a page in place of the one shown, as Replace,
+	// ReplaceForward, Reset or a browser opening the app at an address.
+	NavigateReplace
+	// NavigateBack and NavigateForward go through the history.
+	NavigateBack
+	NavigateForward
+)
+
+// HistoryMode chooses how a Router uses the browser tab's history.
+type HistoryMode uint8
+
+const (
+	HistoryHash   HistoryMode = iota // Keep the location in the URL's fragment, as "#/notes/42".
+	HistoryPath                      // Use the URL's path and query, as "/notes/42?tab=info".
+	HistoryMemory                    // Leave the tab's history to another router.
+)
+
+// PageTransition is how a Router's pages replace each other.
+type PageTransition uint8
+
+const (
+	// PageAuto slides a page in from the right going deeper, as from
+	// "/notes" to "/notes/42", and out to the right going back; pages
+	// across, as from "/notes" to "/settings", fade in. Where the desktop
+	// asks for less motion, they all fade.
+	PageAuto PageTransition = iota
+	// PageFade fades pages in.
+	PageFade
+	// PageNone shows pages at once.
+	PageNone
+	// PageMatch fades the page going out as the page coming fades in,
+	// while the elements of a Transition's Match in the page coming move
+	// from where those of the same key showed in the page going out, as
+	// a photo of a grid growing into the photo's own page. Only elements
+	// the page makes as it comes match: a page kept in the history fades.
+	PageMatch
+	// PageSlide slides a page in from the right going forward in the
+	// history, whatever the paths, as from "/explore" to "/item/42", and
+	// out to the right going back, as a navigation stack does; a page
+	// replacing another fades in with Replace and slides in with
+	// ReplaceForward or Reset. Where the desktop asks for less motion,
+	// they all fade.
+	PageSlide
+	// PageSlideFade goes as PageSlide, but as Android's own activities
+	// do: the page in front comes in from 96 DIPs away as it fades in, the
+	// page under it moving 96 DIPs the other way, and goes back out the
+	// same way. A gesture going back slides as PageSlide, following the
+	// finger; Android's back key goes back with the fade.
+	PageSlideFade
+)
+
+// How long pages take to slide, to fade in, and to fade into each other.
+const (
+	slideTime     = 250 * time.Millisecond
+	slideFadeTime = 450 * time.Millisecond
+	fadeTime      = 150 * time.Millisecond
+	matchTime     = 300 * time.Millisecond
+)
+
+// slideFadeDistance is how far PageSlideFade moves pages, in DIPs, as
+// Android's activity_open_enter and activity_close_exit do.
+const slideFadeDistance = 96
 
 // routeEntry is an entry of the history: a location of a page.
 type routeEntry struct {
 	loc string // the path, escaped, and the query
 	// pages are the pages showing the entry: View's, then those of each
-	// Route.View inside, made as they are first built. An entry pushed
+	// Route.View inside, given as they are first shown. An entry pushed
 	// shares the pages of the layouts whose part of the path it keeps,
 	// and all of them for the same path with another query.
 	pages []uint64
-	// layouts are, by level, how many parts of the path a page holding a
-	// Route.View takes, -1 for other pages and those not built yet.
-	layouts []int
-	title   string
-	// key tells the entry's screen apart in a system's stack, 0 until it
-	// shows in one (Router.entryKey).
-	key uint64
-	// focus is the element that had the keyboard focus as the entry went
-	// out of sight.
-	focus uint64
+	// key tells the entry's screen apart in the system's stack, 0 until it
+	// goes onto it, as it asks whether it hides the bar of tabs; title is
+	// the last title of its innermost page, kept as the page goes.
+	key        uint64
+	hideTabs   bool
+	preventPop bool
+	title      string
+	// inTab says the browser's history has the entry (tabHistory).
+	inTab bool
 }
 
-// routeView is the state of a view of the pages at a level: the entry
-// it showed last, and the one going away since start, toward deeper pages
-// (dir 1), back up (-1) or across. focusing moves the focus into the page
-// shown, and announcing tells screen readers its title.
-type routeView struct {
-	shown, leaving       *routeEntry
-	dir                  int
-	start                time.Time
-	focusing, announcing bool
-	// progress goes from 0 to 1 as the page comes in.
-	progress channel
-}
-
-// Transition is how a Router's pages replace each other.
-type Transition uint8
-
-const (
-	// TransitionAuto slides a page in from the right going deeper, as from
-	// "/notes" to "/notes/42", and from the left back up; pages across, as
-	// from "/notes" to "/settings", fade in. Where the desktop asks for less
-	// motion, they all fade.
-	TransitionAuto Transition = iota
-	// TransitionFade fades pages in.
-	TransitionFade
-	// TransitionNone shows pages at once.
-	TransitionNone
-	// TransitionMatch fades the page going out as the page coming fades
-	// in, while the elements of a Transition's Match in both move from
-	// the one to the other, as Keynote's Magic Move: a photo's thumbnail
-	// opening into its page, its title growing into the page's heading.
-	// Where the desktop asks for less motion, nothing moves.
-	TransitionMatch
-)
-
-const (
-	// maxHistory is how many entries a history holds, and keptPages how
-	// many pages of it besides the one shown keep their state.
-	maxHistory = 100
-	keptPages  = 10
-	slideTime  = 250 * time.Millisecond
-	fadeTime   = 150 * time.Millisecond
-	matchTime  = 300 * time.Millisecond
-)
+// keptPages is how many pages of the history besides the one shown keep
+// their elements.
+const keptPages = 10
 
 // NewRouter returns a router showing the page at path.
 func NewRouter(path string) *Router {
 	r := &Router{}
 	r.Replace(path)
 	return r
+}
+
+// allow asks BeforeNavigate whether to go from the page shown to the one
+// at to: not when it says no, nor once it went to another page itself.
+func (r *Router) allow(to string, kind NavigationKind) bool {
+	if r.BeforeNavigate == nil || r.asking {
+		return true
+	}
+	ev := NavigationEvent{From: r.current().loc, To: to, Kind: kind}
+	rev := r.signal().Peek()
+	r.asking = true
+	defer func() { r.asking = false }()
+	ok := reactive.Untrack(func() bool { return r.BeforeNavigate(ev) })
+	return ok && r.signal().Peek() == rev
+}
+
+// signal returns the signal that changes with the router.
+func (r *Router) signal() *reactive.Signal[uint64] {
+	if r.rev == nil {
+		r.rev = reactive.NewSignal[uint64](0).OwnedWrite()
+	}
+	return r.rev
+}
+
+// madeSignal returns the signal that changes as pages are made and
+// dropped, which titles follow.
+func (r *Router) madeSignal() *reactive.Signal[uint64] {
+	if r.made == nil {
+		r.made = reactive.NewSignal[uint64](0).OwnedWrite()
+	}
+	return r.made
+}
+
+// Only the stack follows these changes. A Dynamic that reads Title can
+// itself register a PreventPop binding each time it runs.
+func (r *Router) popSignal() *reactive.Signal[struct{}] {
+	if r.popChanged == nil {
+		r.popChanged = reactive.NewSignalFunc(struct{}{}, nil).OwnedWrite()
+	}
+	return r.popChanged
+}
+
+// track subscribes what is being bound to the router's changes.
+func (r *Router) track() { r.signal().Get() }
+
+// changed wakes what follows the router.
+func (r *Router) changed() {
+	s := r.signal()
+	s.Set(s.Peek() + 1)
 }
 
 // current returns the entry shown, "/" for the zero Router.
@@ -198,8 +313,8 @@ func (r *Router) current() *routeEntry {
 	return r.entries[r.at]
 }
 
-// pageAt returns the page showing entry e at a level, making it the first
-// time.
+// pageAt returns the page showing entry e at a level, giving it one the
+// first time.
 func (r *Router) pageAt(e *routeEntry, level int) uint64 {
 	for len(e.pages) <= level {
 		r.pages++
@@ -224,7 +339,11 @@ func (r *Router) resolve(target string) (loc, p string, ok bool) {
 	p = path.Clean("/" + escapeParts(u.EscapedPath()))
 	loc = p
 	if u.RawQuery != "" {
-		loc += "?" + u.RawQuery
+		query := "?" + u.RawQuery
+		if h := getBrowserHistory(); h != nil {
+			query = h.query(r.HistoryMode, query)
+		}
+		loc += query
 	}
 	return loc, p, true
 }
@@ -243,78 +362,175 @@ func escapeParts(escaped string) string {
 }
 
 // shared returns the pages of entry e that an entry of path p, escaped,
-// shares, with what they take of the path: all of them for the same path,
-// else those of the layouts whose part of the path p keeps.
-func shared(e *routeEntry, p string) ([]uint64, []int) {
-	if p == escapedPathOf(e.loc) {
-		return slices.Clone(e.pages), slices.Clone(e.layouts)
+// shares, and whether the path is the same. A change of query alone
+// keeps all pages, a change of path only the layouts the paths share.
+func (r *Router) shared(e *routeEntry, p string) ([]uint64, bool) {
+	old := escapedPathOf(e.loc)
+	if p == old {
+		return slices.Clone(e.pages), true
 	}
-	parts, from := pathParts(p), pathParts(escapedPathOf(e.loc))
+	parts, from := pathParts(p), pathParts(old)
 	n := 0
-	for n < len(e.pages) && n < len(e.layouts) {
-		k := e.layouts[n]
-		if k < 0 || k > len(parts) || k > len(from) || !slices.Equal(parts[:k], from[:k]) {
+	for n < len(e.pages) {
+		k, ok := r.layouts[e.pages[n]]
+		if !ok || k > len(parts) || k > len(from) || !slices.Equal(parts[:k], from[:k]) {
 			break
 		}
 		n++
 	}
-	return slices.Clone(e.pages[:n]), slices.Clone(e.layouts[:n])
+	return slices.Clone(e.pages[:n]), false
 }
 
 // Push goes to the page at target, after the page shown, whose later
 // pages it forgets: an absolute path, as "/notes/42", or one relative to
 // the page shown, as a link in a web page, as "?tab=info" or "../". Going
 // to the page shown does nothing. The same path with another query is
-// the same page, keeping its state, in another entry of the history, and
-// layouts whose part of the path stays stay too.
+// the same page, keeping its elements, in another entry of the history,
+// and layouts whose part of the path stays stay too.
 func (r *Router) Push(target string) {
 	cur := r.current()
 	loc, p, ok := r.resolve(target)
-	if !ok || loc == cur.loc {
+	if !ok || loc == cur.loc || !r.allow(loc, NavigatePush) {
 		return
 	}
 	e := &routeEntry{loc: loc}
-	e.pages, e.layouts = shared(cur, p)
+	e.pages, _ = r.shared(cur, p)
+	r.add(e)
+}
+
+// add shows entry e after the one shown, forgetting those after it.
+func (r *Router) add(e *routeEntry) {
 	r.entries = append(r.entries[:r.at+1], e)
 	if n := len(r.entries) - maxHistory; n > 0 {
 		r.entries = r.entries[n:]
 		r.base += n
 	}
 	r.at = len(r.entries) - 1
+	r.step = 1
 	r.changed()
-	if browserHistory != nil {
-		browserHistory.pushed(r)
+	if h := getBrowserHistory(); h != nil {
+		h.moved(r)
 	}
 }
 
 // Replace shows the page at target in place of the page shown, in its
 // entry of the history, as after a page moved: Back does not return to
 // the page replaced. The same path with another query is the same page,
-// keeping its state, as a search page following what is typed.
-func (r *Router) Replace(target string) {
+// keeping its elements, as a search page following what is typed.
+func (r *Router) Replace(target string) { r.replace(target, 0) }
+
+// ReplaceForward is Replace with the forward motion of Push for PageSlide
+// and PageSlideFade, as for the first page after a splash or a sign-in.
+// Other transitions show it as Replace does.
+func (r *Router) ReplaceForward(target string) { r.replace(target, 1) }
+
+func (r *Router) replace(target string, step int) {
 	loc, p, ok := r.resolve(target)
-	if !ok || len(r.entries) > 0 && r.entries[r.at].loc == loc {
+	if !ok || len(r.entries) > 0 && r.entries[r.at].loc == loc || !r.allow(loc, NavigateReplace) {
 		return
 	}
 	e := &routeEntry{loc: loc}
 	if len(r.entries) == 0 {
 		r.entries = []*routeEntry{e}
 	} else {
-		old := r.entries[r.at]
-		e.pages, e.layouts = shared(old, p)
-		if p == escapedPathOf(old.loc) {
-			e.title = old.title
+		var samePath bool
+		e.pages, samePath = r.shared(r.entries[r.at], p)
+		if samePath {
+			// Back and a change of query in one handler still go back.
+			step = r.step
 		}
 		r.entries[r.at] = e
 	}
+	r.step = step
 	r.changed()
-	if browserHistory != nil {
-		browserHistory.replaced(r)
+	if h := getBrowserHistory(); h != nil {
+		h.moved(r)
+	}
+}
+
+// Reset shows target as ReplaceForward does and forgets the router's
+// entries before and after it, even when target is the location shown.
+// In a browser the tab keeps its other entries.
+func (r *Router) Reset(target string) {
+	loc, p, ok := r.resolve(target)
+	if !ok {
+		return
+	}
+	cur := r.current()
+	e := cur
+	if loc == cur.loc {
+		if len(r.entries) == 1 {
+			return
+		}
+	} else {
+		if !r.allow(loc, NavigateReplace) {
+			return
+		}
+		e = &routeEntry{loc: loc}
+		var samePath bool
+		e.pages, samePath = r.shared(cur, p)
+		if !samePath {
+			r.step = 1
+		}
+	}
+	// Keep the number of the current entry in the browser tab.
+	r.base += r.at
+	r.entries, r.at = []*routeEntry{e}, 0
+	r.changed()
+	if h := getBrowserHistory(); h != nil {
+		h.moved(r)
 	}
 }
 
 // Back shows the page before, if any.
 func (r *Router) Back() { r.Go(-1) }
+
+// userBack goes back n pages as the user asks to, unless a page on the way
+// prevents it (Route.PreventPop): the page shown, if it does, hears of the
+// attempt.
+func (r *Router) userBack(n int) {
+	if cur := r.current(); r.at > 0 && r.prevents(cur) {
+		r.popAttempt()
+		return
+	}
+	for i := r.at - 1; i > max(0, r.at-n); i-- {
+		if r.prevents(r.entries[i]) {
+			return
+		}
+	}
+	r.Go(-n)
+}
+
+// preventingPop returns the innermost page that prevents a pop of e and
+// whether any page of e is live.
+func (r *Router) preventingPop(e *routeEntry, read func(*reactive.Signal[bool]) bool) (*routePage, bool) {
+	live := false
+	for _, id := range slices.Backward(e.pages) {
+		if pg := r.live[id]; pg != nil {
+			live = true
+			if on := pg.preventPop.current(); on != nil && read(on) {
+				return pg, true
+			}
+		}
+	}
+	return nil, live
+}
+
+// prevents reports whether a page of entry e prevents its pop now.
+func (r *Router) prevents(e *routeEntry) bool {
+	pg, _ := r.preventingPop(e, (*reactive.Signal[bool]).Peek)
+	return pg != nil
+}
+
+// popAttempt tells the page shown that the user tried to leave it, if it
+// prevents that.
+func (r *Router) popAttempt() {
+	if pg, _ := r.preventingPop(r.current(), (*reactive.Signal[bool]).Peek); pg != nil {
+		if fn := pg.onPopAttempt.current(); fn != nil {
+			fn()
+		}
+	}
+}
 
 // Forward shows the page after, which Back left, if any.
 func (r *Router) Forward() { r.Go(1) }
@@ -322,71 +538,94 @@ func (r *Router) Forward() { r.Go(1) }
 // Go moves n pages through the history: back for a negative n, forward
 // for a positive one, as far as it goes.
 func (r *Router) Go(n int) {
-	r.endSwipe()
 	r.current()
 	at := max(0, min(r.at+n, len(r.entries)-1))
-	if at != r.at {
-		moved := at - r.at
-		r.at = at
-		r.changed()
-		if browserHistory != nil {
-			browserHistory.went(r, moved)
+	if at == r.at {
+		return
+	}
+	kind := NavigateBack
+	if at > r.at {
+		kind = NavigateForward
+	}
+	if !r.allow(r.entries[at].loc, kind) {
+		// A gesture that asked to go back slides its page back, unless
+		// BeforeNavigate went to the page it shows: it goes on from there.
+		for _, v := range r.views {
+			if v.giveUp != nil && v.peek.entry != r.entries[r.at] {
+				v.giveUp()
+			}
 		}
+		return
+	}
+	r.step = at - r.at
+	r.at = at
+	r.changed()
+	if h := getBrowserHistory(); h != nil {
+		h.moved(r)
 	}
 }
 
-// browserHistory is the history of the browser's tab the app runs in,
-// which the first router a window shows follows (router_js.go): it hears
-// of the router's changes. It is nil elsewhere.
-var browserHistory interface {
-	// claim makes r the router following the history, unless another
-	// one does.
-	claim(r *Router)
-	pushed(r *Router)
-	replaced(r *Router)
-	went(r *Router, n int)
+// browserHistoryStore is the browser tab's history, which the first router
+// of a page in a browser follows (router_js.go), nil elsewhere.
+type browserHistoryStore interface {
+	query(mode HistoryMode, query string) string
+	claim(r *Router, e *engine)
+	// moved has the tab's history follow r's, which changed.
+	moved(r *Router)
 }
 
 // CanGoBack reports whether there is a page to go back to, and
 // CanGoForward one to go forward to.
-func (r *Router) CanGoBack() bool    { return r.at > 0 }
-func (r *Router) CanGoForward() bool { return r.at < len(r.entries)-1 }
+func (r *Router) CanGoBack() bool { r.track(); return r.at > 0 }
+
+func (r *Router) CanGoForward() bool { r.track(); return r.at < len(r.entries)-1 }
 
 // Path returns the path of the page shown, as "/notes/42", without its
 // query.
-func (r *Router) Path() string { return pathOf(r.current().loc) }
+func (r *Router) Path() string { r.track(); return pathOf(r.current().loc) }
 
 // Location returns the path and the query of the page shown, as
 // "/notes/42?tab=info", which Push and Replace take, to show the page
 // again when the app starts.
-func (r *Router) Location() string { return r.current().loc }
+func (r *Router) Location() string { r.track(); return r.current().loc }
 
 // Query returns the value of the query parameter name of the page shown,
 // "" if it has none.
-func (r *Router) Query(name string) string { return queryOf(r.current().loc, name) }
+func (r *Router) Query(name string) string { r.track(); return queryOf(r.current().loc, name) }
 
-// Title returns the title of the page shown, as its Route set it in the
-// last frame.
-func (r *Router) Title() string { return r.current().title }
+// Title returns the title of the page shown, as its Route set it: of the
+// innermost page inside layouts that has one.
+func (r *Router) Title() string {
+	r.track()
+	return r.titleOf(r.current())
+}
 
-// changed asks for a frame showing the page now current: another pass of
-// the frame being built, or a frame.
-func (r *Router) changed() {
-	if rt := r.rt; rt != nil {
-		if rt.inFrame {
-			rt.consumed = true
-		} else {
-			rt.requestFrame()
+// titleOf returns the title of entry e.
+func (r *Router) titleOf(e *routeEntry) string {
+	r.madeSignal().Get()
+	return r.entryTitle(e, (*reactive.Signal[string]).Get)
+}
+
+// entryTitle returns the title of entry e, reading those of its pages with
+// read: the last it had while its innermost page is not made.
+func (r *Router) entryTitle(e *routeEntry, read func(*reactive.Signal[string]) string) string {
+	for i, id := range slices.Backward(e.pages) {
+		pg := r.live[id]
+		if pg == nil {
+			if i == len(e.pages)-1 && e.title != "" {
+				return e.title
+			}
+			continue
+		}
+		if t := read(pg.title); t != "" {
+			return t
 		}
 	}
+	return ""
 }
 
 // isPath reports whether a link's target is a path within the app, as
 // "/notes/42", "edit" or "?tab=info", rather than a URL with a scheme.
-// Router returns the router whose page is being built, which a Link to a
-// path without a scheme goes through, or nil outside one.
-func (c *context) Router() *Router { return c.router }
-
 func isPath(target string) bool {
 	u, err := url.Parse(target)
 	return err == nil && u.Scheme == "" && u.Host == "" && u.Opaque == ""
@@ -441,14 +680,13 @@ func pathParts(p string) []string {
 	return strings.Split(p, "/")
 }
 
-// Route is a page a Router's View builds: Match tells its path apart and
+// Route is a page a Router's View makes: Match tells its path apart and
 // Param reads the parts of the path the pattern matched.
 type Route struct {
-	router    *Router
-	entry     *routeEntry
-	page      *node
-	pageEpoch uint64
-	level     int
+	router *Router
+	page   *routePage
+	view   *routeView
+	level  int
 	// segments are the parts of the path, unescaped, from part offset of
 	// the whole path for the pages of a Route.View. params are what the
 	// last pattern matched took, base what the patterns of the layouts
@@ -515,420 +753,879 @@ func (r *Route) Param(name string) string {
 	return ""
 }
 
-// Query returns the value of the query parameter name, "" if the page has
-// none.
-func (r *Route) Query(name string) string { return queryOf(r.entry.loc, name) }
+// Query returns the value of the query parameter name of the entry
+// showing the page, "" if it has none. It is read as a signal is: the
+// same page shows the entries of its path with any query, and a binding
+// reading Query follows them.
+func (r *Route) Query(name string) string { return queryOf(r.page.loc.Get(), name) }
 
-// Title names the page: screen readers read it as the page shows, and
-// BackButton and ForwardButton list it. Inside a layout, the title of the
-// page inside names the entry of the history.
-func (r *Route) Title(title string) { r.entry.title = title }
+// Location returns the location (path and query) of the entry showing
+// the page, as "/notes/42?tag=a&tag=b". It is read as a signal is: the
+// same page shows the entries of its path with any query, and a binding
+// reading Location follows them without following other pages of the
+// router.
+func (r *Route) Location() string { return r.page.loc.Get() }
+
+// Active reports whether the page is currently shown by the router,
+// including through any enclosing layouts. It is read as a signal is:
+// a binding or effect reading Active runs again as the page becomes
+// active or goes into the history cache.
+func (r *Route) Active() bool { return r.page.active.Get() }
+
+// Title names the page: a string, or a function, signal or memo giving
+// one. Router.Title returns it, BackButton and ForwardButton list it, and
+// assistive technology reads it as the page's name. Inside a layout, the
+// title of the page inside names the entry of the history.
+func (r *Route) Title[V StringValue](v V) {
+	bindString(v, func(s string) { r.page.title.Set(s) })
+}
+
+// KeepAlive sets whether the router may keep the page when it leaves
+// the screen. Call KeepAlive(false) in View to drop it after its exit
+// transition and make it anew on return.
+func (r *Route) KeepAlive(keep bool) { r.page.noKeepAlive = !keep }
+
+// Transition overrides the router's Transition when going forward to
+// this page, replacing another with it or going back from it. PageNone
+// shows the change at once.
+func (r *Route) Transition(t PageTransition) {
+	r.page.transition, r.page.hasTransition = t, true
+}
+
+// Animation overrides the router's Animation for the same changes as
+// Transition, whether or not the page sets a transition of its own.
+func (r *Route) Animation(a Animation) { r.page.anim = &a }
+
+// HideTabs hides the bar of tabs while the page shows, when v is true, as
+// UIKit's hidesBottomBarWhenPushed: on a phone, in a bar of tabs, the bar
+// goes away while the page shows, and comes back when the router goes back
+// to a page that does not hide it. It takes a bool, or a function, signal
+// or memo giving one. As with UIKit, the page asks as it goes onto the
+// stack: v changing while the page stays there changes nothing. It has no
+// effect on desktops, which have no bar of tabs, nor on a router without
+// SystemStack, whose pages the content shows itself; the router's first
+// page shows in the window itself, which the bar of tabs belongs to, and
+// does not hide it.
+func (r *Route) HideTabs[V BoolValue](v V) {
+	bindBool(v, func(on bool) { r.page.hideTabs = on })
+}
+
+// PreventPop keeps the user from going back from this page while v is true,
+// as one with edits not saved: the Back key and its shortcuts, BackButton,
+// a swipe back, Android's back and the back button of the system's stack
+// (SystemStack) call OnPopAttempt instead. It takes a bool, or a function,
+// signal or memo giving one. Router.Back and the router's other methods
+// still leave the page, as an app does once the user agrees. On iOS,
+// UIKit's swipe back in the system's stack is off meanwhile, calling
+// nothing. A browser's own Back button leaves the page, which
+// Router.BeforeNavigate can refuse, and the first page has nothing to go
+// back to.
+func (r *Route) PreventPop[V BoolValue](v V) {
+	on := reactive.NewSignal(false).OwnedWrite()
+	bindBool(v, on.Set)
+	changed := r.router.popSignal()
+	reactive.OnCleanup(changed.Notify)
+	r.page.preventPop.add(on)
+	changed.Notify()
+}
+
+// OnPopAttempt calls fn when the user tries to go back while PreventPop is
+// true. For example, ask whether to discard edits and call Router.Back if
+// the user agrees. In a layout the innermost page preventing the pop gets
+// the attempt.
+func (r *Route) OnPopAttempt(fn func()) {
+	r.page.onPopAttempt.add(fn)
+}
+
+// Dynamic builds a replacement before disposing either it or the old view.
+// The most recent binding whose owner is still live wins.
+type popBindings[T any] []*T
+
+func (b *popBindings[T]) add(v T) {
+	*b = append(*b, &v)
+	reactive.OnCleanup(func() {
+		i := slices.Index(*b, &v)
+		*b = slices.Delete(*b, i, i+1)
+	})
+}
+
+func (b popBindings[T]) current() (v T) {
+	if len(b) > 0 {
+		return *b[len(b)-1]
+	}
+	return v
+}
 
 // Page returns the element holding the page, a column filling the router,
 // for its style.
-func (r *Route) corePage() *node {
-	if r == nil || r.router == nil || r.router.rt == nil || r.router.rt.closed || r.pageEpoch != r.router.rt.epoch {
-		return nil
+func (r *Route) Page() Element { return r.page.el }
+
+// InSystemStack reports whether the system shows r's pages as its own
+// stack of screens (SystemStack), with its navigation bar: the view then
+// shows no bar of its own over them, nor a back button. Read it in the
+// window showing the router, as its view is made.
+func (r *Router) InSystemStack() bool {
+	if !r.SystemStack {
+		return false
 	}
-	return r.page
+	if r.stacked {
+		return true
+	}
+	e := here().e
+	return e != nil && e.touch != nil && canStack(e)
 }
 
-// View builds the pages of the rest of the path, which the {name...}
+// routeView shows the pages at a level: the router's, or those inside a
+// layout's page.
+type routeView struct {
+	r      *Router
+	c      *Context
+	box    Element
+	level  int
+	parent *Route
+	fn     func(*Route)
+	// pages are the pages made, shown the one of id shown, the others
+	// hidden, each in its frame in stage, which the box holds.
+	pages map[uint64]*routePage
+	shown uint64
+	stage Element
+	// moving are the pages of the transition going on, the one going
+	// away first, and settle when it ends.
+	moving [2]*routePage
+	settle func()
+	// watch settles a transition when its animation is turned off while it
+	// runs; it stops when the transition does.
+	watch *FrameLoop
+	// gone is the page to drop as its transition ends.
+	gone *routePage
+	// peek is the page before, which a gesture going back shows under the
+	// page shown, taken peekX of the way back (router_swipe.go), and
+	// unpeek ends it and giveUp slides it back, nil without one.
+	peek   *pagePeek
+	peekX  float32
+	unpeek func(reset bool)
+	giveUp func()
+}
+
+// routePage is a page a view made: its element, what owns its bindings,
+// the location of the entry it last showed and its title, and the element
+// with the keyboard focus as it went out of sight.
+type routePage struct {
+	id       uint64
+	view     *routeView
+	frame    Element // the router's, holding el, which it moves
+	el       Element
+	owner    *reactive.Owner
+	loc      *reactive.Signal[string]
+	title    *reactive.Signal[string]
+	active   *reactive.Signal[bool]
+	focus    nodeID
+	focusGen uint32
+	// hideTabs says the page hides the bar of tabs (Route.HideTabs), and
+	// noKeepAlive that it goes once out of sight (Route.KeepAlive).
+	hideTabs    bool
+	noKeepAlive bool
+	// PageAuto is itself an override, so record whether Transition was called.
+	transition    PageTransition
+	hasTransition bool
+	anim          *Animation
+	preventPop    popBindings[*reactive.Signal[bool]]
+	onPopAttempt  popBindings[func()]
+}
+
+func (pg *routePage) pageTransition() PageTransition {
+	if pg.hasTransition {
+		return pg.transition
+	}
+	return pg.view.r.Transition
+}
+
+// pageStyle returns the style of the element holding a page.
+func pageStyle() style.Attr {
+	return style.Of(style.Grow(1), style.AlignSelf(style.Stretch), style.MinWidth(0), style.MinHeight(0))
+}
+
+// View shows the page shown with fn, in a column taking the room it is
+// given, and returns the column. fn runs once for each page, as it first
+// shows, making its elements in the page's own column.
+func (r *Router) View(fn func(r *Route)) Element {
+	c := cur()
+	linkNavigate, pageHolds = routeLink, routePageHolds
+	routerSwipes = attachRouterSwipe
+	box := Column().baseStyle(pageStyle())
+	if h := getBrowserHistory(); h != nil {
+		h.claim(r, c.e)
+	}
+	r.keys(c)
+	newRouteView(c, r, box, nil, fn)
+	if c.e.touch != nil {
+		// Fingers take the pages back, and phones show them as the
+		// system's stack.
+		attachRouterSwipe(c.e)
+		attachRouterStack(c.e, r)
+	}
+	return box
+}
+
+// View shows the pages of the rest of the path, which the {name...}
 // wildcard of the pattern Match matched last took, with fn, in a column
 // taking the room it is given, and returns the column: the page holding
 // it is a layout, as a page of settings with a list of its sections
 // around the section shown. The layout stays as the pages inside change,
-// keeping its state, and they slide or fade in its place, keep their state
-// in the history and take the focus as the router's pages do. Their
-// patterns match the rest of the path, and Param returns the wildcards of
-// the layout's pattern too:
+// keeping its elements, and they keep theirs in the history and take the
+// focus as the router's pages do. Their patterns match the rest of the
+// path, and Param returns the wildcards of the layout's pattern too:
 //
 //	case r.Match("/settings/{section...}"):
-//		app.settingsSidebar(c)
-//		r.View(c, func(r *ui.Route) {
+//		app.settingsSidebar()
+//		r.View(func(r *ui.Route) {
 //			switch {
 //			case r.Match("/general"):
-//				app.general(c)
+//				app.general()
 //			case r.Match("/fonts"):
-//				app.fonts(c)
+//				app.fonts()
 //			}
 //		})
 //
 // View panics when the pattern Match matched last has no {name...}.
-func (r *Route) coreView(c *context, fn func(r *Route)) *node {
+func (r *Route) View(fn func(r *Route)) Element {
+	c := cur()
 	if r.rest < 0 {
 		panic("ui: Route.View with no {name...} in the pattern matched")
 	}
-	box := coreColumn(c).Grow(1).AlignSelf(Stretch).MinWidth(0).MinHeight(0)
-	box.widget = "Router"
-	e := r.entry
-	for len(e.layouts) <= r.level {
-		e.layouts = append(e.layouts, -1)
+	rt := r.router
+	if rt.layouts == nil {
+		rt.layouts = map[uint64]int{}
 	}
-	e.layouts[r.level] = r.offset + r.rest
-	v := coreLocal(box, "view", func() routeView { return routeView{} })
-	r.router.build(c, box, v, r, fn)
+	rt.layouts[r.page.id] = r.offset + r.rest
+	box := Column().baseStyle(pageStyle())
+	newRouteView(c, rt, box, r, fn)
 	return box
 }
 
-// View builds the page shown with fn, in a column taking the room it is
-// given, and returns the column. As a page slides in, it builds the one
-// going away too, which takes neither the pointer nor the keyboard.
-func (r *Router) coreView(c *context, fn func(r *Route)) *node {
-	r.rt = c.rt
-	if browserHistory != nil {
-		browserHistory.claim(r)
-	}
-	box := coreColumn(c).Grow(1).AlignSelf(Stretch).MinWidth(0).MinHeight(0)
-	box.widget = "Router"
-	wrapElement(box).Bind(&r.Handle)
-	if noteRouter != nil {
-		noteRouter(r, box)
-	}
-	r.keys(c, box)
-	r.noteStack(c)
-	if touchFuncs.Load() != nil && c.routers == 1 {
-		r.noteBack(c)
-	}
-	r.build(c, box, &r.view, nil, fn)
-	if routerBuilt != nil {
-		routerBuilt(r, box)
-	}
-	return box
-}
-
-// build builds the pages of view v in box: the router's, or those inside
-// the page of route parent, a layout.
-func (r *Router) build(c *context, box *node, v *routeView, parent *Route, fn func(*Route)) {
-	// The entry to show: the router's, or the layout's, which is going
-	// away while it slides out.
-	cur, level := r.current(), 0
+// newRouteView shows the pages of a level in box, following the router.
+func newRouteView(c *Context, r *Router, box Element, parent *Route, fn func(*Route)) {
+	v := &routeView{r: r, c: c, box: box, parent: parent, fn: fn, pages: map[uint64]*routePage{}}
 	if parent != nil {
-		cur, level = parent.entry, parent.level+1
+		v.level = parent.level + 1
 	}
-	switch {
-	case v.shown == nil:
-		v.shown = cur // the first page: nothing changes
-	case r.pageAt(v.shown, level) != r.pageAt(cur, level):
-		r.show(c, box, v, parent, cur)
-	default:
-		v.shown = cur
-	}
-	progress := float32(1)
-	if v.leaving != nil {
-		v.progress.advance(c.now)
-		if v.progress.moving || v.progress.pending {
-			progress = max(0, min(float32(v.progress.value), 1))
-			c.AnimationFrame()
-		} else {
-			v.leaving = nil
+	box.Children(func() { v.stage = Column().baseStyle(pageStyle()) })
+	r.views = append(r.views, v)
+	reactive.OnCleanup(func() {
+		r.views = slices.DeleteFunc(r.views, func(o *routeView) bool { return o == v })
+		if v.unpeek != nil {
+			v.unpeek(false)
 		}
-	}
-	box.Children(func() {
-		var page *node
-		switch {
-		case v.leaving == nil && parent == nil && r.peeking(c) && r.at > 0:
-			// A gesture takes the page back: the one before shows under it.
-			box.Clip()
-			bg := backdrop(box)
-			at := r.swipe
-			lower := r.page(c, parent, r.entries[r.at-1], fn, true)
-			page = r.page(c, parent, cur, fn, false)
-			page.Absolute().Top(0).Fill().Background(bg).StartPercent(100*at).Shadow(0, 0, 16, 0, RGBA(0, 0, 0, 0.15))
-			lower.StartPercent(-30 * (1 - at)).Background(bg).DrawOver(func(p *Painter, rc Rect) {
-				p.Fill(rc, RGBA(0, 0, 0, 0.06*(1-at)), 0)
-			})
-		case v.leaving == nil:
-			page = r.page(c, parent, cur, fn, false)
-		case r.Transition == TransitionMatch:
-			// The page going away fades out under the one coming, whose
-			// elements of a Match come from its own (match.go).
-			r.page(c, parent, v.leaving, fn, true).Opacity(1 - progress)
-			page = r.page(c, parent, cur, fn, false)
-			page.Absolute().Top(0).Fill().Opacity(progress)
-		case v.dir == 0:
-			// Across, the page fades in in place of the other, which goes
-			// at once: the two would blur into each other.
-			page = r.page(c, parent, cur, fn, false).Opacity(progress)
-		default:
-			// The page going away and the one coming: the one in front in
-			// the history slides over the other, which moves less, dimmed.
-			box.Clip()
-			bg := backdrop(box)
-			old := r.page(c, parent, v.leaving, fn, true)
-			page = r.page(c, parent, cur, fn, false)
-			upper, lower, shown := old, page, 1-progress
-			if v.dir > 0 {
-				upper, lower, shown = page, old, progress
-			}
-			// From the end: the left right to left.
-			upper.Absolute().Top(0).Fill().Background(bg).StartPercent(100*(1-shown)).Shadow(0, 0, 16, 0, RGBA(0, 0, 0, 0.15))
-			lower.StartPercent(-30 * shown).Background(bg).DrawOver(func(p *Painter, rc Rect) {
-				p.Fill(rc, RGBA(0, 0, 0, 0.06*shown), 0)
-			})
-		}
-		r.keep(c, box, v, level, cur)
-		if v.focusing {
-			v.focusing = false
-			r.focusPage(c, page, cur)
+		v.done()
+		for _, pg := range v.pages {
+			v.drop(pg)
 		}
 	})
-	if v.announcing {
-		v.announcing = false
-		c.Announce(cur.title)
-	}
-}
-
-// keys goes back and forward for the keys that do, with the keyboard
-// focus in the router, or anywhere for the first router of the window.
-func (r *Router) keys(c *context, box *node) {
-	first := c.routers == 0
-	c.routers++
-	// Alt and the arrow pointing back, as the Back button's arrow does:
-	// Right right to left, as in browsers.
-	left, right := box.arrows()
-	back, forward := [2]shortcut{{0, KeyBack}, {Alt, left}}, [2]shortcut{{0, KeyForward}, {Alt, right}}
-	if platform.MacKeys {
-		back[1], forward[1] = shortcut{Super, KeyBracketLeft}, shortcut{Super, KeyBracketRight}
-	}
-	// Only while there is somewhere to go: the keys are the window's
-	// otherwise, and Android's back leaves the app.
-	pressed := func(keys [2]shortcut, can bool) bool {
-		if !can {
-			return false
-		}
-		hit := false
-		for _, k := range keys {
-			if box.Shortcut(k.mods, k.key) || first && c.Shortcut(k.mods, k.key) {
-				hit = true
+	reactive.NewEffect(func() {
+		r.track()
+		parentActive := true
+		if v.parent != nil {
+			cur := r.current()
+			if len(cur.pages) < v.level || cur.pages[v.level-1] != v.parent.page.id || !v.parent.page.active.Get() {
+				parentActive = false
 			}
 		}
-		return hit
+		reactive.Untrack(func() struct{} { v.showPage(parentActive); return struct{}{} })
+	})
+}
+
+// showPage follows the current entry while the view's layout shows and is active.
+// Naming this update would make the linker keep it through tipper.update
+// in apps with touch input but no router.
+func (v *routeView) showPage(parentActive bool) {
+	r, e := v.r, v.c.e
+	cur := r.current()
+	if !parentActive {
+		if v.unpeek != nil {
+			v.unpeek(true)
+		}
+		if old := v.pages[v.shown]; old != nil {
+			v.deactivate(old)
+		}
+		return
 	}
-	if pressed(back, r.CanGoBack()) {
-		r.Back()
+	id := r.pageAt(cur, v.level)
+	if pg := v.pages[id]; pg != nil && id == v.shown {
+		pg.active.Set(true)
+		pg.loc.Set(cur.loc)
+		if v.unpeek != nil && (v.peek == nil || r.at == 0 || v.peek.entry != r.entries[r.at-1]) {
+			v.unpeek(true)
+		}
+		if v.peek == nil && len(v.pages) > 1 {
+			v.keep()
+		}
+		return
 	}
-	if pressed(forward, r.CanGoForward()) {
-		r.Forward()
+	old := v.pages[v.shown]
+	// The focus moves into the page that shows when it was in the view or
+	// nowhere; outside, as in a sidebar choosing the pages, it stays.
+	moving := e.focused == 0 || e.within(e.focused, v.box.id)
+	if old != nil {
+		if e.focused != 0 && e.within(e.focused, old.el.id) {
+			old.focus, old.focusGen = e.focused, e.n(e.focused).gen
+		}
+	}
+	// Continue the gesture only for the entry it previewed.
+	swiped := float32(-1)
+	if v.unpeek != nil {
+		if v.peek != nil && v.peek.entry == cur {
+			swiped = v.peekX
+		}
+		v.unpeek(swiped < 0)
+	}
+	v.done()
+	from := ""
+	if old != nil {
+		from = old.loc.Peek()
+	}
+	if old != nil {
+		v.deactivate(old)
+	}
+	pg := v.show(id, cur, true)
+	if old != nil && !v.transition(old, pg, from, cur.loc, swiped) {
+		old.hide()
+		if swiped >= 0 {
+			// Shown at once: what the gesture posed stands as before.
+			e.setSlideLayer(old.frame.id, false, false)
+			e.setSlideLayer(pg.frame.id, false, false)
+			old.frame.baseStyle(pageStyle())
+			pg.frame.baseStyle(pageStyle())
+			v.stage.baseStyle(pageStyle())
+		}
+	}
+	v.shown = id
+	v.keep()
+	if old == nil {
+		// The first page shows as the view does: the focus is the app's.
+		return
+	}
+	if !moving {
+		// The focus stays outside, as in a sidebar choosing the pages:
+		// assistive technology reads the title of the page that shows.
+		if t := pg.title.Peek(); t != "" {
+			e.said = append(e.said, t)
+		}
+		return
+	}
+	switch f := pg.focus; {
+	case f != 0 && int(f) < len(e.nodes) && e.n(f).gen == pg.focusGen && e.n(f).flags&flagRemoved == 0 && e.within(f, pg.el.id):
+		e.setFocus(f, e.focusVisible)
+	case e.focused != 0 && e.within(e.focused, pg.el.id):
+		// An element of the page took it as the page was made.
+	default:
+		e.setFocus(pg.el.id, false)
 	}
 }
 
-// show starts view v showing entry cur in place of the entry it shows: the
-// transition, and where the keyboard focus goes.
-func (r *Router) show(c *context, box *node, v *routeView, parent *Route, cur *routeEntry) {
-	rt := c.rt
-	old, level, offset := v.shown, 0, 0
-	if parent != nil {
-		level, offset = parent.level+1, parent.offset+parent.rest
+// show reuses the page of an entry or makes it on its first visit, active
+// unless a gesture only previews it.
+func (v *routeView) show(id uint64, cur *routeEntry, active bool) *routePage {
+	if pg := v.pages[id]; pg != nil {
+		pg.loc.Set(cur.loc)
+		if active {
+			pg.active.Set(true)
+		}
+		pg.frame.Hidden(false)
+		return pg
 	}
-	v.shown = cur
-	if rt.within(rt.focused, keyedID(box.id, r.pageAt(old, level))) {
-		old.focus = rt.focused
-	}
-	// The focus in the page going away, or in a popup that may have
-	// chosen the page, goes into the new page; outside, as in a sidebar
-	// choosing the pages, it stays.
-	if rt.states[rt.focused] == nil || rt.within(rt.focused, box.id) || rt.within(rt.focused, overlayID) {
-		v.focusing, v.announcing = true, false
-		rt.focused = 0
-	} else {
-		v.focusing, v.announcing = false, true
-	}
-	v.leaving, v.dir, v.start = nil, 0, c.now
-	// The colors of the page that comes show at once: the state of an
-	// element that comes back may have been painted for the element that
-	// took its place while it was away, and easing from that element's
-	// color is not its own.
-	rt.forgetColors()
-	if r.Transition == TransitionNone || rt.instant() || r.stackMoves && parent == nil {
+	return v.make(id, cur, active)
+}
+
+// deactivate marks pg and any active child Route.View pages inside it inactive.
+func (v *routeView) deactivate(pg *routePage) {
+	if !pg.active.Peek() {
 		return
 	}
-	v.leaving = old
-	defer func() {
-		v.progress = channel{value: float64(r.resume), at: c.now}
-		r.resume = 0
-		headFor(&v.progress, 1, r.animation(v.dir), c.now)
-	}()
-	if r.Transition == TransitionAuto && !rt.preferences().ReduceMotion {
-		from, to := segmentsOf(old.loc), segmentsOf(cur.loc)
-		from, to = from[min(offset, len(from)):], to[min(offset, len(to)):]
-		switch {
-		case len(to) > len(from) && slices.Equal(to[:len(from)], from):
-			v.dir = 1
-		case len(from) > len(to) && slices.Equal(from[:len(to)], to):
-			v.dir = -1
+	pg.active.Set(false)
+	for _, child := range v.r.views {
+		if child.parent != nil && child.parent.page == pg {
+			if cpg := child.pages[child.shown]; cpg != nil {
+				child.deactivate(cpg)
+			}
+		}
+	}
+}
+
+// make makes the page id, showing entry cur.
+func (v *routeView) make(id uint64, cur *routeEntry, active bool) *routePage {
+	r, c, e := v.r, v.c, v.c.e
+	pg := &routePage{id: id, view: v, owner: reactive.NewRoot(),
+		loc:    reactive.NewSignal(cur.loc).OwnedWrite(),
+		title:  reactive.NewSignal("").OwnedWrite(),
+		active: reactive.NewSignal(active).OwnedWrite()}
+	route := &Route{router: r, page: pg, view: v, level: v.level, rest: -1}
+	if p := v.parent; p != nil {
+		route.offset = p.offset + p.rest
+		route.base = append(slices.Clip(p.base), p.params...)
+	}
+	segments := segmentsOf(cur.loc)
+	route.segments = segments[min(route.offset, len(segments)):]
+	v.pages[id] = pg
+	if r.live == nil {
+		r.live = map[uint64]*routePage{}
+	}
+	r.live[id] = pg
+	defer r.madeSignal().Notify()
+	pg.owner.Run(func() {
+		c.in(v.stage.id, 0, func() {
+			pg.frame = Column().baseStyle(pageStyle())
+			e.x(pg.frame.id).widget = pg
+			e.n(pg.frame.id).grp |= groupBoundary
+			pg.frame.Children(func() {
+				// The page takes the focus, from a press on it as from
+				// going to it, without a ring; Tab goes into it, past it.
+				pg.el = Column().baseStyle(pageStyle()).TabStop(false).FocusRing(false)
+				pg.el.Label(pg.title).OnKey(func(k KeyEvent) bool { return v.tab(pg, k) })
+				pg.el.Children(func() { v.fn(route) })
+			})
+		})
+	})
+	return pg
+}
+
+// transition starts the page old going away as pg comes, from location
+// from, and reports whether old stays in sight while it goes. A gesture
+// going back that took old swiped of the way (0 to 1, -1 for none) has
+// it slide on from there.
+func (v *routeView) transition(old, pg *routePage, from, to string, swiped float32) bool {
+	r, e := v.r, v.c.e
+	// Going back undoes the transition of the page we leave.
+	owner := pg
+	if r.step < 0 {
+		owner = old
+	}
+	kind := owner.pageTransition()
+	if kind == PageNone || e.instant || r.stackMoves {
+		// The system's stack moves the pages itself.
+		return false
+	}
+	dir := 0
+	if swiped >= 0 {
+		dir = -1
+	} else if !e.reduceMotion {
+		switch kind {
+		case PageAuto:
+			offset := 0
+			if v.parent != nil {
+				offset = v.parent.offset + v.parent.rest
+			}
+			a, b := segmentsOf(from), segmentsOf(to)
+			a, b = a[min(offset, len(a)):], b[min(offset, len(b)):]
+			switch {
+			case len(b) > len(a) && slices.Equal(b[:len(a)], a):
+				dir = 1
+			case len(a) > len(b) && slices.Equal(a[:len(b)], b):
+				dir = -1
+			}
+		case PageSlide, PageSlideFade:
+			switch {
+			case r.step > 0:
+				dir = 1
+			case r.step < 0:
+				dir = -1
+			}
+		}
+	}
+	if e.motion == nil {
+		e.motion = motionCode{}
+	}
+	anim := owner.animation(dir)
+	tr := &Transition{Animation: anim, Opacity: true, Pose: true}
+	page := pageStyle()
+	// A page over the other fills the stage, in front of it.
+	over := e.styles.resolveAttrs(page, style.Position(style.Absolute), style.Top(0), style.Right(0), style.Bottom(0), style.Left(0))
+	pageSt := e.styles.resolveAttrs(page)
+	front := func(pg *routePage) {
+		e.unlink(pg.frame.id)
+		e.insert(v.stage.id, pg.frame.id, 0)
+	}
+	move := func(pg *routePage, from, to cstyle) {
+		pg.frame.baseResolved(&to)
+		e.animateWith(pg.frame.id, &from, &to, tr, anim)
+	}
+	fade := func(s cstyle) cstyle { s.Opacity = style.Frac(0); s.mark(sa.UOpacity); return s }
+	pages := [2]*routePage{old, pg}
+	switch {
+	case kind == PageMatch && swiped < 0:
+		// The page going away fades out under the one coming, whose
+		// elements of a Match come from its own.
+		front(pg)
+		move(old, over, fade(over))
+		move(pg, fade(pageSt), pageSt)
+		// Kept, its elements come from the other's as those made do.
+		e.rematch(pg.frame.id)
+	case dir == 0:
+		// Across, the page fades in in place of the other, which goes at
+		// once: the two would blur into each other.
+		old.hide()
+		move(pg, fade(pageSt), pageSt)
+		pages[0] = nil
+	default:
+		// The page going away and the one coming: the one in front in
+		// the history slides over the other, which moves less. Cache
+		// each page in a temporary GPU layer while it translates so
+		// rounded clip masks inside are not re-rasterized every frame.
+		upper, lower, at := v.slide()
+		e.setSlideLayer(old.frame.id, true, true)
+		e.setSlideLayer(pg.frame.id, true, false)
+		// How far the page in front and the one under it go, in percent
+		// of their width; out of sight, the one in front fades.
+		far, under, out := float32(100), float32(-30), func(s cstyle) cstyle { return s }
+		if kind == PageSlideFade && swiped <= 0 {
+			// In DIPs, as Android's activities. Its back key comes as a
+			// gesture that never moved: it fades too.
+			side := float32(1)
+			if e.rtlAt(v.stage.id) {
+				side = -1
+			}
+			at = func(s cstyle, x float32) cstyle { s.Pose.X = x * side; s.mark(sa.UPoseX); return s }
+			far, under, out = slideFadeDistance, -slideFadeDistance, fade
+		}
+		if dir > 0 {
+			front(pg)
+			move(old, lower, at(lower, under))
+			move(pg, out(at(upper, far)), upper)
+		} else {
+			front(old)
+			// From where a gesture left them.
+			s := max(swiped, 0)
+			move(old, at(upper, far*s), out(at(upper, far)))
+			move(pg, at(lower, under*(1-s)), lower)
+		}
+	}
+	v.moving = pages
+	if pages[0] != nil {
+		e.inertRoots = append(e.inertRoots, old.frame.id)
+	}
+	v.settle = e.settleAfter(anim.length()+anim.Delay, v.done)
+	v.watch = newFrameLoop(e, func(Frame) bool {
+		if v.settle == nil {
+			return false
+		}
+		if owner.pageTransition() == PageNone || e.instant || e.reduceMotion && dir != 0 {
+			v.done()
+			return false
+		}
+		return true
+	})
+	v.watch.Start()
+	return true
+}
+
+// settleAfter runs done once d has passed, the time of a transition the
+// caller just started, and returns a function cancelling it. Started
+// outside a frame, its tracks advance at most a frame in the first one
+// (track.latchStart), which can come later: the time moves with them.
+func (e *engine) settleAfter(d time.Duration, done func()) (cancel func()) {
+	fired := false
+	run := func() { fired = true; done() }
+	stop := e.schedule(d, run)
+	if e.inFrame {
+		return stop
+	}
+	start, first := e.clock(), e.frameInterval()
+	watch := newFrameLoop(e, func(f Frame) bool {
+		if excess := f.Now.Sub(start) - first; excess > 0 && !fired {
+			stop()
+			stop = e.schedule(start.Add(excess+d).Sub(e.clock()), run)
+		}
+		return false
+	})
+	watch.Start()
+	return func() { stop(); watch.Stop() }
+}
+
+// slide readies the stage for a page sliding over another, and returns
+// the styles of the page above and the one below, and a function posing
+// one of them x percent of its width toward the end the pages come from:
+// the right, or the left right to left.
+func (v *routeView) slide() (upper, lower cstyle, at func(cstyle, float32) cstyle) {
+	e := v.c.e
+	page := pageStyle()
+	v.stage.baseStyle(page, style.Overflow(style.Clip))
+	upper = e.styles.resolveAttrs(page, style.Position(style.Absolute), style.Top(0), style.Right(0), style.Bottom(0), style.Left(0),
+		style.Background(style.Palette.Background), style.Shadow(style.BoxShadow{Blur: 16, Color: style.RGBA(0, 0, 0, 0.15)}))
+	lower = e.styles.resolveAttrs(page, style.Background(style.Palette.Background))
+	side := float32(1)
+	if e.rtlAt(v.stage.id) {
+		side = -1
+	}
+	return upper, lower, func(s cstyle, x float32) cstyle { s.Pose.XPercent = x * side; s.mark(sa.UPoseXPercent); return s }
+}
+
+// done ends the transition going on, if any: the page going away hides,
+// and the one shown stands in the stage as it did before.
+func (v *routeView) done() {
+	if v.watch != nil {
+		v.watch.Stop()
+		v.watch = nil
+	}
+	if v.settle != nil {
+		v.settle()
+		v.settle = nil
+	}
+	e := v.c.e
+	for i, pg := range v.moving {
+		if pg == nil {
+			continue
+		}
+		if i == 0 {
+			e.inertRoots = slices.DeleteFunc(e.inertRoots, func(id nodeID) bool { return id == pg.frame.id })
+		}
+		if !pg.frame.Valid() {
+			continue
+		}
+		if e.n(pg.frame.id).flags&flagMoving != 0 {
+			e.stopMotion(pg.frame.id)
+		}
+		e.setSlideLayer(pg.frame.id, false, false)
+		pg.frame.baseStyle(pageStyle())
+		if i == 0 && pg.id != v.shown {
+			pg.hide()
+		}
+	}
+	if v.moving[0] != nil && v.stage.Valid() {
+		v.stage.baseStyle(pageStyle())
+	}
+	v.moving = [2]*routePage{}
+	if pg := v.gone; pg != nil {
+		v.gone = nil
+		if v.pages[pg.id] == pg && pg.id != v.shown {
+			v.drop(pg)
 		}
 	}
 }
 
 // animation returns how pages go in direction dir (0 fading).
-func (r *Router) animation(dir int) Animation {
-	if r.Animation != nil {
-		return *r.Animation
+func (pg *routePage) animation(dir int) Animation {
+	if pg.anim != nil {
+		return *pg.anim
 	}
-	if r.Transition == TransitionMatch {
+	if a := pg.view.r.Animation; a != nil {
+		return *a
+	}
+	kind := pg.pageTransition()
+	if kind == PageMatch {
 		return Animation{Duration: matchTime, Ease: EaseOut}
 	}
 	if dir == 0 {
 		return Animation{Duration: fadeTime, Ease: EaseOut}
 	}
+	if kind == PageSlideFade {
+		// Material 3's emphasized easing, as Jetpack Compose draws
+		// Android's fast_out_extra_slow_in.
+		return Animation{Duration: slideFadeTime, Ease: CubicBezier(0.2, 0, 0, 1)}
+	}
 	return Animation{Duration: slideTime, Ease: EaseOut}
 }
 
-// page builds the page of entry e with fn, in a view of the router or
-// inside the page of route parent: inert while it goes away.
-func (r *Router) page(c *context, parent *Route, e *routeEntry, fn func(*Route), leaving bool) *node {
-	route := &Route{router: r, entry: e, rest: -1}
-	if parent != nil {
-		route.level, route.offset = parent.level+1, parent.offset+parent.rest
-		route.base = append(slices.Clip(parent.base), parent.params...)
+// tab moves the focus from the page itself, which takes it as it shows:
+// Tab goes into it, Shift+Tab before it.
+func (v *routeView) tab(pg *routePage, k KeyEvent) bool {
+	e := v.c.e
+	if k.Key != KeyTab || k.Mods&^Shift != 0 || e.focused != pg.el.id {
+		return false
 	}
-	segments := segmentsOf(e.loc)
-	route.segments = segments[min(route.offset, len(segments)):]
-	pg := coreColumn(c).Key(r.pageAt(e, route.level)).Grow(1).MinWidth(0).MinHeight(0)
-	route.page = pg
-	route.pageEpoch = c.rt.epoch
-	pg.flags |= flagPage
-	if leaving {
-		pg.flags |= flagInert
-	} else {
-		// The focus goes to it, but Tab goes into it, past it.
-		pg.flags |= flagFocusable | flagFocusTarget | flagOwnRing
-		pg.role = RoleGroup
+	order, start, _ := e.tabOrder(pg.el.id)
+	if len(order) == 0 {
+		return true
 	}
-	saved, inert := c.router, c.inert
-	if leaving {
-		c.inert = true
-	} else {
-		c.router = r
+	to := start // the first inside, or after it
+	if k.Mods&Shift != 0 {
+		to = start - 1
 	}
-	pg.Children(func() { fn(route) })
-	c.router, c.inert = saved, inert
-	pg.Label(e.title)
-	return pg
+	to = (to + len(order)) % len(order)
+	e.setFocus(order[to], true)
+	e.reveal(order[to])
+	return true
 }
 
-// keep keeps the state of the pages at a level of the entries nearest the
-// one shown, but those built: of a layout's view, those inside the same
-// layout, which keeps them when it goes out of sight.
-func (r *Router) keep(c *context, box *node, v *routeView, level int, cur *routeEntry) {
-	rt := c.rt
-	if rt.kept == nil {
-		rt.kept = map[uint64]bool{}
+// current reports whether the entry shown is the page's. The views follow
+// the router in no set order: going back to a page on its way out, those
+// inside it may show what they should already.
+func (pg *routePage) current() bool {
+	cur := pg.view.r.current()
+	return len(cur.pages) > pg.view.level && cur.pages[pg.view.level] == pg.id
+}
+
+// hide hides the page and drops inner pages that opted out, now that
+// the layout has finished leaving the screen.
+func (pg *routePage) hide() {
+	pg.frame.Hidden(true)
+	if _, layout := pg.view.r.layouts[pg.id]; !layout || pg.current() {
+		return
 	}
-	n := 0
-	for d := 1; n < keptPages && (r.at-d >= 0 || r.at+d < len(r.entries)); d++ {
+	// Walk from the inside out: dropping a layout removes its views.
+	for _, v := range slices.Backward(pg.view.r.views) {
+		inner := v.pages[v.shown]
+		if v.level > pg.view.level && inner != nil && inner.noKeepAlive && v.c.e.within(v.box.id, pg.frame.id) {
+			if v.unpeek != nil {
+				v.unpeek(true)
+			}
+			v.done()
+			v.drop(inner)
+		}
+	}
+}
+
+// keep keeps the pages mounted of the entries nearest the one shown, up
+// to the router's limit besides it, and drops the others.
+func (v *routeView) keep() {
+	r := v.r
+	limit := r.MaxKeepAlive
+	if limit == 0 {
+		limit = keptPages
+	}
+	kept := map[uint64]bool{v.shown: true}
+	for d := 0; r.at-d >= 0 || r.at+d < len(r.entries); d++ {
 		for _, i := range [2]int{r.at - d, r.at + d} {
-			if i < 0 || i >= len(r.entries) || n == keptPages {
+			if i < 0 || i >= len(r.entries) || len(r.entries[i].pages) <= v.level || len(kept) > limit {
 				continue
 			}
-			e := r.entries[i]
-			if len(e.pages) <= level || level > 0 && e.pages[level-1] != cur.pages[level-1] {
-				continue
+			if pg := v.pages[r.entries[i].pages[v.level]]; pg != nil && !pg.noKeepAlive {
+				kept[pg.id] = true
 			}
-			page := e.pages[level]
-			id := keyedID(box.id, page)
-			if page == cur.pages[level] || v.leaving != nil && v.dir != 0 && page == r.pageAt(v.leaving, level) || rt.kept[id] {
-				continue
-			}
-			rt.kept[id] = true
-			n++
 		}
 	}
+	for id, pg := range v.pages {
+		if kept[id] {
+			continue
+		}
+		if pg == v.moving[0] {
+			// Still sliding away: it goes as it ends.
+			v.gone = pg
+			continue
+		}
+		v.drop(pg)
+	}
 }
 
-// focusPage gives the keyboard focus to the element of the page that had
-// it as the page went out of sight, else to the page, unless an element
-// of the page took it as it was built (AutoFocus).
-func (r *Router) focusPage(c *context, page *node, cur *routeEntry) {
-	rt := c.rt
-	if rt.focused != 0 {
-		return
-	}
-	if s := rt.states[cur.focus]; cur.focus != 0 && s != nil && s.seen == rt.frame && s.pass == rt.pass {
-		rt.focused = cur.focus
-		rt.blinkStart = rt.now()
-		return
-	}
-	page.focus(false)
-}
-
-// backdrop returns the color behind an element: the background of the
-// nearest element around it that has one.
-func backdrop(e *node) Color {
-	for p := e.parent; p != nil; p = p.parent {
-		if p.bg.A > 0 {
-			return p.bg
+// drop removes a page and what it made.
+func (v *routeView) drop(pg *routePage) {
+	for _, e := range v.r.entries {
+		// Its entries keep its title, for the menus and the stack.
+		if n := len(e.pages); n > 0 && e.pages[n-1] == pg.id {
+			if t := v.r.peekTitle(e); t != "" {
+				e.title = t
+			}
 		}
 	}
-	return e.c.theme.Background
+	pg.owner.Dispose()
+	pg.active.Set(false)
+	if pg.frame.Valid() {
+		e := v.c.e
+		e.setSlideLayer(pg.frame.id, false, false)
+		// Inert while it went, its id is another's once it is gone.
+		e.inertRoots = slices.DeleteFunc(e.inertRoots, func(id nodeID) bool { return id == pg.frame.id })
+		e.remove(pg.frame.id)
+	}
+	delete(v.pages, pg.id)
+	if v.r.live[pg.id] == pg {
+		delete(v.r.live, pg.id)
+		v.r.madeSignal().Notify()
+	}
+	delete(v.r.layouts, pg.id)
 }
 
-// within reports whether element id is ancestor or inside it, in the last
-// frame.
-func (rt *engine) within(id, ancestor uint64) bool {
-	for s, n := rt.states[id], 0; s != nil && n < 1024; s, n = rt.states[s.parent], n+1 {
-		if s.id == ancestor {
+// keys goes back and forward with the keys that do, anywhere in the
+// window but in an element that takes them.
+func (r *Router) keys(c *Context) {
+	back, forward := [2]Key{KeyBack, KeyLeft}, [2]Key{KeyForward, KeyRight}
+	mods := Alt
+	if c.Direction() == RightToLeft {
+		// Alt and the arrow pointing back, as the Back button's: Right
+		// right to left, as in browsers.
+		back[1], forward[1] = KeyRight, KeyLeft
+	}
+	if platform.MacKeys {
+		back[1], forward[1], mods = KeyBracketLeft, KeyBracketRight, Super
+	}
+	goBack := func() { r.userBack(1) }
+	// Back only while there is a page to go back to: on Android, a back
+	// nothing takes leaves the app.
+	shortcutWhen(c, 0, back[0], func() bool { return r.at > 0 }, goBack).router = r
+	Shortcut(mods, back[1], goBack)
+	Shortcut(0, forward[0], r.Forward)
+	Shortcut(mods, forward[1], r.Forward)
+}
+
+// linkNavigate goes to url in the router whose page holds the link id, and
+// reports whether there is one: a Link to a path goes through it. It is
+// set as a router first shows, so that apps without one do without it.
+var linkNavigate func(e *engine, id nodeID, url string) bool
+
+// routePageHolds is pageHolds: the shortcuts of a page hidden, kept to go
+// back to, or going away wait, as its elements take neither the pointer
+// nor the focus.
+func routePageHolds(e *engine, at nodeID) bool {
+	for id := at; id != 0; id = e.n(id).parent {
+		x := e.ext[id]
+		if x == nil {
+			continue
+		}
+		if _, ok := x.widget.(*routePage); ok && (e.n(id).flags&flagHidden != 0 || slices.Contains(e.inertRoots, id)) {
 			return true
-		}
-		if s.parent == 0 {
-			break
 		}
 	}
 	return false
 }
 
-// BackButton creates a button going back in r's history, disabled at its
-// start, as in the toolbar of Finder or a browser; a right click lists
-// the pages before, to go back several. ForwardButton goes forward again.
-func coreBackButton(c *context, r *Router) *node { return historyButton(c, r, -1) }
+// routeLink is linkNavigate.
+func routeLink(e *engine, id nodeID, target string) bool {
+	if !isPath(target) {
+		return false
+	}
+	pg, _ := widgetOf[*routePage](e, id)
+	if pg == nil {
+		return false
+	}
+	pg.view.r.Push(target)
+	return true
+}
 
-// ForwardButton creates a button going forward in r's history, as
+// BackButton returns a button going back in r's history, disabled at its
+// start, as in the toolbar of Finder or a browser; its context menu (a
+// right click) lists the pages before, to go back several. ForwardButton
+// goes forward again.
+func BackButton(r *Router) Element {
+	return historyButton(here(), r, -1)
+}
+
+// ForwardButton returns a button going forward in r's history, as
 // BackButton goes back.
-func coreForwardButton(c *context, r *Router) *node { return historyButton(c, r, 1) }
+func ForwardButton(r *Router) Element {
+	return historyButton(here(), r, 1)
+}
 
-func historyButton(c *context, r *Router, d int) *node {
-	t := c.theme
-	r.current()
-	label, can := "Back", r.CanGoBack()
+func historyButton(c *Context, r *Router, d int) Element {
+	label, can, dir, goes := "Back", r.CanGoBack, chevronLeft, r.userBack
 	if d > 0 {
-		label, can = "Forward", r.CanGoForward()
+		label, can, dir, goes = "Forward", r.CanGoForward, chevronRight, r.Go
 	}
-	b := button(c, "", false).Label(label).Tooltip(label).Disabled(!can)
-	b.Padding(t.Space(1.5), t.Space(2))
-	b.Children(func() {
-		color := t.Text
-		if !can {
-			color = t.TextMuted
-		}
-		arrow := coreBox(c).Size(t.Space(4), t.Space(4)).Shrink(0).Role(RoleNone)
-		// Back points the way pages came from: right right to left.
-		dir := float32(d)
-		if arrow.rtl() {
-			dir = -dir
-		}
-		arrow.Draw(func(p *Painter, rc Rect) {
-			cx, cy, s := rc.X+rc.W/2, rc.Y+rc.H/2, rc.W*0.22
-			dx := s * dir
-			var path Path
-			path.MoveTo(cx-dx/2, cy-s*1.6).LineTo(cx+dx, cy).LineTo(cx-dx/2, cy+s*1.6)
-			p.StrokePath(&path, 1.6, color)
-		})
-	})
-	if b.Clicked() {
-		r.Go(d)
-	}
+	b := c.add(kindBox).baseStyle(buttonStyle.get(), style.Padding(6, 8)).Focusable().Role(RoleButton).Label(label).Tooltip(label)
+	b.Disabled(func() bool { return !can() })
+	b.OnClick(func() { goes(1) })
+	b.Children(func() { chevron(c, dir).Style(style.Width(16), style.Height(16)) })
 	b.ContextMenu(func(m *Menu) {
+		// The 15 pages nearest, the nearest first.
 		for i, n := r.at+d, 1; i >= 0 && i < len(r.entries) && n <= 15; i, n = i+d, n+1 {
-			e := r.entries[i]
-			title := e.title
+			title := r.peekTitle(r.entries[i])
 			if title == "" {
-				title = e.loc
+				title = r.entries[i].loc
 			}
-			if m.Item(title).Chosen() {
-				r.Go(d * n)
-			}
+			m.Item(title).OnClick(func() { goes(n) })
 		}
 	})
 	return b
+}
+
+// peekTitle returns the title of entry e, as titleOf does, following
+// nothing.
+func (r *Router) peekTitle(e *routeEntry) string {
+	return r.entryTitle(e, (*reactive.Signal[string]).Peek)
 }

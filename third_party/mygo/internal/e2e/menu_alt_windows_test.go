@@ -76,18 +76,48 @@ func TestPageMenuKeepsOpenOnAlt(t *testing.T) {
 // Alt alone leaves the menus of a window's own menu bar, as Win32 has them
 // leave: MyGo keeps it open only in the popups it shows itself, not in the
 // dropdowns Windows opens from the bar.
-func TestMenuBarClosesOnAlt(t *testing.T) {
+func TestMenuBarClosesOnAlt(t *testing.T) { menuBarClosesOnAlt(t, false) }
+
+// A window's web view that WebView2 makes while the menus of its bar are
+// open waits for them to close to take the keyboard: had it taken it, the
+// page, another process's window, would read keys typed in the menus,
+// which would stay as they are. WebView2 makes a window's web view
+// whenever it can, later under load, as the keys of the menus come.
+func TestMenuBarKeepsKeysFromLatePage(t *testing.T) { menuBarClosesOnAlt(t, true) }
+
+func menuBarClosesOnAlt(t *testing.T, latePage bool) {
 	prev := mygo.App.Menu()
 	defer mygo.App.SetMenu(prev)
 	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{{Label: "App", Submenu: []*mygo.MenuItem{{Label: "Item"}}}}))
+	if latePage {
+		// WebView2 fails the window's first web view: the window asks for
+		// it again a second later, with its menus open by then.
+		failWebViews(1)
+		defer failWebViews(0)
+	}
 	w := newWindow(t, mygo.WindowOptions{Title: "Alt in the bar", Width: 400, Height: 300})
 	eventually(t, "the menu bar on the window", func() bool { shown, _ := menuBarShown(w); return shown })
 	if !openMenus(w, 0) {
 		t.Skip("the window cannot come to the front, where the keyboard types")
 	}
+	defer closeMenus() // whatever failed: the menus' loop would hold the tests after
 	// openMenus enters the bar from another goroutine: a key typed before
 	// its loop starts goes to the window, or to its page, not to the bar.
 	eventually(t, "the keyboard in the menu bar", func() bool { return inMenuLoop(w) })
+	if latePage {
+		w.Page().LoadHTML("<p>Late</p>", "")
+		waitFor(t, w, "document.readyState === 'complete'")
+		if !inMenuLoop(w) {
+			t.Fatal("the menus closed as the page came")
+		}
+		// The page reads the keys typed while it has the keyboard, some
+		// or all, as its thread or the menus' reads them first.
+		in := false
+		mygo.RunOnMain(func() { in = win.TestKeyboardInThread() })
+		if !in {
+			t.Error("the page took the keyboard from the open menus")
+		}
+	}
 	// A Down in the bar opens its first menu, a menu of Windows'. The page,
 	// another process's window, would read some of the keys typed in the
 	// menus, had the bar not taken the keyboard from it.
@@ -95,5 +125,4 @@ func TestMenuBarClosesOnAlt(t *testing.T) {
 	eventually(t, "the first menu of the bar open", func() bool { menus, _ := popupMenus(); return len(menus) > 0 })
 	mygo.RunOnMain(func() { win.TestPressKeys(0x12) }) // VK_MENU
 	eventually(t, "Alt to close the menu of the bar", func() bool { menus, _ := popupMenus(); return len(menus) == 0 })
-	closeMenus()
 }

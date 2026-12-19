@@ -3,6 +3,7 @@
 package mygo
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -143,5 +144,24 @@ func TestClearBrowsingDataFake(t *testing.T) {
 	}
 	if onMainValue(func() int { return fb.Cleared }) != before+1 {
 		t.Error("the backend did not clear")
+	}
+}
+
+// After the event loop has stopped, ClearBrowsingData fails with
+// errLoopStopped instead of waiting forever for work the loop dropped,
+// as Session.ClearData and the dialogs do.
+func TestClearBrowsingDataAfterShutdown(t *testing.T) {
+	loop.mu.Lock()
+	loop.closed = true
+	loop.mu.Unlock()
+	defer func() {
+		loop.mu.Lock()
+		loop.closed = false
+		loop.mu.Unlock()
+	}()
+	done := make(chan error, 1)
+	go func() { done <- App.ClearBrowsingData() }()
+	if err := wait.For(t, "ClearBrowsingData to return", done); !errors.Is(err, errLoopStopped) {
+		t.Errorf("ClearBrowsingData after shutdown = %v, want %v", err, errLoopStopped)
 	}
 }

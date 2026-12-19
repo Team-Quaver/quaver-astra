@@ -1,6 +1,6 @@
 # 游戏
 
-游戏插件（`plugins/game`）提供游戏在普通应用功能之外所需的功能：MyGo 是应用框架，因此这些功能放在独立的包中，按需启用。全部用 Go 编写。原生 UI 绘制游戏的方式与其他内容相同：`game` 包在元素中运行游戏循环，并通过摄像机观察游戏世界，`game/gamepad` 包读取游戏手柄输入，核心包负责绘制像素画（[像素化位图](../ui/image.md)和[位图局部](../ui/drawing.md#位图的部分)）和播放声音（[`audio`](../audio.md)）。
+游戏插件（`plugins/game`）提供游戏在普通应用功能之外所需的功能：MyGo 是应用框架，因此这些功能放在独立的包中，按需启用。全部用 Go 编写。原生 UI 绘制游戏的方式与其他内容相同：`game` 包在元素中运行游戏循环，并通过摄像机观察游戏世界，`game/gamepad` 包读取游戏手柄输入，核心包负责绘制像素画（[像素化位图](../ui/image.md)和[位图局部](../ui/drawing.md#图像和图标)）和播放声音（[`audio`](../audio.md)）。
 
 [examples/mayoi](../../examples/mayoi) 是一个小型幸存者类游戏，以动画 MyGO!!!!! 为题材，MyGo 的名字正来源于此；它用到了上述全部功能，编译成 WebAssembly 后可以在这里游玩。点击游戏，然后用 WASD 或方向键移动：Tomori 会在怯场时独自唱歌、捡起石头，每次升级都可能有乐队成员加入，并在音乐中加入各自的声部。
 
@@ -13,7 +13,12 @@
 `game.Game` 有两个方法：`Update` 根据玩家的输入把世界推进一步，`Draw` 把世界绘制出来。`game.View` 在元素中运行游戏：
 
 ```go
-import "github.com/egoist/mygo/plugins/game"
+import (
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/game"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
 type farm struct {
 	x, y   float32 // the player, in the world
@@ -39,7 +44,7 @@ func (f *farm) Draw(p *ui.Painter, r ui.Rect, alpha float64) {
 
 mygo.NewWindow(mygo.WindowOptions{
 	Title:   "Farm",
-	Content: ui.View(func(c *ui.Context) { game.View(c, f).Fill() }),
+	Content: ui.View(func() { game.View(f).Style(s.Width(s.Fill), s.Height(s.Fill)) }),
 })
 ```
 
@@ -59,11 +64,11 @@ mygo.NewWindow(mygo.WindowOptions{
 | `Size()` | 视图的大小 |
 | `Focused()` | 视图具有键盘焦点：失去焦点时游戏会暂停 |
 
-按键按位置识别：无论哪种键盘布局，`KeyW` 都是 W 所在位置的键，WASD 正需要这样。视图出现时和被点击时获得键盘焦点，把带 ⌘、Ctrl 或 Alt 的按键留给菜单的快捷键，并在窗口失去键盘焦点时松开所有按住的键——这些键的松开事件永远不会到来。在视图之外，例如显示游戏按键速查表时，[`c.KeyDown`](../ui/input.md#按住的键) 会报告窗口中按住的键，无论哪个元素拥有焦点。
+按键按位置识别：无论哪种键盘布局，`KeyW` 都是 W 所在位置的键，WASD 正需要这样。视图出现时和被点击时获得键盘焦点，把带 ⌘、Ctrl 或 Alt 的按键留给菜单的快捷键，并在另一个元素获得键盘焦点时松开所有按住的键；窗口失去键盘焦点时，由平台松开按住的键。它用 `OnKey` 接收按下、用 `OnKeyUp` 接收松开，按 `KeyEvent.Physical` 识别。每一帧执行到期的时间步并绘制（`Painter.AnimationFrame`）：不运行任何绑定，也不进行布局。
 
 ### 测试
 
-游戏的 `Update` 就是普通 Go 代码：不用窗口也能测试游戏世界。视图和其他元素一样在 `ui.Tester` 中运行：用 `KeyDown` 和 `KeyUp` 让按键在帧之间保持按下；新帧到来时，若距上次更新已过一个时间步，就会执行一次更新。
+游戏的 `Update` 就是普通 Go 代码：不用窗口也能测试游戏世界。视图和其他元素一样在 `ui.Tester` 中运行：用 `KeyPress` 和 `KeyRelease` 让按键在帧之间保持按下；新帧到来时，若距上次更新已过一个时间步，就会执行一次更新。
 
 ## 摄像机
 
@@ -73,31 +78,25 @@ mygo.NewWindow(mygo.WindowOptions{
 cam := game.Camera{X: player.x, Y: player.y, Zoom: 3}
 cam.Draw(p, r, func() {
 	for _, t := range tiles {
-		p.ImageRegion(sheet, t.src, t.box, ui.ImageOptions{}) // culled where the camera does not look
+		p.ImageRegion(sheet, t.src, t.box) // culled where the camera does not look
 	}
 })
 wx, wy := cam.ToWorld(r, px, py) // the pointer, in the world
 ```
 
-不旋转时，世界按屏幕整像素移动，因此以整数单位绘制的图块边缘会与像素对齐；位图局部则按变换后的实际位置绘制，可以平滑移动。`Visible` 返回视图中可见的世界区域，供自行遍历图块的游戏使用；`Transform` 返回摄像机的变换，供 `Painter.Transform` 使用。
+不旋转时，世界按屏幕整像素移动，因此以整数单位绘制的图块边缘会与像素对齐；位图局部则按变换后的实际位置绘制，可以平滑移动。`Visible` 返回视图中可见的世界区域，供自行遍历图块的游戏使用；`Transform` 返回摄像机的变换，一个供 `Painter.Transform` 使用的 `ui.Matrix`。
 
-整数缩放让 `Pixelated` 位图的每个像素占据相同整数个屏幕像素；其他缩放让像素保持方形，边缘在一个屏幕像素上混合。要在任意窗口大小下得到整数倍，请绘制到画布中（见下文）。
+整数缩放让 `Pixelated` 位图的每个像素占据相同整数个屏幕像素；其他缩放让像素保持方形，边缘在一个屏幕像素上混合。要在任意窗口大小下得到整数倍，请用 `IntegerFit` 适配像素缓冲区（见下文）。
 
 ## 像素级精确缩放
 
-对于在任意窗口大小下都像素级精确的像素画，如 Godot 的视口拉伸和 Stardew Valley 绘制的那样，游戏把世界绘制到一个逻辑尺寸的 [`ui.Canvas`](../ui/drawing.md#画布) 中，并以适合的最大整数倍显示它，带黑边（`game.IntegerFit`）：
+对于在任意窗口大小下都像素级精确的像素画，如 Godot 的视口拉伸和 Stardew Valley 绘制的那样，`game.IntegerFit` 返回 `r` 内居中的目标矩形，其大小是逻辑像素尺寸 `w×h` 能放下的最大整数倍 `k`（带黑边）：
 
 ```go
-world := ui.NewCanvas(480, 270)
-world.Bitmap().Pixelated()
-
+// world is a pixelated *ui.Bitmap of 480×270 pixels updated each frame.
 func (f *farm) Draw(p *ui.Painter, r ui.Rect, alpha float64) {
-	world.Draw(p, func(cp *ui.Painter) {
-		cam := game.Camera{X: f.x, Y: f.y}
-		cam.Draw(cp, ui.Rect{W: 480, H: 270}, f.drawWorld)
-	})
 	dst, _ := game.IntegerFit(p, 480, 270, r)
-	p.Image(world.Bitmap(), dst, ui.FillBox)
+	p.Image(world, dst, ui.FillBox)
 }
 ```
 

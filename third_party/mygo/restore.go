@@ -27,10 +27,16 @@ func inDevelopment() bool { return launchedByDev() }
 // keepStateInDevelopment keeps what the app gives every second, as mygo dev ends
 // the app without a word.
 func (a *Application) keepStateInDevelopment() {
-	if !inDevelopment() || a.keepingState {
+	if !inDevelopment() {
+		return
+	}
+	a.mu.Lock()
+	if a.keepingState {
+		a.mu.Unlock()
 		return
 	}
 	a.keepingState = true
+	a.mu.Unlock()
 	a.WhenReady(func() {
 		go func() {
 			for range time.Tick(time.Second) {
@@ -44,13 +50,16 @@ func (a *Application) keepStateInDevelopment() {
 
 // writeState keeps what the app gives, on phones and under mygo dev.
 func (a *Application) writeState() {
-	if a.saveState == nil {
+	a.mu.Lock()
+	save := a.saveState
+	a.mu.Unlock()
+	if save == nil {
 		return
 	}
 	if _, ok := backend().(platform.DeviceBackend); !ok && !inDevelopment() {
 		return
 	}
-	data := a.saveState()
+	data := save()
 	path, err := restorationFile()
 	if err != nil {
 		return
@@ -124,6 +133,10 @@ func restoredState() []byte {
 //
 //	a := &app{tab: 0}
 //	mygo.KeepState(a)
+//
+// A view's state of signals (ui.Signal) is kept as the values they hold, read back
+// into the signals v has as it is ready, before the views read them; a nil signal
+// stays nil.
 //
 // It keeps data. Functions, channels, interfaces, the standard library's structs
 // but time.Time, and pointers to other packages' types stay as the program makes

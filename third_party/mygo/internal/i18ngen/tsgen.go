@@ -105,7 +105,7 @@ func Fallbacks(c *Catalog, tag string) []string {
 func tsDoc(k *Key) string {
 	var b strings.Builder
 	b.WriteString("  /**\n")
-	for _, line := range strings.Split(strings.TrimSpace(k.Description), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(k.Description), "\n") {
 		if line = strings.TrimSpace(line); line != "" {
 			b.WriteString("   * " + strings.ReplaceAll(line, "*/", "*\\/") + "\n")
 		}

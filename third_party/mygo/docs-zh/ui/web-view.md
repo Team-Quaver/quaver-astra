@@ -1,34 +1,42 @@
 # Web 视图
 
-`ui.WebView` 在原生 UI 窗口中显示网页，例如原生控件旁由 Web 引擎渲染的文稿、各标签页中的页面，或应用生成的 HTML 预览。网页由 `Window.NewWebView` 创建的系统 webview（WKWebView、WebView2、WebKitGTK）显示，工作方式与窗口的页面相同：加载应用前端，通过类型安全的客户端调用绑定的 Go 方法并接收事件。在 web 视图之后绘制的内容会显示在页面之上，包括上方按钮打开的菜单、下拉选择框的选项、对话框及其遮暗背景、工具提示、短暂提示和角标。
+`ui.WebView` 在原生 UI 窗口中显示网页：Web 引擎在原生控件旁渲染的文稿、每个标签页一个页面，或应用生成的 HTML 的预览。页面是系统的 webview（macOS 上的 WKWebView，Windows 上的 WebView2，Linux 上的 WebKitGTK），由 `Window.NewWebView` 创建，用法与窗口的页面相同：它加载应用的前端，用类型安全的客户端调用绑定的 Go 方法，并接收事件。视图在 Web 视图之后绘制的内容显示在页面之上：菜单、选择器、对话框及其变暗的背景遮罩、工具提示、toast 或徽标。
 
 ```go
 type browser struct {
 	win  *mygo.Window
-	docs *mygo.WebView
-	menu bool
+	docs *ui.Signal[*mygo.WebView]
+	menu *ui.Signal[bool]
 }
 
-func (app *browser) view(c *ui.Context) {
-	ui.Column(c).Fill().AlignItems(ui.Stretch).Children(func() {
-		ui.Row(c).Padding(8).Gap(8).Children(func() {
-			menu := ui.Button(c, "Menu ▾")
-			if menu.Clicked() {
-				app.menu = !app.menu
-			}
+func (app *browser) view() {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).Children(func() {
+		ui.Row().Style(s.Padding(8), s.Gap(8)).Children(func() {
+			btn := ui.Button("Menu ▾").OnClick(func() {
+				app.menu.Set(!app.menu.Peek())
+			})
 			// The popover shows over the page.
-			ui.Popover(c, menu, &app.menu, func() { ui.Text(c, "Over the page") })
+			ui.Popover(btn, app.menu, func(ui.Element) {
+				ui.Text("Over the page")
+			})
 		})
-		ui.WebView(c, app.docs).Grow(1).Radius(8)
+		ui.Dynamic(func() {
+			if v := app.docs.Get(); v != nil {
+				ui.WebView(v).Style(s.Grow(1), s.Radius(8))
+			}
+		})
 	})
 }
 
 func main() {
-	app := &browser{}
+	app := &browser{
+		docs: ui.NewSignal[*mygo.WebView](nil),
+		menu: ui.NewSignal(false),
+	}
 	mygo.App.WhenReady(func() {
 		app.win = mygo.NewWindow(mygo.WindowOptions{Title: "Docs", Content: ui.View(app.view)})
-		app.docs, _ = app.win.NewWebView(mygo.WebViewOptions{URL: "/docs"})
-		app.win.Invalidate()
+		v, _ := app.win.NewWebView(mygo.WebViewOptions{URL: "/docs"})
+		app.docs.Set(v)
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
@@ -36,184 +44,140 @@ func main() {
 }
 ```
 
-## 创建 web 视图
+带有工具栏控件、对话框、toast 和 Go 绑定的完整多标签页浏览器，见 [embed-webview 示例](../../examples/embed-webview)。
 
-`Window.NewWebView` 为显示 `Content` 的窗口创建 web 视图，窗口关闭时它也随之关闭。选项包括页面选项（`Page`，与窗口的 `PageOptions` 相同）、要加载的 `URL`、页面绘制前使用的填充色 `BackgroundColor`、`Transparent`（通过页面的透明部分显示窗口背景或材质，因为原生 UI 不会在 web 视图下方绘制内容），以及 `ScrollToContainer`（将页面上的滚轮事件交给周围的原生 UI，[见下文](#滚动周围的原生-ui)）。`WebView.Page` 返回其页面，提供与窗口页面相同的方法：`LoadURL`、`LoadHTML`、`Eval`、`GoBack`、`OnDidNavigate`、`OnWillNavigate` 等。`Focus` 让页面获得键盘焦点；`SetBackgroundColor` 更改填充色，例如在应用主题变化时调用（使用 `light-dark(<light>, <dark>)` 指定的颜色会自动跟随外观）；`CapturePage` 截取页面；`Destroy` 关闭 web 视图。
+## 创建 Web 视图
 
-web 视图会像窗口一样信任应用自己的页面，包括使用自定义协议（scheme）的页面：把第三方或用户提供的 HTML 放在[不受信任的页面](../frontend.md#不受信任的页面)中（`PageOptions.Untrusted`），或让它来自不信任的来源，参见[信任](../frontend.md#信任)。
+`Window.NewWebView` 为显示 `Content` 的窗口创建一个 Web 视图，它随窗口一起关闭。它的 `mygo.WebViewOptions` 包括：
 
-web 视图要像窗口一样只创建一次，不要在视图中创建：视图只负责显示它。视图没有构建的 web 视图会隐藏起来并保留页面，因此标签页视图只构建当前标签页的 web 视图，切回来时页面还在原处。
+- `URL`：初始加载的 URL（`"/"` 和其他不带协议的路径从应用的前端加载）。
+- `Page`：一个 `mygo.PageOptions`，与窗口上的相同。
+- `BackgroundColor`：页面绘制之前显示的颜色（`light-dark(...)` 跟随浅色和深色外观）。
+- `Transparent`：让窗口的背景或材质透过页面的透明部分显示出来。
+- `ScrollToContainer`：把页面上的滚轮和触控板滚动转交给它周围的原生 UI（[见下文](#滚动它周围的原生-ui)）。
 
-```go
-if app.tab == "docs" {
-	ui.WebView(c, app.docs).Grow(1)
-} else {
-	ui.WebView(c, app.changelog).Grow(1)
-}
-```
+`WebView.Page()` 返回它的 `*mygo.Page`（`LoadURL`、`LoadHTML`、`Eval`、`GoBack`、`OnDidNavigate`、`OnWillNavigate` 等）。`WebView.Focus()` 让它接收键盘输入，`SetBackgroundColor` 更改它的填充色，`CapturePage` 截取页面，`Destroy` 关闭它。
 
-## 它的盒子
+Web 视图像窗口一样信任应用自己的页面；第三方或用户提供的 HTML 应显示在[不受信任的页面](../frontend.md#不受信任的页面)中（`PageOptions.Untrusted`）。
 
-web 视图没有固有尺寸。元素在容器的交叉轴上拉伸（`AlignSelf(Stretch)`），主轴上的空间则由 `Grow` 或指定尺寸决定。页面显示在元素的内容盒内，即边框和内边距之内；周围照常绘制边框、内边距区域和元素背景，圆角取边框内缘由 `Radius` 决定的形状。页面也会裁剪到这些圆角，即使下方没有绘制内容（例如透明窗口），页面也不会超出圆角，只有圆角以内的指针事件才会传给页面。周围的滚动容器和裁剪区域会像处理其他元素一样裁剪页面，滚出视口的 web 视图会隐藏。`Opacity` 让页面随元素一起淡入淡出，例如 `Router` 的页面淡入：页面与元素下方绘制的内容混合。如果下方没有绘制内容（例如透明窗口），页面就无法淡入淡出，因为 MyGo 无法直接设置系统 webview 的不透明度。
+页面需要比显示它的元素存在更久时，把 Web 视图保存在应用状态中。元素被移除（如由 `ui.Show`）或隐藏（`Element.Hidden`）时，Web 视图会隐藏并保留页面状态，因此切换标签页后会回到用户离开时的位置：
 
 ```go
-ui.WebView(c, app.preview).Height(320).Radius(12).Border(1, t.Border)
-```
-
-### 随周围的原生 UI 缩放
-
-缩放 web 视图的变换（它自己的或围绕它的）会把页面当作它的一张图片来缩放显示：页面保持排版时的尺寸，即变换前元素的内容盒，因此面板放大或缩小时，文本不会重新换行，`innerWidth` 保持不变。指针会在页面显示的位置按其自身坐标到达页面，且只在圆角之内。一个在窗口上方打开的速览面板，其 web 视图和原生控件作为一个整体，在变暗的背景上一起缩放：
-
-```go
-func (app *browser) peek(c *ui.Context) {
-	scale := c.Root().AnimateTo("peek", app.peekScale(), ui.Animation{Duration: 250 * time.Millisecond})
-	ui.Box(c).Absolute().Fill().Background(ui.RGBA(0, 0, 0, .4)) // the backdrop, unscaled
-	ui.Column(c).Absolute().Left(80).Top(60).Right(80).Bottom(60).Scale(scale, scale).
-		AlignItems(ui.Stretch).Radius(16).Background(t.Surface).Children(func() {
-		toolbar(c)
-		ui.WebView(c, app.peekPage).Grow(1).Radius(16)
+ui.For(tabs, func(t *Tab) string { return t.ID }, func(t *Tab) {
+	ui.WebView(t.View).Style(s.Grow(1)).Hidden(func() bool {
+		return activeTab.Get() != t.ID
 	})
-}
-```
-
-让 web 视图旋转、倾斜或处于透视中的变换，会把页面正立显示，并在变换后盒子的边界内排版。
-
-- **macOS** 和 **Windows** 由合成器缩放页面：页面作为图片显示，动画以完整大小结束时再次变清晰。
-- **Linux**：GTK 3 无法缩放控件。web 视图会调整为页面实际显示的尺寸，WebKitGTK 则通过页面缩放适配，以相同的 CSS 像素宽度重新排版，因此各种尺寸下都清晰：`innerWidth` 保持不变，但缩放变化时页面会收到 `resize` 事件，而且缩放比例仅由宽度决定。圆角按整像素裁剪，不做抗锯齿。
-
-## 它上方显示什么
-
-web 视图位于窗口的原生 UI 之下：元素在窗口绘制的内容中留出空洞，用于显示页面。在该元素之后绘制的内容都会覆盖在页面上，与覆盖其他元素一样，包括它的子元素、绝对定位在其上方的元素，以及浮层中的弹出面板、菜单、下拉选择框、组合框、对话框、工具提示和短暂提示。阴影和半透明背景也会与页面混合。
-
-```go
-ui.WebView(c, app.page).Grow(1).Children(func() {
-	// A badge over the page's corner.
-	ui.Text(c, "Draft").Absolute().Top(8).Right(8).Padding(2, 8).Radius(8).Background(t.Accent)
 })
 ```
 
-只有在页面显示的区域内，且上方绘制的内容没有接收指针事件时，事件才会传给页面：对话框或下拉选择框打开后，其背景遮罩会阻止指针事件传给页面；弹出面板只拦截面板范围内的事件；带有 `PassThrough` 的元素则允许事件穿透。拖到页面上的文件会交给页面处理。在页面上按下会关闭按下位置之外的弹出面板（`PressedOutside`），并让页面获得键盘焦点：原生 UI 的焦点移到 web 视图元素，用户再点击原生 UI 时，键盘焦点就会移回原生 UI。页面负责设置其区域内的鼠标指针样式。
-
-Tab 在原生 UI 控件之间移动时也会进入 web 视图：焦点落在页面的第一个元素上，Shift+Tab 则落在最后一个元素上；之后 Tab 在页面元素之间移动，越过最后一个元素后移到 web 视图后面的原生控件。`Focus` 则让页面在上次获得焦点的位置重新获得键盘焦点。
-
-## 页面留下的按键
-
-例如，邮件应用在 web 视图中显示邮件的 HTML，旁边是支持键盘操作的列表：J 和 K 切换邮件，Cmd+K（Windows 和 Linux 上为 Ctrl+K）打开命令面板。用户点击邮件以选择文本或打开链接后，即使页面获得了键盘焦点，J、K 和 Cmd+K 仍然有效：页面未处理的按键会交给原生 UI，就像焦点位于 web 视图元素上一样。周围元素的快捷键（`Element.Shortcut`）和窗口快捷键（`c.Shortcut`）都能处理这些按键，滚动按键会滚动周围的容器，Escape 会关闭原生 UI 的对话框或浮出窗口。页面仍保持键盘焦点，用户仍可选择、复制、输入文本和打开链接。
+要让 Web 视图的生命周期与某个组件或 `ui.Show` 分支绑定，在那里创建它，并在 `ui.OnCleanup` 中销毁它：
 
 ```go
-func (app *mail) view(c *ui.Context) {
-	if c.Shortcut(ui.Cmd, ui.KeyK) {
-		app.palette = true
-	}
-	reader := ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
-		app.list(c)
-		ui.WebView(c, app.message).Grow(1) // an untrusted page
-	})
-	if reader.Shortcut(0, ui.KeyJ) {
-		app.next()
-	}
-	if reader.Shortcut(0, ui.KeyK) {
-		app.previous()
-	}
+v, err := win.NewWebView(mygo.WebViewOptions{URL: "/preview"})
+if err == nil {
+	ui.OnCleanup(func() { v.Destroy() })
+	ui.WebView(v).Style(s.Grow(1))
 }
 ```
 
-页面在以下情况保留一个按键：
+## 它的方框
 
-- 取消它（在 `keydown` 处理器中调用 `preventDefault`）；
-- 在文本框、`textarea` 或可编辑内容中用它输入或编辑，或输入法用它组合文字，或在任意焦点位置用 AltGr 输入字符，如德语键盘上的 @；
-- 用它执行操作：链接或按钮上的 Enter 或空格、滑块上的方向键、Ctrl+C 复制选区，或方向键、空格和 Page Down 在它能向该方向滚动时滚动页面；
-- 或者它是 Tab（在页面中移动并移出页面），或单独的修饰键。
+Web 视图没有固有尺寸。`ui.WebView` 设置了 `s.AlignSelf(s.Stretch)` 的基础样式，因此要给它 `s.Grow(1)`，或明确的 `s.Width` 和 `s.Height`。页面显示在元素的内容盒中（边框和内边距之内，它们绘制在页面周围），并被裁剪到元素的 `Radius` 以及外层的滚动容器或裁剪区域。滚出视口的 Web 视图会隐藏。`s.Opacity` 让页面随元素一起淡化。在用 `s.Pose` 摆放或缩放的面板中（例如正在弹出的浮层），页面按自己的尺寸布局，再随面板一起缩放显示。
 
-不受信任页面以及页面中各子框架的未处理按键也会传来；页面无法伪造按键，原生 UI 只会收到用户实际按下的键。
+```go
+ui.WebView(preview).Style(
+	s.Height(320),
+	s.Radius(12),
+	s.BorderWidth(1),
+	s.BorderColor(s.Palette.Border),
+)
+```
 
-- **macOS** 和 **Linux**：WebKit 决定页面处理了哪些按键，并把其他的发送给 web 视图的父级（AppKit 的响应者链，或 WebKit 的 Web 进程应答后的 GTK `key-press-event`），MyGo 在那里接收它们。在 Linux 上，WebKitGTK 保留方向键，而带角色的菜单项的快捷键（如 Edit › Copy 的）会继续传给菜单。
-- **Windows**：WebView2 不提供未处理按键的通知。MyGo 在每个文档（页面及其各子框架）的隔离脚本环境中运行脚本，在页面按键处理器执行后，按上述规则将未处理的按键通知 MyGo。页面自身的脚本既无法访问该脚本，也无法访问其通知 MyGo 的通道；该脚本不依赖桥接，因此不受信任页面的按键也能传来。跨站子框架由 WebView2 在独立进程中运行，其按键不会传来。
-- **浏览器**（`GOOS=js`）没有 web 视图。
+元素用 `Draw` 绘制它的洞；在 `ui.WebView` 元素上设置你自己的 `Draw` 会替换它。只有在方框发生移动的帧上，位置才会更新。
 
-辅助技术可以在 web 视图元素内部找到页面，将其作为原生 UI 的一部分：VoiceOver 和 Orca 能像读取和浏览周围控件一样读取和浏览页面。
+## 显示在它上面的内容
 
-## 滚动周围的原生 UI
+系统 webview 位于原生 UI 绘制表面之下，`ui.WebView` 在页面显示的位置挖出一个洞。在它之后绘制的任何内容都渲染在页面之上：它的子元素、绝对定位的元素，以及浮层（浮层、菜单、选择器、组合框、对话框、工具提示和 toast），阴影和半透明效果会与页面混合：
 
-一个阅读器在原生滚动容器中显示文稿：原生页头和它的评论之间的文章、邮件线程中的消息、原生卡片之间的渲染笔记。web 视图与页面一样高，页面自身没有可滚动的内容，页面上的滚轮应当滚动容器，就像在周围的原生元素上那样。`WebViewOptions.ScrollToContainer` 可以做到这一点：web 视图上的滚轮和触摸板会像在任何原生元素上一样滚动指针下的原生 UI，鼠标滚轮按行，触摸板按像素，方向相同，并带上按住的修饰键。页面永远不会随之滚动；它仍然接收指针按下、键盘、选择和触摸板的捏合。
+```go
+ui.WebView(page).Style(s.Grow(1)).Children(func() {
+	ui.Text("Draft").Style(
+		s.Position(s.Absolute),
+		s.Top(8),
+		s.Right(8),
+		s.Padding(2, 8),
+		s.Radius(8),
+		s.Background(s.Palette.Accent),
+		s.TextColor(s.Palette.AccentText),
+	)
+})
+```
+
+在页面显示、且上方没有绘制内容接管指针（如对话框的背景遮罩或浮层面板）的地方，指针输入都会到达页面。单击页面会关闭页面之外已打开的浮层，并让 Web 视图的元素获得焦点；单击原生 UI 则把键盘交还给它。
+
+在焦点顺序中，Tab 会停在 Web 视图上：Tab 移入页面的元素（从末尾按 Shift+Tab 也可以），离开页面后继续移到下一个原生控件。辅助技术（VoiceOver、Orca）能在 Web 视图的元素中找到页面。
+
+## 页面不处理的按键
+
+网页不处理的按键会冒泡回原生 UI，就像 Web 视图的元素拥有焦点一样，因此在用户阅读或选择页面内容时，外层元素上的 `OnKey` 处理器、窗口的 `ui.Shortcut`、滚动容器以及 Escape（关闭对话框或浮出窗口）都照常工作：
+
+```go
+func (app *mail) view() {
+	ui.Shortcut(ui.Cmd, ui.KeyK, func() { app.palette.Set(true) })
+	ui.Row().
+		Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch)).
+		OnKey(func(ev ui.KeyEvent) bool {
+			switch ev.Key {
+			case ui.KeyJ:
+				app.next()
+				return true
+			case ui.KeyK:
+				app.previous()
+				return true
+			}
+			return false
+		}).
+		Children(func() {
+			app.list()
+			ui.WebView(app.message).Style(s.Grow(1))
+		})
+}
+```
+
+页面调用 `preventDefault()`、在可编辑字段中键入或组合输入、激活获得焦点的链接/按钮/控件、自己滚动，或单独按下 Tab 或修饰键时，会保留该按键。不受信任的页面和 iframe 也会转交未处理的按键（在 Windows 上，进程外的跨源 iframe 保留它们的按键；浏览器中没有 Web 视图）。
+
+## 滚动它周围的原生 UI
+
+Web 视图在原生 `ui.ScrollView` 中显示全高的文稿时，设置 `WebViewOptions.ScrollToContainer: true`，让页面上的鼠标滚轮和触控板滚动改为滚动原生滚动容器（单击、选择、键盘和触控板捏合仍交给页面）：
 
 ```go
 article, _ := win.NewWebView(mygo.WebViewOptions{URL: "/article", ScrollToContainer: true})
 
-// In the view:
-ui.Scroll(c).Fill().Children(func() {
-	header(c)
-	ui.WebView(c, article).Height(app.articleHeight) // the page's height, which it tells the app
-	comments(c)
+ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+	header()
+	ui.WebView(article).Style(s.Dynamic(func() s.Attr {
+		return s.Height(articleHeight.Get())
+	}))
+	comments()
 })
 ```
 
-没有它时（默认情况），页面会在它显示的地方接收滚轮，这正是会自行滚动的页面所需要的：文档、浏览器的标签页、编辑器。
+## 它的页面和类型安全的客户端
 
-- **macOS**：web 视图的滚动事件（包括触摸板的惯性）会发送给原生 UI，而不是 WebKit。
-- **Windows**：窗口保留 web 视图上的滚轮消息，而不转发给 WebView2。触摸板的捏合被 Windows 作为按住 Ctrl 的滚轮发送，仍然会缩放页面。
-- **Linux**：web 视图的滚动事件会在 WebKitGTK 看到它们之前发送给原生 UI。
-- **浏览器**（`GOOS=js`）没有 web 视图，所以该选项在那里不起作用。
+Web 视图的页面和窗口的页面一样工作（见[绑定](../bindings.md)）。`mygo.CallerPage(ctx)` 返回发起调用的 `*mygo.Page`，`Page.WebView` 返回它的 `*mygo.WebView`，`mygo.CallerWindow(ctx)` 则返回宿主窗口。`Event.Emit` 到达该窗口中的所有 Web 视图，`Event.EmitPage` 针对一个页面，`Broadcast` 到达每个页面。Web 视图中的 `window.close()` 不会关闭宿主窗口。内容规则通过 `WebViewOptions.Page.ContentRules` 或 `Page.SetContentRules` 生效。
 
-## 它的页面
-
-web 视图的页面工作方式与窗口的页面相同（参见[绑定](../bindings.md)）。`mygo.CallerPage(ctx)` 返回调用绑定方法的页面，`Page.WebView` 返回它的 web 视图，而 `mygo.CallerWindow(ctx)` 返回 web 视图所在的窗口，页面的窗口控件（`mygo.window.minimize()`、拖动区域）会作用于它。向窗口发送 `Event.Emit` 会到达其 web 视图的页面，`Event.EmitPage` 到达一个页面，`Broadcast` 则到达每个页面。
+要在嵌入的 Web 视图中使用生成的 TypeScript 客户端（`mygo generate`），在 `mygo.json` 中配置前端字段（[配置](../configuration.md#开发与前端)），并在 Web 视图中加载 `"/"`。绑定的 Go 方法在主线程上运行，因此可以直接更新信号：
 
 ```go
-func (s *Notes) Save(ctx context.Context, text string) error {
-	page := mygo.CallerPage(ctx) // the web view's
-	...
-}
-```
+type Notes struct{ likes *ui.Signal[int] }
 
-页面的 `window.close()` 会让窗口保持打开。内容规则会拦截 web 视图页面的加载，如同对窗口的页面一样（[阻止内容](../windows.md#阻止内容)），规则来自 `WebViewOptions.Page.ContentRules` 或 `Page.SetContentRules`。
-
-### 类型安全的客户端
-
-页面与窗口页面一样，通过 `mygo generate` 生成的客户端调用 Go，客户端无需区分 web 视图。原生 UI 项目默认没有前端，也就没有客户端；你可以添加前端，例如在 `frontend` 目录创建 Vite 应用，并在 `mygo.json` 中填写[前端](../configuration.md#开发与前端)相关字段：
-
-```json
-{
-  "name": "Notes",
-  "devUrl": "http://localhost:5173",
-  "devCommand": "bun run --cwd frontend dev",
-  "buildCommand": "bun run --cwd frontend build",
-  "frontendDist": "frontend/dist"
-}
-```
-
-客户端随后就是 `frontend/src/mygo.ts`（`bindings` 会改变位置），`mygo dev` 会在 Go 代码改变时重写它，`mygo build` 则会在构建前端之前重写它；前端依赖客户端所导入的 `mygo-runtime`。加载 `/` 的 web 视图会显示前端：在 `mygo dev` 期间来自开发服务器，在构建中则嵌入其中（参见[页面如何加载](../frontend.md#页面如何加载)）。它的页面会调用用 `mygo.Bind` 绑定的服务，并接收用 `mygo.NewEvent` 声明的事件：
-
-```go
-// Notes is bound for the pages.
-type Notes struct{ likes atomic.Int64 }
-
-// Liked tells pages how many likes there are.
 var Liked = mygo.NewEvent[int]("liked")
 
-// Like counts a like and tells every page.
 func (n *Notes) Like() int {
-	likes := int(n.likes.Add(1))
+	likes := n.likes.Peek() + 1
+	n.likes.Set(likes)
 	Liked.Broadcast(likes)
 	return likes
-}
-
-var page *mygo.WebView
-
-func view(c *ui.Context) {
-	if page != nil {
-		ui.WebView(c, page).Fill()
-	}
-}
-
-func main() {
-	mygo.Bind(&Notes{})
-	mygo.App.WhenReady(func() {
-		win := mygo.NewWindow(mygo.WindowOptions{Title: "Notes", Content: ui.View(view)})
-		page, _ = win.NewWebView(mygo.WebViewOptions{URL: "/"})
-		win.Invalidate()
-	})
-	// ...
 }
 ```
 
@@ -226,17 +190,22 @@ likeButton.onclick = async () => {
 events.liked.on((likes) => (count.textContent = String(likes)));
 ```
 
-带上下文的调用、错误、[通道](../bindings.md#通道)和事件都与窗口中的一样。没有前端构建的页面（例如应用用 `LoadHTML` 加载的 HTML），可以借助桥接注入每个页面的运行时按名称调用，`mygo.call("Notes.Like")` 和 `mygo.on("liked", …)`（参见[不使用生成的客户端](../bindings.md#不用生成的客户端)）。不是应用自己的页面（例如显示 `https://example.com` 的 web 视图）根本无法调用 Go：参见[谁可以调用](../bindings.md#谁能调用)。
+没有前端构建的页面（如通过 `LoadHTML` 加载的 HTML）可以直接调用 `mygo.call("Notes.Like")` 和 `mygo.on("liked", …)`。外部源不能调用 Go 方法。
 
 ## 限制
 
-页面是系统的 web 视图，窗口将其与原生 UI 合成；MyGo 不绘制它。如同 SwiftUI 的 `WebView`：
+由于页面由操作系统合成，而不是由 MyGo 绘制：
 
-- 读取其背后内容的效果（如 glass 插件的模糊）看不到页面的任何内容：它不是窗口帧的一部分。glass 插件的 `Glass{Native: true}` 是例外：系统的玻璃视图位于页面和内容之间，因此在 macOS 26 及更高版本上，web 视图上方的工具栏能获得真正的 Liquid Glass。
-- 窗口的 `Window.CapturePage` 会在页面所在处显示一个洞；`WebView.CapturePage` 截取页面。
+- 背景效果（如 `ui/shader` 读取背景，或非原生的玻璃模糊）看不到 Web 视图的像素。在 macOS 26 及以上版本，glass 插件的 `Native: true` 玻璃位于页面之上，并在页面上显示真正的 Liquid Glass。
+- `Window.CapturePage` 在 Web 视图所在的位置显示一个洞；要截取页面本身，用 `WebView.CapturePage`。
+- 在 Windows 上，WebView2 把页面的辅助功能元素放在它自己的窗口中，而不是嵌套在原生 UI 树内。
+- 浏览器（`GOOS=js`）中没有嵌入的 Web 视图。
 
-在 Windows 上，WebView2 会把以这种方式显示的页面元素放在它自己的一个窗口下：Narrator 会在原处找到 web 视图，并在那个窗口中找到页面的元素，而不是在 web 视图里面。
+在测试中，`tt.WebViewAt(p)` 返回按上一帧的显示在 `p` 处接收指针的 Web 视图，有东西绘制在它上方的地方返回 nil：
 
-## 测试
-
-在 `Tester` 中，`WebViewAt` 按最后一帧的显示状态，返回窗口指定位置接收指针事件的 web 视图：即该点下方的 web 视图，但如果覆盖其上的内容在该处接收事件，则不会返回它。在 web 视图上使用 `ClickAt` 和 `Press` 会向页面发送按下事件，视图收到的通知与平台实际报告的一致。
+```go
+tt := ui.NewTester(view, 400, 300)
+if tt.WebViewAt(ui.Point{X: 200, Y: 200}) != page {
+	t.Error("the menu's panel covers the page")
+}
+```

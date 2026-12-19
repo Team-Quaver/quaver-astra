@@ -67,4 +67,18 @@ func TestSourceStream(t *testing.T) {
 	if got != "rejected" {
 		t.Errorf("send after the method returned = %v, want rejected", got)
 	}
+	// Values still waiting for room when the page closes the source arrive
+	// before its end.
+	got = mustEval(t, w, `(async () => {
+		const src = window.mygo.source();
+		const done = window.mygo.call("e2eSource.Collect", src);
+		const sends = ["a", "b", "c"].map((v) => src.send(v.repeat(700 << 10)));
+		src.close();
+		const values = (await done).split(",");
+		const sent = await Promise.allSettled(sends);
+		return values.map((v) => v[0] + v.length).join() + " " + sent.map((s) => s.status).join();
+	})()`)
+	if want := "a716800,b716800,c716800 fulfilled,fulfilled,fulfilled"; got != want {
+		t.Errorf("Collect of values waiting at close = %v, want %v", got, want)
+	}
 }

@@ -1,88 +1,139 @@
 # 浮层
 
-浮层显示在窗口内容上方，包括带有遮暗背景的[对话框](dialog.md)、[警告对话框](alert-dialog.md)、显示在元素下方的[弹出面板](popover.md)、[下拉选择框](select.md)和[组合框](combobox.md)的弹出内容、在窗口中绘制的菜单（[`PopoverMenu`](context-menu.md#在窗口中绘制)、[`PopoverMenuButton`](menu-button.md#在窗口中绘制)，以及启用[窗口内菜单绘制](context-menu.md#窗口的每个菜单)后的所有菜单）、[工具提示](tooltip.md)和[短暂提示](toast.md)。这些浮层对键盘和背后内容的处理方式相同。虽然显示在窗口内容之上，浮层仍采用创建位置的主题：在 [`Themed`](styling.md#窗口一部分的主题) 内打开时使用该处主题，在其中构建的 `ui.Overlay` 元素也一样；短暂提示则使用窗口主题。
+浮层在窗口内容之上的层中渲染：位于变暗背板之上的 [`ui.Dialog`](dialog.md)、[`ui.AlertDialog`](alert-dialog.md)、锚定在元素旁的 [`ui.Popover`](popover.md)、[`ui.PreviewCard`](preview-card.md)、[`ui.Select`](select.md) 和 [`ui.Combobox`](combobox.md) 的弹出层、在窗口中绘制的菜单（`PopoverMenu`、`PopoverMenuButton` 或 `c.SetMenuPresentation(ui.PopoverMenus)`）、[`Element.Tooltip`](tooltip.md)，以及 [`Context.Toast`](toast.md)。
+
+每个浮层都是自己的层根，因此打开或更新一个浮层只会布局和绘制这一层，其后方的视图复用它的场景。
 
 ```go
-more := ui.Button(c, "More ▾")
-if more.Clicked() {
-	app.menu = !app.menu
-}
-ui.Popover(c, more, &app.menu, func() {
-	if ui.Button(c, "Rename").Clicked() {
-		app.menu, app.renaming = false, true
-	}
-})
-ui.Modal(c, &app.renaming, func() {
-	ui.Text(c, "Rename").Bold()
-	if ui.TextInput(c, &app.name).AutoFocus().Submitted() {
-		app.renaming = false
-	}
-})
-```
+menuOpen := ui.NewSignal(false)
+renaming := ui.NewSignal(false)
+name := ui.NewSignal("Notes")
 
-## 键盘
+more := ui.Button("More ▾").OnClick(func() { menuOpen.Set(!menuOpen.Peek()) })
 
-对话框会将键盘焦点限制在内部：打开时，焦点落在其中第一个可聚焦的元素上，除非某个元素指定了 `AutoFocus`；Tab 只在内部元素间循环，对话框外部构建的窗口快捷键暂不响应，背后的内容不可交互，也不会向屏幕阅读器暴露。使用 Tab 导航时，弹出面板中的元素紧随其锚点元素。
-
-Escape 关闭最上层浮层，例如先关闭下拉选择框的弹出列表，再关闭所在的对话框，除非当前焦点元素（例如终端）接管该按键。如果浮层关闭时焦点仍在内部，会将焦点还给打开前的焦点元素，例如打开浮层的按钮。
-
-在弹出面板外按下会关闭面板，并将事件继续传给指针下的内容，与 Web 的弹出面板一样：单击另一个按钮会关闭面板，同时触发该按钮。下拉选择框的弹出列表则会拦截这次按下，与系统弹出菜单一样；单击对话框的背景遮罩会关闭对话框。
-
-## 你自己的浮层
-
-`ui.Overlay` 在所有其他内容之上构建元素，用 `Absolute` 按窗口的 DIP 放置：
-
-```go
-ui.Overlay(c, func() {
-	ui.Text(c, "Offline").Absolute().Top(12).Right(12).
-		Padding(4, 10).Radius(999).Background(t.Danger).TextColor(t.AccentText)
-})
-```
-
-`PopoverBase` 和 `DialogBase` 是无外观的浮层和对话框，用于你自己设计的浮层：见[自定义控件](custom-widgets.md)。两者都不适用的浮层，例如抽屉、悬停卡片或菜单栏的菜单，用构成它们的基础部件构建：
-
-- `AttachTo(target, at, self)` 把一个元素放在另一个元素旁边，无论目标在哪里：把它的点 `self` 放在目标的点 `at` 上，例如 `AttachTo(button, ui.AnchorBottomLeft, ui.AnchorTopLeft)` 放在按钮下方。如果会超出窗口，它就翻到另一侧，或沿目标的另一个方向放置，然后移回窗口内；纵向滚动的元素不会高于目标较大一侧的空间，并会滚动。它的外边距使它和目标保持距离。它是目标的浮层：它的元素随 Tab 移动而跟随目标。
-- `AttachEdgeMargin(v)` 让这类元素与窗口边缘保持 `v` DIP 的距离，默认为 4：宽面板需要避免贴到窄窗口边缘时，可用 `AttachEdgeMargin(12)`，作用类似 CSS Anchor Positioning 中包含块的内缩距离。
-- `AttachedAnchors` 返回最终采用的锚点，类似 Floating UI 的定位结果：原本要放在按钮下方、实际翻到上方的面板会返回 `ui.AnchorTop, ui.AnchorBottom`。视图读取上一帧的锚点，`Draw` 读取当前帧的；面板首次显示时，视图先于布局构建，因此读到的是请求的锚点。首帧效果会直接采用布局确定的实际方向：`AttachedOrigin` 将变换原点设为元素实际使用的自身锚点，让面板从最靠近目标的边缘缩放进入；`Enter` 或 `Exit` [动效](transitions.md#出现与离开)的 `Flip` 会镜像偏移，使原本在按钮下方向下滑入的菜单翻到上方时改为向上滑入：
-
-  ```go
-  tip := ui.Column(c).AttachTo(b, ui.AnchorBottom, ui.AnchorTop).Margin(6, 0, 0, 0).
-  	AttachedOrigin().Transition(ui.ElementTransition{
-  		Duration: 150 * time.Millisecond, ExitDuration: 100 * time.Millisecond,
-  		Enter: &ui.Motion{Scale: 0.96, Y: -4, Flip: true},
-  		Exit:  &ui.Motion{Scale: 0.96, Y: -4, Flip: true},
-  	})
-  _, self := tip.AttachedAnchors()
-  tip.AlignItems(ui.Center).Children(func() {
-  	if self == ui.AnchorTop { // below the button, as asked
-  		ui.Text(c, "▲")
-  	}
-  	ui.Text(c, "Copied")
-  	if self == ui.AnchorBottom { // above it, without room below
-  		ui.Text(c, "▼")
-  	}
-  })
-  ```
-- `PressedOutside` 报告在元素、它的目标以及其中内容所开的浮层之外发生的按下，浮层据此关闭；`PressedInside` 报告它们之内的一次按下，而不接收指针。元素显示之前的按下不算在它的外部：右键单击打开的浮层会保持打开，因为这次按下在同一帧打开了它。
-- `OverlayShortcut` 接收具有焦点的元素及其周围元素未处理的按键，无论焦点在哪里，最后构建的浮层优先，如同 Escape 关闭最上面的那个。
-- `Modal` 让元素充当对话框的背景遮罩：焦点移入并限制在内部，外部构建的窗口快捷键暂不响应，屏幕阅读器只能访问该元素及其上方的内容。
-
-在 `ui.Overlay` 顶层构建的元素消失时，如果焦点仍在其内部，就会还给该元素出现前的焦点元素。下面是右侧抽屉，可用 Escape 或单击背景遮罩关闭：
-
-```go
-if app.drawer {
-	ui.Overlay(c, func() {
-		back := ui.Row(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Justify(ui.End).
-			Background(ui.RGBA(0, 0, 0, 0.3)).Modal()
-		back.Children(func() {
-			panel := ui.Column(c).Width(320).FillHeight().Padding(16).Background(t.Background).
-				Role(ui.RoleDialog).Label("Filters").Children(app.filters)
-			if panel.PressedOutside() || back.OverlayShortcut(0, ui.KeyEscape) {
-				app.drawer = false
-			}
-		})
+ui.Popover(more, menuOpen, func(panel ui.Element) {
+	ui.Button("Rename").OnClick(func() {
+		menuOpen.Set(false)
+		renaming.Set(true)
 	})
-}
+})
+
+ui.Dialog(renaming, func(panel ui.Element) {
+	ui.Text("Rename").Style(s.FontWeight(s.Bold))
+	ui.TextInput(name).OnSubmit(func() { renaming.Set(false) })
+})
 ```
 
-原生[对话框](../native.md#对话框)也可以使用：从 goroutine 调用它们，以便视图不必等待它们。
+浮层的内容函数在每次 `open` 信号变为 `true` 时运行，`open` 变为 `false` 时，其中的元素和绑定被销毁。
+
+## 放置
+
+`ui.Popover` 在回调之后可以接收一个可选的 `ui.Placement`，选择在锚点的哪一侧打开（默认为 `ui.SideBottom`，或 `SideTop`、`SideRight`、`SideLeft`）、沿该侧的对齐方式（`s.Start`、`s.Center`、`s.End`），以及以 DIP 为单位的 `Offset`（默认为 4）：
+
+```go
+ui.Popover(more, menuOpen, func(panel ui.Element) {
+	// ...
+}, ui.Placement{Side: ui.SideRight, Align: s.Start, Offset: 6})
+```
+
+请求的一侧空间不足时，浮层会翻到对侧，并沿锚点平移以留在窗口内；窗口布局或滚动时，它跟随锚点。`EdgeMargin` 是它与窗口边缘保持的距离：为 0 时为 4 DIP，为负数时为零，如同 CSS 锚点定位的 inset；可滚动的面板不会高于它在那里拥有的空间。
+
+`panel.AttachedPlacement()` 说明附着在元素上的面板在窗口布局后去了哪里：它的 `Placement`，包括它翻到的 `Side`，如同 Floating UI 的 placement，用于指向锚点的箭头或从锚点出发的动效。读取它的绑定会跟随它，在布局面板的那一帧之后更新；`Draw` 读取的是那一帧的值。缩放或旋转的面板（其样式的 `Pose`）以它朝向锚点那条边的中点为原点，除非它的样式设置了 `OriginX` 或 `OriginY`，这样它就像是从所附着的元素中长出来的。
+
+## 键盘、焦点和关闭
+
+- **模态浮层（`Dialog`、`AlertDialog`）。** 打开时，焦点移到面板内第一个可聚焦元素（或面板本身）。Tab 在模态浮层内循环，在它外部注册的窗口快捷键暂停，背板后方的指针输入被阻止，辅助技术只看到模态层。Escape 关闭这两种浮层；单击背板会关闭 `Dialog`（而 `AlertDialog` 忽略外部单击，让用户选择一个按钮）。关闭后，焦点回到对话框打开时拥有焦点的元素。
+- **浮层（`Popover`、`Select`、`Combobox`、绘制的菜单）。** Escape 先关闭最上层的浮层（对话框中的选择器弹出层先于对话框关闭）。单击 `Popover` 外部会关闭它，并让这次单击到达下方的内容（单击锚点本身不会让它切换两次）。`Select` 的弹出层和菜单会吞掉外部单击。浮层在持有焦点时关闭，焦点回到之前的元素。
+
+## 浮层动画
+
+主题自带的浮层（浮层、对话框、选择器和组合框的选项、在窗口中绘制的菜单以及工具提示）立即出现和消失。要让它带有动效，给传入 `ui.Dialog` 或 `ui.Popover` 的 `panel` 设置 `Transition`、`Enter` 和 `Exit` 样式（绘制的菜单用 `m.Style`，工具提示用 `c.SetTooltipStyle`）。系统要求减少动效时（`Preferences.ReduceMotion`），它们只淡入淡出。关闭后，这一层仍作为不可交互的残影绘制，直到离场动画结束。在 `ui.Dialog` 上，背板随面板一同淡入淡出：
+
+```go
+var modalAnim = s.Of(
+	ui.Animate(&ui.Transition{Animation: ui.Snappy}),
+	s.Enter(s.Opacity(0), s.Y(8), s.Scale(0.96)),
+	s.Exit(s.Opacity(0), s.Scale(0.96)),
+)
+
+ui.Dialog(open, func(panel ui.Element) {
+	panel.Style(modalAnim)
+	// ...
+})
+```
+
+## 自定义浮层
+
+`ui.Overlay(fn)` 在其所有者保持挂载期间（通常位于 `ui.Show` 中），在窗口内容之上渲染元素。用 `s.Position(s.Absolute)` 以窗口 DIP 定位它的子元素；子元素没有覆盖的地方，指针会穿透过去：
+
+```go
+ui.Show(offline, func() {
+	ui.Overlay(func() {
+		ui.Text("Offline").Style(
+			s.Position(s.Absolute),
+			s.Top(12),
+			s.Right(12),
+			s.Padding(4, 10),
+			s.Radius(999),
+			s.Background(s.Palette.Danger),
+			s.TextColor(s.Palette.AccentText),
+		)
+	})
+})
+```
+
+你自己的浮层可以通过其元素的三个方法获得主题自带浮层的行为：
+
+- `OnPressOutside(fn)` 在指针于元素及附着在它上面的浮层之外（或其锚点之外）按下时运行 `fn`，并让这次按下继续到达下方的内容：浮层就是这样关闭的。
+- `OverlayShortcut(mods, key, fn)` 无论焦点在哪里都接收某个键，最上层的浮层优先，且先于窗口的快捷键：Escape 就是这样关闭最上层浮层的。惰性浮层既忽略输入又对屏幕阅读器隐藏（`IgnoreInput` 加 `AccessHidden`），例如关闭时仍在绘制的弹出层，它不接收按键，按键交给下面的浮层。只忽略输入的提示框仍会在按 Escape 时关闭。
+- `Modal()` 让元素成为模态背板，就像 `DialogBase` 的背板：焦点移入其中，Tab 在其中循环，在它外部注册的窗口快捷键暂停，指针到达不了它下方的任何东西，辅助技术只看到它；它消失时焦点回到原处。要在 `Overlay` 里建它：不在 overlay 里，`Modal()` 什么也不做。
+
+```go
+ui.Show(open.Get, func() {
+	ui.Overlay(func() {
+		ui.Column().Style(sheet).
+			OnPressOutside(func() { open.Set(false) }).
+			OverlayShortcut(0, ui.KeyEscape, func() { open.Set(false) }).
+			Children(content)
+	})
+})
+```
+
+系统原生的[对话框](../native.md#对话框)也能与原生 UI 一起使用：在 goroutine 中调用它们，再用 `c.Post` 把结果投递回来，这样主线程从不阻塞。
+
+## 附着在元素上
+
+`ui.AttachTo` 在元素旁创建一个面板，只要调用它的组件还在就一直存在：位于 `Show` 中时，在其显示期间存在。面板没有外观也没有行为：它按 `Placement` 放置，空间不足时换到另一侧，保持在窗口内，并在窗口布局和滚动时跟随元素。浮层和工具提示就是由它构成的。
+
+```go
+ui.Show(app.unread, func() {
+	ui.AttachTo(inbox, ui.Placement{Side: ui.SideRight, Offset: 6}, func(panel ui.Element) {
+		ui.Text("New mail").Style(s.Padding(4, 8), s.Radius(6), s.Background(s.Palette.Accent))
+	})
+})
+```
+
+### 浮层的主题
+
+浮层采用其打开之处的主题：从 `ui.Themed` 内打开的浮层、绘制的菜单、工具提示、对话框，以及选择器或组合框的弹出框，都以它的主题显示，就像 `ui.AttachTo` 的面板采用其元素的主题；在别处打开的浮层保留窗口的主题（见[样式](styling.md#视图局部的主题)）。
+
+## 无外观的浮层
+
+浮层有无外观的[基础](custom-widgets.md#无外观的基础)，具备它们的行为和辅助技术读取的内容：
+
+- `ui.PopoverBase(anchor, open, fn, place...)`：浮层的面板，由 `fn` 设置样式和填充。
+- `ui.DialogBase(open, fn)`：模态的背板和面板，都由 `fn` 设置样式；背板把面板居中，除非它的样式另有指定，并在面板带有 `Enter` 或 `Exit` 时随它淡入淡出（见[对话框](dialog.md#样式)）。
+- `ui.SelectBase(selected)` 和 `ui.MenuBase(open)`：一个触发器及其选项或菜单项的弹出层，支持子菜单（见[选择器](select.md#无外观)和[菜单按钮](menu-button.md#无外观)）；`ui.ContextMenuBase(target,
+  open)` 在指针处打开菜单。
+- `ui.ComboboxBase(text)`：一个文本输入及其选项的弹出层，焦点留在输入框中（见[组合框](combobox.md#无外观)）。
+- `ui.TooltipBase(anchor, text, fn)`：由 `fn` 构建提示内容的工具提示。
+- `ui.PreviewCardBase(trigger, fn, options...)`：预览卡片的面板，由 `fn` 设置样式和填充（见[预览卡片](preview-card.md#无外观)）。
+- `ui.ToastViewportBase(viewport, toast)`：视口中 `c.AddToast` 的 toast，以及你自己的 toast（见 [toast](toast.md#自定义-toast)）。
+
+```go
+ui.DialogBase(open, func(backdrop, panel ui.Element) {
+	backdrop.Style(s.Justify(s.End), s.Background(s.RGBA(0, 0, 0, 0.3)))
+	panel.Style(s.Padding(16), s.Background(s.Palette.Background), s.Radius(16))
+	ui.Text("Share")
+})
+```

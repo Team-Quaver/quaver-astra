@@ -13,6 +13,8 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/audio"
+	"github.com/egoist/mygo/internal/text"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -23,19 +25,29 @@ const (
 )
 
 type piano struct {
-	win      *mygo.Window
-	held     map[int]*audio.Player // keys down, by note
-	sources  map[int]int           // what holds each: a count of keys, pointer and tune
-	pointer  int                   // the note the pointer holds, or -1
-	sustain  bool                  // the pedal, Space
-	octave   int                   // where the keyboard's lower row starts
-	song     *song                 // the tune playing, or nil
-	songHeld []int                 // the notes it holds
-	scale    float32               // of the keyboard drawn, to its full size
+	held     map[int]func() // keys down, by note: what damps their strings
+	sources  map[int]int    // what holds each: a count of keys, pointer and tune
+	pointer  int            // the note the pointer holds, or -1
+	sustain  bool           // the pedal, Space
+	octave   *ui.Signal[int]
+	song     *ui.Signal[*song] // the tune playing, or nil
+	songHeld []int             // the notes it holds
+	timers   []func()          // the tune's events to come, to cancel
+	keysDown map[ui.Key]int    // the computer's keys held, with the note each pressed
+	scale    float32           // of the keyboard drawn, to its full size
+	// strike sounds note until the function it returns damps it: the
+	// synthesizer's, but in tests.
+	strike func(note int) func()
+	c      *ui.Context
+	kb     ui.Element
+	// shaped are the keys' labels, laid out for scale.
+	shaped      map[string]*text.Layout
+	shapedScale float32
 }
 
 func newPiano() *piano {
-	p := &piano{held: map[int]*audio.Player{}, sources: map[int]int{}, pointer: -1, octave: 4, scale: 1}
+	p := &piano{held: map[int]func(){}, sources: map[int]int{}, pointer: -1, octave: ui.NewSignal(4),
+		song: ui.NewSignal[*song](nil), keysDown: map[ui.Key]int{}, scale: 1, strike: strike}
 	// Synthesize every key's sound ahead, so that none waits for it.
 	go func() {
 		for n := lowest; n <= highest; n++ {
@@ -43,6 +55,12 @@ func newPiano() *piano {
 		}
 	}()
 	return p
+}
+
+// strike plays note's sound, and returns what damps it.
+func strike(note int) func() {
+	pl := sound(note).Play()
+	return func() { damp(pl) }
 }
 
 // down presses note, which sounds until the last that holds it lets go.
@@ -55,9 +73,10 @@ func (p *piano) down(note int) {
 		return
 	}
 	if old := p.held[note]; old != nil {
-		damp(old)
+		old()
 	}
-	p.held[note] = sound(note).Play()
+	p.held[note] = p.strike(note)
+	p.kb.Repaint()
 }
 
 // up lets go of note: the damper stops it, unless the pedal is down.
@@ -69,9 +88,10 @@ func (p *piano) up(note int) {
 		return
 	}
 	delete(p.sources, note)
+	p.kb.Repaint()
 	if !p.sustain {
-		if pl := p.held[note]; pl != nil {
-			damp(pl)
+		if damp := p.held[note]; damp != nil {
+			damp()
 			delete(p.held, note)
 		}
 	}
@@ -84,9 +104,9 @@ func (p *piano) pedal(down bool) {
 	if down {
 		return
 	}
-	for note, pl := range p.held {
+	for note, damp := range p.held {
 		if p.sources[note] == 0 {
-			damp(pl)
+			damp()
 			delete(p.held, note)
 		}
 	}
@@ -127,50 +147,57 @@ var keyNotes = func() map[ui.Key]int {
 	return m
 }()
 
-// keysDown are the computer's keys held, with the note each pressed.
-var keysDown = map[ui.Key]int{}
+// physical returns the key by its place on the keyboard, where the
+// platform tells it.
+func physical(ev ui.KeyEvent) ui.Key {
+	if ev.Physical != ui.KeyUnknown {
+		return ev.Physical
+	}
+	return ev.Key
+}
 
-func (p *piano) input(ev ui.InputEvent) bool {
+// key plays the computer's keys: the notes, the pedal and the octaves.
+func (p *piano) key(ev ui.KeyEvent, down bool) bool {
+	if ev.Mods&(ui.Super|ui.Ctrl|ui.Alt) != 0 {
+		return false
+	}
+	switch k := physical(ev); k {
+	case ui.KeySpace:
+		p.pedal(down)
+	case ui.KeyLeft, ui.KeyRight:
+		if down && !ev.Repeat {
+			if k == ui.KeyLeft {
+				p.octave.Set(max(p.octave.Peek()-1, 3))
+			} else {
+				p.octave.Set(min(p.octave.Peek()+1, 4))
+			}
+			p.kb.Repaint()
+		}
+	default:
+		off, ok := keyNotes[k]
+		if !ok {
+			return false
+		}
+		if ev.Repeat {
+			return true
+		}
+		if down {
+			note := (p.octave.Peek()+1)*12 + off
+			p.keysDown[k] = note
+			p.down(note)
+		} else if note, ok := p.keysDown[k]; ok {
+			delete(p.keysDown, k)
+			p.up(note)
+		}
+	}
+	return true
+}
+
+// press plays the key under the pointer: dragging across the keys plays
+// each it enters.
+func (p *piano) press(ev ui.PointerEvent) {
 	switch ev.Kind {
-	case ui.InputKeyDown, ui.InputKeyUp:
-		if ev.Mods&(ui.Super|ui.Ctrl|ui.Alt) != 0 {
-			return false
-		}
-		down := ev.Kind == ui.InputKeyDown
-		switch k := ev.PhysicalKey; k {
-		case ui.KeySpace:
-			p.pedal(down)
-		case ui.KeyLeft, ui.KeyRight:
-			if down && !ev.Repeat {
-				if k == ui.KeyLeft {
-					p.octave = max(p.octave-1, 3)
-				} else {
-					p.octave = min(p.octave+1, 4)
-				}
-			}
-		default:
-			off, ok := keyNotes[k]
-			if !ok {
-				return false
-			}
-			if ev.Repeat {
-				return true
-			}
-			if down {
-				note := (p.octave+1)*12 + off
-				keysDown[k] = note
-				p.down(note)
-			} else if note, ok := keysDown[k]; ok {
-				delete(keysDown, k)
-				p.up(note)
-			}
-		}
-		return true
-	case ui.InputPointerDown, ui.InputPointerMove:
-		if ev.Kind == ui.InputPointerMove && ev.Button != 0 {
-			return false
-		}
-		// Dragging across the keys plays each it enters.
+	case ui.PointerPress, ui.PointerMove:
 		note := keyAt(ev.X/p.scale, ev.Y/p.scale)
 		if note != p.pointer {
 			if p.pointer >= 0 {
@@ -181,40 +208,47 @@ func (p *piano) input(ev ui.InputEvent) bool {
 				p.down(note)
 			}
 		}
-		return true
-	case ui.InputPointerUp:
+	case ui.PointerRelease, ui.PointerCancel:
 		if p.pointer >= 0 {
 			p.up(p.pointer)
 			p.pointer = -1
 		}
-		return true
 	}
-	return false
 }
 
-func (p *piano) view(c *ui.Context) {
-	t := c.Theme()
-	ui.Column(c).Fill().Center().Gap(18).Padding(20).Children(func() {
-		ui.Row(c).Gap(8).Children(func() {
+var (
+	page    = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(18), s.Padding(20))
+	buttons = s.Of(s.Direction(s.Horizontal), s.Gap(8))
+	small   = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+	board   = s.Of(s.Width(s.Fill), s.MaxWidth(s.Length(keyboardWidth)), s.Radius(4), s.Focused())
+)
+
+func (p *piano) view() {
+	c := ui.Current()
+	p.c = c
+	ui.Column().Style(page).Children(func() {
+		ui.Row().Style(buttons).Children(func() {
 			for _, s := range songs {
-				if ui.Button(c.Key(s.name), s.name).Clicked() {
-					p.play(s)
-				}
+				ui.Button(s.name).OnClick(func() { p.play(s) })
 			}
-			if ui.Button(c.Key("stop"), "Stop").Disabled(p.song == nil).Clicked() {
-				p.stop()
-			}
+			ui.Button("Stop").Disabled(func() bool { return p.song.Get() == nil }).OnClick(p.stop)
 		})
 		// As wide as it can be up to its size, keeping its shape.
-		ui.Box(c).FillWidth().MaxWidth(keyboardWidth).AspectRatio(keyboardWidth / keyboardHeight).
-			Focusable().Focus().
-			Label("Piano").
-			HandleInput(p.input).
-			Draw(func(pt *ui.Painter, r ui.Rect) { p.draw(pt, r, t) })
-		hint := fmt.Sprintf("Keys Z–M and Q–I play from C%d · Space sustains · ← → change octaves", p.octave)
-		ui.Text(c, hint).FontSize(12).TextColor(t.TextMuted)
+		p.kb = ui.Box().Style(board).Focusable().Label("Piano").
+			Measure(func(maxW, _ float32) (float32, float32) {
+				w := min(maxW, keyboardWidth)
+				return w, w * keyboardHeight / keyboardWidth
+			}).
+			OnKey(func(ev ui.KeyEvent) bool { return p.key(ev, true) }).
+			OnKeyUp(func(ev ui.KeyEvent) bool { return p.key(ev, false) }).
+			OnPointer(p.press).
+			Draw(p.draw)
+		p.kb.Focus()
+		ui.Text(func() string {
+			return fmt.Sprintf("Keys Z–M and Q–I play from C%d · Space sustains · ← → change octaves", p.octave.Get())
+		}).Style(small)
 		if err := audio.Err(); err != nil {
-			ui.Text(c, err.Error()).FontSize(12).TextColor(t.TextMuted)
+			ui.Text(err.Error()).Style(small)
 		}
 	})
 }
@@ -278,37 +312,53 @@ func keyAt(x, y float32) int {
 // labels are the computer keys that play each note.
 func (p *piano) labels() map[int]string {
 	m := map[int]string{}
+	octave := p.octave.Peek()
 	for i, k := range computerKeys {
-		m[(p.octave+1)*12+i] = k.label
+		m[(octave+1)*12+i] = k.label
 	}
 	return m
 }
 
-func (p *piano) draw(pt *ui.Painter, r ui.Rect, t *ui.Theme) {
+// label paints str at (x, y) in size DIPs, shaped once per size.
+func (p *piano) label(pt *ui.Painter, str string, x, y, size float32, c s.Color) {
+	if p.shapedScale != p.scale || p.shaped == nil {
+		p.shaped, p.shapedScale = map[string]*text.Layout{}, p.scale
+	}
+	k := fmt.Sprint(str, "/", size)
+	l := p.shaped[k]
+	if l == nil {
+		l = ui.ShapeText(str, s.FontSize(size), 0)
+		p.shaped[k] = l
+	}
+	pt.Text(l, x, y, c)
+}
+
+func (p *piano) draw(pt *ui.Painter, r ui.Rect) {
+	t := pt.Theme()
 	labels := p.labels()
 	sounding := func(note int) bool { return p.sources[note] > 0 }
 	// The keyboard shrinks with the window; input scales back.
-	s := r.W / keyboardWidth
-	p.scale = s
+	st := r.W / keyboardWidth
+	p.scale = st
 	at := func(k ui.Rect) ui.Rect {
-		return ui.Rect{X: r.X + k.X*s, Y: r.Y + k.Y*s, W: k.W * s, H: k.H * s}
+		return ui.Rect{X: r.X + k.X*st, Y: r.Y + k.Y*st, W: k.W * st, H: k.H * st}
 	}
 	for note := lowest; note <= highest; note++ {
 		if black(note) {
 			continue
 		}
 		k := at(keyRect(note))
-		face := ui.Hex("#fbfbf8")
+		face := s.Hex("#fbfbf8")
 		if sounding(note) {
 			face = t.Accent.Mix(face, 0.55)
 		}
-		pt.Fill(k, face, 4*s)
-		pt.Stroke(k, ui.Hex("#a1a1aa"), 4*s, 1)
+		pt.Fill(k, face, 4*st)
+		pt.Border(k, s.Hex("#a1a1aa"), 1, 4*st)
 		if l := labels[note]; l != "" {
-			pt.Text(k.X+k.W/2-4*s, k.Y+k.H-24*s, l, 11*s, ui.Hex("#71717a"))
+			p.label(pt, l, k.X+k.W/2-4*st, k.Y+k.H-24*st, 11*st, s.Hex("#71717a"))
 		}
 		if note%12 == 0 {
-			pt.Text(k.X+4*s, k.Y+k.H-42*s, fmt.Sprintf("C%d", note/12-1), 10*s, ui.Hex("#a1a1aa"))
+			p.label(pt, fmt.Sprintf("C%d", note/12-1), k.X+4*st, k.Y+k.H-42*st, 10*st, s.Hex("#a1a1aa"))
 		}
 	}
 	for note := lowest; note <= highest; note++ {
@@ -316,13 +366,13 @@ func (p *piano) draw(pt *ui.Painter, r ui.Rect, t *ui.Theme) {
 			continue
 		}
 		k := at(keyRect(note))
-		face := ui.Hex("#18181b")
+		face := s.Hex("#18181b")
 		if sounding(note) {
 			face = t.Accent
 		}
-		pt.Fill(k, face, 3*s)
+		pt.Fill(k, face, 3*st)
 		if l := labels[note]; l != "" {
-			pt.Text(k.X+k.W/2-4*s, k.Y+k.H-20*s, l, 10*s, ui.Hex("#d4d4d8"))
+			p.label(pt, l, k.X+k.W/2-4*st, k.Y+k.H-20*st, 10*st, s.Hex("#d4d4d8"))
 		}
 	}
 }
@@ -330,7 +380,7 @@ func (p *piano) draw(pt *ui.Painter, r ui.Rect, t *ui.Theme) {
 func main() {
 	p := newPiano()
 	mygo.App.WhenReady(func() {
-		p.win = mygo.NewWindow(mygo.WindowOptions{
+		mygo.NewWindow(mygo.WindowOptions{
 			Title:   "Piano",
 			Width:   int(keyboardWidth) + 48,
 			Height:  330,

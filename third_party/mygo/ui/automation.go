@@ -3,6 +3,9 @@
 package ui
 
 import (
+	"fmt"
+	"reflect"
+
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/surface"
 )
@@ -19,43 +22,113 @@ func (h *windowHost) automate() {
 // automated is a window's content as plugins/automation reads it.
 type automated struct{ h *windowHost }
 
+// AutomationTree returns what assistive technology reads of the last
+// frame, and the keys of the rows of For and the collections, by element.
 func (a automated) AutomationTree() (*platform.AccessTree, map[uint64]any) {
-	rt := a.h.rt
+	e := a.h.e
+	if e.closed {
+		return &platform.AccessTree{}, map[uint64]any{}
+	}
+	t := e.accessTree()
+	return t, e.automationKeys(t)
+}
+
+// automationKeys returns the keys of the elements of t, by ID: an
+// element's own (Element.Key), or that of the row of a For or a
+// collection whose first element it is, as rows are groups that
+// assistive technology does not see.
+func (e *engine) automationKeys(t *platform.AccessTree) map[uint64]any {
 	keys := map[uint64]any{}
-	var walk func(e *node)
-	walk = func(e *node) {
-		for ; e != nil; e = e.next {
-			if e.key != nil {
-				keys[e.id] = e.key
+	seen := make(map[uint64]bool, len(t.Nodes))
+	for _, n := range t.Nodes {
+		seen[n.ID] = true
+	}
+	// The first element inside id that t has, in tree order, with no key
+	// of its own.
+	var first func(id nodeID) nodeID
+	first = func(id nodeID) nodeID {
+		for c := e.n(id).first; c != 0; c = e.n(c).next {
+			if e.n(c).flags&(flagHidden|flagExiting|flagRemoved) != 0 {
+				continue
 			}
-			walk(e.first)
+			if e.namedKey(c) != nil {
+				continue
+			}
+			if seen[uint64(c)] {
+				return c
+			}
+			if f := first(c); f != 0 {
+				return f
+			}
+		}
+		return 0
+	}
+	for id := range e.keys {
+		k := e.namedKey(id)
+		if k == nil || e.nodes[id].flags&flagRemoved != 0 {
+			continue
+		}
+		at := id
+		if !seen[uint64(at)] {
+			if at = first(at); at == 0 {
+				continue
+			}
+		}
+		if _, ok := keys[uint64(at)]; !ok || at == id {
+			keys[uint64(at)] = k
 		}
 	}
-	walk(rt.c.root)
-	return rt.windowAccess(rt.accessTree()), keys
+	return keys
+}
+
+// namedKey returns id's key as automation and the inspector show it, or
+// nil for none and for one that names nothing outside the app: a pointer,
+// as of rows keyed by their items, which is another in each run, and
+// whose printed form is all of what it points to as that changes. Those
+// that print themselves (fmt.Stringer) name what they do.
+func (e *engine) namedKey(id nodeID) any {
+	k := e.nodeKey(id)
+	if k == nil {
+		return nil
+	}
+	switch reflect.TypeOf(k).Kind() {
+	case reflect.Pointer, reflect.Chan, reflect.UnsafePointer:
+		if _, ok := k.(fmt.Stringer); !ok {
+			return nil
+		}
+	}
+	return k
 }
 
 // FramePending reports whether the content asked for a frame that has not
-// come: in a window none of which shows, only one waiting to build
-// (waitsOutOfSight), which Settle builds, as the frames it built wait for
-// the window to show.
+// come, as after input and while something changes. In a window none of
+// which shows, whose surface may draw no frame until it shows, only a
+// frame that waits to be built is pending, as is the next of something
+// that moves, as an animation, which the window holds until it shows:
+// once Settle built them, the window has settled, though no surface drew
+// them.
 func (a automated) FramePending() bool {
 	h := a.h
 	switch {
 	case h.detached:
 		return false
 	case h.occluded():
-		return h.waitsOutOfSight()
+		return h.e.asked || h.e.held
 	}
-	return h.frameAsked
+	return h.e.asked || h.e.held || h.unshown || h.deferred
 }
 
-// Settle builds the frame that waits to build in a window none of which
-// shows (waitsOutOfSight), whose surface may draw none before it shows: the
-// view takes the input plugins/automation gave it, as a press, and the
-// plugin reads and captures what the window shows now.
+// Settle builds at once the frame the content waits to build, whose
+// surface may draw none before the window shows: the view takes the input
+// plugins/automation gave it, and the plugin reads and captures what the
+// window shows now. In a window out of sight, what moves, as an
+// animation, moves on to where the time puts it, as it would in frames
+// the window drew. The surface presents the frame when it next draws.
 func (a automated) Settle() {
-	if h := a.h; !h.detached && !h.rt.inFrame && h.waitsOutOfSight() {
-		h.rt.runFrame()
+	h := a.h
+	if !h.detached && !h.e.inFrame && (h.e.asked || h.e.held) {
+		h.e.held = false
+		h.size()
+		h.e.frame(h.now())
 	}
 }

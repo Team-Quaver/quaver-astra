@@ -2,60 +2,98 @@
 
 package ui
 
-import "fmt"
+import (
+	"cmp"
+	"fmt"
+	"slices"
+	"strings"
 
-// Chrome's colors for the boxes of an element highlighted over the page.
-var (
-	inspHiContent = RGBA(111, 168, 220, 0.66)
-	inspHiPadding = RGBA(147, 196, 125, 0.55)
-	inspHiBorder  = RGBA(255, 229, 153, 0.66)
-	inspHiMargin  = RGBA(246, 178, 107, 0.66)
+	"github.com/egoist/mygo/style"
 )
 
-// paintHighlight highlights over the content the element under the
-// pointer, in the tree or picking, else the element chosen while the tree
-// has the focus, as Chrome does: its content in blue, padding in green,
-// border in yellow and margins in orange, with a tooltip telling what it
-// is.
-func (in *inspector) paintHighlight(rt *engine, p *Painter, h float32) {
-	e := in.hoverElem
-	if e == nil && in.listID != 0 && rt.focused == in.listID {
-		e = in.selElem
-	}
-	if e != nil && e.leaving != 0 {
-		e = nil
-	}
-	if e == nil && len(in.overlays) == 0 {
-		return
-	}
-	savedClip, savedOpacity := p.clip, p.opacity
-	p.pushClip(Rect{0, 0, in.appW, min(h, in.appH)}, [4]float32{})
-	p.opacity = 1
-	defer func() {
-		p.popClip()
-		p.clip, p.opacity = savedClip, savedOpacity
-	}()
-	in.paintLayouts(p)
-	if e == nil {
-		return
-	}
-	border := Rect{e.x, e.y, e.w, e.h}
-	margin := Rect{border.X - e.m(3), border.Y - e.m(0), border.W + e.marginX(), border.H + e.marginY()}
-	padding := Rect{border.X + e.border[3], border.Y + e.border[0], border.W - e.border[1] - e.border[3], border.H - e.border[0] - e.border[2]}
-	content := e.contentBox()
-	savedTransform := p.transform
-	p.transform = e.world
-	ring(p, margin, border, inspHiMargin)
-	ring(p, border, padding, inspHiBorder)
-	ring(p, padding, content, inspHiPadding)
-	p.Fill(content, inspHiContent, 0)
-	p.transform = savedTransform
-	in.paintTooltip(rt, p, e, e.visualRect(margin), h)
+// What the inspector paints over the content, in a layer of its own that
+// takes no input (inspector.go): the element under the pointer in the
+// tree or picked, as Chrome does, its content in blue, its padding in
+// green and its border in yellow, with a label of its size; the element
+// chosen outlined; and the layouts of the containers whose badge is on:
+// their padding, the boxes of their children and the room between them
+// hatched.
+
+// The colors of the overlay.
+var (
+	inspContent = style.RGBA(111, 168, 220, 0.55)
+	inspPadding = style.RGBA(147, 196, 125, 0.55)
+	inspBorder  = style.RGBA(255, 229, 153, 0.66)
+	inspOutline = style.RGBA(26, 115, 232, 1)
+	inspGap     = style.RGBA(168, 85, 247, 0.28)
+	inspGapLine = style.RGBA(168, 85, 247, 0.85)
+	inspLabelBg = style.RGBA(32, 33, 36, 0.92)
+)
+
+// showsBox reports whether id is in the window with a box to outline.
+func (in *inspector) showsBox(id nodeID, gen uint32) bool {
+	e := in.e
+	return e.alive(id, gen) && e.n(id).kind != kindGroup && e.shown(id) && !in.mine(id)
 }
 
-// ring fills the room between outer and inner, which it holds.
-func ring(p *Painter, outer, inner Rect, c Color) {
-	if inner.W <= 0 || inner.H <= 0 {
+// litPrint fingerprints what the overlay paints: what it outlines and
+// where, which it paints again when that changes.
+func (in *inspector) litPrint() string {
+	e := in.e
+	var b strings.Builder
+	box := func(id nodeID) {
+		fmt.Fprint(&b, id, e.absRect(id), ";")
+	}
+	if in.hovered != 0 && in.showsBox(in.hovered, in.hovGen) {
+		box(in.hovered)
+		fmt.Fprint(&b, e.style(in.hovered).Padding, e.style(in.hovered).BorderWidth)
+	}
+	b.WriteByte('|')
+	if id := in.selected(); id != 0 && in.showsBox(id, e.n(id).gen) {
+		box(id)
+	}
+	b.WriteByte('|')
+	for id := range in.layoutOn {
+		if !in.showsBox(id, e.n(id).gen) {
+			continue
+		}
+		box(id)
+		for c := e.firstKid(id); c != 0; c = e.nextKid(c, id) {
+			box(c)
+		}
+	}
+	fmt.Fprint(&b, e.width-e.dock, e.height-e.dockH)
+	return b.String()
+}
+
+// paintOverlay paints over the content.
+func (in *inspector) paintOverlay(p *Painter, _ Rect) {
+	e := in.e
+	if !in.open {
+		return
+	}
+	p.Clip(Rect{0, 0, e.width - e.dock, e.height - e.dockH}, 0, func() {
+		for id := range in.layoutOn {
+			if in.showsBox(id, e.n(id).gen) {
+				in.paintLayout(p, id)
+			}
+		}
+		if id := in.selected(); id != 0 && in.showsBox(id, e.n(id).gen) && id != in.hovered {
+			p.Border(e.absRect(id), inspOutline, 1, 0)
+		}
+		if in.hovered != 0 && in.showsBox(in.hovered, in.hovGen) {
+			in.paintBoxes(p, in.hovered)
+			in.paintLabel(p, in.hovered)
+		}
+	})
+}
+
+// ring fills what of outer is not in inner.
+func ring(p *Painter, outer, inner Rect, c style.Color) {
+	if outer.Empty() {
+		return
+	}
+	if inner.Empty() {
 		p.Fill(outer, c, 0)
 		return
 	}
@@ -65,145 +103,232 @@ func ring(p *Painter, outer, inner Rect, c Color) {
 	p.Fill(Rect{inner.X + inner.W, inner.Y, outer.X + outer.W - inner.X - inner.W, inner.H}, c, 0)
 }
 
-// tipRow is a row of the tooltip: a label and a value, after a swatch of
-// a color when swatch is set.
-type tipRow struct {
-	label, value string
-	color        Color
-	swatch       bool
+// inset returns r less l, t, rr and b on its sides.
+func inset(r Rect, l, t, rr, b float32) Rect {
+	return Rect{r.X + l, r.Y + t, max(r.W-l-rr, 0), max(r.H-t-b, 0)}
 }
 
-// paintTooltip paints the tooltip of e, whose margin box is box, above
-// it, else below, as Chrome's: what it is and its size, its colors, font
-// and spacing, and what assistive technology sees.
-func (in *inspector) paintTooltip(rt *engine, p *Painter, e *node, box Rect, h float32) {
-	const (
-		pad  = 8
-		size = 11
-		gap  = 4
-	)
-	ink, muted := Hex("#202124"), Hex("#5f6368")
-	ts := e.resolvedText()
-	var rows []tipRow
-	if e.kind == kindText || e.kind == kindIcon {
-		rows = append(rows, tipRow{label: "Color", value: colorText(ts.color), color: ts.color, swatch: true})
-		family := ts.family
-		if family == "" {
-			family = "system-ui"
-		}
-		rows = append(rows, tipRow{label: "Font", value: pxText(ts.size) + " " + family})
-	}
-	if e.bg.A > 0 && e.fill == fillColor {
-		rows = append(rows, tipRow{label: "Background", value: colorText(e.bg), color: e.bg, swatch: true})
-	}
-	if v, ok := edgesCSS(e.pad); ok {
-		rows = append(rows, tipRow{label: "Padding", value: v})
-	}
-	if v, ok := edgesCSS(e.margin); ok {
-		rows = append(rows, tipRow{label: "Margin", value: v})
-	}
-	role, _ := accessibleRole(e)
-	name := e.label
-	if name == "" && e.kind == kindText {
-		name = clip(e.text, 40)
-	}
-	focusable := e.flags&flagFocusable != 0 && !e.IsDisabled()
-	acc := []tipRow{{label: "Name", value: name}, {label: "Role", value: role}, {label: "Keyboard-focusable", value: "✓"}}
-	if !focusable {
-		acc[2].value = "⊘"
-	}
+// paintBoxes paints id's border, padding and content.
+func (in *inspector) paintBoxes(p *Painter, id nodeID) {
+	e := in.e
+	r := e.absRect(id)
+	st := e.style(id)
+	bw := st.BorderWidth
+	pb := inset(r, bw, bw, bw, bw)
+	cb := inset(pb, st.Padding.Left, st.Padding.Top, st.Padding.Right, st.Padding.Bottom)
+	ring(p, r, pb, inspBorder)
+	ring(p, pb, cb, inspPadding)
+	p.Fill(cb, inspContent, 0)
+}
 
-	// Measure, then paint: the header, the rows, a line, the accessibility.
-	span := func(s string, c Color, weight int) Span {
-		return Span{Text: s, Color: c, Size: size, Weight: weight, Font: in.theme.Font}
+// paintLabel paints the tag and size of id beside it.
+func (in *inspector) paintLabel(p *Painter, id nodeID) {
+	e := in.e
+	r := e.absRect(id)
+	s := in.tagOf(id) + "  " + fmtNum(r.W) + " × " + fmtNum(r.H)
+	l := p.ShapeText(s, style.FontSize(11), inf)
+	if l == nil {
+		return
 	}
-	// The tooltip is light over light and dark content alike, as Chrome's.
-	title := []Span{span(elementName(e), Hex("#881280"), 600)}
-	if k, ok := in.keys[e.id]; ok {
-		title = append(title, span("#"+clip(fmt.Sprint(k), 24), Hex("#1a1aa6"), 400))
+	w, h := l.Width+12, l.Height+6
+	x := max(min(r.X, e.width-e.dock-w-2), 2)
+	y := r.Y + r.H + 4
+	if y+h > e.height-e.dockH {
+		y = max(r.Y-h-4, 2)
 	}
-	dims := span(num(e.w)+" × "+num(e.h), muted, 400)
-	tw, th := p.MeasureText(0, title...)
-	dw, _ := p.MeasureText(0, dims)
-	labelW := float32(0)
-	for _, r := range append(rows, acc...) {
-		w, _ := p.MeasureText(0, span(r.label, muted, 400))
-		labelW = max(labelW, w)
-	}
-	valueW := float32(0)
-	for _, r := range append(rows, acc...) {
-		w, _ := p.MeasureText(0, span(r.value, ink, 400))
-		if r.swatch {
-			w += 14
-		}
-		valueW = max(valueW, w)
-	}
-	lineH := th + gap
-	width := max(tw+16+dw, labelW+16+valueW, 160) + 2*pad
-	height := pad + th + gap + float32(len(rows))*lineH + 9 + th + gap + float32(len(acc))*lineH + pad - gap
-	width = min(width, max(in.appW-8, 100))
+	p.Fill(Rect{x, y, w, h}, inspLabelBg, 3)
+	p.Text(l, x+6, y+3, style.RGB(255, 255, 255))
+}
 
-	// Above the element, else below it, else inside its top.
-	const arrow = 7
-	x := max(4, min(box.X, in.appW-width-4))
-	y := box.Y - height - arrow
-	below := y < 4
-	if below {
-		y = box.Y + box.H + arrow
-		if y+height > h-4 {
-			y, below = max(4, box.Y+4), true
+// paintLayout paints the layout of the container id: its padding, its
+// children's boxes or a grid's tracks, and the room between them.
+func (in *inspector) paintLayout(p *Painter, id nodeID) {
+	e := in.e
+	r := e.absRect(id)
+	st := e.style(id)
+	cb := contentBox(r, st)
+	bw := st.BorderWidth
+	ring(p, inset(r, bw, bw, bw, bw), cb, inspPadding.Alpha(0.6))
+	p.Border(cb, inspGapLine, 1, 0)
+	if t := in.gridOf(id); t != nil {
+		in.paintTracks(p, id, r, cb, t)
+		return
+	}
+	for c := e.firstKid(id); c != 0; c = e.nextKid(c, id) {
+		if !e.style(c).outOfFlow() {
+			p.Border(e.absRect(c), inspGapLine, 1, 0)
 		}
 	}
-	bg := Hex("#ffffff")
-	r := Rect{x, y, width, height}
-	p.Shadow(r, 4, 0, 2, 8, 0, RGBA(0, 0, 0, 0.3))
-	p.Fill(r, bg, 4)
-	p.Stroke(r, Hex("#d0d0d0"), 4, 1)
-	// The arrow, pointing at the element.
-	ax := max(x+10, min(box.X+12, x+width-10))
-	var path Path
-	if below {
-		path.MoveTo(ax-arrow, y+0.5)
-		path.LineTo(ax, y-arrow+0.5)
-		path.LineTo(ax+arrow, y+0.5)
-	} else {
-		path.MoveTo(ax-arrow, y+height-0.5)
-		path.LineTo(ax, y+height+arrow-0.5)
-		path.LineTo(ax+arrow, y+height-0.5)
+	for _, g := range in.layoutRoom(id) {
+		hatch(p, g)
 	}
-	path.Close()
-	p.FillPath(&path, bg)
+}
 
-	cx, cy := x+pad, y+pad
-	p.RichText(cx, cy, 0, title...)
-	p.RichText(x+width-pad-dw, cy, 0, dims)
-	cy += th + gap
-	row := func(t tipRow, valueColor Color) {
-		p.RichText(cx, cy, 0, span(t.label, muted, 400))
-		vx := x + width - pad - valueW
-		if t.swatch {
-			p.Fill(Rect{vx, cy + (th-10)/2, 10, 10}, t.color, 0)
-			p.Stroke(Rect{vx, cy + (th-10)/2, 10, 10}, Hex("#c0c0c0"), 0, 1)
-			vx += 14
+// contentBox returns the content box of the box r styled st.
+func contentBox(r Rect, st *cstyle) Rect {
+	bw := st.BorderWidth
+	return inset(r, bw+st.Padding.Left, bw+st.Padding.Top, bw+st.Padding.Right, bw+st.Padding.Bottom)
+}
+
+// gridOf returns where the tracks of grid id went, nil when it is no grid
+// or told none.
+func (in *inspector) gridOf(id nodeID) *inspTracks {
+	if t := in.tracks[id]; t != nil && t.gen == in.e.n(id).gen && in.e.style(id).isGrid() {
+		return t
+	}
+	return nil
+}
+
+// layoutRoom returns the room the layout of container id leaves, in the
+// window, cut to its content box: a grid's gaps between its tracks, as
+// tall and as wide as its content; a flex container's gaps and the free
+// space its children leave along each line, and between its lines when
+// they wrap, as Chrome hatches them. Its children are told by where they
+// are, as the layout may reverse, wrap or mirror them, and what scrolls
+// out of the container is not shown outside it.
+func (in *inspector) layoutRoom(id nodeID) []Rect {
+	e := in.e
+	r := e.absRect(id)
+	st := e.style(id)
+	box := contentBox(r, st)
+	var room []Rect
+	if t := in.gridOf(id); t != nil {
+		for i := 1; i < len(t.cols); i++ {
+			a, b := t.cols[i-1], t.cols[i]
+			room = appendRoom(room, Rect{r.X + a[0] + a[1], box.Y, b[0] - a[0] - a[1], box.H}, box)
 		}
-		p.RichText(vx, cy, 0, span(t.value, valueColor, 400))
-		cy += lineH
-	}
-	for _, t := range rows {
-		row(t, ink)
-	}
-	p.Fill(Rect{x + pad, cy + 3, width - 2*pad, 1}, Hex("#e0e0e0"), 0)
-	cy += 9
-	p.RichText(cx, cy, 0, span("ACCESSIBILITY", muted, 600))
-	cy += th + gap
-	for i, t := range acc {
-		c := ink
-		if i == 2 {
-			c = Hex("#188038")
-			if !focusable {
-				c = muted
-			}
+		for i := 1; i < len(t.rows); i++ {
+			a, b := t.rows[i-1], t.rows[i]
+			room = appendRoom(room, Rect{box.X, r.Y + a[0] + a[1], box.W, b[0] - a[0] - a[1]}, box)
 		}
-		row(t, c)
+		return room
 	}
+	row := st.Direction == style.Horizontal
+	wrap := st.Wrap || st.WrapReverse
+	type span struct{ main, mainEnd, cross, crossEnd float32 }
+	var items []span
+	for c := e.firstKid(id); c != 0; c = e.nextKid(c, id) {
+		cs := e.style(c)
+		if cs.outOfFlow() {
+			continue
+		}
+		k := e.absRect(c)
+		m := &cs.Margin
+		x, y := k.X-noAuto(m.Left), k.Y-noAuto(m.Top)
+		w, h := k.W+noAuto(m.Left)+noAuto(m.Right), k.H+noAuto(m.Top)+noAuto(m.Bottom)
+		if row {
+			items = append(items, span{x, x + w, y, y + h})
+		} else {
+			items = append(items, span{y, y + h, x, x + w})
+		}
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	// The rectangle of a span of the main axis and one of the cross axis.
+	rect := func(main, mainEnd, cross, crossEnd float32) Rect {
+		if row {
+			return Rect{main, cross, mainEnd - main, crossEnd - cross}
+		}
+		return Rect{cross, main, crossEnd - cross, mainEnd - main}
+	}
+	mainStart, mainEnd, crossStart, crossEnd := box.Y, box.Y+box.H, box.X, box.X+box.W
+	if row {
+		mainStart, mainEnd, crossStart, crossEnd = box.X, box.X+box.W, box.Y, box.Y+box.H
+	}
+	// Lines, by the cross axis: a child starting past where a line ends
+	// starts the next.
+	slices.SortStableFunc(items, func(a, b span) int { return cmp.Compare(a.cross, b.cross) })
+	lineCrossEnd := crossStart
+	for i := 0; i < len(items); {
+		cross, end, j := items[i].cross, items[i].crossEnd, i+1
+		for ; j < len(items) && (!wrap || items[j].cross < end); j++ {
+			end = max(end, items[j].crossEnd)
+		}
+		// A line that does not wrap takes the container's whole cross
+		// axis.
+		lineStart, lineEnd := cross, end
+		if !wrap {
+			lineStart, lineEnd = crossStart, crossEnd
+		} else if cross > lineCrossEnd {
+			room = appendRoom(room, rect(mainStart, mainEnd, lineCrossEnd, cross), box)
+		}
+		lineCrossEnd = end
+		line := items[i:j]
+		slices.SortStableFunc(line, func(a, b span) int { return cmp.Compare(a.main, b.main) })
+		at := mainStart
+		for _, it := range line {
+			room = appendRoom(room, rect(at, it.main, lineStart, lineEnd), box)
+			at = max(at, it.mainEnd)
+		}
+		room = appendRoom(room, rect(at, mainEnd, lineStart, lineEnd), box)
+		i = j
+	}
+	if wrap {
+		room = appendRoom(room, rect(mainStart, mainEnd, lineCrossEnd, crossEnd), box)
+	}
+	return room
+}
+
+// appendRoom adds what of r is in box, unless it is too thin to see:
+// layouts leave fractions of a DIP between children that touch.
+func appendRoom(room []Rect, r, box Rect) []Rect {
+	x0, y0 := max(r.X, box.X), max(r.Y, box.Y)
+	x1, y1 := min(r.X+r.W, box.X+box.W), min(r.Y+r.H, box.Y+box.H)
+	if x1-x0 < 0.5 || y1-y0 < 0.5 {
+		return room
+	}
+	return append(room, Rect{x0, y0, x1 - x0, y1 - y0})
+}
+
+// hatch fills r with stripes.
+func hatch(p *Painter, r Rect) {
+	if r.W < 0.5 || r.H < 0.5 {
+		return
+	}
+	p.Fill(r, inspGap, 0)
+	p.Clip(r, 0, func() {
+		for d := float32(0); d < r.W+r.H; d += 6 {
+			p.Line(r.X+d, r.Y, r.X+d-r.H, r.Y+r.H, 1, inspGapLine)
+		}
+	})
+}
+
+// paintTracks paints a grid's tracks, as its layout placed them in its box
+// r: the lines along their edges, numbered from 1 as ColumnStart and
+// RowStart count them, and the gaps between them hatched.
+func (in *inspector) paintTracks(p *Painter, id nodeID, r, cb Rect, t *inspTracks) {
+	if len(t.cols) == 0 || len(t.rows) == 0 {
+		return
+	}
+	for _, g := range in.layoutRoom(id) {
+		hatch(p, g)
+	}
+	for i, c := range t.cols {
+		x := r.X + c[0]
+		p.Line(x, cb.Y, x, cb.Y+cb.H, 1, inspGapLine)
+		p.Line(x+c[1], cb.Y, x+c[1], cb.Y+cb.H, 1, inspGapLine)
+		n := i + 1
+		if t.rtl {
+			// The first column is the rightmost.
+			n = len(t.cols) - i
+		}
+		in.lineNumber(p, n, x, cb.Y-12)
+	}
+	for i, rw := range t.rows {
+		y := r.Y + rw[0]
+		p.Line(cb.X, y, cb.X+cb.W, y, 1, inspGapLine)
+		p.Line(cb.X, y+rw[1], cb.X+cb.W, y+rw[1], 1, inspGapLine)
+		in.lineNumber(p, i+1, cb.X-12, y)
+	}
+}
+
+// lineNumber paints the number of a grid's line at (x, y).
+func (in *inspector) lineNumber(p *Painter, n int, x, y float32) {
+	l := p.ShapeText(fmt.Sprint(n), style.FontSize(9), inf)
+	if l == nil {
+		return
+	}
+	p.Fill(Rect{x, y, l.Width + 4, l.Height}, inspGapLine, 2)
+	p.Text(l, x+2, y, style.RGB(255, 255, 255))
 }

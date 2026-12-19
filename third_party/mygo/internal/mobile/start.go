@@ -20,11 +20,18 @@ func start() {
 	redirectOutput()
 	if h, ok := theHost.(interface{ callHere(msg []byte) []byte }); ok {
 		askTimeZone(h)
+		registerEarlyFonts(h)
 	}
-	go func() {
-		runtime.LockOSThread()
-		mainMain()
-	}()
+	go runMain(mainMain)
+}
+
+// runMain runs main, the app's main function, on the goroutine it is
+// called on, which it makes the main thread from the start: a goroutine
+// main starts before App.Run waits for the app, as on desktops.
+func runMain(main func()) {
+	runtime.LockOSThread()
+	mainGoroutine.Store(goroutineID())
+	main()
 }
 
 // drain runs the calls Go made of the host, on the UI thread.

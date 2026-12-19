@@ -25,6 +25,27 @@ var communicationAuthorization struct {
 	granted bool
 }
 
+// NotificationSendersSupported reports whether the running bundle can prepare
+// communication notifications for NotificationOptions.Sender. It checks
+// NotificationsSupported, Info.plist NSUserActivityTypes for
+// INSendMessageIntent, and the communication entitlement without requesting
+// notification permission or donating an interaction.
+func NotificationSendersSupported(b *Backend) bool {
+	if !b.NotificationsSupported() {
+		return false
+	}
+	var supported bool
+	withPool(func() {
+		bundle := send(class("NSBundle"), "mainBundle")
+		activities := send(bundle, "objectForInfoDictionaryKey:", uintptr(nsString("NSUserActivityTypes")))
+		supported = activities != 0 &&
+			respondsTo(activities, "containsObject:") &&
+			sendBool(activities, "containsObject:", uintptr(nsString("INSendMessageIntent"))) &&
+			communicationAuthorized()
+	})
+	return supported
+}
+
 func communicationAuthorized() bool {
 	communicationAuthorization.once.Do(func() { communicationAuthorization.granted = checkCommunicationAuthorization() })
 	return communicationAuthorization.granted

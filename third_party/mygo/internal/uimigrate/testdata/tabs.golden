@@ -1,0 +1,248 @@
+// Tabs shows the navigation of phones: the system's own bar of tabs at the
+// bottom of the screen (UIKit's tab bar, Material's bottom navigation), a
+// window of native UI or a web page in each, and a stack of windows pushed
+// over a tab's, under the system's navigation bar with its back button.
+// The settings tab shows its pages with a router in the system's stack.
+// On desktops, the tabs' windows are windows.
+//
+//	go run ./cmd/mygo dev -platform ios examples/tabs
+//	go run ./cmd/mygo dev -platform android examples/tabs
+package main
+
+import (
+	"fmt"
+	"log"
+
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
+
+// app is the state the windows show.
+type app struct {
+	tabs     *mygo.Tabs
+	home     *mygo.Window
+	liked    map[int]bool
+	settings struct{ notify, dark, wifi bool }
+	// router shows the settings tab's pages, as the system's stack on phones.
+	router *ui.Router
+	// fullAbout has the about page hide the bar of tabs.
+	fullAbout bool
+}
+
+var fruits = []string{"Apple", "Banana", "Cherry", "Dragon fruit", "Elderberry", "Fig", "Grape", "Honeydew",
+	"Kiwi", "Lemon", "Mango", "Nectarine", "Orange", "Papaya", "Quince", "Raspberry", "Strawberry", "Tangerine"}
+
+// homeView lists the fruits; choosing one pushes its window.
+func (a *app) homeView() {
+	ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		ui.Column().Style(s.Padding(16), s.Gap(8)).Children(func() {
+			ui.Text("Choose a fruit: its page slides in over this one, with a back button.").Style(s.TextColor(s.Palette.TextMuted))
+			// TODO(mygo 1.0): this loop runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+			for i, name := range fruits {
+				row := ui.Row().Key(i).Style(s.Padding(14, 16), s.Gap(12), s.Align(s.Center), s.Background(s.Palette.
+					Surface), s.Radius(12)).Label(name)
+				row.Children(func() {
+					ui.Text(name).Style(s.Grow(1))
+					if a.liked[i] {
+						ui.Text("♥").Style(s.TextColor(s.Palette.Accent))
+					}
+					ui.Text("›").Style(s.TextColor(s.Palette.TextMuted), s.FontSize(20))
+				})
+				row.OnClick(func() {
+					a.open(i)
+				})
+			}
+		})
+	})
+}
+
+// open pushes the window of fruit i over the home tab's.
+func (a *app) open(i int) {
+	var detail *mygo.Window
+	detail = mygo.NewWindow(mygo.WindowOptions{
+		Title:  fruits[i],
+		Hidden: true,
+		Content: ui.View(func() {
+			// The navigation bar shows the window's title.
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(24), s.Gap(16)).Children(func() {
+				ui.Textf("Fruit number %d of %d.", i+1, len(fruits)).Style(s.TextColor(s.Palette.TextMuted))
+				liked := a.liked[i]
+				label := "Like"
+				if liked {
+					label = "Unlike"
+				}
+				// TODO(mygo 1.0): this handler changes a.liked[i], which the view now reads once: keep it in a signal (ui.NewSignal) and give the elements showing it the signal or a function
+				ui.PrimaryButton(label).OnClick(func() {
+					a.liked[i] = !liked
+					a.home.Update(func() {}) // the list shows the heart
+					a.updateBadge()
+				})
+				ui.Button("Full screen").OnClick(func() {
+					a.fullScreen(detail, fruits[i], 1)
+				})
+			})
+		}),
+	})
+	a.home.Push(detail)
+}
+
+// fullScreen pushes a page of the whole screen over w: the bar of tabs
+// hides until it is popped, through the pages pushed over it too.
+func (a *app) fullScreen(w *mygo.Window, name string, depth int) {
+	var page *mygo.Window
+	page = mygo.NewWindow(mygo.WindowOptions{
+		Title:              fmt.Sprintf("%s, level %d", name, depth),
+		Hidden:             true,
+		HideTabsWhenPushed: depth == 1,
+		Content: ui.View(func() {
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(24), s.Gap(16)).Children(func() {
+				ui.Text("No bar of tabs here: this page has the whole height.").Style(s.TextColor(s.Palette.TextMuted))
+				ui.Button("Deeper").OnClick(func() {
+					a.fullScreen(page, name, depth+1)
+				})
+			})
+		}),
+	})
+	w.Push(page)
+}
+
+// updateBadge counts the fruits liked on the home tab.
+func (a *app) updateBadge() {
+	n := 0
+	for _, v := range a.liked {
+		if v {
+			n++
+		}
+	}
+	badge := ""
+	if n > 0 {
+		badge = fmt.Sprint(n)
+	}
+	a.tabs.SetBadge(0, badge)
+}
+
+// settingsView shows the settings tab's pages with a router: on phones the
+// system's stack shows them, under its navigation bar with its back button.
+// The about page can have the whole height: it hides the bar of tabs
+// (Route.HideTabs), until the router goes back past it.
+func (a *app) settingsView() {
+	// TODO(mygo 1.0): this if runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+	if !a.router.InSystemStack() && a.router.CanGoBack() {
+		ui.Button("‹ Back").OnClick(func() {
+			a.router.Back()
+		})
+	}
+	a.router.View(func(r *ui.Route) {
+		// TODO(mygo 1.0): this switch runs once, as the view is made: if it depends on state, use ui.Show, ui.For or ui.Dynamic
+		switch {
+		case r.Match("/"):
+			r.Title("Settings")
+			a.settingsList()
+		case r.Match("/about"):
+			r.Title("About")
+			if a.fullAbout {
+				r.HideTabs()
+			}
+			a.aboutView()
+		case r.Match("/about/licenses"):
+			r.Title("Licenses")
+			ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(24)).Children(func() {
+				ui.Text("The pages pushed over the about page keep the bar of tabs as it left it.").Style(s.TextColor(s.Palette.TextMuted))
+			})
+		}
+	})
+}
+
+func (a *app) settingsList() {
+	setting := func(key, label string, on *bool) {
+		ui.Row().Key(key).Style(s.Padding(12, 16), s.Align(s.Center), s.Background(s.Palette.Surface), s.Radius(12)).Children(func() {
+			ui.Text(label).Style(s.Grow(1))
+			// TODO(mygo 1.0): ui.Switch takes a label in 1.0, as Checkbox does: ui.Switch(on, "Label")
+			ui.Switch(on).Label(label)
+		})
+	}
+	ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		ui.Column().Style(s.Padding(16), s.Gap(8)).Children(func() {
+			setting("notify", "Notifications", &a.settings.notify)
+			setting("wifi", "Wi-Fi", &a.settings.wifi)
+			setting("dark", "Dark appearance", &a.settings.dark)
+			setting("full", "Full-screen about page", &a.fullAbout)
+			if a.settings.dark {
+				mygo.Theme.SetSource(mygo.ThemeDark)
+			} else {
+				mygo.Theme.SetSource(mygo.ThemeSystem)
+			}
+			about := ui.Row().Key("about").Style(s.Padding(14, 16), s.Gap(12), s.Align(s.Center), s.Background(s.Palette.
+				Surface), s.Radius(12)).Label("About")
+			about.Children(func() {
+				ui.Text("About").Style(s.Grow(1))
+				ui.Text("›").Style(s.TextColor(s.Palette.TextMuted), s.FontSize(20))
+			})
+			about.OnClick(func() {
+				a.router.Push("/about")
+			})
+		})
+	})
+}
+
+// aboutView has the whole height when the settings asked for it.
+func (a *app) aboutView() {
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(24), s.Gap(16)).Children(func() {
+		text := "The bar of tabs shows here: turn on \"Full-screen about page\" in the settings to hide it."
+		if a.fullAbout {
+			text = "No bar of tabs here: this page has the whole height."
+		}
+		ui.Text(text).Style(s.TextColor(s.Palette.TextMuted))
+		ui.Button("Licenses").OnClick(func() {
+			a.router.Push("/about/licenses")
+		})
+	})
+}
+
+// Greeter is callable from the web tab's page.
+type Greeter struct{}
+
+func (Greeter) Greet(name string) string { return "Hello, " + name + ", from Go!" }
+
+const page = `<!doctype html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+    body { margin: 0; padding: 24px; padding-top: max(24px, env(safe-area-inset-top)); }
+    button { font: inherit; padding: 10px 16px; border-radius: 10px; border: 0; background: #0a84ff; color: white; }
+  </style>
+</head>
+<body>
+  <h1>A web page</h1>
+  <p>This tab shows a page in the system's web view; it calls Go:</p>
+  <button onclick="mygo.call('Greeter.Greet', 'tabs').then(t => document.getElementById('out').textContent = t)">Greet</button>
+  <p id="out"></p>
+</body>
+</html>`
+
+func main() {
+	a := &app{liked: map[int]bool{}, router: ui.NewRouter("/"), fullAbout: true}
+	a.router.SystemStack = true
+	mygo.Bind(Greeter{})
+	mygo.App.WhenReady(func() {
+		a.home = mygo.NewWindow(mygo.WindowOptions{Title: "Fruits", Hidden: true, Content: ui.View(a.homeView)})
+		web := mygo.NewWindow(mygo.WindowOptions{Title: "Web", Hidden: true})
+		web.Page().LoadHTML(page, "")
+		settings := mygo.NewWindow(mygo.WindowOptions{Title: "Settings", Hidden: true, Content: ui.View(a.settingsView)})
+		var err error
+		a.tabs, err = mygo.NewTabs(
+			mygo.TabItem{Title: "Fruits", Symbol: "leaf", Icon: homeIcon, Window: a.home},
+			mygo.TabItem{Title: "Web", Symbol: "globe", Icon: globeIcon, Window: web},
+			mygo.TabItem{Title: "Settings", Symbol: "gearshape", Icon: gearIcon, Window: settings},
+		)
+		if err != nil {
+			log.Fatal(err)
+		}
+	})
+	if err := mygo.App.Run(); err != nil {
+		log.Fatal(err)
+	}
+}

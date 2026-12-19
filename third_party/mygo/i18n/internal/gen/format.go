@@ -959,7 +959,14 @@ func writeFormatTables(out, cache string, core map[string][]byte) error {
 	if err := os.WriteFile(filepath.Join(out, "format_tables.go"), src, 0o644); err != nil {
 		return err
 	}
-	return writeRelativeTables(out, records, parentOf, dates)
+	if err := writeRelativeTables(out, records, parentOf, dates); err != nil {
+		return err
+	}
+	misc, err := readPackage(miscPackage, cache, func(n string) bool { return inMain(n, "listPatterns.json") })
+	if err != nil {
+		return err
+	}
+	return writeListTables(out, records, parentOf, misc)
 }
 
 // compactSlots returns the slots of compact patterns of a style, by
@@ -1027,7 +1034,7 @@ func currencySlots(r *localeRecord, i int, formats map[string]json.RawMessage, s
 			v = symbols[key]
 		default:
 			v = str(key)
-			for _, sub := range strings.Split(v, ";") {
+			for sub := range strings.SplitSeq(v, ";") {
 				if strings.Count(sub, "¤") != 1 {
 					return fmt.Errorf("the currency pattern %q", v)
 				}

@@ -218,6 +218,8 @@ var (
 	procSHAddToRecentDocs           = shell32.NewProc("SHAddToRecentDocs")
 	procSHSimpleIDListFromPath      = shell32.NewProc("SHSimpleIDListFromPath")
 	procSHCreateItemFromIDList      = shell32.NewProc("SHCreateItemFromIDList")
+	procSHParseDisplayName          = shell32.NewProc("SHParseDisplayName")
+	procSHOpenFolderAndSelectItems  = shell32.NewProc("SHOpenFolderAndSelectItems")
 
 	// shlwapi
 	procSHCreateMemStream = shlwapi.NewProc("SHCreateMemStream")
@@ -317,6 +319,7 @@ const (
 	wsPopup            = 0x80000000
 	wsChild            = 0x40000000
 	wsVisible          = 0x10000000
+	wsMaximize         = 0x01000000
 	wsClipSiblings     = 0x04000000
 	wsClipChildren     = 0x02000000
 	wsCaption          = 0x00C00000
@@ -610,7 +613,7 @@ func guid(s string) GUID {
 	}
 	g := GUID{Data1: uint32(hex(s[0:8])), Data2: uint16(hex(s[9:13])), Data3: uint16(hex(s[14:18]))}
 	g.Data4[0], g.Data4[1] = byte(hex(s[19:21])), byte(hex(s[21:23]))
-	for i := 0; i < 6; i++ {
+	for i := range 6 {
 		g.Data4[2+i] = byte(hex(s[24+2*i : 26+2*i]))
 	}
 	return g
@@ -703,12 +706,28 @@ func setWindowLong(hwnd uintptr, index int32, v uintptr) {
 }
 
 func postMessage(hwnd uintptr, m uint32, w, l uintptr) {
-	procPostMessageW.Call(hwnd, uintptr(m), w, l)
+	callN(procPostMessageW.Addr(), hwnd, uintptr(m), w, l)
+}
+
+// callN calls the function at addr as a LazyProc's Call does, without the
+// error Call returns, which boxes the thread's last error (an allocation
+// once it is over 255) in calls that each message or frame makes. Nor
+// does it move what the arguments point to onto the heap, as Call does:
+// a local whose address is passed stays in place while the function runs
+// (callN grows no stack, go:nosplit), unless the function calls Go code
+// back, which may; pass such a function memory on the heap. Take addr
+// (LazyProc.Addr) in a statement of its own before converting pointers,
+// as taking it may grow the stack.
+//
+//go:nosplit
+func callN(addr uintptr, args ...uintptr) uintptr {
+	r, _, _ := syscall.SyscallN(addr, args...)
+	return r
 }
 
 func dpiOf(hwnd uintptr) int {
 	if hwnd != 0 && has(procGetDpiForWindow) {
-		if d, _, _ := procGetDpiForWindow.Call(hwnd); d != 0 {
+		if d := callN(procGetDpiForWindow.Addr(), hwnd); d != 0 {
 			return int(d)
 		}
 	}

@@ -88,7 +88,20 @@ type QrcLine struct {
 }
 
 // End 返回该行的结束时间（秒）。
+//
+// 逐字行的行尾取最后一个词的结束时间，而不是 QRC 行头里的 [start,dur]：
+// QQ 的 QRC 行头时长经常一路拉到下一行开头（实测 Aiobahn《resonance》的
+// 「だけどその手を掴むように響いて」行头 40.4s，词在 67.6s 就唱完了，下一行
+// 95.8s 才开始），照行头算会把整段间奏吞掉，间奏点（AMLL 的呼吸倒计时）就
+// 永远不会出现。AMLL 的 optimizeLyricLines/resetLineTimestamps 同样用最后
+// 一个词覆盖行尾。没有词级时间的伪 QRC 仍按行头时长兜底。
 func (l QrcLine) End() float64 {
+	if n := len(l.Words); n > 0 {
+		last := l.Words[n-1]
+		if end := last.Time + last.Dur; end > l.Time {
+			return end
+		}
+	}
 	if l.Dur > 0 {
 		return l.Time + l.Dur
 	}
@@ -415,7 +428,7 @@ func qrcWords(content string, lineStartMS float64) []QrcWord {
 func qrcToLines(ql []QrcLine) []LyricLine {
 	out := make([]LyricLine, 0, len(ql))
 	for _, l := range ql {
-		out = append(out, LyricLine{Time: l.Time, Text: l.Text, Trans: l.Trans, Roma: l.Roma})
+		out = append(out, LyricLine{Time: l.Time, End: l.End(), Text: l.Text, Trans: l.Trans, Roma: l.Roma})
 	}
 	return out
 }

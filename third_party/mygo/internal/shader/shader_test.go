@@ -892,8 +892,7 @@ func TestCompileCompoundAssignmentErrors(t *testing.T) {
 				}
 				return
 			}
-			var perr *shader.ParseError
-			if !errors.As(err, &perr) {
+			if perr, ok := errors.AsType[*shader.ParseError](err); !ok {
 				t.Errorf("Compile must return a *shader.ParseError, but got %v", err)
 			} else if got, want := len(perr.Positions()), 1; got != want {
 				t.Errorf("the number of the errors: got: %d, want: %d (%v)", got, want, err)
