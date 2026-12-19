@@ -31,10 +31,12 @@ import (
 type hotkeyAction string
 
 const (
-	hkPlayPause hotkeyAction = "playPause" // 播放/暂停（切换）
-	hkPrev      hotkeyAction = "prev"
-	hkNext      hotkeyAction = "next"
-	hkQuit      hotkeyAction = "quit"
+	hkPlayPause  hotkeyAction = "playPause" // 播放/暂停（切换）
+	hkPrev       hotkeyAction = "prev"
+	hkNext       hotkeyAction = "next"
+	hkVolumeUp   hotkeyAction = "volumeUp"
+	hkVolumeDown hotkeyAction = "volumeDown"
+	hkQuit       hotkeyAction = "quit"
 )
 
 // hotkeyScope 是绑定的作用域。
@@ -54,9 +56,12 @@ func (s hotkeyScope) String() string {
 }
 
 // hotkeySpec 是一个动作的元数据：展示名、配置键后缀与两个作用域的出厂默认。
+// id 是交给桌面门户的稳定条目名（GlobalShortcutOptions.ID），不随组合键变化：
+// 桌面按它记住用户改过的键，也靠它区分条目。
 type hotkeySpec struct {
 	action        hotkeyAction
 	label         string
+	id            string
 	suffix        string
 	globalDefault string
 	localDefault  string
@@ -67,17 +72,20 @@ type hotkeySpec struct {
 //
 // 全局默认不再用媒体键：Astra 不走 XDG 桌面门户，媒体键在各桌面上的归属
 // 也不稳定（Wayland 下更是全归「正在播放」），出厂绑一组明确的 Ctrl+Alt
-// 组合更可预期。窗口内默认与全局保持同一组键：全局生效时按键被系统截走，
+// 组合更可预期。窗口内默认与全局保持同一组键（音量除外：窗口内用 Ctrl+上/下，
+// 避开全局的 Ctrl+Alt+上/下，也方便单手调音量）：全局生效时按键被系统截走，
 // 窗口内那条只是让「全局不可用」（Wayland 或关掉全局开关）时仍能按同样的
 // 键操作；同动作同键不算冲突，见 syncHotkeys。
 //
 // 「退出」只给窗口内：它是关闭应用而不是播放动作，绑到全局容易在后台
 // 误触，也会和桌面/终端自带的 Ctrl+Q 抢键。
 var hotkeySpecs = []hotkeySpec{
-	{action: hkPlayPause, label: "播放/暂停", suffix: "PlayPause", globalDefault: "CmdOrCtrl+Alt+P", localDefault: "CmdOrCtrl+Alt+P"},
-	{action: hkPrev, label: "上一曲", suffix: "Prev", globalDefault: "CmdOrCtrl+Alt+Left", localDefault: "CmdOrCtrl+Alt+Left"},
-	{action: hkNext, label: "下一曲", suffix: "Next", globalDefault: "CmdOrCtrl+Alt+Right", localDefault: "CmdOrCtrl+Alt+Right"},
-	{action: hkQuit, label: "退出 Astra", suffix: "Quit", localDefault: "CmdOrCtrl+Q"},
+	{action: hkPlayPause, label: "播放/暂停", id: "play-pause", suffix: "PlayPause", globalDefault: "CmdOrCtrl+Alt+P", localDefault: "CmdOrCtrl+Alt+P"},
+	{action: hkPrev, label: "上一曲", id: "previous-track", suffix: "Prev", globalDefault: "CmdOrCtrl+Alt+Left", localDefault: "CmdOrCtrl+Alt+Left"},
+	{action: hkNext, label: "下一曲", id: "next-track", suffix: "Next", globalDefault: "CmdOrCtrl+Alt+Right", localDefault: "CmdOrCtrl+Alt+Right"},
+	{action: hkVolumeUp, label: "增大音量", id: "volume-up", suffix: "VolumeUp", globalDefault: "CmdOrCtrl+Alt+Up", localDefault: "CmdOrCtrl+Up"},
+	{action: hkVolumeDown, label: "减小音量", id: "volume-down", suffix: "VolumeDown", globalDefault: "CmdOrCtrl+Alt+Down", localDefault: "CmdOrCtrl+Down"},
+	{action: hkQuit, label: "退出 Astra", id: "quit", suffix: "Quit", localDefault: "CmdOrCtrl+Q"},
 }
 
 const (
@@ -473,15 +481,17 @@ func hotkeyDisplay(acc string) string {
 // hotkeyRegistrar 是全局快捷键的注册面：生产用 mygo.GlobalShortcut，
 // 单测注入假实现（MyGo 在 App.Run 之前不允许注册，会直接 panic）。
 type hotkeyRegistrar interface {
-	Register(acc string, fn func()) error
+	Register(acc, id, description string, fn func()) error
 	UnregisterAll()
 }
 
 // mygoHotkeys 把接口接到 MyGo 的真实实现上。
 type mygoHotkeys struct{}
 
-func (mygoHotkeys) Register(acc string, fn func()) error {
-	return mygo.GlobalShortcut.Register(acc, fn)
+func (mygoHotkeys) Register(acc, id, description string, fn func()) error {
+	// 带上稳定的条目 ID 与动作说明：门户确认框和桌面快捷键设置里展示的是
+	// 动作名，不是一串组合键；用户改键后桌面也能凭 ID 找回同一条目。
+	return mygo.GlobalShortcut.RegisterWith(acc, mygo.GlobalShortcutOptions{ID: id, Description: description}, fn)
 }
 func (mygoHotkeys) UnregisterAll() { mygo.GlobalShortcut.UnregisterAll() }
 
@@ -600,7 +610,7 @@ func (a *App) syncHotkeys() {
 			}
 			globalTaken[acc] = spec.action
 			action := spec.action
-			if err := reg.Register(acc, func() { a.runHotkeyAction(action) }); err != nil {
+			if err := reg.Register(acc, spec.id, spec.label, func() { a.runHotkeyAction(action) }); err != nil {
 				delete(globalTaken, acc)
 				notes[conf] = hotkeyRegisterProblem(err)
 				continue
@@ -740,7 +750,36 @@ func (a *App) runHotkeyAction(action hotkeyAction) {
 		a.PL.Prev()
 	case hkNext:
 		a.PL.Next(false)
+	case hkVolumeUp:
+		a.adjustVolume(hotkeyVolumeStep)
+	case hkVolumeDown:
+		a.adjustVolume(-hotkeyVolumeStep)
 	}
+}
+
+// hotkeyVolumeStep 是一次音量快捷键的步进（5%，与常见播放器一致）。
+const hotkeyVolumeStep = 0.05
+
+// adjustVolume 按快捷键步进调整播放器音量并夹到 0..1。
+// 静音状态下调整音量顺带解除静音：与系统媒体中心设置音量走同一口径，
+// 否则用户按「增大音量」听到的仍然是静音。
+func (a *App) adjustVolume(delta float64) {
+	if a.PL == nil {
+		return
+	}
+	v := a.PL.Volume() + delta
+	if v < 0 {
+		v = 0
+	}
+	if v > 1 {
+		v = 1
+	}
+	if v > 0 && a.PL.Muted() {
+		a.PL.SetVolume(v)
+		a.PL.ToggleMute()
+		return
+	}
+	a.PL.SetVolume(v)
 }
 
 // quitApp 走 MyGo 的应用退出流程（与托盘「退出」一致）：OnBeforeQuit 置
