@@ -320,6 +320,10 @@ func TestFadePresetAppliedToEngine(t *testing.T) {
 }
 
 // stubBackend 不触网的空后端（只测队列/模式逻辑）。
+//
+// Resolve 必须返回一条可用的假流：PlayList/PlayNow 会异步走完整起播链，
+// 返回 nil,nil 会被当成取流失败并自动跳歌，测试里的队列/当前曲断言就会
+// 和后台自动跳歌赛跑（-race 下最容易踩到）。
 type stubBackend struct{}
 
 func (stubBackend) LoginStatus() (bool, error)                      { return false, nil }
@@ -328,8 +332,13 @@ func (stubBackend) LikedPage(int, int) ([]Song, int64, bool, error) { return nil
 func (stubBackend) Playlists() ([]PlaylistRef, error)               { return nil, nil }
 func (stubBackend) GuessSongs(int) ([]Song, error)                  { return nil, nil }
 func (stubBackend) Tiers() (*TierTable, error)                      { return nil, nil }
-func (stubBackend) Resolve(string, string, int64, string, []string, int64) (*StreamInfo, error) {
-	return nil, nil
+func (stubBackend) Resolve(mid, mediaMid string, songType int64, tier string, dep []string, durationMs int64) (*StreamInfo, error) {
+	return &StreamInfo{
+		URL:       "http://stub/" + mid + "/" + tier,
+		Tier:      tier,
+		TierLabel: tier,
+		Token:     "token-" + mid + "-" + tier,
+	}, nil
 }
 func (stubBackend) FetchLyric(string, bool, bool) (string, string, string, error) {
 	return "", "", "", nil

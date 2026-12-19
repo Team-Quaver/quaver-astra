@@ -62,7 +62,12 @@ func TestPlayHistoryRecordsPlayedSongsAndPersists(t *testing.T) {
 
 	// 重新播 a：同一首歌只留一条，移到最前并刷新时间。
 	p.Jump(0)
-	wait(t, func() bool { return !p.Loading() && len(p.PlayHistory()) == 2 })
+	// 重播不改变条数（仍为 2），必须等第一条真的换成 a，否则会在后台
+	// recordPlayed 落地前读到旧顺序 b,a（-race 下还会把落盘留到 TempDir 清理之后）。
+	wait(t, func() bool {
+		h := p.PlayHistory()
+		return !p.Loading() && len(h) == 2 && h[0].Song.Mid == "a"
+	})
 	h = p.PlayHistory()
 	if h[0].Song.Mid != "a" || h[1].Song.Mid != "b" {
 		t.Fatalf("重播后历史顺序 = %s,%s，期望 a,b", h[0].Song.Mid, h[1].Song.Mid)
