@@ -198,6 +198,12 @@ type App struct {
 	// 压后：那一刻重挂会把正在按的歌词行换掉、松手点击落空，等手势结束后的
 	// 下一拍只 bump lyricFrame 补上（不走根重建，免得又换掉刚松手的行）。
 	lyricDeferred atomic.Bool
+	// listTopMu/listTopPending/listTopPendingOK 压下被按住 / 拖滚动条挡住的
+	// 「浮钮是否在顶部」布尔翻转：等手势结束后下一拍只写布尔信号刷新浮钮，
+	// 同样不走根重建，免得松手点击被换树吃掉。
+	listTopMu        sync.Mutex
+	listTopPending   *deferredBoolSignal
+	listTopPendingOK atomic.Bool
 	// playhead is the playback position shown by bindings (the bar's time
 	// labels): the 200 ms tick updates it and repaints, without rebuilding
 	// the whole view, which would take tooltips, hovers and presses with it.
@@ -793,6 +799,7 @@ func (a *App) watchSelectClose(open *ui.Signal[bool]) {
 		}
 		if !a.drawnMenuOpen() {
 			a.scheduleLyricDeferredFlush()
+			a.scheduleListTopFlush()
 			if a.deferred.Swap(false) {
 				a.invalidate()
 			}

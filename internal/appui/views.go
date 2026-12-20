@@ -782,8 +782,10 @@ func (a *App) likedView() {
 	root.Children(func() {
 		// 浮钮先建：点击落在本帧时，后面的 List 才能在同一帧消费滚动请求。
 		if a.PL.LoggedIn() && len(liked) > 0 {
-			a.songListActions(st.songs,
-				func() bool { return st.list.state().Y() <= 1 },
+			atTop := func() bool { return st.list.state().Y() <= 1 }
+			atTopSig := a.listAtTopSignal(&st.listActionsAtTop, atTop)
+			a.trackListAtTop(atTopSig, atTop)
+			a.songListActions(st.songs, atTopSig,
 				func(idx int) { a.scrollSongListToRow(st, idx) },
 				func() { a.scrollSongListToTop(st) })
 		}
@@ -996,6 +998,9 @@ type playlistState struct {
 	// 调 ScrollIntoView；发完即清，否则用户再也滚不开这一行。
 	reveal    bool
 	revealRow int
+	// listActionsAtTop 是右下角浮钮的「是否在顶部」布尔信号：只在布尔翻转时
+	// 写它，偏移逐帧变化不重挂按钮节点（见 listactions.go: trackListAtTop）。
+	listActionsAtTop *ui.Signal[bool]
 }
 
 func (a *App) playlistView(id int64) {
@@ -1016,8 +1021,10 @@ func (a *App) playlistView(id int64) {
 			// st.scroll 还是 nil。
 			sc := scrollState(&st.scroll)
 			a.advanceScrollTo(&st.scrollAnim, sc)
-			a.songListActions(st.songs,
-				func() bool { return sc.Y() <= 1 },
+			atTop := func() bool { return sc.Y() <= 1 }
+			atTopSig := a.listAtTopSignal(&st.listActionsAtTop, atTop)
+			a.trackListAtTop(atTopSig, atTop)
+			a.songListActions(st.songs, atTopSig,
 				func(idx int) {
 					if idx < 0 {
 						return

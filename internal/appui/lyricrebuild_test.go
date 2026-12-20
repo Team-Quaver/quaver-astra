@@ -386,3 +386,83 @@ func TestLyricSubtreeRebuildHeldDuringPress(t *testing.T) {
 		t.Fatal("松手后没有补上被压后的歌词子树重建")
 	}
 }
+
+// TestLyricCatchUpAfterSeekDragEnds 守住「拖进度条期间被压后的歌词子树更新，
+// 松开/取消后要补上」。
+//
+// 用户反馈：拖进度条时歌词换行被压后，松手（或系统取消手势）后高亮仍停在
+// 旧句，拖完暂停就再也不动。病根是 seekDragging 期间 bumpLyricOnView 只把
+// 重建记进 lyricDeferred，而 playerbar 的 PointerRelease/PointerCancel 清
+// seekDragging 后没有调 scheduleLyricDeferredFlush。修法是在这两处补上，
+// 并按手势结束后的下一拍只补一次歌词子树重建。这条测试断言拖动期间不重建、
+// 结束 lyricFrame 前进且高亮跟到当前句。
+func TestLyricCatchUpAfterSeekDragEnds(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cancel bool
+	}{
+		{"松开", false},
+		{"取消", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eng := &seekEngine{pos: 4.5}
+			// 120 句足够覆盖播放条中段（30%）松手后的落点（约 80s），
+			// 释放按正常进度条手势走，不去压左侧控件区。
+			app, tester := npTestAppEngine(t, color.RGBA{R: 96, G: 148, B: 210, A: 255}, lyricFollowQRC(120), "", eng)
+			app.PL.StartTicker()
+			waitLyricIndex(t, app, 3)
+			tester.Frame()
+			settleLyricFollow(t, app, tester)
+			tester.Advance(800 * time.Millisecond)
+			tester.Frame()
+			windowMode(app)
+
+			r := mustFind(t, tester, "播放进度")
+			y := r.Y + r.H/2
+			dur := app.PL.Duration()
+			if dur <= 0 {
+				dur = 269
+			}
+			const targetPos = 12.5
+			p := ui.Point{X: r.X + r.W*0.30, Y: y}
+			tester.PressButton(p, 0, 1)
+			if !app.seekDragging.Load() {
+				t.Fatal("按在播放条上没有进入拖动状态")
+			}
+			before := app.lyricFrame.Peek()
+
+			// 拖动期间播放推进到第 12 句：歌词换行被 seekDragging 压后。
+			eng.set(targetPos)
+			app.PL.SeekTo(targetPos / dur)
+			app.applyTickOnView(targetPos)
+			tester.Frame()
+			if got := app.lyricFrame.Peek(); got != before {
+				t.Fatalf("拖进度条期间歌词子树被重挂了（lyricFrame %d → %d）", before, got)
+			}
+
+			if tc.cancel {
+				tester.CancelPress()
+			} else {
+				tester.ReleaseButton(p, 0)
+			}
+			if app.seekDragging.Load() {
+				t.Fatal("拖动结束后 seekDragging 仍为 true")
+			}
+			tester.Frame()
+			if got := app.lyricFrame.Peek(); got <= before {
+				t.Fatalf("拖动结束后没有补上被压后的歌词子树重建（lyricFrame %d → %d）", before, got)
+			}
+			for i := 0; i < 150 && (app.npFollow.pending || app.npFollow.active); i++ {
+				tester.Advance(16 * time.Millisecond)
+			}
+			tester.Frame()
+			want := app.PL.LyricIndex(app.lyricClockAt(app.PL.Position()))
+			if app.lastLyricLine != want {
+				t.Fatalf("拖动结束后歌词高亮停在旧句：lastLyricLine=%d，期望 %d", app.lastLyricLine, want)
+			}
+			if app.npRowLine != want {
+				t.Fatalf("拖动结束后跟随目标行是 %d，期望 %d", app.npRowLine, want)
+			}
+		})
+	}
+}

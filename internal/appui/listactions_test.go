@@ -2,6 +2,7 @@ package appui
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -281,5 +282,75 @@ func TestPlaylistListActionsBackToTopWithoutPlaying(t *testing.T) {
 	}
 	if _, ok := tester.Find("定位到正在播放"); ok {
 		t.Fatal("没在播放时不该出现定位到正在播放")
+	}
+}
+
+// TestListActionsPressSurvivesContinuousScroll 守住「按住浮钮期间列表偏移
+// 持续变化也不能把按钮节点换掉，松手点击仍生效」。
+//
+// 用户反馈：浮钮点了没反应/按着按着就丢了。病根是浮钮局部 Dynamic 直接读
+// 滚动偏移（ScrollState.Y），每次滚动/缓动都会重挂按钮节点，而按下的节点
+// 被换掉后松手点击就落空了。修法是页面侧 Effect 只在「是否在顶部」布尔翻转
+// 时才写一个布尔信号，浮钮 Dynamic 只订阅它；偏移连续变化不重挂节点，并给
+// 两枚钮挂 keepPress 压后重建。这条测试按住「回到顶部」期间连续改偏移（保持
+// 不在顶部），断言浮钮不因偏移变化重挂，松手后回顶仍然生效。
+func TestListActionsPressSurvivesContinuousScroll(t *testing.T) {
+	songs := listActionSongs(40)
+	app, _, tester := likedListApp(t, songs)
+	windowMode(app)
+	tester.Frame()
+
+	tester.Scroll(ui.Point{X: testWinW / 2, Y: testWinH / 2}, 0, 800)
+	tester.Frame()
+	start := app.liked.list.Offset()
+	if start <= 1 {
+		t.Fatalf("滚动没有产生位移，测不到滚离顶部：%.1f", start)
+	}
+	r, ok := tester.Find("回到顶部")
+	if !ok {
+		t.Fatalf("滚离顶部后没有回到顶部浮钮；当前帧文本：%v", tester.Texts())
+	}
+	n := len(tester.Remakes())
+	p := ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}
+	tester.PressButton(p, 0, 1)
+	if !app.hold.Load() {
+		t.Fatal("按住浮钮没有进入 hold：按压期间重建不会被压后")
+	}
+
+	// 按住期间偏移持续变化（始终 >1，atTop 布尔不变）：浮钮节点不应重挂。
+	last := start
+	for i := 1; i <= 6; i++ {
+		y := float32(start - float64(i)*30)
+		if y <= 120 {
+			y = float32(start) + float32(i)*20
+		}
+		app.liked.list.state().ScrollTo(0, y)
+		tester.Frame()
+		off := app.liked.list.Offset()
+		if off <= 1 {
+			t.Fatalf("第 %d 次改偏移后仍被夹回顶部：%.1f", i, off)
+		}
+		if off == last {
+			t.Fatalf("第 %d 次改偏移没有生效（仍为 %.1f），测不到持续滚动", i, off)
+		}
+		last = off
+		for _, rm := range tester.Remakes()[n:] {
+			if strings.Contains(rm.At, "listactions.go") && rm.Remade() {
+				t.Fatalf("按住浮钮期间滚动把浮钮重挂了（%s，%d 个节点）", rm.At, rm.Made)
+			}
+		}
+		n = len(tester.Remakes())
+	}
+
+	tester.ReleaseButton(p, 0)
+	if app.hold.Load() {
+		t.Fatal("松手后 hold 没有清掉")
+	}
+	tester.Advance(600 * time.Millisecond)
+	if first, _ := app.liked.list.Visible(); first != 0 {
+		t.Fatalf("按住浮钮期间持续滚动后松手，回到顶部没有生效：可见行首 %d", first)
+	}
+	if _, ok := tester.Find("回到顶部"); ok {
+		t.Fatal("回到顶部后浮钮应收起")
 	}
 }

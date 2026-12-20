@@ -633,6 +633,9 @@ func (a *App) barSeekInput(bar ui.Element, hits barHits) {
 			if a.PL.Duration() > 0 {
 				a.PL.SeekTo(float64(a.seekFrac))
 			}
+			// 拖进度条期间到达的歌词换行被压进 lyricDeferred；松开后补上
+			// 只重挂歌词子树的那一次（否则停手暂停时高亮会停在旧句）。
+			a.scheduleLyricDeferredFlush()
 			// 不在事件回调里立刻重建：那会把正在处理本次释放的树换掉。
 			// 下一帧再刷新即可。
 			a.animationFrame()
@@ -640,6 +643,7 @@ func (a *App) barSeekInput(bar ui.Element, hits barHits) {
 			a.hold.Store(false)
 			a.heldInvalidate.Store(false)
 			a.seekDragging.Store(false)
+			a.scheduleLyricDeferredFlush()
 			a.animationFrame()
 		}
 	})
