@@ -146,6 +146,10 @@ func hotkeyApp(t *testing.T) (*App, *fakeHotkeyRegistrar, *hotkeyEngine) {
 	app.initSignals()
 	app.settings.draftsLoaded = true
 	app.hotkeys.reg = &fakeHotkeyRegistrar{fail: map[string]error{}}
+	// 播放会安排会话防抖落盘并异步写播放历史；测试结束不关 App 的话，
+	// 这些写入会撞上 t.TempDir 的 RemoveAll（directory not empty），
+	// 会话计时器还会在清理后把目录重新建出来。
+	t.Cleanup(app.Close)
 	return app, app.hotkeys.reg.(*fakeHotkeyRegistrar), eng
 }
 

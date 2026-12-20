@@ -2834,6 +2834,11 @@ func (p *Player) Close() {
 	if eng != nil {
 		eng.Close()
 	}
+	// 历史落盘在独立 goroutine 里做：退出时必须等它收尾，否则进程先走会
+	// 丢掉刚刚播过的那一条，测试里还会和 TempDir 清理抢同一个目录。
+	if p.history != nil {
+		p.history.flush()
+	}
 	p.notifyChange()
 }
 
