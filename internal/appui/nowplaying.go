@@ -330,10 +330,6 @@ func (a *App) npTextTick(c *ui.Context) bool {
 func (a *App) nowPlaying(t *ui.Theme) {
 	cur, hasCur := a.PL.Current()
 	a.resetLyricFollowOnSongChange(lyricFollowKey(cur))
-	// 跟随动画只读一次当前偏移并把下一帧排在自己的时钟上；不要让
-	// 整个视图订阅 npScroll——布局写完 ScrollState 会在帧尾再触发一次
-	// 整页重建，新树没量过几何，之后的点击/拖动全落空。
-	ui.Untrack(func() struct{} { a.advanceLyricFollow(); return struct{}{} })
 	var coverURLs []string
 	var blurURLs []string
 	if hasCur {
@@ -431,7 +427,20 @@ func (a *App) npLyricPane(t *ui.Theme, nc npPageColors) {
 			if sig := a.lyricScaleSig; sig != nil {
 				sig.Get()
 			}
-			ui.Untrack(func() struct{} { a.lyricColumn(t, nc); return struct{}{} })
+			// lyricFrame 是歌词自己的节拍：换行/间奏/跟随落定只重挂这块，
+			// 浮层开着时也能继续更新，而根 Dynamic 不必重建。
+			if sig := a.lyricFrame; sig != nil {
+				sig.Get()
+			}
+			ui.Untrack(func() struct{} {
+				// 跟随动画只读一次当前偏移并把下一帧排在自己的时钟上；
+				// 不能让歌词 Dynamic 订阅 npScroll——布局写完 ScrollState
+				// 会在帧尾再触发一次重建，新树没量过几何，之后点击/拖动
+				// 全落空。
+				a.advanceLyricFollow()
+				a.lyricColumn(t, nc)
+				return struct{}{}
+			})
 		})
 	})
 }

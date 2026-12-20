@@ -163,7 +163,12 @@ type App struct {
 	// frame bumps on every invalidation and every frame: the whole view is
 	// one Dynamic reading it, so that the app's plain Go state drives
 	// elements as the immediate-mode view did.
-	frame          *ui.Signal[int]
+	frame *ui.Signal[int]
+	// lyricFrame 只唤醒正在播放页歌词列那个局部 ui.Dynamic：换行高亮、间奏
+	// 点、跟随落定只重挂歌词子树，不碰根 frame，锚在左栏/播放条上的 ⋮ 菜单、
+	// 音质浮窗与走带控制条因此保持原节点（不闪、按压与点击不丢）。根重建仍
+	// 在浮层开着时压后，关掉后由 flushLyricPending 补一次。
+	lyricFrame     *ui.Signal[int]
 	dirty          atomic.Bool
 	frameAsked     atomic.Bool
 	hold           atomic.Bool
@@ -189,6 +194,10 @@ type App struct {
 	// tint, comment count) held back for the same reason; a popover's own
 	// data goes through invalidateOverlayData and is not held back.
 	asyncPending atomic.Bool
+	// lyricDeferred 记下一次只重挂歌词子树的请求被按住 / 拖滚动条 / 下拉框
+	// 压后：那一刻重挂会把正在按的歌词行换掉、松手点击落空，等手势结束后的
+	// 下一拍只 bump lyricFrame 补上（不走根重建，免得又换掉刚松手的行）。
+	lyricDeferred atomic.Bool
 	// playhead is the playback position shown by bindings (the bar's time
 	// labels): the 200 ms tick updates it and repaints, without rebuilding
 	// the whole view, which would take tooltips, hovers and presses with it.
@@ -618,6 +627,9 @@ func (a *App) initSignals() {
 	if a.frame == nil {
 		a.frame = ui.NewSignal(0)
 	}
+	if a.lyricFrame == nil {
+		a.lyricFrame = ui.NewSignal(0)
+	}
 	if a.npOpen == nil {
 		a.npOpen = ui.NewSignal(false)
 	}
@@ -779,8 +791,11 @@ func (a *App) watchSelectClose(open *ui.Signal[bool]) {
 		if open.Get() {
 			return
 		}
-		if !a.drawnMenuOpen() && a.deferred.Swap(false) {
-			a.invalidate()
+		if !a.drawnMenuOpen() {
+			a.scheduleLyricDeferredFlush()
+			if a.deferred.Swap(false) {
+				a.invalidate()
+			}
 		}
 	})
 }
@@ -1569,10 +1584,12 @@ func (a *App) onTick() {
 	a.tickSyncPending.Store(true)
 	if a.lyricTickMoved(pos) {
 		a.dirty.Store(true)
+		// 换行高亮即使浮层开着也要更新歌词子树，所以待办一律记下来，在测试
+		// 帧线程上走 invalidateLyricOnView；浮层开着时顺带记 lyricPending，
+		// 让根重建继续压后到关掉再补。
+		a.tickLyricPending.Store(true)
 		if a.overlayOpen() {
 			a.lyricPending.Store(true)
-		} else {
-			a.tickLyricPending.Store(true)
 		}
 	}
 }
@@ -1824,19 +1841,33 @@ func (a *App) invalidateLyricAsync() {
 	a.invalidateLyricAsyncOnView()
 }
 
-// invalidateLyricOnView 在视图线程上决定歌词重建是压后还是立刻做。
+// invalidateLyricOnView 在视图线程上只重挂歌词子树（bump lyricFrame），不再
+// 整页重建：歌词换行/间奏变化/静默期到期都只影响歌词列，整页重建会把 ⋮ 菜单、
+// 音质详情、走带控制条一起换掉。浮层开着时根重建仍记在 lyricPending 里压后，
+// 但歌词子树照常更新——否则菜单开着歌词就停住不换行也不跟随。
 func (a *App) invalidateLyricOnView() {
 	if a.frame == nil {
 		return
 	}
 	a.dirty.Store(true)
+	// 浮层开着时只重挂歌词子树，根重建记在 lyricPending 里压后到关掉再补。
 	if a.overlayOpen() {
 		a.lyricPending.Store(true)
+		a.bumpLyricOnView()
 		return
 	}
-	a.invalidateOnView()
+	// 页面开合/标题入场期间仍在运动：不在中间重挂歌词子树，等落定后由
+	// npFinish/npTextTick 的那次重建一起补（与整页重建同一时机）。
+	if a.npAnimating.Load() {
+		a.npDirty.Store(true)
+		return
+	}
+	a.bumpLyricOnView()
 }
 
+// invalidateLyricAsyncOnView 与 invalidateLyricOnView 同一口径，只是换曲过渡
+// （文字滑动 + 封面擦入）且浮层没开时继续把跟随落定压后：那一跳不能落在
+// 蒙版中间。浮层开着时仍只 bump 歌词子树，保证菜单/浮窗不打断歌词更新。
 func (a *App) invalidateLyricAsyncOnView() {
 	if a.frame == nil {
 		return
@@ -1844,9 +1875,61 @@ func (a *App) invalidateLyricAsyncOnView() {
 	a.dirty.Store(true)
 	if a.overlayOpen() {
 		a.lyricPending.Store(true)
+		a.bumpLyricOnView()
 		return
 	}
-	a.invalidateAsyncOnView()
+	if a.npTransitioning() || a.npAnimating.Load() {
+		a.npDirty.Store(true)
+		return
+	}
+	a.bumpLyricOnView()
+}
+
+// bumpLyricOnView 只让歌词列那个局部 Dynamic 重建，不碰根 frame。按住歌词
+// 行 / 拖滚动条 / 下拉框打开期间按「按压期间不重建」压后：这里用与
+// blockPressOrMenu 同一套守卫（pressOrMenuGuard），但不设 heldInvalidate——
+// 歌词子树不是整页重建，不需要在松手时触发根重建；不然刚松手的歌词行会被
+// 整页重建换掉，点击落空。压后的那次只记 lyricDeferred，手势结束后下一拍
+// 补 bump lyricFrame。
+func (a *App) bumpLyricOnView() {
+	if a.lyricFrame == nil {
+		return
+	}
+	if press, menu := a.pressOrMenuGuard(); press || menu {
+		a.lyricDeferred.Store(true)
+		return
+	}
+	a.lyricDeferred.Store(false)
+	a.lyricFrame.Update(func(n int) int { return n + 1 })
+}
+
+// scheduleLyricDeferredFlush 把被手势/下拉框压后的歌词子树重建排到下一拍：
+// 松手时点击还要发给旧节点，不能在同一拍立刻换树。
+func (a *App) scheduleLyricDeferredFlush() {
+	if !a.lyricDeferred.Load() {
+		return
+	}
+	if !onViewThread() {
+		a.flushLyricDeferred()
+		return
+	}
+	ui.Current().After(0, a.flushLyricDeferred)
+}
+
+// flushLyricDeferred 在按住/拖滚动条/下拉框结束后补上歌词子树重建；仍被
+// 别的守卫挡着时再留到下一次手势结束。
+func (a *App) flushLyricDeferred() {
+	if !a.lyricDeferred.Load() {
+		return
+	}
+	if press, menu := a.pressOrMenuGuard(); press || menu {
+		return
+	}
+	a.lyricDeferred.Store(false)
+	if a.lyricFrame == nil {
+		return
+	}
+	a.lyricFrame.Update(func(n int) int { return n + 1 })
 }
 
 // flushLyricPending 补上被浮层压后的那次歌词重建。浮层关掉时由 View 里的
@@ -1926,28 +2009,39 @@ func (a *App) invalidateOnView() {
 	a.rebuildOnView()
 }
 
-// blockPressOrMenu 检查「按住/拖滚动条/拖着下拉菜单」三类必须保留节点的
-// 状态；命中时记下待补重建并返回 true。按住超过 10 秒视为 release 丢失
-// （节点被别的路径换掉时旧节点收不到 release）自动放行，避免界面永久锁死。
-func (a *App) blockPressOrMenu() bool {
+// pressOrMenuGuard 检查「按住/拖滚动条/拖着下拉菜单」三类必须保留节点的
+// 状态，不产生补重建副作用；blockPressOrMenu 与歌词子树的压后共用同一套判据。
+// 按住超过 10 秒视为 release 丢失（节点被别的路径换掉时旧节点收不到 release）
+// 自动放行，避免界面永久锁死。
+func (a *App) pressOrMenuGuard() (press, menu bool) {
 	if a.hold.Load() {
 		if at := a.holdAt.Load(); at != 0 && time.Since(time.Unix(0, at)) > 10*time.Second {
 			a.hold.Store(false)
 			a.holdAt.Store(0)
 		} else {
-			a.heldInvalidate.Store(true)
-			return true
+			return true, false
 		}
 	}
 	if a.seekDragging.Load() || a.barDrag.Load() {
-		a.heldInvalidate.Store(true)
-		return true
+		return true, false
 	}
 	if a.drawnMenuOpen() {
-		a.deferred.Store(true)
-		return true
+		return false, true
 	}
-	return false
+	return false, false
+}
+
+// blockPressOrMenu 检查三类必须保留节点的状态；命中时记下待补重建并返回
+// true。
+func (a *App) blockPressOrMenu() bool {
+	press, menu := a.pressOrMenuGuard()
+	if press {
+		a.heldInvalidate.Store(true)
+	}
+	if menu {
+		a.deferred.Store(true)
+	}
+	return press || menu
 }
 
 // rebuildOnView bumps the frame signal in the current handler, effect or

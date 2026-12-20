@@ -557,7 +557,11 @@ func (a *App) setHold(down bool) {
 	a.hold.Store(false)
 	if a.heldInvalidate.Swap(false) {
 		a.invalidateNow()
+		// 整页重建会连歌词子树一起刷新，被压后的那一次不用再单独补。
+		a.lyricDeferred.Store(false)
+		return
 	}
+	a.scheduleLyricDeferredFlush()
 }
 
 // setBarDrag 是 ui.OnBarDrag 的回调：指针开始/结束拖一条滚动条的滑块。
@@ -570,7 +574,10 @@ func (a *App) setBarDrag(dragging bool) {
 	}
 	if a.heldInvalidate.Swap(false) {
 		a.invalidateNow()
+		a.lyricDeferred.Store(false)
+		return
 	}
+	a.scheduleLyricDeferredFlush()
 }
 
 // rowDoubleClickWindow is how long two presses on the same row count as a
