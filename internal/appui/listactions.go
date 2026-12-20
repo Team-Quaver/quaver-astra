@@ -34,15 +34,20 @@ type listScrollAnim struct {
 }
 
 // songRowIndex 返回当前播放曲目在 songs 里的下标；不在列表里返回 -1。
-// 和 songRow 的高亮口径一致，只认 Mid：没有 Mid 的条目（例如尚未落库的
-// 本地占位）本来也无法稳定定位。
+// 身份口径与列表行共用 songListKey（网盘 CloudFileID / Mid / SongID+SongType
+// / 名称歌手）：过去只比 Mid，网盘条目 Mid 为空时明明在列表里也被判成不在，
+// 定位钮因此直接消失。
 func (a *App) songRowIndex(songs []player.Song) int {
 	cur, ok := a.PL.Current()
-	if !ok || cur.Mid == "" {
+	if !ok {
+		return -1
+	}
+	key := songListKey(cur)
+	if key == "" {
 		return -1
 	}
 	for i := range songs {
-		if songs[i].Mid == cur.Mid {
+		if songListKey(songs[i]) == key {
 			return i
 		}
 	}
@@ -111,23 +116,32 @@ func (a *App) advanceScrollTo(an *listScrollAnim, sc *ui.ScrollState) {
 	a.animationFrame()
 }
 
-// songListActions 在页面右下角铺两个圆钮。locateIndex < 0 时只留「回到顶部」，
-// atTop 为真时只留定位钮；两个都没必要时整组不建，免得空占一层命中区。
-func (a *App) songListActions(locateIndex int, atTop bool, locate, top func()) {
-	if locateIndex < 0 && atTop {
-		return
-	}
-	ui.Column().Style(s.Position(s.Absolute), s.Right(listActionRight), s.Bottom(listActionBottom), s.Gap(listActionGap), s.Align(s.End), s.ZIndex(10)).Children(func() {
-		// 回到顶部在定位钮上方：它随滚动出现/消失时，定位钮的位置不动，
-		// 不会出现「点完定位、按钮从指针下溜走」的错位。
-		if locateIndex >= 0 {
-			if !atTop {
+// songListActions 在页面右下角铺两个圆钮，并自带局部 ui.Dynamic 订阅「实际
+// 在滚的容器」的滚动位置：真实窗口里用户滚动不会整页重建，atTop 若只在整页
+// 构建时读一次，滚走之后回顶钮就一直不出现（用户反馈「不播这个歌单里的歌
+// 就看不到浮钮」）。atTop 必须读 ScrollState.Y() 而不是 Untrack 的一次性快照，
+// 这样滚动信号变化只重挂这两个按钮，不牵动整页。
+//
+// 回顶只看滚动位置；定位按 songListKey 口径判断当前曲是否在本列表，在列表里
+// 才建（不在列表就隐藏，不留点了没反应的按钮）。列表在顶部且当前曲不在列表
+// 时整组不建，免得空占一层命中区。
+func (a *App) songListActions(songs []player.Song, atTop func() bool, locate func(idx int), top func()) {
+	ui.Dynamic(func() {
+		locateIndex := a.songRowIndex(songs)
+		at := atTop()
+		if locateIndex < 0 && at {
+			return
+		}
+		ui.Column().Style(s.Position(s.Absolute), s.Right(listActionRight), s.Bottom(listActionBottom), s.Gap(listActionGap), s.Align(s.End), s.ZIndex(10)).Children(func() {
+			// 回到顶部在定位钮上方：它随滚动出现/消失时，定位钮的位置不动，
+			// 不会出现「点完定位、按钮从指针下溜走」的错位。
+			if !at {
 				a.listActionButton("toTop", "回到顶部", top)
 			}
-			a.listActionButton("locate", "定位到正在播放", locate)
-		} else if !atTop {
-			a.listActionButton("toTop", "回到顶部", top)
-		}
+			if locateIndex >= 0 {
+				a.listActionButton("locate", "定位到正在播放", func() { locate(locateIndex) })
+			}
+		})
 	})
 }
 
