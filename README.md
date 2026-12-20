@@ -22,6 +22,12 @@ Astra 名字取自《绝区零》角色耀嘉音（Astra Yao ），也可以是�
 > [!CAUTION]
 > 真爱音乐，尊重正版，音乐平台不易，该应用**不提供盗版 QQ 音乐曲目服务！**
 
+> [!CAUTION]
+> **Fuck Anthropic, BPC**：
+>
+> 本项目禁止使用 Claude 系列模型，Claude 家族 Harness 贡献，本项目有权关闭因使用 Claude 的合并请求
+>
+
 ## 构建与运行
 
 依赖：
