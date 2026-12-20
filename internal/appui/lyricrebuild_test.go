@@ -1,6 +1,8 @@
 package appui
 
 import (
+	"image/color"
+	"strconv"
 	"testing"
 	"time"
 
@@ -262,5 +264,205 @@ func TestOverlayOwnDataStillRefreshes(t *testing.T) {
 	}
 	if !app.asyncPending.Load() {
 		t.Fatal("被压后的后台回填没有记下来")
+	}
+}
+
+// TestLyricKeepsFollowingWhileOverlayOpen 守住「开着 ⋮ 菜单/音质浮窗时歌词
+// 仍然换行、高亮、自动滚到当前句」。
+//
+// 用户反馈：正在播放页开着更多菜单（或音质详情浮窗）时，歌词不再继续滚动，
+// 高亮也停在旧句。病根是歌词驱动的重建整个压在浮层关闭后（lyricPending），
+// 而「当前句变了 → 起跟随」发生在 lyricColumn 的构建里：没有构建就没有换行
+// 检测，也没有跟随目标。修法是把歌词列从整页重建里拆出来，自带局部 Dynamic
+// 和独立信号 lyricFrame；浮层开着时只 bump 这个信号重挂歌词子树，根 frame
+// 仍不重建，菜单/浮窗不闪、点击不丢；浮层关掉后照旧补一次整页重建。
+//
+// 这条测试用窗口口径（滚动不整页重建），并直接断言根 frame 不变、菜单项仍
+// 在且点得中，最后再确认歌词已跟到新的一句并滚出位移。
+func TestLyricKeepsFollowingWhileOverlayOpen(t *testing.T) {
+	eng := &seekEngine{pos: 4.5}
+	app, tester := npTestAppEngine(t, color.RGBA{R: 96, G: 148, B: 210, A: 255}, lyricFollowQRC(40), "", eng)
+	app.PL.StartTicker()
+	waitLyricIndex(t, app, 3)
+	tester.Frame()
+	settleLyricFollow(t, app, tester)
+	// 让开场/标题/跟随的收尾动画先全部落定，再切窗口口径。
+	tester.Advance(800 * time.Millisecond)
+	tester.Frame()
+	windowMode(app)
+
+	if err := tester.Click("更多操作"); err != nil {
+		t.Fatalf("打不开 ⋮ 菜单：%v", err)
+	}
+	tester.Frame()
+	if !app.npMoreOpen.Get() {
+		t.Fatal("⋮ 菜单没开")
+	}
+	frame := app.frame.Peek()
+	before := app.npScroll.Y()
+
+	// 播放推进到第 12 句（12.5s）：只走窗口线程的心跳换行路径（applyTickOnView），
+	// 不触发整页 invalidate。
+	eng.set(12.5)
+	app.PL.SeekTo(12.5 / 269)
+	app.applyTickOnView(app.PL.Position())
+	tester.Frame()
+	// 跟随动画在帧链里推进；菜单开着它也应该照常走完。
+	tester.Advance(500 * time.Millisecond)
+	tester.Frame()
+
+	if got := app.frame.Peek(); got != frame {
+		t.Fatalf("浮层开着时歌词换行重建了整页（frame %d → %d）：菜单/浮窗会被拆掉重建", frame, got)
+	}
+	if !app.npMoreOpen.Get() {
+		t.Fatal("歌词换行把 ⋮ 菜单关了")
+	}
+	if _, ok := tester.Find("同名搜索"); !ok {
+		t.Fatalf("歌词换行后菜单项消失；当前帧文本：%v", tester.Texts())
+	}
+	want := app.PL.LyricIndex(app.lyricClockAt(app.PL.Position()))
+	if app.lastLyricLine != want {
+		t.Fatalf("菜单开着时歌词高亮仍停在旧句：lastLyricLine=%d，期望 %d", app.lastLyricLine, want)
+	}
+	if app.npFollow.pending || app.npFollow.active {
+		t.Fatalf("菜单开着时歌词跟随没有走完：%+v", app.npFollow)
+	}
+	if app.npRowLine != want {
+		t.Fatalf("菜单开着时跟随目标行是 %d，期望 %d", app.npRowLine, want)
+	}
+	if after := app.npScroll.Y(); after <= before+100 {
+		t.Fatalf("菜单开着时歌词没有自动滚到当前句：Y %.1f → %.1f", before, after)
+	}
+	if _, ok := tester.Find(fmtLyricLineText(want)); !ok {
+		t.Fatalf("菜单开着时当前句没有出现在视口里；当前帧文本：%v", tester.Texts())
+	}
+	// 点菜单项照常生效：歌词子树重建没有丢掉按压/点击。
+	if err := tester.Click("同名搜索"); err != nil {
+		t.Fatalf("歌词换行后点不到菜单项：%v", err)
+	}
+	tester.Frame()
+	if got := app.Router.Path(); got != "/search" {
+		t.Fatalf("歌词子树重建后菜单项点击落空：path=%q，期望 /search", got)
+	}
+}
+
+// fmtLyricLineText 给出 lyricFollowQRC 里第 idx 句（从 0 起）的文本。
+func fmtLyricLineText(idx int) string {
+	return "第" + strconv.Itoa(idx+1) + "句"
+}
+
+// TestLyricSubtreeRebuildHeldDuringPress 守住「按住歌词行时歌词子树重建要
+// 压后」：那一刻重挂歌词树会把指针下的行换掉，松手的点击（跳转到该句）
+// 就落空；压后的更新要在手势结束后补上，不能永远停在旧高亮。
+func TestLyricSubtreeRebuildHeldDuringPress(t *testing.T) {
+	eng := &seekEngine{pos: 4.5}
+	app, tester := npTestAppEngine(t, color.RGBA{R: 96, G: 148, B: 210, A: 255}, lyricFollowQRC(40), "", eng)
+	app.PL.StartTicker()
+	waitLyricIndex(t, app, 3)
+	tester.Frame()
+	settleLyricFollow(t, app, tester)
+	tester.Advance(800 * time.Millisecond)
+	tester.Frame()
+	windowMode(app)
+
+	r := mustFind(t, tester, "第6句")
+	p := ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}
+	tester.PressButton(p, 0, 1)
+	before := app.lyricFrame.Peek()
+	frame := app.frame.Peek()
+	app.invalidateLyricOnView()
+	if got := app.lyricFrame.Peek(); got != before {
+		t.Fatalf("按住歌词行时歌词子树被重挂了（lyricFrame %d → %d）：按下的行会被换掉", before, got)
+	}
+	if got := app.frame.Peek(); got != frame {
+		t.Fatalf("按住歌词行时触发了整页重建（frame %d → %d）", frame, got)
+	}
+	tester.ReleaseButton(p, 0)
+	if got := app.PL.Position(); got < 5.5 || got > 6.5 {
+		t.Fatalf("按住歌词行期间来了歌词更新，松手后点击落空：位置停在 %.2f，期望跳到第6句 6s 附近", got)
+	}
+	tester.Frame()
+	if got := app.lyricFrame.Peek(); got == before {
+		t.Fatal("松手后没有补上被压后的歌词子树重建")
+	}
+}
+
+// TestLyricCatchUpAfterSeekDragEnds 守住「拖进度条期间被压后的歌词子树更新，
+// 松开/取消后要补上」。
+//
+// 用户反馈：拖进度条时歌词换行被压后，松手（或系统取消手势）后高亮仍停在
+// 旧句，拖完暂停就再也不动。病根是 seekDragging 期间 bumpLyricOnView 只把
+// 重建记进 lyricDeferred，而 playerbar 的 PointerRelease/PointerCancel 清
+// seekDragging 后没有调 scheduleLyricDeferredFlush。修法是在这两处补上，
+// 并按手势结束后的下一拍只补一次歌词子树重建。这条测试断言拖动期间不重建、
+// 结束 lyricFrame 前进且高亮跟到当前句。
+func TestLyricCatchUpAfterSeekDragEnds(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cancel bool
+	}{
+		{"松开", false},
+		{"取消", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eng := &seekEngine{pos: 4.5}
+			// 120 句足够覆盖播放条中段（30%）松手后的落点（约 80s），
+			// 释放按正常进度条手势走，不去压左侧控件区。
+			app, tester := npTestAppEngine(t, color.RGBA{R: 96, G: 148, B: 210, A: 255}, lyricFollowQRC(120), "", eng)
+			app.PL.StartTicker()
+			waitLyricIndex(t, app, 3)
+			tester.Frame()
+			settleLyricFollow(t, app, tester)
+			tester.Advance(800 * time.Millisecond)
+			tester.Frame()
+			windowMode(app)
+
+			r := mustFind(t, tester, "播放进度")
+			y := r.Y + r.H/2
+			dur := app.PL.Duration()
+			if dur <= 0 {
+				dur = 269
+			}
+			const targetPos = 12.5
+			p := ui.Point{X: r.X + r.W*0.30, Y: y}
+			tester.PressButton(p, 0, 1)
+			if !app.seekDragging.Load() {
+				t.Fatal("按在播放条上没有进入拖动状态")
+			}
+			before := app.lyricFrame.Peek()
+
+			// 拖动期间播放推进到第 12 句：歌词换行被 seekDragging 压后。
+			eng.set(targetPos)
+			app.PL.SeekTo(targetPos / dur)
+			app.applyTickOnView(targetPos)
+			tester.Frame()
+			if got := app.lyricFrame.Peek(); got != before {
+				t.Fatalf("拖进度条期间歌词子树被重挂了（lyricFrame %d → %d）", before, got)
+			}
+
+			if tc.cancel {
+				tester.CancelPress()
+			} else {
+				tester.ReleaseButton(p, 0)
+			}
+			if app.seekDragging.Load() {
+				t.Fatal("拖动结束后 seekDragging 仍为 true")
+			}
+			tester.Frame()
+			if got := app.lyricFrame.Peek(); got <= before {
+				t.Fatalf("拖动结束后没有补上被压后的歌词子树重建（lyricFrame %d → %d）", before, got)
+			}
+			for i := 0; i < 150 && (app.npFollow.pending || app.npFollow.active); i++ {
+				tester.Advance(16 * time.Millisecond)
+			}
+			tester.Frame()
+			want := app.PL.LyricIndex(app.lyricClockAt(app.PL.Position()))
+			if app.lastLyricLine != want {
+				t.Fatalf("拖动结束后歌词高亮停在旧句：lastLyricLine=%d，期望 %d", app.lastLyricLine, want)
+			}
+			if app.npRowLine != want {
+				t.Fatalf("拖动结束后跟随目标行是 %d，期望 %d", app.npRowLine, want)
+			}
+		})
 	}
 }

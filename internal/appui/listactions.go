@@ -34,15 +34,20 @@ type listScrollAnim struct {
 }
 
 // songRowIndex 返回当前播放曲目在 songs 里的下标；不在列表里返回 -1。
-// 和 songRow 的高亮口径一致，只认 Mid：没有 Mid 的条目（例如尚未落库的
-// 本地占位）本来也无法稳定定位。
+// 身份口径与列表行共用 songListKey（网盘 CloudFileID / Mid / SongID+SongType
+// / 名称歌手）：过去只比 Mid，网盘条目 Mid 为空时明明在列表里也被判成不在，
+// 定位钮因此直接消失。
 func (a *App) songRowIndex(songs []player.Song) int {
 	cur, ok := a.PL.Current()
-	if !ok || cur.Mid == "" {
+	if !ok {
+		return -1
+	}
+	key := songListKey(cur)
+	if key == "" {
 		return -1
 	}
 	for i := range songs {
-		if songs[i].Mid == cur.Mid {
+		if songListKey(songs[i]) == key {
 			return i
 		}
 	}
@@ -111,23 +116,112 @@ func (a *App) advanceScrollTo(an *listScrollAnim, sc *ui.ScrollState) {
 	a.animationFrame()
 }
 
-// songListActions 在页面右下角铺两个圆钮。locateIndex < 0 时只留「回到顶部」，
-// atTop 为真时只留定位钮；两个都没必要时整组不建，免得空占一层命中区。
-func (a *App) songListActions(locateIndex int, atTop bool, locate, top func()) {
-	if locateIndex < 0 && atTop {
+// deferredBoolSignal 是一次被按住 / 拖滚动条 / 下拉框压后的布尔信号翻转。
+type deferredBoolSignal struct {
+	sig   *ui.Signal[bool]
+	value bool
+}
+
+// listAtTopSignal 取页面持久的「浮钮是否在顶部」布尔信号：首次按当前滚动
+// 位置初始化，避免进页第一帧闪一下多余的按钮。
+func (a *App) listAtTopSignal(p **ui.Signal[bool], atTop func() bool) *ui.Signal[bool] {
+	if *p == nil {
+		*p = ui.NewSignal(ui.Untrack(atTop))
+	}
+	return *p
+}
+
+// trackListAtTop 在页面侧订阅实际在滚的容器偏移，但只在 atTop 布尔值真正
+// 翻转时才写信号。浮钮的局部 Dynamic 只订阅这个布尔信号，偏移每帧变化不会
+// 反复重挂按钮节点——用户按住浮钮（或正在跑定位缓动）时节点才不会被换掉。
+func (a *App) trackListAtTop(sig *ui.Signal[bool], atTop func() bool) {
+	ui.Effect(func() {
+		if sig == nil {
+			return
+		}
+		a.setListAtTop(sig, atTop())
+	})
+}
+
+// setListAtTop 只在布尔值变化时写信号；按住 / 拖滚动条 / 下拉框期间压后并
+// 记下最后一次翻转，手势结束后的下一拍只补写一次这个布尔信号（见
+// scheduleListTopFlush），不走根重建，免得松手点击被换树吃掉。
+func (a *App) setListAtTop(sig *ui.Signal[bool], value bool) {
+	if sig == nil || sig.Peek() == value {
 		return
 	}
-	ui.Column().Style(s.Position(s.Absolute), s.Right(listActionRight), s.Bottom(listActionBottom), s.Gap(listActionGap), s.Align(s.End), s.ZIndex(10)).Children(func() {
-		// 回到顶部在定位钮上方：它随滚动出现/消失时，定位钮的位置不动，
-		// 不会出现「点完定位、按钮从指针下溜走」的错位。
-		if locateIndex >= 0 {
-			if !atTop {
+	if press, menu := a.pressOrMenuGuard(); press || menu {
+		a.listTopMu.Lock()
+		a.listTopPending = &deferredBoolSignal{sig: sig, value: value}
+		a.listTopMu.Unlock()
+		a.listTopPendingOK.Store(true)
+		return
+	}
+	a.listTopMu.Lock()
+	a.listTopPending = nil
+	a.listTopMu.Unlock()
+	a.listTopPendingOK.Store(false)
+	sig.Set(value)
+}
+
+// scheduleListTopFlush 把被手势/下拉框压后的布尔翻转排到下一拍。
+func (a *App) scheduleListTopFlush() {
+	if !a.listTopPendingOK.Load() {
+		return
+	}
+	if !onViewThread() {
+		a.flushListTop()
+		return
+	}
+	ui.Current().After(0, a.flushListTop)
+}
+
+// flushListTop 在按住 / 拖滚动条 / 下拉框结束后补写一次被压后的布尔信号；
+// 仍被别的守卫挡着时留到下一次手势结束。
+func (a *App) flushListTop() {
+	if !a.listTopPendingOK.Load() {
+		return
+	}
+	if press, menu := a.pressOrMenuGuard(); press || menu {
+		return
+	}
+	a.listTopMu.Lock()
+	p := a.listTopPending
+	a.listTopPending = nil
+	a.listTopPendingOK.Store(false)
+	a.listTopMu.Unlock()
+	if p != nil && p.sig != nil && p.sig.Peek() != p.value {
+		p.sig.Set(p.value)
+	}
+}
+
+// songListActions 在页面右下角铺两个圆钮。浮钮的局部 ui.Dynamic 只订阅页面
+// 侧的 atTop 布尔信号（见 trackListAtTop），不再直接读 ScrollState.Y()：
+// 偏移逐帧变化不会重挂按钮节点，只有「是否在顶部」真正翻转时才增减按钮。
+//
+// 回顶只看滚动位置；定位按 songListKey 口径判断当前曲是否在本列表，在列表里
+// 才建（不在列表就隐藏，不留点了没反应的按钮）。列表在顶部且当前曲不在列表
+// 时整组不建，免得空占一层命中区。
+func (a *App) songListActions(songs []player.Song, atTop *ui.Signal[bool], locate func(idx int), top func()) {
+	ui.Dynamic(func() {
+		locateIndex := a.songRowIndex(songs)
+		at := true
+		if atTop != nil {
+			at = atTop.Get()
+		}
+		if locateIndex < 0 && at {
+			return
+		}
+		ui.Column().Style(s.Position(s.Absolute), s.Right(listActionRight), s.Bottom(listActionBottom), s.Gap(listActionGap), s.Align(s.End), s.ZIndex(10)).Children(func() {
+			// 回到顶部在定位钮上方：它随滚动出现/消失时，定位钮的位置不动，
+			// 不会出现「点完定位、按钮从指针下溜走」的错位。
+			if !at {
 				a.listActionButton("toTop", "回到顶部", top)
 			}
-			a.listActionButton("locate", "定位到正在播放", locate)
-		} else if !atTop {
-			a.listActionButton("toTop", "回到顶部", top)
-		}
+			if locateIndex >= 0 {
+				a.listActionButton("locate", "定位到正在播放", func() { locate(locateIndex) })
+			}
+		})
 	})
 }
 
@@ -147,6 +241,7 @@ func (a *App) listActionButton(icon, label string, onClick func()) {
 	b.Material(navFrost{blur: 12, tint: tint})
 	b.Style(s.Shadow(s.BoxShadow{X: 0, Y: 8, Blur: 22, Spread: 0, Color: s.RGBA(0, 0, 0, 0.22)}))
 
+	b = a.keepPress(b)
 	b.OnClick(func() {
 		onClick()
 	})

@@ -151,6 +151,9 @@ type songListState struct {
 	// scrollAnim 是本页自己驱动的平滑滚动：ListState.ScrollTo 按行瞬跳，
 	// 定位/回顶要按像素缓动，见 listactions.go。
 	scrollAnim listScrollAnim
+	// listActionsAtTop 是右下角浮钮的「是否在顶部」布尔信号：只在布尔翻转时
+	// 写它，偏移逐帧变化不重挂按钮节点（见 listactions.go: trackListAtTop）。
+	listActionsAtTop *ui.Signal[bool]
 }
 
 // songList 渲染歌曲列表（虚拟化 + 滚到尾部自动翻页）。
@@ -556,8 +559,20 @@ func (a *App) setHold(down bool) {
 	a.holdAt.Store(0)
 	a.hold.Store(false)
 	if a.heldInvalidate.Swap(false) {
-		a.invalidateNow()
+		// 松手后的点击还在本次事件里派发：把压后的整页重建排到下一拍，
+		// 免得先把按下的节点换掉、点击落空（浮钮/播放条按钮都靠这条）。
+		if onViewThread() {
+			ui.Current().After(0, a.invalidateNow)
+		} else {
+			a.invalidateNow()
+		}
+		// 整页重建会连歌词子树一起刷新，被压后的那一次不用再单独补。
+		a.lyricDeferred.Store(false)
+		a.scheduleListTopFlush()
+		return
 	}
+	a.scheduleLyricDeferredFlush()
+	a.scheduleListTopFlush()
 }
 
 // setBarDrag 是 ui.OnBarDrag 的回调：指针开始/结束拖一条滚动条的滑块。
@@ -570,7 +585,12 @@ func (a *App) setBarDrag(dragging bool) {
 	}
 	if a.heldInvalidate.Swap(false) {
 		a.invalidateNow()
+		a.lyricDeferred.Store(false)
+		a.scheduleListTopFlush()
+		return
 	}
+	a.scheduleLyricDeferredFlush()
+	a.scheduleListTopFlush()
 }
 
 // rowDoubleClickWindow is how long two presses on the same row count as a
