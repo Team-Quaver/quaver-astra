@@ -328,6 +328,11 @@ func (a *App) npTextTick(c *ui.Context) bool {
 // 留下一份正在淡出的旧副本。npStep 按帧时钟推进进度并写进 npKSig，这里只
 // 用 LiveOpacity/LivePose 读它：动画期间只重绘、不重建整页。
 func (a *App) nowPlaying(t *ui.Theme) {
+	// 每趟重建先清拖拽层悬停标记：MyGo 的 moveHover 对已销毁节点直接跳过，
+	// 旧拖拽层被换掉时收不到 OnHover(false)，光靠回调可能把 true 留在原地，
+	// 之后按标签/关闭键会被误当成按在纯拖拽层上而跳过 setHold。指针仍停在
+	// 拖拽层上时，本帧末尾的 rehover 会给新节点补一次 OnHover(true)。
+	a.npDragHover = false
 	cur, hasCur := a.PL.Current()
 	a.resetLyricFollowOnSongChange(lyricFollowKey(cur))
 	var coverURLs []string
@@ -362,7 +367,13 @@ func (a *App) nowPlaying(t *ui.Theme) {
 
 		// 整页可拖窗口：正在播放页盖住了顶栏，没有这一层用户就无法拖动
 		// 无边框窗口。标签与关闭键晚建，盖在拖拽层之上。
-		ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Height(48)).DragWindow()
+		//
+		// OnHover 只为告诉根 ObserveInput「这次按下落在纯拖拽层上」：它不设
+		// flagClickable，不参与 DragWindow 的 flags 判定（只认 flagDragWindow），
+		// 所以拖窗口照常；指针移进标签/关闭键时它们是最上层，拖拽层的悬停
+		// 会立刻退出，按控件仍会正常占用整树。
+		dragLayer := ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Height(48)).DragWindow()
+		dragLayer.OnHover(func(in bool) { a.npDragHover = in })
 		a.npTopControls(nc)
 	})
 }
@@ -1064,14 +1075,16 @@ func (a *App) lyricList(n, cur int, row func(int)) ui.Element {
 			a.npListRect = b
 			a.npList.viewport = b.H
 		}
-		// 拖动滚动条不经过 OnScroll：布局把偏移写回之后，和建视图时的
-		// 快照比一下，差了就是用户滚的。跟随自己写的偏移不计（npWrote）。
+		// 键盘滚动/拖动滚动条不经过 OnScroll：布局把偏移写回之后，和建视图
+		// 时的快照比一下，差了就是用户滚的。跟随自己写的偏移不计（npWrote）；
+		// 滚动范围（MaxY，行高/换行/间奏点变化会引起）也变了则可能是布局
+		// 钳位（含 followEnd 对齐末端），那是非用户输入，不能误判成暂停。
 		if !a.npFollow.active && !a.npFollow.pending && !a.npWrote && a.npScrollSeenOK {
-			y := a.npScroll.Y()
-			if d := y - a.npScrollSeen; d > 0.5 || d < -0.5 {
+			y, maxY := a.npScroll.Y(), a.npScroll.MaxY()
+			if d := y - a.npScrollSeen; (d > 0.5 || d < -0.5) && maxY == a.npScrollMaxSeen {
 				a.pauseLyricFollow(c.Now())
 			}
-			a.npScrollSeen = y
+			a.npScrollSeen, a.npScrollMaxSeen = y, maxY
 		}
 	})
 	if f := &a.npFollow; f.pending && f.line == cur && !f.seen {

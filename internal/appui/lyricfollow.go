@@ -125,7 +125,11 @@ func (a *App) advanceLyricFollow() {
 			a.npScrollAbsorb = false
 		}
 	case !own && a.npScrollSeenOK:
-		if d := a.npScroll.Y() - a.npScrollSeen; d > 0.5 || d < -0.5 {
+		// 偏移差了不一定是用户滚的：行高/换行/间奏点变化会让内容高度和
+		// 可滚范围（MaxY）跟着变，布局会把旧偏移钳回新范围（或在末端把
+		// 跟随末端对齐），差值不能当成用户滚动去开 3s 静默期。只有滚动
+		// 范围没变时的偏移变化（滚轮之外的键盘滚动、滚动条拖动）才算。
+		if d := a.npScroll.Y() - a.npScrollSeen; (d > 0.5 || d < -0.5) && a.npScroll.MaxY() == a.npScrollMaxSeen {
 			a.pauseLyricFollow(now)
 		}
 	}
@@ -165,7 +169,7 @@ func (a *App) advanceLyricFollow() {
 	}
 
 	if !f.active {
-		a.npScrollSeen, a.npScrollSeenOK = a.npScroll.Y(), true
+		a.npScrollSeen, a.npScrollSeenOK, a.npScrollMaxSeen = a.npScroll.Y(), true, a.npScroll.MaxY()
 		return
 	}
 	// 动画由 npFollowStep 按帧推进：它只往 npScroll 写偏移，视图不重建。
@@ -196,7 +200,7 @@ func (a *App) npFollowStep() {
 		// 末句的目标本来就越界，夹回来的差值不能被当成用户滚动。
 		a.npFollowSettle = false
 		f.active = false
-		a.npScrollSeen, a.npScrollSeenOK = a.npScroll.Y(), true
+		a.npScrollSeen, a.npScrollSeenOK, a.npScrollMaxSeen = a.npScroll.Y(), true, a.npScroll.MaxY()
 		a.npWrote = true
 		if a.npRowRect.H > 0 {
 			a.npRowRect.Y = a.npLyricFocusY(a.npListRect) - a.npRowRect.H/2
@@ -247,7 +251,7 @@ func (a *App) resetLyricFollowOnSongChange(key string) {
 	// 新状态从 Y=0 起步，列表重新绑定它的那一帧就在顶部，不需要跨帧等待；
 	// 队列占着右栏/正在播放页关着时同样成立，新列表绑定时直接是 0。
 	a.npScroll = ui.NewScrollState()
-	a.npScrollSeen, a.npScrollSeenOK = 0, true
+	a.npScrollSeen, a.npScrollSeenOK, a.npScrollMaxSeen = 0, true, 0
 	a.npScrollAbsorb, a.npWrote = false, false
 	a.npResume, a.npSnapAt = false, time.Time{}
 	a.npRowLine, a.npRowRect = -1, ui.Rect{}

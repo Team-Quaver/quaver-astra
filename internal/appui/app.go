@@ -329,6 +329,7 @@ type App struct {
 	// （滚轮、拖动滚动条）造成的位移；npScrollAbsorb 是「下一帧的偏移
 	// 是我们自己滚的」，不计为用户滚动。
 	npScrollSeen     float32
+	npScrollMaxSeen  float32 // 记下 npScrollSeen 时的可滚上限 MaxY，用来认出布局钳位
 	npScrollSeenOK   bool
 	npScrollAbsorb   bool
 	npScrollAbsorbAt time.Time
@@ -352,6 +353,13 @@ type App struct {
 	// 阅读）；不暂停换行自动跟随——跟随只在用户自行滚动后的静默期暂停。
 	// 见 lyricfollow.go。
 	npLyricHover bool
+	// npDragHover：指针正停在正在播放页顶部的窗口拖拽层上（且没落在它上面
+	// 的标签/关闭键等控件）。根 ObserveInput 在按下时据此跳过 setHold：
+	// DragWindow 只带 flagDragWindow，引擎不会为它记录 pressed，也不派发
+	// release；若把它当成「按住节点」占用整树，拖动期间歌词换行/跟随会被
+	// 一直压后，松手才整段补上，甚至会因丢 release 卡住 10 秒。见
+	// nowPlaying 的拖拽层与 mainView 的 ObserveInput。
+	npDragHover bool
 	// npLyricHoverSig 是 npLyricHover 的信号镜像：歌词行的模糊量是响应式
 	// 样式，订阅它。悬停进出因此只重算这些行的样式，不重建整棵视图——重建
 	// 会换掉指针下面的节点，tooltip 与悬停底色跟着闪一次（见 lyricHover）。
@@ -1165,7 +1173,11 @@ func (a *App) mainView(t *ui.Theme) {
 	}).ObserveInput(func(ev ui.InputEvent) {
 		switch ev.Kind {
 		case ui.InputPointerDown:
-			if pressOwnsTree(ev.Button, ev.Mods) {
+			// 顶部拖拽层不占用整树：引擎的 DragWindow 路径不记录 pressed、
+			// 也不会派发 release，按住守卫只会在整段拖动里把歌词子树（含
+			// 换行跟随）压后，松手后才一次性跳回当前句；丢 release 时还会
+			// 卡到 holdTimeout。窗口拖动不需要节点留活——它由系统接管。
+			if pressOwnsTree(ev.Button, ev.Mods) && !a.npDragHover {
 				a.setHold(true)
 			}
 		case ui.InputPointerUp:
@@ -1184,6 +1196,7 @@ func (a *App) mainView(t *ui.Theme) {
 			} else {
 				// 歌词列表不在树上：悬停标记跟着清，否则「不模糊」会一直挂着。
 				a.npLyricHover = false
+				a.npDragHover = false
 				a.npCoverIdle()
 			}
 		})
