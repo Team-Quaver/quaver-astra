@@ -1020,7 +1020,10 @@ func (a *App) lyricList(n, cur int, row func(int)) ui.Element {
 	}
 	a.npList.rowH = 44
 	topPad, bottomPad := a.npListPadding()
-	el := ui.ScrollView().Style(style.Grow(1), style.Padding(topPad, 0, bottomPad, 0)).TrackScroll(a.npScroll)
+	// 歌词是自动跟随滚动的，滚动条只是噪点，还会在指针经过右缘时冒出来抢走
+	// 按压（系统开了 AlwaysShowScrollbars 时更是常驻）。隐藏滚动条与命中区，
+	// 滚轮 / ScrollTo / 键盘仍可滚。
+	el := ui.ScrollView().Style(style.Grow(1), style.Padding(topPad, 0, bottomPad, 0)).TrackScroll(a.npScroll).Scrollbars(false)
 	// 指针停在歌词上只撤销模糊；自动跟随不中断，只有用户自己滚动才暂停。
 	el.OnHover(func(in bool) { a.lyricHover(in) })
 	el.Children(func() {
