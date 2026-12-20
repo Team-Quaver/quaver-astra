@@ -174,6 +174,10 @@ type App struct {
 	hold           atomic.Bool
 	holdAt         atomic.Int64 // 最近一次按住时刻（unix nano）：丢 release 时让守卫自动过期
 	heldInvalidate atomic.Bool
+	// heldRetryMu/heldRetryStop 保护压后重建的唯一一支单次重试定时器
+	// （见 armHeldRetry）：重复 invalidation 共用同一支，不叠定时器风暴。
+	heldRetryMu   sync.Mutex
+	heldRetryStop func()
 	// barDrag：指针正在拖某条滚动条的滑块。拖动期间引擎把偏移写在滚动
 	// 容器自己的节点上，而视图重建会把那个节点换掉——拖动随之被打断
 	// （表现就是「滚动条拖起来卡手」：封面一张张加载完就重建一次，拖一次
@@ -845,12 +849,7 @@ func (a *App) signalChangedOnView() {
 		return
 	}
 	a.dirty.Store(true)
-	if a.hold.Load() || a.seekDragging.Load() || a.barDrag.Load() {
-		a.heldInvalidate.Store(true)
-		return
-	}
-	if a.drawnMenuOpen() {
-		a.deferred.Store(true)
+	if a.blockPressOrMenu() {
 		return
 	}
 	a.rebuildOnView()
@@ -1125,6 +1124,25 @@ func (a *App) viewBody() {
 	}
 }
 
+// pressOwnsTreeOn 判断这次按下是否由应用接管「按住期间不重建」的守卫。
+// MyGo 的 pointerDown 只在主键按下时记 pressed 并派发抬起；次键/中键按下会
+// 直接弹菜单或 return，macOS 的 Ctrl+主键同理，抬起回不到窗口。若对它们置
+// hold，后续回填会被永久压后（刚打开时右键跳歌手/专辑/歌单，目标页一直转圈）。
+// 平台单独传参，便于在没有 macOS 构建的测试里钉住这条引擎口径。
+func pressOwnsTreeOn(goos string, button int, mods ui.Modifiers) bool {
+	if button != 0 {
+		return false
+	}
+	if goos == "darwin" && mods&ui.Ctrl != 0 {
+		return false
+	}
+	return true
+}
+
+func pressOwnsTree(button int, mods ui.Modifiers) bool {
+	return pressOwnsTreeOn(runtime.GOOS, button, mods)
+}
+
 // mainView 建主界面（顶栏、路由页、播放条）。启动画面的最后阶段也会调用
 // 它，让淡出露出的是已经建好的界面，而不是空底色。见 viewBody。
 func (a *App) mainView(t *ui.Theme) {
@@ -1133,17 +1151,23 @@ func (a *App) mainView(t *ui.Theme) {
 	// 根 Column 的 OnPointer 收不到子控件上的按压（引擎只派发给命中的节点）；
 	// ObserveInput 在捕获阶段看见窗口内任意位置的按下/抬起/cancel，节点被
 	// 重建掉也不会漏掉 release，保证 a.hold 不会永久卡住。
+	// 只有主键按下才占树：次键/中键与 macOS Ctrl+主键在引擎里直接弹菜单，
+	// 不给抬起；抬起/取消仍然无条件放行，免得任何路径漏清 hold。
 	root.OnPointer(func(ev ui.PointerEvent) {
 		switch ev.Kind {
 		case ui.PointerPress:
-			a.setHold(true)
+			if pressOwnsTree(ev.Button, ev.Mods) {
+				a.setHold(true)
+			}
 		case ui.PointerRelease, ui.PointerCancel:
 			a.setHold(false)
 		}
 	}).ObserveInput(func(ev ui.InputEvent) {
 		switch ev.Kind {
 		case ui.InputPointerDown:
-			a.setHold(true)
+			if pressOwnsTree(ev.Button, ev.Mods) {
+				a.setHold(true)
+			}
 		case ui.InputPointerUp:
 			a.setHold(false)
 		}
@@ -2016,13 +2040,31 @@ func (a *App) invalidateOnView() {
 	a.rebuildOnView()
 }
 
+const (
+	// holdTimeout：按住超过 10 秒视为 release 丢失（节点被别的路径换掉时旧
+	// 节点收不到 release）自动放行，避免界面永久锁死。
+	holdTimeout = 10 * time.Second
+	// heldRetryDelay：被按住/拖动压后的重建按这个节拍重查守卫。真按住/拖动
+	// 期间绝不重建；守卫解除或 hold 过期后由最后一次重试把 heldInvalidate 补上。
+	heldRetryDelay = time.Second
+)
+
+// viewNow 取视图所在窗口的时钟：窗口里接近真实时间，Tester 里跟随 Advance
+// 推进。hold 的过期判定与重试定时器必须用同一只时钟，否则测试里用 Advance
+// 推不动过期。窗口尚未建（或纯逻辑单测）时退回真实时间，保持原口径。
+func (a *App) viewNow() time.Time {
+	if c := a.viewCtx.Load(); c != nil {
+		return c.Now()
+	}
+	return time.Now()
+}
+
 // pressOrMenuGuard 检查「按住/拖滚动条/拖着下拉菜单」三类必须保留节点的
 // 状态，不产生补重建副作用；blockPressOrMenu 与歌词子树的压后共用同一套判据。
-// 按住超过 10 秒视为 release 丢失（节点被别的路径换掉时旧节点收不到 release）
-// 自动放行，避免界面永久锁死。
+// 按住超过 holdTimeout 视为 release 丢失自动放行，避免界面永久锁死。
 func (a *App) pressOrMenuGuard() (press, menu bool) {
 	if a.hold.Load() {
-		if at := a.holdAt.Load(); at != 0 && time.Since(time.Unix(0, at)) > 10*time.Second {
+		if at := a.holdAt.Load(); at != 0 && a.viewNow().Sub(time.Unix(0, at)) > holdTimeout {
 			a.hold.Store(false)
 			a.holdAt.Store(0)
 		} else {
@@ -2044,11 +2086,54 @@ func (a *App) blockPressOrMenu() bool {
 	press, menu := a.pressOrMenuGuard()
 	if press {
 		a.heldInvalidate.Store(true)
+		a.armHeldRetry()
 	}
 	if menu {
 		a.deferred.Store(true)
 	}
 	return press || menu
+}
+
+// armHeldRetry 保证同一时刻只挂一支单次重试定时器：被压后的重建不能只等
+// 松手，抬起一旦丢失（例如右键菜单吃掉抬起、hold 一直为真），heldInvalidate
+// 就再也没人补，目标页会永远停在 spinner。重复 invalidation 共用这一支，
+// 不叠定时器风暴；到点只重查守卫，不直接重建。
+func (a *App) armHeldRetry() {
+	a.heldRetryMu.Lock()
+	defer a.heldRetryMu.Unlock()
+	if a.heldRetryStop != nil {
+		return
+	}
+	if onViewThread() {
+		a.heldRetryStop = ui.Current().After(heldRetryDelay, a.retryHeldInvalidate)
+		return
+	}
+	// 测试里常从 Tester 帧外直接 state 写后 invalidate，此时没有当前窗口
+	// 上下文；拿 View 存下的上下文排进同一只 Tester 时钟，Advance 能推进。
+	c := a.viewCtx.Load()
+	if c == nil {
+		return
+	}
+	a.heldRetryStop = c.After(heldRetryDelay, a.retryHeldInvalidate)
+}
+
+// retryHeldInvalidate 是压后重建的单次重试：守卫仍生效就再挂下一次，绝不
+// 在真按住/真拖动期间重建；守卫解除或 hold 过期后把这次重建补上。
+func (a *App) retryHeldInvalidate() {
+	a.heldRetryMu.Lock()
+	a.heldRetryStop = nil
+	a.heldRetryMu.Unlock()
+	if !a.heldInvalidate.Load() {
+		return
+	}
+	if press, menu := a.pressOrMenuGuard(); press || menu {
+		a.armHeldRetry()
+		return
+	}
+	if !a.heldInvalidate.Swap(false) {
+		return
+	}
+	a.invalidateOnView()
 }
 
 // rebuildOnView bumps the frame signal in the current handler, effect or

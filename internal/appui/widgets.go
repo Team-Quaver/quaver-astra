@@ -552,7 +552,7 @@ func (a *App) keepPress(el ui.Element) ui.Element {
 // release only when an invalidation waited for it.
 func (a *App) setHold(down bool) {
 	if down {
-		a.holdAt.Store(time.Now().UnixNano())
+		a.holdAt.Store(a.viewNow().UnixNano())
 		a.hold.Store(true)
 		return
 	}
