@@ -2,8 +2,6 @@
 
 package appui
 
-func silenceAppIndicatorDeprecationWarning() {}
-
 // macOS and Windows tray backends report the actual menu bar/taskbar
 // appearance through Tray.Dark, so these fallbacks are never reached.
 func trayReportsShellAppearance() bool { return true }

@@ -97,7 +97,6 @@ func (a *App) buildTrayMenu() (*mygo.Menu, *trayMenu) {
 // setupTray 创建托盘。Linux 缺少 AppIndicator 时只记录告警，不影响主窗口；
 // 播放控制仍可从播放条使用。
 func (a *App) setupTray() {
-	silenceAppIndicatorDeprecationWarning()
 	root, menu := a.buildTrayMenu()
 	if !trayReportsShellAppearance() {
 		a.refreshTrayDesktopAppearance()
