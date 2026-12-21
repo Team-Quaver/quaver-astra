@@ -27,7 +27,10 @@ type cloudState struct {
 	reloadPending bool
 	err           string
 
-	items  []backend.CloudItem
+	items []backend.CloudItem
+	// songs 是 items 的播放器曲目缓存：条目回填时一次转换好，视图每帧
+	// 直接用，避免每帧对整库重复 cloudSong。与 items 同下标平行。
+	songs  []player.Song
 	stats  backend.CloudStats
 	scrape backend.CloudScrapeState
 
@@ -44,7 +47,9 @@ type cloudState struct {
 	tokenDraft *ui.Signal[string]
 
 	scrapePolling bool
-	list          listState
+	// list 复用歌曲列表那套虚拟列表状态（行高见 cloudRowHeight），
+	// 定位/回顶才能走同一份 listState 缓动与浮钮口径。
+	list songListState
 
 	// 手动编辑曲目信息（后端 /cloud/meta/set，编辑后刮削不再覆盖）。
 	edit cloudEditState
@@ -74,57 +79,92 @@ func newCloudEditState(key, title, artist, album string) cloudEditState {
 	}
 }
 
+// setItems 在条目回填处同步更新播放器曲目缓存，视图里不再每帧全量转换。
+func (st *cloudState) setItems(items []backend.CloudItem) {
+	st.items = items
+	songs := make([]player.Song, len(items))
+	for i := range items {
+		songs[i] = cloudSong(items[i])
+	}
+	st.songs = songs
+}
+
+// syncSongs 返回与 items 对齐的曲目缓存。正常路径由 setItems 维护；直接
+// 塞 items 的测试/旧路径在长度不一致时补建一次。
+func (st *cloudState) syncSongs() []player.Song {
+	if len(st.songs) != len(st.items) {
+		st.setItems(st.items)
+	}
+	return st.songs
+}
+
 func (a *App) cloudView() {
 	st := &a.cloud
 	a.ensureCloud()
+	songs := st.syncSongs()
 
-	a.pageEnter(ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24), style.Gap(14))).Children(func() {
-		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
-			ui.Text("音乐网盘").Style(style.FontSize(fz(24)), style.FontWeight(800))
-			if n := st.stats.Total; n > 0 {
-				ui.Textf("%d 个文件", n).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
-			}
-			ui.Spacer()
-			linkButton("刷新", func() {
-				a.refreshCloud(st)
+	root := a.pageEnter(ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)))
+	root.Children(func() {
+		// 浮钮先建：点击落在本帧时，后面的 List 才能在同一帧消费滚动请求。
+		if a.PL.LoggedIn() && st.err == "" && !(st.loading && !st.loaded) && len(st.items) > 0 {
+			st.list.songs = songs
+			st.list.list.rowH = cloudRowHeight
+			atTop := func() bool { return st.list.list.state().Y() <= 1 }
+			atTopSig := a.listAtTopSignal(&st.list.listActionsAtTop, atTop)
+			a.trackListAtTop(atTopSig, atTop)
+			a.songListActions(songs, atTopSig,
+				func(idx int) { a.scrollSongListToRow(&st.list, idx) },
+				func() { a.scrollSongListToTop(&st.list) })
+		}
+
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24), style.Gap(14)).Children(func() {
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
+				ui.Text("音乐网盘").Style(style.FontSize(fz(24)), style.FontWeight(800))
+				if n := st.stats.Total; n > 0 {
+					ui.Textf("%d 个文件", n).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
+				}
+				ui.Spacer()
+				linkButton("刷新", func() {
+					a.refreshCloud(st)
+				})
+				if st.stats.Total > 0 {
+					linkButton("刮削全部", func() { a.startCloudScrape(st, nil, true) })
+				}
 			})
-			if st.stats.Total > 0 {
-				linkButton("刮削全部", func() { a.startCloudScrape(st, nil, true) })
+
+			if !a.PL.LoggedIn() {
+				a.cloudNotice("登录 QQ 音乐后才能读取网盘列表。", "去登录", func() {
+					a.Router.Push("/login")
+				})
+				return
 			}
+
+			// 微云 MCP 令牌是独立授权：QQ 登录只决定列表，播放还需要它。
+			a.cloudAuthPanel(st)
+
+			if st.loading && !st.loaded {
+				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(48)).Children(func() { ui.Spinner() })
+				return
+			}
+			if st.err != "" {
+				ui.Text(st.err).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted), style.Padding(12))
+				linkButton("重试", func() {
+					a.refreshCloud(st)
+				})
+				return
+			}
+			if len(st.items) == 0 {
+				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8), style.Padding(48)).Children(func() {
+					ui.Icon(Icons["cloud"]).Style(style.FontSize(fz(34)), style.TextColor(style.Palette.TextMuted))
+					ui.Text("网盘里还没有音乐文件").Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
+				})
+				return
+			}
+
+			a.cloudScrapeLine(st)
+			a.cloudList(st)
+			a.cloudEditDialog(st)
 		})
-
-		if !a.PL.LoggedIn() {
-			a.cloudNotice("登录 QQ 音乐后才能读取网盘列表。", "去登录", func() {
-				a.Router.Push("/login")
-			})
-			return
-		}
-
-		// 微云 MCP 令牌是独立授权：QQ 登录只决定列表，播放还需要它。
-		a.cloudAuthPanel(st)
-
-		if st.loading && !st.loaded {
-			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(48)).Children(func() { ui.Spinner() })
-			return
-		}
-		if st.err != "" {
-			ui.Text(st.err).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted), style.Padding(12))
-			linkButton("重试", func() {
-				a.refreshCloud(st)
-			})
-			return
-		}
-		if len(st.items) == 0 {
-			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8), style.Padding(48)).Children(func() {
-				ui.Icon(Icons["cloud"]).Style(style.FontSize(fz(34)), style.TextColor(style.Palette.TextMuted))
-				ui.Text("网盘里还没有音乐文件").Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
-			})
-			return
-		}
-
-		a.cloudScrapeLine(st)
-		a.cloudList(st)
-		a.cloudEditDialog(st)
 	})
 }
 
@@ -165,7 +205,7 @@ func (a *App) ensureCloud() {
 				return
 			}
 			st.err = ""
-			st.items = lib.Items
+			st.setItems(lib.Items)
 			st.stats = lib.Stats
 			st.scrape = lib.Scrape
 			if lib.Scrape.Running {
@@ -319,7 +359,7 @@ func (a *App) pollWeiyunAuth(st *cloudState, expiresInSec int) {
 				st.authMsg = "微云授权完成"
 				st.status.Configured = true
 				st.statusAt = time.Now()
-				st.items = nil
+				st.setItems(nil)
 				a.refreshCloud(st)
 			})
 			return
@@ -444,104 +484,139 @@ func (a *App) pollCloudScrape(st *cloudState) {
 	}()
 }
 
+// cloudRowHeight 是网盘行的固定行高（序号/封面/两行文字），与 ui.List 的
+// RowHeight、定位偏移计算同一口径。
+const cloudRowHeight = 58.0
+
 func (a *App) cloudList(st *cloudState) {
 	c := ui.Current()
-	t := c.Theme()
 	if len(st.items) == 0 {
 		ui.Text("网盘里还没有音乐文件").Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
 		return
 	}
-	sc := ui.ScrollView().Style(style.Grow(1), style.Width(style.Fill)).TrackScroll(st.list.state())
-	sc.Children(func() {
-		for i := range st.items {
-			i := i
-			it := st.items[i]
-			row := ui.Row().Style(style.Width(style.Fill), style.Height(58), style.Padding(0, 10, 0, 10), style.Gap(12), style.Align(style.Center), style.Radius(8)).Label(cloudDisplayTitle(it)).Style(hoverFade)
-			cur, _ := a.PL.Current()
-			isCur := cur.CloudKey != "" && cur.CloudKey == it.Key
-			playing := isCur && a.PL.Playing()
-			row.Children(func() {
-				ui.Box().Style(style.Width(26), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-					if playing {
-						ui.Icon(Icons["note"]).Style(style.FontSize(fz(15)), style.TextColor(style.Palette.Accent), style.AlignSelf(style.Center))
-					} else {
-						ui.Textf("%02d", i+1).Style(style.FontSize(fz(12)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
-					}
-				})
-				ui.Box().Style(style.Width(44), style.Height(44), style.Radius(6), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-					ui.Icon(Icons["note"]).Style(style.FontSize(fz(18)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
-					if url := a.cloudCoverURL(it, 300); url != "" {
-						a.coverImage(url)
-					}
-				})
-				ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(1)).Children(func() {
-					ui.Text(cloudDisplayTitle(it)).Style(style.FontSize(fz(14)), style.SingleLine(true), style.Ellipsis("…"))
-					sub := it.Artist
-					if it.Album != "" {
-						sub += " · " + it.Album
-					}
-					if sub == "" {
-						sub = it.FileName
-					}
-					ui.Text(sub).Style(style.FontSize(fz(12)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"))
-				})
-				a.cloudBadge(t, it)
-				dur := 0.0
-				if it.Song != nil {
-					dur = it.Song.Duration()
-				}
-				ui.Text(fmtTime(dur)).Style(style.FontSize(fz(12)), style.TextColor(style.Palette.TextMuted), style.Width(44), style.TextAlign(style.End))
-			})
-			if isCur {
-				row.Style(style.Background(a.rowTint(t)))
+	songs := st.syncSongs()
+	st.list.songs = songs
+	st.list.list.rowH = cloudRowHeight
+	a.advanceSongListScroll(&st.list)
+
+	activate := func(it backend.CloudItem) {
+		if !it.Playable {
+			c.Toast("这条网盘记录没有可用的 file_id")
+			return
+		}
+		a.playCloudSong(st, it)
+	}
+	lst := ui.List(st.items, func(it backend.CloudItem) string { return it.Key }, func(it backend.CloudItem, r ui.ListRow) {
+		// 行里读一次行号，外层整页重建时再取；不需要订阅索引信号。
+		idx := ui.Untrack(func() int { return r.Index() })
+		ui.Untrack(func() ui.Element { return a.cloudRow(st, idx, it) })
+		el := r.Element()
+		el.OnPointer(func(ev ui.PointerEvent) {
+			if ev.Kind == ui.PointerPress && ev.Button == 0 {
+				a.rowPressed(it.Key, func() { activate(it) })
 			}
-			row.OnPointer(func(ev ui.PointerEvent) {
-				if ev.Kind != ui.PointerPress || ev.Clicks != 2 {
-					return
-				}
-				if !it.Playable {
-					c.Toast("这条网盘记录没有可用的 file_id")
-					return
-				}
-				a.playCloudSong(st, it)
-			})
-			row.ContextMenu(func(m *ui.Menu) {
-				m.Item("播放").OnClick(func() {
-					a.playCloudSong(st, it)
-				})
-				if it.Playable {
-					song := cloudSong(it)
-					m.Item("下一首播放").OnClick(func() {
-						a.PL.EnqueueNext(song)
-						c.Toast("已插队：" + cloudDisplayTitle(it))
-					})
-					m.Item("加入队列").OnClick(func() {
-						a.PL.EnqueueMany([]player.Song{song})
-						c.Toast("已加入队列")
-					})
-				}
-				m.Separator()
-				m.Item("编辑曲目信息").OnClick(func() {
-					st.edit = newCloudEditState(it.Key, it.Title, it.Artist, it.Album)
-					a.invalidate()
-				})
-				m.Item("重新刮削此条").OnClick(func() {
-					a.startCloudScrape(st, []string{it.Key}, false)
-				})
-				m.Item("导入歌词文件…").OnClick(func() {
-					a.importCloudLyric(st, it)
-				})
-				m.Item("恢复自动刮削的歌词").OnClick(func() {
-					if it.LyricImport {
-						a.revertCloudLyric(st, it)
-					}
-				})
-				m.Item("导入封面图片…").OnClick(func() {
-					a.importCloudCover(st, it)
-				})
-			})
+		})
+		a.keepPress(el)
+	})
+	lst.MadeWhileShown(func(backend.CloudItem) bool { return true })
+	lst.OnActivate(func(it backend.CloudItem) {
+		if a.rowActivatedRecently() {
+			return
+		}
+		activate(it)
+	})
+	lst.Style(style.Grow(1), style.Width(style.Fill)).RowHeight(cloudRowHeight).TrackScroll(st.list.list.state())
+	// 和 songList 一样：List 的虚拟行 Size reader 恒为 0，只能读布局后的
+	// Bounds；布局前为 0，不能覆盖上一帧量到的值。
+	ui.Effect(func() {
+		lst.Size().Get()
+		ui.Current().Size().Get()
+		if b := lst.Bounds(); b.H > 0 {
+			st.list.viewport = b.H
+			st.list.list.viewport = b.H
 		}
 	})
+}
+
+func (a *App) cloudRow(st *cloudState, i int, it backend.CloudItem) ui.Element {
+	c := ui.Current()
+	t := ui.Untrack(func() *ui.Theme { return c.Theme() })
+	cur, _ := a.PL.Current()
+	isCur := cur.CloudKey != "" && cur.CloudKey == it.Key
+	playing := isCur && a.PL.Playing()
+	row := ui.Row().Style(style.Width(style.Fill), style.Height(cloudRowHeight), style.Padding(0, 10, 0, 10), style.Gap(12), style.Align(style.Center), style.Radius(8), hoverFade).Label(cloudDisplayTitle(it))
+	row.Children(func() {
+		ui.Box().Style(style.Width(26), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+			if playing {
+				ui.Icon(Icons["note"]).Style(style.FontSize(fz(15)), style.TextColor(style.Palette.Accent), style.AlignSelf(style.Center))
+			} else {
+				ui.Textf("%02d", i+1).Style(style.FontSize(fz(12)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
+			}
+		})
+		ui.Box().Style(style.Width(44), style.Height(44), style.Radius(6), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+			ui.Icon(Icons["note"]).Style(style.FontSize(fz(18)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
+			if url := a.cloudCoverURL(it, 300); url != "" {
+				a.coverImage(url)
+			}
+		})
+		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(1)).Children(func() {
+			ui.Text(cloudDisplayTitle(it)).Style(style.FontSize(fz(14)), style.SingleLine(true), style.Ellipsis("…"))
+			sub := it.Artist
+			if it.Album != "" {
+				sub += " · " + it.Album
+			}
+			if sub == "" {
+				sub = it.FileName
+			}
+			ui.Text(sub).Style(style.FontSize(fz(12)), style.TextColor(style.Palette.TextMuted), style.SingleLine(true), style.Ellipsis("…"))
+		})
+		a.cloudBadge(t, it)
+		dur := 0.0
+		if it.Song != nil {
+			dur = it.Song.Duration()
+		}
+		ui.Text(fmtTime(dur)).Style(style.FontSize(fz(12)), style.TextColor(style.Palette.TextMuted), style.Width(44), style.TextAlign(style.End))
+	})
+	if isCur {
+		row.Style(style.Background(a.rowTint(t)))
+	} else {
+		row.Style(style.Hover(style.Background(style.Palette.SurfaceHover)))
+	}
+	row.ContextMenu(func(m *ui.Menu) {
+		m.Item("播放").OnClick(func() {
+			a.playCloudSong(st, it)
+		})
+		if it.Playable {
+			m.Item("下一首播放").OnClick(func() {
+				a.PL.EnqueueNext(cloudSong(it))
+				c.Toast("已插队：" + cloudDisplayTitle(it))
+			})
+			m.Item("加入队列").OnClick(func() {
+				a.PL.EnqueueMany([]player.Song{cloudSong(it)})
+				c.Toast("已加入队列")
+			})
+		}
+		m.Separator()
+		m.Item("编辑曲目信息").OnClick(func() {
+			st.edit = newCloudEditState(it.Key, it.Title, it.Artist, it.Album)
+			a.invalidate()
+		})
+		m.Item("重新刮削此条").OnClick(func() {
+			a.startCloudScrape(st, []string{it.Key}, false)
+		})
+		m.Item("导入歌词文件…").OnClick(func() {
+			a.importCloudLyric(st, it)
+		})
+		m.Item("恢复自动刮削的歌词").OnClick(func() {
+			if it.LyricImport {
+				a.revertCloudLyric(st, it)
+			}
+		})
+		m.Item("导入封面图片…").OnClick(func() {
+			a.importCloudCover(st, it)
+		})
+	})
+	return row
 }
 
 func (a *App) cloudBadge(t *ui.Theme, it backend.CloudItem) {

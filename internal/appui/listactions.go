@@ -54,20 +54,22 @@ func (a *App) songRowIndex(songs []player.Song) int {
 	return -1
 }
 
-// scrollSongListToRow 平滑滚到第 row 行并把它居中；行高固定，目标偏移可以
+// scrollSongListToRow 平滑滚到第 row 行并把它居中；列表行高以 listState
+// 登记的为准（歌单/我喜欢仍是 songRowHeight 54，网盘是 58），目标偏移可以
 // 直接算出来，不需要先瞬跳再回头校准。
 func (a *App) scrollSongListToRow(st *songListState, row int) {
 	if row < 0 {
 		return
 	}
 	h := float64(st.viewport)
+	rowH := st.list.height()
 	if h <= 0 {
 		// 首帧还没量到视口：退回瞬跳，至少不会不动。
 		st.list.ScrollTo(row, s.Center)
 		return
 	}
-	maxY := float64(len(st.songs))*songRowHeight - h
-	target := float64(row)*songRowHeight - (h-songRowHeight)/2
+	maxY := float64(len(st.songs))*rowH - h
+	target := float64(row)*rowH - (h-rowH)/2
 	a.scrollSongListTo(st, max(0, min(target, maxY)))
 }
 
