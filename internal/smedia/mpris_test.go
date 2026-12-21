@@ -188,3 +188,78 @@ func TestMPRISPositionStaleFreezesExtrapolation(t *testing.T) {
 		t.Fatalf("缓冲中 Rate = %v，期望 0", rate)
 	}
 }
+
+// TestMPRISDurationChangeReemitsMetadata 守住桌面端进度条能跟上曲长变化。
+//
+// 用户反馈：网盘歌曲「汇报给 dbus 的进度条有问题，但歌词是正常滚动的」——
+// 进度条顶到最右、总长/剩余显示垃圾值，桌面端拖动也被夹在 1 秒以内。
+// 病根：网盘未匹配条目起播时 Interval=0，播放器先用占位曲长 1 秒发出第一
+// 条 Metadata（mpris:length=1s）；引擎载入后真实曲长回来，Update 只看到
+// Duration 变了，却只重发 CanSeek/CanPlay/CanPause，没重发装着 mpris:length
+// 的 Metadata，D-Bus 客户端一直停在 1 秒。这条测试钉住：同一曲目只有曲长
+// 从 1 秒变 240 秒时，属性差异里必须包含 Metadata 且长度是 240000000µs。
+func TestMPRISDurationChangeReemitsMetadata(t *testing.T) {
+	old := Snapshot{
+		HasTrack: true,
+		TrackID:  "cloud:abc123",
+		Title:    "网盘歌",
+		Artist:   "歌手",
+		Album:    "专辑",
+		ArtURL:   "https://example/cover.jpg",
+		Lyrics:   "[00:01.00]歌词",
+		Playing:  true,
+		Position: 0.5,
+		Duration: 1,
+	}
+	s := old
+	s.Duration = 240
+
+	changed := mprisPropertyChanges(old, s)
+	mv, ok := changed["Metadata"]
+	if !ok {
+		t.Fatalf("曲长从 1s 变 240s 后没有重发 Metadata，mpris:length 会永远停在旧值；changed=%v", changed)
+	}
+	md, ok := mv.Value().(map[string]dbus.Variant)
+	if !ok {
+		t.Fatalf("Metadata 类型 = %T，期望 map[string]dbus.Variant", mv.Value())
+	}
+	lv, ok := md["mpris:length"]
+	if !ok {
+		t.Fatal("重发的 Metadata 缺少 mpris:length")
+	}
+	got, ok := lv.Value().(int64)
+	if !ok {
+		t.Fatalf("mpris:length 类型 = %T，期望 int64", lv.Value())
+	}
+	if got != 240_000_000 {
+		t.Fatalf("mpris:length = %dµs，期望 240000000µs（240 秒）", got)
+	}
+}
+
+// TestMPRISPositionOnlyDoesNotReemitMetadata 反向守住不要为了修曲长而让每秒
+// 的位置更新都重发 Metadata：Position 变化本身不改变任何 MPRIS 属性，diff
+// 里不该出现 Metadata（MPRIS 的 Position 是查询时现算的）。
+func TestMPRISPositionOnlyDoesNotReemitMetadata(t *testing.T) {
+	old := Snapshot{
+		HasTrack: true,
+		TrackID:  "cloud:abc123",
+		Title:    "网盘歌",
+		Artist:   "歌手",
+		Album:    "专辑",
+		ArtURL:   "https://example/cover.jpg",
+		Lyrics:   "[00:01.00]歌词",
+		Playing:  true,
+		Position: 10,
+		Duration: 240,
+	}
+	s := old
+	s.Position = 12.7
+
+	changed := mprisPropertyChanges(old, s)
+	if _, ok := changed["Metadata"]; ok {
+		t.Fatalf("只有 Position 变化时不应重发 Metadata（会每秒刷总线）；changed=%v", changed)
+	}
+	if len(changed) != 0 {
+		t.Fatalf("只有 Position 变化时不应产生任何属性差异，实得 %v", changed)
+	}
+}

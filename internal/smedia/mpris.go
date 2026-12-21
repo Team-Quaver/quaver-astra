@@ -111,12 +111,29 @@ func (m *mpris) Update(s Snapshot) {
 		m.mu.Unlock()
 		return
 	}
+	changed := mprisPropertyChanges(old, s)
+	m.lastSig = sig
+	m.mu.Unlock()
+
+	if len(changed) > 0 {
+		m.conn.Emit(mprisPath, mprisProps+".PropertiesChanged",
+			mprisPlyr, changed, []string{})
+	}
+}
+
+// mprisPropertyChanges 计算从 old 到 s 需要在 org.freedesktop.DBus.Properties
+// 上广播的属性差异。它不依赖 D-Bus 连接，方便直接拿两个快照做回归测试。
+//
+// Metadata 也必须跟着曲长变化重发：mpris:length 在 Metadata 里，网盘曲目起播
+// 时曲长还是占位 1 秒，引擎载入后才变成真实时长；只重发 CanSeek 不重发
+// Metadata 会让桌面端进度条一直卡在 1 秒。
+func mprisPropertyChanges(old, s Snapshot) map[string]dbus.Variant {
 	changed := map[string]dbus.Variant{}
 	if old.Playing != s.Playing || old.HasTrack != s.HasTrack {
-		changed["PlaybackStatus"] = dbus.MakeVariant(m.playbackStatus())
+		changed["PlaybackStatus"] = dbus.MakeVariant(playbackStatusOf(s))
 	}
 	if old.Loop != s.Loop {
-		changed["LoopStatus"] = dbus.MakeVariant(m.loopStatus())
+		changed["LoopStatus"] = dbus.MakeVariant(loopStatusOf(s))
 	}
 	if old.Shuffle != s.Shuffle {
 		changed["Shuffle"] = dbus.MakeVariant(s.Shuffle)
@@ -135,16 +152,10 @@ func (m *mpris) Update(s Snapshot) {
 	}
 	if old.HasTrack != s.HasTrack || old.TrackID != s.TrackID || old.Title != s.Title ||
 		old.Artist != s.Artist || old.Album != s.Album || old.ArtURL != s.ArtURL ||
-		old.Lyrics != s.Lyrics {
-		changed["Metadata"] = dbus.MakeVariant(m.metadata())
+		old.Lyrics != s.Lyrics || old.Duration != s.Duration {
+		changed["Metadata"] = dbus.MakeVariant(metadataOf(s))
 	}
-	m.lastSig = sig
-	m.mu.Unlock()
-
-	if len(changed) > 0 {
-		m.conn.Emit(mprisPath, mprisProps+".PropertiesChanged",
-			mprisPlyr, changed, []string{})
-	}
+	return changed
 }
 
 func (m *mpris) Close() {
@@ -192,10 +203,14 @@ func (m *mpris) positionLocked() float64 {
 }
 
 func (m *mpris) playbackStatus() string {
-	if m.snap.HasTrack && m.snap.Playing {
+	return playbackStatusOf(m.snap)
+}
+
+func playbackStatusOf(s Snapshot) string {
+	if s.HasTrack && s.Playing {
 		return "Playing"
 	}
-	if m.snap.HasTrack {
+	if s.HasTrack {
 		return "Paused"
 	}
 	return "Stopped"
@@ -209,37 +224,49 @@ func (m *mpris) playbackRate() float64 {
 }
 
 func (m *mpris) loopStatus() string {
-	if m.snap.Loop == "one" {
+	return loopStatusOf(m.snap)
+}
+
+func loopStatusOf(s Snapshot) string {
+	if s.Loop == "one" {
 		return "Track"
 	}
 	return "Playlist"
 }
 
 func (m *mpris) metadata() map[string]dbus.Variant {
+	return metadataOf(m.snap)
+}
+
+func metadataOf(s Snapshot) map[string]dbus.Variant {
 	md := map[string]dbus.Variant{}
-	if !m.snap.HasTrack {
+	if !s.HasTrack {
 		return md
 	}
-	md["mpris:trackid"] = dbus.MakeVariant(m.trackPath())
-	md["xesam:title"] = dbus.MakeVariant(m.snap.Title)
-	if m.snap.Artist != "" {
-		md["xesam:artist"] = dbus.MakeVariant([]string{m.snap.Artist})
+	md["mpris:trackid"] = dbus.MakeVariant(trackPathOf(s))
+	md["xesam:title"] = dbus.MakeVariant(s.Title)
+	if s.Artist != "" {
+		md["xesam:artist"] = dbus.MakeVariant([]string{s.Artist})
 	}
-	if m.snap.Album != "" {
-		md["xesam:album"] = dbus.MakeVariant(m.snap.Album)
+	if s.Album != "" {
+		md["xesam:album"] = dbus.MakeVariant(s.Album)
 	}
-	if m.snap.ArtURL != "" {
-		md["mpris:artUrl"] = dbus.MakeVariant(m.snap.ArtURL)
+	if s.ArtURL != "" {
+		md["mpris:artUrl"] = dbus.MakeVariant(s.ArtURL)
 	}
-	if m.snap.Lyrics != "" {
-		md["xesam:asText"] = dbus.MakeVariant(m.snap.Lyrics)
+	if s.Lyrics != "" {
+		md["xesam:asText"] = dbus.MakeVariant(s.Lyrics)
 	}
-	md["mpris:length"] = dbus.MakeVariant(int64(m.snap.Duration * 1e6))
+	md["mpris:length"] = dbus.MakeVariant(int64(s.Duration * 1e6))
 	return md
 }
 
 func (m *mpris) trackPath() dbus.ObjectPath {
-	id := m.snap.TrackID
+	return trackPathOf(m.snap)
+}
+
+func trackPathOf(s Snapshot) dbus.ObjectPath {
+	id := s.TrackID
 	if id == "" {
 		id = "no-track"
 	} else {
