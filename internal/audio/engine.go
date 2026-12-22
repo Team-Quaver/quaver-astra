@@ -42,7 +42,12 @@ const eventBuffer = 64
 // goroutine 里汇入本地状态；所有本地字段由 mu 保护。任何方法都不会持有
 // mu 去调用 Liino（避免和音频回调/解码线程互等）。
 type Engine struct {
-	p *liino.Player
+	p   *liino.Player
+	cfg liino.Config // 重建会话时复用（AppName/日志/输出驱动等配置）
+	// adaptiveRate/switchDeviceRate 记住运行期设置：Liino 的 Set 只改当前
+	// Player，重建底层会话时必须把最新策略带给新 Player。
+	adaptiveRate     bool
+	switchDeviceRate bool
 
 	// openMu 串行化载入与停止：载入代数必须在 Open 之前就确定下来，
 	// 否则本地文件「事件先于 Open 返回」时 KindLoaded 会被当成旧代丢掉。
@@ -116,26 +121,37 @@ func defaultConfig(opts Options) liino.Config {
 
 // newEngine 是测试钩子：允许换成 null 输出或无网络配置。
 func newEngine(cfg liino.Config) *Engine {
-	e := &Engine{volume: 1, done: make(chan struct{})}
+	e := &Engine{
+		volume:           1,
+		done:             make(chan struct{}),
+		cfg:              cfg,
+		adaptiveRate:     cfg.AdaptiveRate,
+		switchDeviceRate: cfg.SwitchDeviceRate,
+	}
 	e.fade = fade.New(e.applyFadeLevel)
 	p, err := liino.New(cfg)
 	if err != nil {
 		e.initErr = fmt.Errorf("liino: %w", err)
 		e.fade.Close()
-		close(e.done)
+		if e.done != nil {
+			close(e.done)
+		}
 		return e
 	}
 	e.p = p
-	e.events, e.cancel = p.Events(eventBuffer)
-	go e.loop()
+	events, cancel := p.Events(eventBuffer)
+	e.events, e.cancel = events, cancel
+	go e.loop(events, e.done)
 	return e
 }
 
 // loop 把 Liino 事件折叠成本地状态。只采纳当前代次的事件：换歌后排队的
-// 上一条载入尾巴（旧代的 failed/loaded）不会污染新一次判断。
-func (e *Engine) loop() {
-	defer close(e.done)
-	for ev := range e.events {
+// 上一条载入尾巴（旧的 failed/loaded）不会污染新一次判断。事件通道和
+// done 显式传入：ResetSession 换掉旧会话后，旧 loop 可能还没退出，不能再
+// 去读 e.events/e.done 的最新字段。
+func (e *Engine) loop(events <-chan liino.Event, done chan struct{}) {
+	defer close(done)
+	for ev := range events {
 		e.handle(ev)
 	}
 }
@@ -360,6 +376,109 @@ func (e *Engine) Pause() {
 	})
 }
 
+// OutputHealth 报告当前 Liino 会话已经交给设备的帧数与管道里缓冲的时长。
+//
+// 选 Snapshot 而不是 Clock：两者读的都是同一个 pulled 计数
+// （Clock.Frames == Snapshot.FramesWritten），但 Snapshot 在同一次持锁里
+// 同时给出 FramesWritten 与 Buffered，判断「管道有货但设备不拉」时不会
+// 把两次读数错开。seek/换曲会重置 pulled，调用方（player）负责在 seek 与
+// 起播时重置自己的基线，不能把归零当停摆。
+func (e *Engine) OutputHealth() (uint64, time.Duration) {
+	e.mu.Lock()
+	p, closed := e.p, e.closed
+	e.mu.Unlock()
+	if closed || p == nil {
+		return 0, 0
+	}
+	snap := p.Snapshot()
+	return snap.FramesWritten, snap.Buffered
+}
+
+// ResetSession 丢弃当前 Liino Player（连同卡住的输出会话）并换一个全新
+// 的实例。player 侧检测到「非暂停态长时间没有输出帧」时用它做兜底：
+// Liino 旧实现里停掉的设备会话还会被下一次 Open 复用，单纯重新 OpenURL
+// 可能仍在同一个坏会话里打转；换新 Player 才能保证建立全新的输出会话。
+//
+// 旧事件循环必须先停干净再启新循环：旧 Player 的 Gen 可能比新 Player
+// 的上限还大，若残留事件进入 handle 会把新一次载入的状态写坏。
+func (e *Engine) ResetSession() error {
+	e.openMu.Lock()
+	defer e.openMu.Unlock()
+
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return errors.New("音频引擎已关闭")
+	}
+	if e.initErr != nil {
+		err := e.initErr
+		e.mu.Unlock()
+		return err
+	}
+	oldP, oldCancel, oldDone := e.p, e.cancel, e.done
+	cfg := e.cfg
+	cfg.AdaptiveRate = e.adaptiveRate
+	cfg.SwitchDeviceRate = e.switchDeviceRate
+	vol := e.volume
+	// 先摘掉旧会话的本地状态与事件订阅：旧 loop 的尾巴不能写进新会话。
+	e.p = nil
+	e.events = nil
+	e.cancel = nil
+	e.done = nil
+	e.active = false
+	e.loaded = false
+	e.loadErr, e.loadErrFatal = "", false
+	e.fadeStarted = false
+	e.gen = 0
+	e.mu.Unlock()
+
+	if oldCancel != nil {
+		oldCancel()
+	}
+	if oldDone != nil {
+		// unsubscribe 会关闭事件通道，loop 不需要设备或网络就能退出；
+		// 这里必须等它退出，才能在之后安全接受新会话的事件。
+		<-oldDone
+	}
+	if oldP != nil {
+		// Close 可能卡在网络读或设备关闭上；新会话由调用方重新 OpenURL 建立，
+		// 旧会话放到后台回收，不能把播放器心跳连同 UI 一起停住。
+		go func() { _ = oldP.Close() }()
+	}
+
+	np, err := liino.New(cfg)
+	if err != nil {
+		e.mu.Lock()
+		e.initErr = fmt.Errorf("liino: %w", err)
+		done := make(chan struct{})
+		e.done = done
+		close(done)
+		e.mu.Unlock()
+		return e.initErr
+	}
+	events, cancel := np.Events(eventBuffer)
+	done := make(chan struct{})
+
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		cancel()
+		_ = np.Close()
+		return errors.New("音频引擎已关闭")
+	}
+	e.p = np
+	e.events = events
+	e.cancel = cancel
+	e.done = done
+	e.initErr = nil
+	e.mu.Unlock()
+	go e.loop(events, done)
+
+	// 新会话沿用当前用户音量与淡入淡出包络，不继承旧会话的坏状态。
+	np.SetVolume(vol * e.fade.Level())
+	return nil
+}
+
 // Paused 报告是否暂停（本地意图与播放器状态取或）。
 func (e *Engine) Paused() bool {
 	e.mu.Lock()
@@ -554,6 +673,10 @@ func (e *Engine) Version() string { return liino.Version }
 func (e *Engine) SetAdaptiveRate(on bool) {
 	e.mu.Lock()
 	p, closed := e.p, e.closed
+	if !closed {
+		e.adaptiveRate = on
+		e.cfg.AdaptiveRate = on
+	}
 	e.mu.Unlock()
 	if closed || p == nil {
 		return
@@ -566,6 +689,10 @@ func (e *Engine) SetAdaptiveRate(on bool) {
 func (e *Engine) SetSwitchDeviceRate(on bool) {
 	e.mu.Lock()
 	p, closed := e.p, e.closed
+	if !closed {
+		e.switchDeviceRate = on
+		e.cfg.SwitchDeviceRate = on
+	}
 	e.mu.Unlock()
 	if closed || p == nil {
 		return

@@ -18,6 +18,7 @@ type Player struct {
 	mu           sync.RWMutex
 	notify       func()
 	tickListener func()
+	closed       bool // Close 已收走引擎，异步起播/重载协程不得再动状态
 
 	api  Backend
 	eng  Engine
@@ -42,6 +43,16 @@ type Player struct {
 	stream   *StreamInfo
 	sessionQ string // 会话级音质覆盖
 	tiers    *TierTable
+
+	// 输出停摆看门狗（客户端兜底）：Liino 设备会话卡住不拉流时，界面还在
+	// 「播放中」却永远没有输出帧。只在非暂停、已载入、非加载/seek 宽限期
+	// 判断；记录同一轮起播里设备帧数与上次前进时刻，连续超时不动就重载，
+	// 单曲最多自动重载 maxStallReloads 次（不重置，直到用户重新操作或换曲）。
+	stallWatchFrames uint64
+	stallWatchAt     time.Time
+	stallGraceUntil  time.Time
+	stallReloads     int
+	stallReloading   bool
 
 	loved      map[string]struct{} // mid → 是否收藏；完整歌曲只留在 likedCache
 	likedCache []Song
@@ -261,6 +272,20 @@ type Engine interface {
 	// 这类错误换档/跳歌都救不回来，player 据此直接收手。
 	LoadErrorFatal() bool
 	OnObserve(fn func())
+}
+
+// outputHealthReporter 是音频引擎的可选能力：报告已交给设备的帧数与当前
+// 管道缓冲时长。Liino 用 Snapshot.FramesWritten+Buffered 实现；mpv 子进程
+// 没有帧计数，不实现时 player 不启用停摆看门狗，避免误判。
+type outputHealthReporter interface {
+	OutputHealth() (frames uint64, buffered time.Duration)
+}
+
+// sessionResetter 是音频引擎的可选能力：丢弃底层音频会话并换一个全新实例。
+// 设备会话卡死时只重新 OpenURL 可能还在同一个坏会话里打转，先换会话再走
+// 起播链才能真正恢复出声。
+type sessionResetter interface {
+	ResetSession() error
 }
 
 // cloudResolver 是后端可选的微云取流能力。单独成接口，避免给所有测试
@@ -890,8 +915,11 @@ func (p *Player) RemoveAt(i int) {
 			p.playFrom(0, false, "")
 			return
 		}
-		p.stopLocked()
+		eng := p.stopLocked()
 		p.mu.Unlock()
+		if eng != nil {
+			eng.Stop()
+		}
 		p.sessionSaveSoon(true)
 		p.notifyChange()
 		return
@@ -910,8 +938,11 @@ func (p *Player) ClearQueue() {
 	p.exitRadioLocked()
 	p.queue = nil
 	p.index = -1
-	p.stopLocked()
+	eng := p.stopLocked()
 	p.mu.Unlock()
+	if eng != nil {
+		eng.Stop()
+	}
 	p.sessionSaveSoon(true)
 	p.notifyChange()
 }
@@ -1368,8 +1399,11 @@ func (p *Player) Next(auto bool) {
 	}
 	next := p.nextIndexLocked(auto)
 	if next < 0 {
-		p.stopLocked()
+		eng := p.stopLocked()
 		p.mu.Unlock()
+		if eng != nil {
+			eng.Stop()
+		}
 		p.sessionSaveSoon(true)
 		p.notifyChange()
 		return
@@ -1442,6 +1476,10 @@ func (p *Player) SetEngine(e Engine) {
 	p.loading = false
 	p.stream = nil
 	p.err = ""
+	p.stallReloads = 0
+	p.stallReloading = false
+	p.clearStallWatchLocked()
+	p.stallGraceUntil = time.Time{}
 	// 换后端不是换曲：之后的重新取流/续播要接着累计。这里只打标记，
 	// 真正是否同一首由 listenRestartLocked 按 SongID+Mid 再确认一次。
 	p.listenKeep = p.listenTargetReadyLocked()
@@ -1509,25 +1547,45 @@ func (p *Player) PlayOrPause() {
 		p.mu.Unlock()
 		return
 	}
+	eng := p.eng
+	if eng == nil {
+		p.mu.Unlock()
+		return
+	}
+	playing := p.playing
+	streamNil := p.stream == nil
+	loading := p.loading
+	resume := p.pos
+	p.mu.Unlock()
+
+	// 引擎调用放到 p.mu 外：Pause/Play 可能碰系统音频设备，不能压住
+	// 时钟/快照等 FFI 读取。
 	var played Song
 	recordPlayed := false
-	if p.eng.Paused() || !p.playing {
-		if p.stream == nil && !p.loading {
+	if eng.Paused() || !playing {
+		if streamNil && !loading {
 			// 待命/停止态引擎里没有装载对象，eng.Play 会空转——走完整
 			// 起播链，从界面进度续播（会话恢复的上次位置，stop 后是 0）。
-			resume := p.pos
-			p.mu.Unlock()
 			p.playFrom(resume, true, "")
 			return
 		}
-		p.eng.Play()
-		p.playing = true
-		if p.takeHistoryMarkLocked() {
-			played, recordPlayed = p.currentLocked()
+		eng.Play()
+		p.mu.Lock()
+		if p.eng == eng {
+			p.playing = true
+			p.resetStallWatchLocked()
+			if p.takeHistoryMarkLocked() {
+				played, recordPlayed = p.currentLocked()
+			}
 		}
 	} else {
-		p.eng.Pause()
-		p.playing = false
+		eng.Pause()
+		p.mu.Lock()
+		if p.eng == eng {
+			p.playing = false
+			p.clearStallWatchLocked()
+			p.stallGraceUntil = time.Time{}
+		}
 	}
 	p.mu.Unlock()
 	if recordPlayed {
@@ -1555,21 +1613,34 @@ func (p *Player) Play() {
 		p.mu.Unlock()
 		return
 	}
-	if p.eng.Paused() || !p.playing {
-		if p.stream == nil && !p.loading {
+	eng := p.eng
+	if eng == nil {
+		p.mu.Unlock()
+		return
+	}
+	playing := p.playing
+	streamNil := p.stream == nil
+	loading := p.loading
+	resume := p.pos
+	p.mu.Unlock()
+
+	if eng.Paused() || !playing {
+		if streamNil && !loading {
 			// 同 PlayOrPause：待命态（会话恢复后）走完整起播链续播，
 			// 别让 eng.Play 在空引擎上空转。
-			resume := p.pos
-			p.mu.Unlock()
 			p.playFrom(resume, true, "")
 			return
 		}
-		p.eng.Play()
-		p.playing = true
+		eng.Play()
 		var played Song
 		recordPlayed := false
-		if p.takeHistoryMarkLocked() {
-			played, recordPlayed = p.currentLocked()
+		p.mu.Lock()
+		if p.eng == eng {
+			p.playing = true
+			p.resetStallWatchLocked()
+			if p.takeHistoryMarkLocked() {
+				played, recordPlayed = p.currentLocked()
+			}
 		}
 		p.mu.Unlock()
 		if recordPlayed {
@@ -1578,21 +1649,28 @@ func (p *Player) Play() {
 		p.listenSetPlaying()
 		p.sessionSaveSoon(true)
 		p.notifyChange()
-		return
 	}
-	p.mu.Unlock()
 }
 
 // Pause 暂停：只有真在播（含载入中）才动手。已暂停或未播放时不通知，
 // 免得「暂停」键按下去白白刷一次托盘/媒体中心。
 func (p *Player) Pause() {
 	p.mu.Lock()
-	paused := p.index >= 0 && p.index < len(p.queue) && p.playing && !p.eng.Paused()
-	if paused {
-		p.eng.Pause()
-		p.playing = false
-	}
+	eng := p.eng
+	active := p.index >= 0 && p.index < len(p.queue) && p.playing
 	p.mu.Unlock()
+	paused := false
+	if active && eng != nil && !eng.Paused() {
+		eng.Pause()
+		paused = true
+		p.mu.Lock()
+		if p.eng == eng {
+			p.playing = false
+			p.clearStallWatchLocked()
+			p.stallGraceUntil = time.Time{}
+		}
+		p.mu.Unlock()
+	}
 	p.listenSetPlaying()
 	if paused {
 		p.sessionSaveSoon(true)
@@ -1602,22 +1680,24 @@ func (p *Player) Pause() {
 
 func (p *Player) Playing() bool {
 	p.mu.RLock()
-	defer p.mu.RUnlock()
-	return p.playing && !p.eng.Paused()
+	playing, eng := p.playing, p.eng
+	p.mu.RUnlock()
+	if !playing || eng == nil {
+		return false
+	}
+	return !eng.Paused()
 }
 
 // PlayingAudio 报告引擎是否正在实际出声。Loading/缓冲开始前不算播放，
 // 「播放时禁止睡眠」按这个真实口径持有系统请求。
 func (p *Player) PlayingAudio() bool {
 	p.mu.RLock()
-	defer p.mu.RUnlock()
-	return p.playing && !p.eng.Paused() && p.eng.IsPlaying()
-}
-
-func (p *Player) listenAudioLocked() bool {
-	// loading 期间引擎里可能还是上一段流（换音质/换后端正在重新取流），
-	// 这段等待不是听歌时间，别算进累计。
-	return p.listenEnabled() && p.playing && !p.loading && !p.eng.Paused() && p.eng.IsPlaying()
+	playing, eng := p.playing, p.eng
+	p.mu.RUnlock()
+	if !playing || eng == nil {
+		return false
+	}
+	return !eng.Paused() && eng.IsPlaying()
 }
 
 func (p *Player) Loading() bool {
@@ -1696,8 +1776,21 @@ func (p *Player) listenTick() {
 // 状态必须在这里按锁内现场推导，不能采信调用方在解锁前捕获的旧值：
 // 暂停与续播可能紧挨着发生，旧快照若晚到会把刚恢复的采样窗口又关掉。
 func (p *Player) listenSetPlaying() {
+	// loading 期间引擎里可能还是上一段流（换音质/换后端正在重新取流），
+	// 这段等待不是听歌时间，别算进累计。引擎状态在锁外问，锁内只对齐
+	// 采样窗口，顺序为 p.mu → listen* 的既有约定不因引擎调用被打破。
+	p.mu.RLock()
+	enabled, playing, loading, eng := p.listenEnabled(), p.playing, p.loading, p.eng
+	p.mu.RUnlock()
+	active := false
+	if enabled && playing && !loading && eng != nil {
+		active = !eng.Paused() && eng.IsPlaying()
+	}
 	p.mu.Lock()
-	p.listenSyncLocked(p.listenAudioLocked())
+	if p.closed || p.eng != eng || !p.listenEnabled() || !p.playing || p.loading {
+		active = false
+	}
+	p.listenSyncLocked(active)
 	p.mu.Unlock()
 	p.listenDrain()
 }
@@ -1867,6 +1960,7 @@ func (p *Player) SeekTo(frac float64) {
 	}
 	p.mu.Lock()
 	dur := p.dur
+	eng := p.eng
 	if p.stream == nil && !p.loading {
 		p.pos = frac * dur
 		p.mu.Unlock()
@@ -1879,8 +1973,13 @@ func (p *Player) SeekTo(frac float64) {
 	// 松手后进度条会弹回原处，直到用户按播放才「跳过去」。恢复播放后的
 	// 第一次心跳会用引擎时钟校正，不影响精度。
 	p.pos = frac * dur
+	// 拖动进度会把设备帧数归零/短暂不拉流；重锚停摆基线并给一段宽限，
+	// 否则归零会被看门狗误判成设备停摆而重载正在跳转的曲目。
+	p.resetStallWatchLocked()
 	p.mu.Unlock()
-	p.eng.SeekTo(frac, dur)
+	if eng != nil {
+		eng.SeekTo(frac, dur)
+	}
 	p.sessionSaveSoon(true)
 	p.notifyChange()
 }
@@ -1995,8 +2094,8 @@ func highestQuality(table *TierTable) string {
 // qmAtmosFallbackTiers 是「回退到全景声」开关降权的全部档位。
 var qmAtmosFallbackTiers = []string{"atmos71", "atmos51"}
 
-func (p *Player) stopLocked() {
-	p.eng.Stop()
+func (p *Player) stopLocked() Engine {
+	eng := p.eng
 	p.playing = false
 	p.loading = false
 	p.stream = nil
@@ -2004,7 +2103,11 @@ func (p *Player) stopLocked() {
 	p.historyMarked = false
 	p.historyKeep = false
 	p.historyKeepKey = ""
+	p.clearStallWatchLocked()
+	p.stallGraceUntil = time.Time{}
+	p.stallReloading = false
 	p.listenResetLocked()
+	return eng
 }
 
 // playFrom 用户/媒体键发起的起播：先清掉连跳计数再走完整起播链——
@@ -2012,6 +2115,12 @@ func (p *Player) stopLocked() {
 func (p *Player) playFrom(resumeTo float64, autoplay bool, overrideTier string) {
 	p.mu.Lock()
 	p.failStreak = 0
+	// 用户/媒体键发起的新一次起播授予新的停摆重载预算；自动重载走
+	// startCurrent 不经过这里，因此预算不会被自己清零。
+	p.stallReloads = 0
+	p.stallReloading = false
+	p.clearStallWatchLocked()
+	p.stallGraceUntil = time.Time{}
 	p.mu.Unlock()
 	p.startCurrent(resumeTo, autoplay, overrideTier)
 }
@@ -2043,6 +2152,7 @@ func (p *Player) startCurrent(resumeTo float64, autoplay bool, overrideTier stri
 	}
 	p.loading = true
 	p.err = ""
+	p.clearStallWatchLocked()
 	p.pos = resumeTo
 	p.dur = song.Interval
 	if p.dur <= 0 {
@@ -2147,15 +2257,24 @@ func (p *Player) startCurrent(resumeTo float64, autoplay bool, overrideTier stri
 		p.failStreak = 0
 		p.listenSwitchLocked(song, info)
 		recordPlayed := false
+		// 先改状态，再把 Pause/Play 放到锁外：引擎调用可能碰系统音频
+		// 设备或阻塞，不能持着播放器锁压住 UI 线程的时钟/快照读取。
 		if !autoplay {
-			p.eng.Pause()
 			p.playing = false
 		} else {
-			p.eng.Play()
 			p.playing = true
 			recordPlayed = p.takeHistoryMarkLocked()
 		}
+		p.clearStallWatchLocked()
+		eng := p.eng
 		p.mu.Unlock()
+		if eng != nil {
+			if !autoplay {
+				eng.Pause()
+			} else {
+				eng.Play()
+			}
+		}
 		if recordPlayed {
 			p.recordPlayed(song)
 		}
@@ -2314,6 +2433,50 @@ var errEngineFatal = errors.New("播放引擎故障")
 // 自己跳」。设上限停在当前曲，把原因显示出来，交给用户重试。
 const maxAutoSkips = 3
 
+// 输出停摆看门狗的窗口与重载预算。
+//
+// 3 秒才动手：给正常网络抖动、解码器短暂卡顿与设备回调抖动留余量；
+// seek 后再多给一拍宽限，拖动进度条不能把归零的 pulled 当成停摆。
+var (
+	stallDetectTimeout = 3 * time.Second
+	stallSeekGrace     = 2 * time.Second
+)
+
+// 单曲自动重载最多 2 次：第一次覆盖偶发设备/网络假死，第二次重新取流；
+// 仍然没有输出就诚实停下报错，避免无限重载和把队列自动吃光。
+const maxStallReloads = 2
+
+// clearStallWatchLocked 只清基线，不动重载次数/宽限期。调用方必须持有 p.mu。
+func (p *Player) clearStallWatchLocked() {
+	p.stallWatchFrames = 0
+	p.stallWatchAt = time.Time{}
+}
+
+// resetStallWatchLocked 在 seek 等操作后重锚基线并打开宽限期：这些操作会
+// 重置设备帧数或短时间不拉流，不能据此判定输出停摆。调用方持有 p.mu。
+func (p *Player) resetStallWatchLocked() {
+	p.clearStallWatchLocked()
+	p.stallGraceUntil = time.Now().Add(stallSeekGrace)
+}
+
+// stopForStallLocked 是停摆放弃路径的收尾：清掉播放态与流、留下中文错误，
+// 不动队列下标，交给用户手动重试。返回需要在锁外 Stop 的引擎。调用方持有 p.mu。
+func (p *Player) stopForStallLocked(errText string) Engine {
+	p.err = errText
+	p.playing = false
+	p.loading = false
+	p.stream = nil
+	p.historyMarked = false
+	p.historyKeep = false
+	p.historyKeepKey = ""
+	p.clearStallWatchLocked()
+	p.stallGraceUntil = time.Time{}
+	p.stallReloading = false
+	eng := p.eng
+	p.listenResetLocked()
+	return eng
+}
+
 func (p *Player) failWithErr(seq uint64, err error) {
 	msg := err.Error()
 	fatal := errors.Is(err, errEngineFatal)
@@ -2329,6 +2492,7 @@ func (p *Player) failWithErr(seq uint64, err error) {
 	if !fatal && p.failStreak <= maxAutoSkips && len(p.queue) > 1 {
 		next = p.nextIndexLocked(true)
 	}
+	var stopEng Engine
 	// 即将重试时保持 loading=true：startCurrent 会同步重置它，
 	// 中间不留窗口给 tick 误触发又一次 Next(true)。
 	if next < 0 {
@@ -2341,7 +2505,10 @@ func (p *Player) failWithErr(seq uint64, err error) {
 		p.historyMarked = false
 		p.historyKeep = false
 		p.historyKeepKey = ""
-		p.eng.Stop()
+		p.clearStallWatchLocked()
+		p.stallGraceUntil = time.Time{}
+		p.stallReloading = false
+		stopEng = p.eng
 		p.listenResetLocked()
 	}
 	switch {
@@ -2351,6 +2518,9 @@ func (p *Player) failWithErr(seq uint64, err error) {
 		p.err = msg + fmt.Sprintf("（已连续 %d 首播不了，停止自动切歌；可按播放重试）", p.failStreak)
 	}
 	p.mu.Unlock()
+	if stopEng != nil {
+		stopEng.Stop()
+	}
 	p.notifyChange()
 	if next >= 0 {
 		p.mu.Lock()
@@ -2705,29 +2875,38 @@ func (p *Player) StartTicker() {
 // tick 同步播放位置并处理自然播完。
 func (p *Player) tick() {
 	p.mu.Lock()
-	if p.index < 0 || p.index >= len(p.queue) || !p.playing {
+	if p.closed || p.stallReloading || p.index < 0 || p.index >= len(p.queue) || !p.playing {
 		p.mu.Unlock()
 		return
 	}
-	paused := p.eng.Paused()
+	eng := p.eng
 	fallback := p.dur
 	p.mu.Unlock()
+	if eng == nil {
+		return
+	}
 
-	if paused {
+	// 所有引擎查询都在 p.mu 外：这些调用会碰 Liino/mpv 的锁甚至声卡，
+	// 持 p.mu 会卡住 UI 线程上的 FFI 时钟/快照读取。
+	if eng.Paused() {
 		p.notifyTick()
 		return
 	}
 
 	// 从引擎同步真实位置与时长（引擎的时钟 / 时长）
-	pos := p.eng.Position()
-	dur := p.eng.Duration(fallback)
+	pos := eng.Position()
+	dur := eng.Duration(fallback)
+	ended := eng.Ended()
 
 	p.mu.Lock()
+	if p.closed || p.eng != eng || p.index < 0 || p.index >= len(p.queue) || !p.playing {
+		p.mu.Unlock()
+		return
+	}
 	p.pos = pos
 	if dur > 0 {
 		p.dur = dur
 	}
-	ended := p.eng.Ended()
 	atEnd := p.dur > 0 && p.pos >= p.dur-0.05
 	loading := p.loading
 	p.mu.Unlock()
@@ -2745,7 +2924,157 @@ func (p *Player) tick() {
 		p.Next(true)
 		return
 	}
+	p.checkOutputStall(eng, ended)
 	p.notifyTick()
+}
+
+// checkOutputStall 是客户端侧的输出停摆看门狗：Liino 即使修好了大部分
+// 设备会话复用问题，旧版本/异常驱动仍可能「Start 成功但回调不再拉流」，
+// 表现是界面在走、不报错、不出声。这里只在「确实应该在出声」时判断：
+// 已载入（stream 非空）、非暂停、非 loading、无错误、且不在 seek 宽限期。
+// 同一轮起播里设备帧数（Snapshot.FramesWritten == Clock.Frames，即 Liino
+// 的 pulled）持续不前进超过窗口，就：
+//  1. 管道有缓冲（buffered > 0）= 输出会话停摆，先重置引擎会话再走完整起播链；
+//  2. 管道空 = 网络/解码侧没产出，直接走完整起播链重新取流；
+//
+// 单曲最多自动重载 2 次，仍不行就停手留中文错误。引擎调用全部在锁外。
+func (p *Player) checkOutputStall(eng Engine, ended bool) {
+	if ended || eng == nil {
+		return
+	}
+	health, ok := eng.(outputHealthReporter)
+	if !ok {
+		return
+	}
+	frames, buffered := health.OutputHealth()
+	now := time.Now()
+
+	p.mu.Lock()
+	if p.closed || p.eng != eng || !p.playing || p.loading || p.stream == nil ||
+		p.err != "" || p.index < 0 || p.index >= len(p.queue) {
+		if !p.stallReloading {
+			p.clearStallWatchLocked()
+		}
+		p.mu.Unlock()
+		return
+	}
+	if p.stallReloading {
+		p.mu.Unlock()
+		return
+	}
+	if now.Before(p.stallGraceUntil) {
+		p.stallWatchFrames = frames
+		p.stallWatchAt = now
+		p.mu.Unlock()
+		return
+	}
+	if p.stallWatchAt.IsZero() || p.stallWatchFrames != frames {
+		p.stallWatchFrames = frames
+		p.stallWatchAt = now
+		p.mu.Unlock()
+		return
+	}
+	if now.Sub(p.stallWatchAt) < stallDetectTimeout {
+		p.mu.Unlock()
+		return
+	}
+	if p.stallReloads >= maxStallReloads {
+		msg := fmt.Sprintf("音频设备长时间没有输出声音（已自动重载 %d 次仍无输出），已停止播放；可按播放重试", maxStallReloads)
+		stopEng := p.stopForStallLocked(msg)
+		p.mu.Unlock()
+		if stopEng != nil {
+			stopEng.Stop()
+		}
+		p.notifyChange()
+		return
+	}
+	p.stallReloads++
+	attempt := p.stallReloads
+	needReset := buffered > 0
+	p.stallReloading = true
+	p.stallWatchFrames = frames
+	p.stallWatchAt = now
+	seq := p.playSeq
+	p.mu.Unlock()
+
+	go p.autoReloadStalled(eng, seq, attempt, needReset, frames, buffered)
+}
+
+// autoReloadStalled 在心跳之外执行停摆恢复：先按需换掉底层音频会话，
+// 再从当前进度走完整起播链重新解析取流。全程不持有 p.mu；
+// startCurrent 会递增 playSeq，旧操作若已把曲目换掉就由代次检查放弃。
+func (p *Player) autoReloadStalled(eng Engine, seq uint64, attempt int, rebuildSession bool, frames uint64, buffered time.Duration) {
+	defer func() {
+		p.mu.Lock()
+		p.stallReloading = false
+		p.mu.Unlock()
+	}()
+	still := func() bool {
+		p.mu.RLock()
+		defer p.mu.RUnlock()
+		return !p.closed && p.playSeq == seq && p.eng == eng && p.playing && !p.loading
+	}
+	if !still() {
+		return
+	}
+	resetDone := false
+	if rebuildSession {
+		if rs, ok := eng.(sessionResetter); ok {
+			if err := rs.ResetSession(); err != nil {
+				p.mu.Lock()
+				var stopEng Engine
+				if !p.closed && p.playSeq == seq && p.eng == eng {
+					stopEng = p.stopForStallLocked(fmt.Sprintf("重建音频输出会话失败：%v；可按播放重试", err))
+				}
+				p.mu.Unlock()
+				if stopEng != nil {
+					stopEng.Stop()
+				}
+				p.notifyChange()
+				return
+			}
+			resetDone = true
+		}
+	}
+	p.mu.Lock()
+	if p.closed || p.eng != eng {
+		p.mu.Unlock()
+		return
+	}
+	if p.playSeq != seq {
+		// 重建会话期间用户已经切歌/换音质/重新起播；它们可能已经在新会话
+		// 建好之前发过 OpenURL，被这次重建清掉了。按新曲当前进度重新走
+		// 一次起播链，不能把用户刚点的歌留成静音。
+		playing, pos := p.playing, p.pos
+		p.mu.Unlock()
+		if resetDone && playing {
+			p.playFrom(pos, true, "")
+		}
+		return
+	}
+	if !p.playing || p.loading || p.stream == nil {
+		// 重建会话期间用户暂停/停止：旧引擎里已经没有这条流，清掉 stream，
+		// 下次按播放会走完整起播链，而不是在空会话上空转。
+		if resetDone && !p.loading {
+			p.stream = nil
+		}
+		p.mu.Unlock()
+		return
+	}
+	pos := p.pos
+	// 自动重载是同一次收听的延续：History 与听歌累计不能因为恢复被拆成两条。
+	p.listenKeep = true
+	if song, ok := p.currentLocked(); ok {
+		p.historyKeep = true
+		p.historyKeepKey = playHistoryKey(song)
+	}
+	// 先摘掉旧流：startCurrent 据此跳过对旧引擎的淡出 Stop（旧会话要么
+	// 刚被重建、要么已经卡住，淡出没有意义且会拖慢恢复）。
+	p.stream = nil
+	p.clearStallWatchLocked()
+	p.mu.Unlock()
+
+	p.startCurrent(pos, true, "")
 }
 
 // ===== 音量 =====
@@ -2765,10 +3094,12 @@ func (p *Player) SetVolume(v float64) {
 		v = 1
 	}
 	p.vol = v
-	if !p.muted {
-		p.eng.SetVolume(v)
-	}
+	eng := p.eng
+	muted := p.muted
 	p.mu.Unlock()
+	if eng != nil && !muted {
+		eng.SetVolume(v)
+	}
 	p.conf.Set("Playing.Volume", v)
 	p.notifyChange()
 }
@@ -2776,13 +3107,17 @@ func (p *Player) SetVolume(v float64) {
 func (p *Player) ToggleMute() {
 	p.mu.Lock()
 	p.muted = !p.muted
-	if p.muted {
-		p.eng.SetVolume(0)
-	} else {
-		p.eng.SetVolume(p.vol)
-	}
+	eng := p.eng
+	muted, vol := p.muted, p.vol
 	p.mu.Unlock()
-	p.conf.Set("Playing.Muted", p.muted)
+	if eng != nil {
+		if muted {
+			eng.SetVolume(0)
+		} else {
+			eng.SetVolume(vol)
+		}
+	}
+	p.conf.Set("Playing.Muted", muted)
 	p.notifyChange()
 }
 
@@ -2807,8 +3142,12 @@ func (p *Player) Close() {
 	p.sessionSave(true)
 
 	p.mu.Lock()
+	p.closed = true
 	p.playing = false
 	p.loading = false
+	p.clearStallWatchLocked()
+	p.stallGraceUntil = time.Time{}
+	p.stallReloading = false
 	p.listenResetLocked()
 	// 退出时不受退避窗口限制：这是这一段的最后一次机会。
 	p.listenRetryAt = time.Time{}
@@ -2851,12 +3190,15 @@ func (p *Player) Boot() {
 	if p.muted {
 		vol = 0
 	}
-	if sv, ok := p.eng.(startVolumeSetter); ok {
-		sv.SetStartVolume(vol)
-	} else {
-		p.eng.SetVolume(vol)
-	}
+	eng := p.eng
 	p.mu.Unlock()
+	if eng != nil {
+		if sv, ok := eng.(startVolumeSetter); ok {
+			sv.SetStartVolume(vol)
+		} else {
+			eng.SetVolume(vol)
+		}
+	}
 	// 恢复退出前的播放列表与进度：只「就位」，不自动起播（见 session.go）。
 	p.restoreSession()
 	// 引擎的状态变化回调（audio 侧目前只做登记，见 Engine.OnObserve）：
