@@ -32,6 +32,7 @@ Quaver （Music） Astra，是一个基于 MyGO 的，使 Quaver Music 轻量化
 >
 > 本软件属于 **Vibe Coding** 产物，仅有限代码的 Review 与有限环境下的功能测试（Windows / Linux 的 X86_64）做审计，不做任何可用性担保，按**原样**发行
 >
+> 已在 openSUSE、Fedora、Windows 测试
 
 ## 
 
