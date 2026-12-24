@@ -23,6 +23,15 @@ const (
 	updateAutoCheckKey = "Update.AutoCheck"
 )
 
+// updateErrorDetail 把安装/检查失败的原始原因交给更新窗口展示；系统包安装
+// 失败时包含包管理器的退出码、信号和输出，用户能看出为什么没装上。
+func updateErrorDetail(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
 // updateState 是「设置 → 关于」里更新区块的只读投影。检查和安装由
 // MyGo updater 插件的独立窗口负责，这里只展示它最近一次检查的结果。
 type updateState struct {
@@ -56,11 +65,12 @@ func (a *App) initUpdate() {
 // 交给 apt/oma、zypper/dnf 或 pacman；插件负责窗口、提醒和下载进度。
 func (a *App) EnableUpdater() {
 	mygo.Use(updater.New(updater.Options{
-		Icon:      AppIconPNG(),
-		Language:  "zh-Hans",
-		ImageBase: "https://raw.githubusercontent.com/" + update.Repo + "/main/",
-		Enabled:   a.updaterEnabled,
-		Check:     a.updaterCheck,
+		Icon:        AppIconPNG(),
+		Language:    "zh-Hans",
+		ImageBase:   "https://raw.githubusercontent.com/" + update.Repo + "/main/",
+		Enabled:     a.updaterEnabled,
+		Check:       a.updaterCheck,
+		ErrorDetail: updateErrorDetail,
 	}))
 	a.upd.ready = true
 	updater.SetAutomaticChecks(a.upd.autoCheck)
