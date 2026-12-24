@@ -180,7 +180,7 @@ func TestQuickLoginResetsQuality(t *testing.T) {
 		mode:  loginQuick,
 		quick: &backend.QQQuickAccount{UIN: 1, Nickname: "Neo"},
 	}
-	app.startQuickLogin(&app.login)
+	done := app.startQuickLogin(&app.login)
 
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
@@ -188,6 +188,13 @@ func TestQuickLoginResetsQuality(t *testing.T) {
 			break
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+	// 播放器就位发生在后台协程回填 Router 之前；等整次更新收尾再退出，
+	// 避免遗留协程与下一个用例的 Tester 争用 MyGo 的全局响应式状态。
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("快速登录后台协程未收尾")
 	}
 	if !p.LoggedIn() {
 		t.Fatal("快速登录成功后播放器还没切到已登录")
