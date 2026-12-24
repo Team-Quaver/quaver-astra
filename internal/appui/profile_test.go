@@ -110,8 +110,7 @@ func profileAppWith(t *testing.T, stub *profileStub) (*App, *ui.Tester, *profile
 	t.Cleanup(srv.Close)
 
 	stub.logged.Store(true)
-	store := conf.Open(t.TempDir())
-	p := player.New(profileBackend{stub}, nilEngine{}, store)
+	p := player.New(profileBackend{stub}, nilEngine{}, &nullPrefs{})
 	p.RefreshUser()
 	for i := 0; i < 200 && p.Me().Name == ""; i++ {
 		time.Sleep(5 * time.Millisecond)
@@ -119,7 +118,7 @@ func profileAppWith(t *testing.T, stub *profileStub) (*App, *ui.Tester, *profile
 	app := &App{
 		PL:            p,
 		API:           backend.NewClient(srv.URL),
-		Conf:          store,
+		Conf:          conf.Open(t.TempDir()),
 		Vault:         vault.Open(t.TempDir()),
 		Router:        ui.NewRouter("/settings"),
 		Covers:        NewCoverCache(),

@@ -35,16 +35,14 @@ type Player struct {
 	shufOrder []int
 	shufDay   string
 
-	playing      bool // 传输层在播（非暂停）
-	loading      bool
-	err          string
-	pos          float64
-	dur          float64
-	stream       *StreamInfo
-	sessionQ     string // 会话级音质覆盖
-	tiers        *TierTable
-	tiersLoading bool   // 档位表请求在途，避免视图每帧触发重复请求
-	tiersSeq     uint64 // 档位表请求代号：换账号/强制重载后旧响应作废
+	playing  bool // 传输层在播（非暂停）
+	loading  bool
+	err      string
+	pos      float64
+	dur      float64
+	stream   *StreamInfo
+	sessionQ string // 会话级音质覆盖
+	tiers    *TierTable
 
 	// 输出停摆看门狗（客户端兜底）：Liino 设备会话卡住不拉流时，界面还在
 	// 「播放中」却永远没有输出帧。只在非暂停、已载入、非加载/seek 宽限期
@@ -83,7 +81,6 @@ type Player struct {
 	radioErr         string
 
 	loggedIn bool
-	authSeen bool // 已从后端确认过一次登录态（区分启动恢复与真正登录/退出）
 	me       UserInfo
 
 	playlists  []PlaylistRef
@@ -456,48 +453,16 @@ func (p *Player) notifyTick() {
 
 // RefreshUser 刷新登录状态；已登录则顺带拉用户信息与我喜欢。
 func (p *Player) RefreshUser() {
-	p.refreshUser(false)
-}
-
-// RefreshUserAfterAuthChange 用于登录成功/退出登录后刷新登录状态。
-// 即使播放器还没确认过登录态（冷启动后立即登录），也要按新账号重置
-// 音质设置并重拉档位表，不能把上一位账号的默认音质或权限带过去。
-func (p *Player) RefreshUserAfterAuthChange() {
-	p.resetQualityForAccount()
-	p.refreshUser(true)
-}
-
-func (p *Player) refreshUser(authChanged bool) {
 	go func() {
-		if p.api == nil {
-			return
-		}
 		loggedIn, err := p.api.LoginStatus()
 		if err != nil {
 			return
 		}
 		p.mu.Lock()
 		was := p.loggedIn
-		seen := p.authSeen
-		p.authSeen = true
 		p.loggedIn = loggedIn
-		changed := was != loggedIn
-		// 真正观察到登录态跳变时重置音质；首次确认只是建立基线，
-		// 启动恢复同一账号不能把用户保存的默认音质抹掉。
-		reset := changed && seen && !authChanged
-		// 首次确认与换账号都要按当前账号权限重取档位表。
-		needTiers := reset || !seen
-		if reset {
-			p.resetQualityLocked()
-		}
 		p.mu.Unlock()
-		if reset {
-			p.clearDefaultQuality()
-		}
-		if needTiers {
-			go p.loadTiers()
-		}
-		if changed {
+		if was != loggedIn {
 			p.notifyChange()
 		}
 		if loggedIn {
@@ -506,31 +471,6 @@ func (p *Player) refreshUser(authChanged bool) {
 			p.loadPlaylists()
 		}
 	}()
-}
-
-// resetQualityForAccount 作废与上一位账号绑定的音质状态：默认音质会回到
-// 当前账号权限可用的最高档位，会话级切档也一起失效。
-func (p *Player) resetQualityForAccount() {
-	p.mu.Lock()
-	p.resetQualityLocked()
-	p.mu.Unlock()
-	p.clearDefaultQuality()
-	if p.api != nil {
-		go p.loadTiers()
-	}
-}
-
-func (p *Player) resetQualityLocked() {
-	p.sessionQ = ""
-	p.tiers = nil
-	p.tiersLoading = false
-	p.tiersSeq++
-}
-
-func (p *Player) clearDefaultQuality() {
-	if p.conf != nil && p.conf.String(DefaultQualityKey, "") != "" {
-		p.conf.Set(DefaultQualityKey, "")
-	}
 }
 
 func (p *Player) loadUserInfo() {
@@ -2046,10 +1986,6 @@ func (p *Player) SeekTo(frac float64) {
 
 // ===== 音质 =====
 
-// DefaultQualityKey 是默认音质的配置键；空值表示跟随当前账号权限可用的
-// 最高档位，退出登录 / 登录成功时会被清空重算。
-const DefaultQualityKey = "Quality.DefaultQuality"
-
 // Quality 当前生效音质：会话覆盖优先于默认配置。
 func (p *Player) Quality() string {
 	p.mu.RLock()
@@ -2059,7 +1995,7 @@ func (p *Player) Quality() string {
 	}
 	// 旧配置里的 auto 仅作兼容哨兵：界面已不再提供该选项，读到就换算成
 	// 当前权限可用的最高档位。
-	want := p.conf.String(DefaultQualityKey, "")
+	want := p.conf.String("Quality.DefaultQuality", "")
 	if want == "" || want == "auto" {
 		return highestQuality(p.tiers)
 	}
@@ -2099,47 +2035,23 @@ func (p *Player) RestartAtPosition() {
 
 func (p *Player) TierTable() *TierTable {
 	p.mu.RLock()
-	t, loading, api := p.tiers, p.tiersLoading, p.api
+	t := p.tiers
 	p.mu.RUnlock()
-	if t == nil && !loading && api != nil {
+	if t == nil {
 		go p.loadTiers()
 	}
 	return t
 }
 
 func (p *Player) loadTiers() {
-	p.mu.RLock()
-	api := p.api
-	p.mu.RUnlock()
-	if api == nil {
+	t, err := p.api.Tiers()
+	if err != nil {
 		return
 	}
 	p.mu.Lock()
-	if p.tiersLoading {
-		p.mu.Unlock()
-		return
-	}
-	p.tiersLoading = true
-	p.tiersSeq++
-	seq := p.tiersSeq
+	p.tiers = t
 	p.mu.Unlock()
-
-	t, err := api.Tiers()
-
-	p.mu.Lock()
-	if seq != p.tiersSeq {
-		// 换账号/重载期间回来的旧档位表属于上一位账号，直接丢弃。
-		p.mu.Unlock()
-		return
-	}
-	p.tiersLoading = false
-	if err == nil && t != nil {
-		p.tiers = t
-	}
-	p.mu.Unlock()
-	if err == nil && t != nil {
-		p.notifyChange()
-	}
+	p.notifyChange()
 }
 
 // pickTier 把 "auto" 换算成本机可播放的最高档位。
@@ -2251,7 +2163,7 @@ func (p *Player) startCurrent(resumeTo float64, autoplay bool, overrideTier stri
 		want = p.sessionQ
 	}
 	if want == "" {
-		want = p.conf.String(DefaultQualityKey, "")
+		want = p.conf.String("Quality.DefaultQuality", "")
 	}
 	if want == "" || want == "auto" {
 		want = highestQuality(p.tiers)

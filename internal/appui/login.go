@@ -225,7 +225,7 @@ func (a *App) startQuickLogin(st *loginState) {
 			}
 			st.status = "登录成功"
 			st.pollStop = true
-			a.PL.RefreshUserAfterAuthChange()
+			a.PL.RefreshUser()
 			if a.Router.CanGoBack() {
 				a.Router.Back()
 			} else {
@@ -402,7 +402,7 @@ func (a *App) pollQR(st *loginState, ch, identifier string, gen uint64) {
 			if status.Done && status.Event == 0 {
 				st.status = "登录成功"
 				st.pollStop = true
-				a.PL.RefreshUserAfterAuthChange()
+				a.PL.RefreshUser()
 				if a.Router.CanGoBack() {
 					a.Router.Back()
 				} else {

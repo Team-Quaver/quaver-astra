@@ -265,7 +265,7 @@ func (a *App) profileLogout(st *profileState) {
 			// 退出登录后清空播放队列：队列里的歌属于刚退出的账号，留在列表里既
 			// 无法继续播（取流要登录），继续播上一首也像是账号还没退干净。
 			a.PL.ClearQueue()
-			a.PL.RefreshUserAfterAuthChange()
+			a.PL.RefreshUser()
 		})
 	}()
 }
