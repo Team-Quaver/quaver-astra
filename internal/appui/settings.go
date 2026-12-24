@@ -523,7 +523,7 @@ func (a *App) settingsPlayback(t *ui.Theme) {
 		// 默认音质：id 与展示标签平行数组，平铺成按钮组而不是下拉菜单。
 		ui.Text("音质").Style(s.FontSize(fz(14)), s.FontWeight(700))
 		ids, labels := tierLabels(a.PL.TierTable(), nil)
-		cur := a.Conf.String("Quality.DefaultQuality", "")
+		cur := a.Conf.String(player.DefaultQualityKey, "")
 		if cur == "" || cur == "auto" {
 			cur = a.PL.HighestAllowedQuality()
 		}
@@ -536,7 +536,7 @@ func (a *App) settingsPlayback(t *ui.Theme) {
 					btn.Style(s.TextColor(t.Accent))
 				}
 				btn.OnClick(func() {
-					a.Conf.Set("Quality.DefaultQuality", id)
+					a.Conf.Set(player.DefaultQualityKey, id)
 					a.invalidate()
 				})
 			}
