@@ -200,14 +200,20 @@ func (a *App) quickLoginCard(st *loginState) {
 
 // startQuickLogin 用本机 clientkey 换 QQ 音乐凭证；clientkey 是一次性短寿命
 // 凭据，失败直接提示重试，不做服务端缓存。
-func (a *App) startQuickLogin(st *loginState) {
+// 返回的 done 在后台协程把回填、跳转和重建都收尾后关闭：测试若在播放器
+// 状态就位后就退出，遗留协程还会写 Router 信号，和下一个用例的 Tester
+// 在 MyGo 全局响应式运行时上并发（-race 报 rt.epoch 竞争）。
+func (a *App) startQuickLogin(st *loginState) <-chan struct{} {
+	done := make(chan struct{})
 	if st.quickTrying {
-		return
+		close(done)
+		return done
 	}
 	st.quickTrying = true
 	uin := st.quick.UIN
 	gen := st.gen
 	go func() {
+		defer close(done)
 		var err error
 		if a.API != nil {
 			a.withAPILimit(func() { err = a.API.LoginQQQuick(uin) })
@@ -233,6 +239,7 @@ func (a *App) startQuickLogin(st *loginState) {
 			}
 		})
 	}()
+	return done
 }
 
 // loginQRChannels 是二维码登录方式切换条（手机 / QQ / 微信）。
