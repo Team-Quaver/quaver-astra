@@ -2,7 +2,10 @@ package update
 
 import (
 	"errors"
+	"os/exec"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -78,7 +81,7 @@ func TestSystemInstallCommand(t *testing.T) {
 	}{
 		{"oma preferred", PackageDeb, lookWith("oma", "apt"), "/usr/bin/oma", []string{"install", "--no-refresh", "-y", "/tmp/a.deb"}, true},
 		{"apt fallback", PackageDeb, lookWith("apt"), "/usr/bin/apt", []string{"install", "-y", "--allow-downgrades", "/tmp/a.deb"}, true},
-		{"zypper", PackageRPM, lookWith("zypper", "dnf"), "/usr/bin/zypper", []string{"--non-interactive", "--no-gpg-checks", "install", "/tmp/a.rpm"}, true},
+		{"zypper", PackageRPM, lookWith("zypper", "dnf"), "/usr/bin/zypper", []string{"--non-interactive", "--no-gpg-checks", "in", "--no-recommends", "/tmp/a.rpm"}, true},
 		{"dnf", PackageRPM, lookWith("dnf"), "/usr/bin/dnf", []string{"install", "-y", "--nogpgcheck", "/tmp/a.rpm"}, true},
 		{"pacman", PackagePacman, lookWith("pacman"), "/usr/bin/pacman", []string{"-U", "--noconfirm", "/tmp/a.pkg.tar.zst"}, true},
 		{"missing manager", PackageDeb, lookWith(), "", nil, false},
@@ -115,5 +118,27 @@ func TestPackageKindFromOSRelease(t *testing.T) {
 		if got := packageKindFromOSRelease(input); got != want {
 			t.Errorf("packageKindFromOSRelease(%q) = %v, want %v", input, got, want)
 		}
+	}
+}
+
+// TestSystemInstallErrorIncludesReasonAndOutput 守住包管理器异常退出时前端
+// 能看到原因：不能只剩一个安装失败，至少要有退出码/信号和原始输出。
+func TestSystemInstallErrorIncludesReasonAndOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses /bin/sh to make a real ExitError")
+	}
+	cmd := exec.Command("sh", "-c", "echo 'package not found' >&2; exit 7")
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatal("sh did not fail")
+	}
+	got := systemInstallError("zypper", err, out).Error()
+	for _, want := range []string{"zypper", "退出码 7", "package not found"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("error %q missing %q", got, want)
+		}
+	}
+	if got := systemInstallError("zypper", err, nil).Error(); !strings.Contains(got, "退出码 7") {
+		t.Errorf("error without output = %q, want exit code", got)
 	}
 }

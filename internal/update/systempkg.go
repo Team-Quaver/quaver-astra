@@ -235,7 +235,9 @@ func systemInstallCommand(kind PackageKind, assetPath string, look func(string) 
 		return "", nil, errors.New("未找到 apt 或 oma，无法安装 deb 更新")
 	case PackageRPM:
 		if bin := find("zypper"); bin != "" {
-			return bin, []string{"--non-interactive", "--no-gpg-checks", "install", assetPath}, nil
+			// --no-gpg-checks 等全局参数必须在子命令前，安装目标必须放最后：
+			// 放到包路径后面的选项会被 zypper 当成包名，报找不到包。
+			return bin, []string{"--non-interactive", "--no-gpg-checks", "in", "--no-recommends", assetPath}, nil
 		}
 		if bin := find("dnf"); bin != "" {
 			return bin, []string{"install", "-y", "--nogpgcheck", assetPath}, nil
@@ -267,13 +269,41 @@ func installSystemPackage(ctx context.Context, assetPath string, kind PackageKin
 		return ctx.Err()
 	}
 	if err != nil {
-		detail := strings.TrimSpace(string(out))
-		if detail == "" {
-			return fmt.Errorf("%s 安装失败：%w", filepath.Base(bin), err)
-		}
-		return fmt.Errorf("%s 安装失败：%w\n%s", filepath.Base(bin), err, detail)
+		return systemInstallError(filepath.Base(bin), err, out)
 	}
 	return nil
+}
+
+// systemInstallError 把包管理器的退出原因和输出带给更新器窗口。非正常退出时
+// 只显示 exit status 对用户没有意义，所以尽量说明退出码/信号，并附上原始输出。
+func systemInstallError(name string, err error, out []byte) error {
+	reason := installExitReason(err)
+	detail := strings.TrimSpace(string(out))
+	if detail == "" {
+		return fmt.Errorf("%s 安装失败（%s）：%w", name, reason, err)
+	}
+	return fmt.Errorf("%s 安装失败（%s）：%w\n%s", name, reason, err, detail)
+}
+
+func installExitReason(err error) string {
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		return err.Error()
+	}
+	if code := exitErr.ExitCode(); code >= 0 {
+		switch code {
+		case 126:
+			return "退出码 126，pkexec 授权被取消或未获授权"
+		case 127:
+			return "退出码 127，pkexec 未获授权或无法执行安装命令"
+		default:
+			return fmt.Sprintf("退出码 %d", code)
+		}
+	}
+	if state := exitErr.ProcessState; state != nil {
+		return "异常终止：" + state.String()
+	}
+	return err.Error()
 }
 
 func fileExists(path string) bool {
