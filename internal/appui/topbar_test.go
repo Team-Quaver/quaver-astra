@@ -14,6 +14,7 @@ import (
 	"github.com/Team-Quaver/quaver-astra/internal/conf"
 	"github.com/Team-Quaver/quaver-astra/internal/player"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -184,6 +185,31 @@ func TestHomeQuickStartNotCrushed(t *testing.T) {
 	}
 	if first := mustFind(t, tester, "自由的你"); first.W < 80 {
 		t.Errorf("新歌行标题宽度只有 %.0f，速递列仍被挤压", first.W)
+	}
+}
+
+// TestHomeRadioBadgeKeepsMinWidth 守住「无限电台」徽章标签不被压窄或折成多行。
+//
+// 用户反馈（CI 红）：升级 MyGo beta.16 后 CI 上 main / Odette / v13.5 三次 run
+// 全部在 TestHomeQuickStartNotCrushed 报「无限电台标签被压成 31x13」。
+// 病根：徽章文字原先没有最小宽，宽度完全取文本本征步进；上游 #4145 把 Linux
+// 默认 Pango 度量从 hinted 改为 unhinted（对齐 GTK 4.16）后，在没有中文字体的
+// CI 环境里 Pango 缺字 hex box 占位符的单字步进由 ~13 DIP 缩到 ~7.78 DIP，4 个
+// 字本征宽从 52 掉到 ~31。给标签加 MinWidth(fz(44)) 与 SingleLine/NoShrink 后，
+// 最小宽不再随占位字形或字体环境漂移；装有中文字体的桌面本征宽本来就是 44，
+// 不改变原有布局。
+// 这条测试守住：把标签放进刻意收窄的 28 DIP 列里时，无论本机有没有中文字体，
+// 标签都保住 fz(44) 的最小宽且单行不折行（删掉 MinWidth 在本机也会立刻失败）。
+func TestHomeRadioBadgeKeepsMinWidth(t *testing.T) {
+	tester := ui.NewTester(func() {
+		ui.Column().Style(style.Width(28), style.Height(60)).Children(func() {
+			ui.Text("无限电台").Style(radioBadgeLabelStyle())
+		})
+	}, 200, 100)
+	tester.Frame()
+	radio := mustFind(t, tester, "无限电台")
+	if radio.W < fz(44)-0.5 || radio.H > 24 {
+		t.Errorf("窄列里无限电台标签被压成 %.2fx%.2f，应保住最小宽与单行", radio.W, radio.H)
 	}
 }
 

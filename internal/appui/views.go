@@ -176,6 +176,18 @@ func homeGreeting(h int) string {
 	}
 }
 
+// radioBadgeLabelStyle 是电台封套左上徽章里「无限电台」标签的样式。
+// 最小宽取 4 个 fz(11) 汉字的宽度（44 DIP）：装有中文字体时本征宽本来就是
+// 44，不改变布局；没有中文字体的环境（如无 CJK 字体的 CI）Pango 改用缺字
+// hex box 占位符，其步进随 hintMetrics 开关变化（MyGo #4145 默认改 unhinted
+// 后由约 13 缩到约 7.8），靠本征宽度会被算成约 31 DIP 而显得被压扁。
+func radioBadgeLabelStyle() style.Attr {
+	return style.Of(
+		style.FontSize(fz(11)), style.FontWeight(700), style.TextColor(style.RGBA(247, 241, 228, 0.92)),
+		style.SingleLine(true), style.NoShrink(true), style.MinWidth(fz(44)),
+	)
+}
+
 // homeRadioCard 是首页的无限电台入口：左侧深色封套承载强调色渐变或
 // 当前曲封面，右侧信息区跟随主题表面；徽章钉在封套左上，播放控制悬在
 // 信息区中部，标题落在左下。详情页走顶栏的「猜你喜欢」，只恢复主舞台，
@@ -329,7 +341,7 @@ func (a *App) homeRadioCard() ui.Element {
 			Accent.Alpha(0.38)))
 		pill.Children(func() {
 			ui.Text("∞").Style(style.FontSize(fz(12)), style.FontWeight(800), style.TextColor(style.RGBA(247, 241, 228, 0.95)))
-			ui.Text("无限电台").Style(style.FontSize(fz(11)), style.FontWeight(700), style.TextColor(style.RGBA(247, 241, 228, 0.92)))
+			ui.Text("无限电台").Style(radioBadgeLabelStyle())
 			if active && busy {
 				ui.Text("正在续歌…").Style(style.FontSize(fz(10.5)), style.TextColor(style.RGBA(247, 241, 228, 0.64)))
 			}
