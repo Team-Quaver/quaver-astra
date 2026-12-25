@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/egoist/mygo/internal/reactive"
 	"github.com/egoist/mygo/style"
 )
 
@@ -180,5 +181,103 @@ func TestDynamicOnUncomparableKeys(t *testing.T) {
 	tt.Frame()
 	if runs != 2 || nanRuns != 2 || !tt.HasText("slice [2]") || !tt.HasText("float 1") {
 		t.Errorf("other keys: %d and %d runs, texts %q", runs, nanRuns, tt.Texts())
+	}
+}
+
+// DynamicOnFunc keyed by a slice makes its elements anew only when equal
+// says the key changed, and with a nil equal whenever the key is set.
+func TestDynamicOnFunc(t *testing.T) {
+	ids := NewSignalFunc([]string{"a"}, nil)
+	runs, nilRuns := 0, 0
+	tt := NewTester(func() {
+		DynamicOnFunc(ids.Get, func(k []string) {
+			runs++
+			Textf("ids %v", k)
+		}, slices.Equal)
+		DynamicOnFunc(ids.Get, func([]string) { nilRuns++ }, nil)
+	}, 300, 200)
+	if runs != 1 || nilRuns != 1 {
+		t.Fatalf("%d and %d runs", runs, nilRuns)
+	}
+	ids.Set([]string{"a"})
+	tt.Frame()
+	if runs != 1 || nilRuns != 2 {
+		t.Errorf("an equal slice set: %d and %d runs, want 1 and 2", runs, nilRuns)
+	}
+	ids.Set([]string{"a", "b"})
+	tt.Frame()
+	if runs != 2 || nilRuns != 3 || !tt.HasText("ids [a b]") {
+		t.Errorf("another slice: %d and %d runs, texts %q", runs, nilRuns, tt.Texts())
+	}
+}
+
+// What a DynamicOnFunc's equal reads is not what its key does: a change of
+// it asks for no key.
+func TestDynamicOnFuncEqualReads(t *testing.T) {
+	ids, loose := NewSignalFunc([]string{"a"}, nil), NewSignal(false)
+	keys, runs := 0, 0
+	tt := NewTester(func() {
+		DynamicOnFunc(func() []string { keys++; return ids.Get() }, func([]string) { runs++ }, func(a, b []string) bool {
+			return loose.Get() || slices.Equal(a, b)
+		})
+	}, 300, 200)
+	ids.Set([]string{"a"}) // equal reads loose
+	tt.Frame()
+	if keys != 2 || runs != 1 {
+		t.Fatalf("%d keys, %d runs, want 2 and 1", keys, runs)
+	}
+	loose.Set(true)
+	tt.Frame()
+	if keys != 2 || runs != 1 {
+		t.Errorf("a signal equal read set: %d keys, %d runs, want 2 and 1", keys, runs)
+	}
+}
+
+// DynamicOn makes its elements anew for each key it tells from the one
+// they were made with: a key whose sources change but which stays the
+// same makes nothing anew, nor does one changed and changed back in a
+// batch (an event's handling), and changes in a batch make the last key's
+// once. Struct keys, as apps key remade parts by, and interface keys
+// holding them compare with ==.
+func TestDynamicOnKeyChanges(t *testing.T) {
+	type place struct {
+		page int
+		name string
+	}
+	page, name, other := NewSignal(1), NewSignal("a"), NewSignal(0)
+	var made []place
+	var madeAny []any
+	tt := NewTester(func() {
+		DynamicOn(func() place { other.Get(); return place{page.Get(), name.Get()} }, func(p place) {
+			made = append(made, p)
+			Textf("%d %s", p.page, p.name)
+		})
+		DynamicOn(func() any { return place{page.Get(), "any"} }, func(k any) {
+			madeAny = append(madeAny, k)
+		})
+	}, 300, 200)
+	check := func(step string, want []place, wantAny int) {
+		t.Helper()
+		tt.Frame()
+		if !slices.Equal(made, want) || len(madeAny) != wantAny {
+			t.Errorf("%s: made %v and %d with the any key, want %v and %d", step, made, len(madeAny), want, wantAny)
+		}
+	}
+	check("shown", []place{{1, "a"}}, 1)
+	other.Set(1)
+	check("a source changed, the key the same", []place{{1, "a"}}, 1)
+	reactive.Batch(func() { page.Set(2); page.Set(1) })
+	check("changed and changed back in a batch", []place{{1, "a"}}, 1)
+	reactive.Batch(func() { page.Set(2); name.Set("b") })
+	check("two changes in a batch", []place{{1, "a"}, {2, "b"}}, 2)
+	page.Set(3)
+	page.Set(2)
+	check("changed and changed back", []place{{1, "a"}, {2, "b"}, {3, "b"}, {2, "b"}}, 4)
+	for i := range 3 {
+		reactive.Batch(func() { page.Set(10 + i); page.Set(20 + i) })
+	}
+	check("three batches of two changes", []place{{1, "a"}, {2, "b"}, {3, "b"}, {2, "b"}, {20, "b"}, {21, "b"}, {22, "b"}}, 7)
+	if !tt.HasText("22 b") || madeAny[6] != (place{22, "any"}) {
+		t.Errorf("texts %q, the any key %v; want 22 b and {22 any}", tt.Texts(), madeAny[6])
 	}
 }

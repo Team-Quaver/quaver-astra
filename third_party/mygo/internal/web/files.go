@@ -11,9 +11,10 @@ import (
 	"time"
 )
 
-// Files dropped on a window have no paths in browsers: the backend reads
-// them as they drop and keeps them at paths of its own, as
-// /mygo-drop/3/photo.png, which FileDrop gives, and which os.Open,
+// Files dropped on a window, pasted from the clipboard, or picked in an
+// open dialog have no paths in browsers: the backend reads them and keeps
+// them at paths of its own, as /mygo-drop/3/photo.png, which FileDrop,
+// Clipboard.ReadFiles and Dialog.Open give, and which os.Open,
 // os.ReadFile, os.Stat and os.ReadDir read, through the fs object that Go's
 // syscall package calls in browsers (wasm_exec.js's, whose functions fail
 // there): the backend answers for its paths and passes the others on.
@@ -267,4 +268,93 @@ func toAny[T any](s []T) []any {
 		out[i] = v
 	}
 	return out
+}
+
+func jsString(v js.Value) string {
+	if v.Type() != js.TypeString {
+		return ""
+	}
+	return v.String()
+}
+
+func defaultFileName(mime string) string {
+	switch mime {
+	case "image/png":
+		return "image.png"
+	case "image/jpeg":
+		return "image.jpg"
+	case "image/gif":
+		return "image.gif"
+	case "image/webp":
+		return "image.webp"
+	case "image/svg+xml":
+		return "image.svg"
+	case "text/plain":
+		return "pasted.txt"
+	case "text/html":
+		return "pasted.html"
+	default:
+		return "pasted"
+	}
+}
+
+func jsFileList(list js.Value) []js.Value {
+	if list.IsNull() || list.IsUndefined() {
+		return nil
+	}
+	n := list.Length()
+	if n <= 0 {
+		return nil
+	}
+	out := make([]js.Value, 0, n)
+	for i := range n {
+		f := list.Index(i)
+		if !f.IsNull() && !f.IsUndefined() {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// readJSFiles reads browser File objects asynchronously and calls done on the
+// main goroutine with the files whose reads succeeded.
+func readJSFiles(b *Backend, files []js.Value, done func(names, mimes []string, data [][]byte)) {
+	names := make([]string, len(files))
+	mimes := make([]string, len(files))
+	reads := make([]any, len(files))
+	for i, f := range files {
+		mime := strings.ToLower(strings.TrimSpace(jsString(f.Get("type"))))
+		name := jsString(f.Get("name"))
+		if name == "" {
+			name = defaultFileName(mime)
+		}
+		names[i] = name
+		mimes[i] = mime
+		reads[i] = f.Call("arrayBuffer")
+	}
+	var settled js.Func
+	settled = js.FuncOf(func(_ js.Value, args []js.Value) any {
+		settled.Release()
+		results := args[0]
+		b.sync(func() {
+			// Folders have no bytes to read: they are left out.
+			var kept, keptMimes []string
+			var data [][]byte
+			for i, name := range names {
+				r := results.Index(i)
+				if r.Get("status").String() != "fulfilled" {
+					continue
+				}
+				buf := js.Global().Get("Uint8Array").New(r.Get("value"))
+				raw := make([]byte, buf.Length())
+				js.CopyBytesToGo(raw, buf)
+				kept = append(kept, name)
+				keptMimes = append(keptMimes, mimes[i])
+				data = append(data, raw)
+			}
+			done(kept, keptMimes, data)
+		})
+		return nil
+	})
+	js.Global().Get("Promise").Call("allSettled", reads).Call("then", settled)
 }

@@ -37,9 +37,10 @@ macos.formats an installer package of it; other platforms get an
 executable. Linux also gets the app as
 <slug>-<version>-linux-<arch>.tar.gz with install.sh, which installs it
 for the user in ~/.local, where it can update itself, and the packages of
-linux.formats in mygo.json, by default all of them: a Debian package, an
-RPM package and a PKGBUILD, from which makepkg -si packages the archive
-for Arch Linux and installs it. The contents of the
+linux.formats in mygo.json, by default all but the AppImage: a Debian
+package, an RPM package and a PKGBUILD, from which makepkg -si packages
+the archive for Arch Linux and installs it; "appimage" adds an AppImage
+of amd64 and arm64 builds, which updates itself. The contents of the
 resources directory and the resources listed in mygo.json are copied into
 the bundle's Contents/Resources, or next to the executable, and the programs
 among them are signed with the app. Directories of resources named after a
@@ -284,7 +285,7 @@ func buildPlatform(c *Config, goos, goarch string, opts buildOptions) ([]string,
 	if !opts.debug && keepInspector() {
 		logf("Keeping the inspector of native UI (MYGO_INSPECTOR=1)")
 	}
-	ldflags := "-s -w" + packageFlags(c) + updateFlags(c, target)
+	ldflags := "-s -w" + packageFlags(c, goos) + updateFlags(c, target)
 	if !opts.debug {
 		ldflags += " -X github.com/egoist/mygo.production=1"
 	}
@@ -461,7 +462,7 @@ func buildPlatform(c *Config, goos, goarch string, opts buildOptions) ([]string,
 	if goos == "linux" {
 		files, err = writeLinuxPackages(c, stage, target, goarch, installed)
 	} else {
-		files, err = writeArchive(c, stage, target, installed)
+		files, err = writeArchive(c, stage, target, installed, "")
 	}
 	if err != nil {
 		return nil, err
@@ -515,9 +516,14 @@ func buildPlatform(c *Config, goos, goarch string, opts buildOptions) ([]string,
 // their paths.
 func writeLinuxPackages(c *Config, stage, target, goarch string, installed []string) ([]string, error) {
 	// The Linux packages the app's own packages name in their manifests.
-	manifests, err := c.linuxManifests(goarch)
-	if err != nil {
-		return nil, err
+	var manifests []linuxManifest
+	if _, ok := debArch[goarch]; ok && c.Linux.builds("deb") ||
+		rpmArch[goarch] != "" && c.Linux.builds("rpm") ||
+		archArch[goarch] != "" && c.Linux.builds("pkgbuild") {
+		var err error
+		if manifests, err = c.linuxManifests(goarch); err != nil {
+			return nil, err
+		}
 	}
 	var written []string
 	if _, ok := debArch[goarch]; ok && c.Linux.builds("deb") {
@@ -534,7 +540,16 @@ func writeLinuxPackages(c *Config, stage, target, goarch string, installed []str
 		}
 		written = append(written, rpm)
 	}
-	files, err := writeArchive(c, stage, target, installed)
+	// Before the archive, whose manifest names it.
+	var appImage string
+	if _, ok := appImageArch[goarch]; ok && c.Linux.builds("appimage") {
+		var err error
+		if appImage, err = writeAppImage(c, stage, c.slug(), goarch, installed); err != nil {
+			return nil, err
+		}
+		written = append(written, appImage)
+	}
+	files, err := writeArchive(c, stage, target, installed, appImage)
 	if err != nil {
 		return nil, err
 	}
@@ -602,14 +617,14 @@ func extraLDFlags() string {
 // packageFlags are the -ldflags that link what mygo.json says about the app
 // into it: Linux executables carry no metadata of their own, and the URL
 // schemes tell every platform which launch arguments are deep links.
-func packageFlags(c *Config) string {
+func packageFlags(c *Config, platform string) string {
 	var b strings.Builder
 	for _, v := range [][2]string{
 		{"packageName", c.Name},
 		{"packageVersion", c.Version},
 		{"packageIdentifier", c.Identifier},
 		{"packageURLSchemes", strings.Join(c.URLSchemes, ",")},
-		{"packageFileExtensions", strings.Join(c.fileExtensions(), ",")},
+		{"packageFileExtensions", strings.Join(c.fileExtensions(platform), ",")},
 	} {
 		if v[1] != "" {
 			b.WriteString(" -X " + ldflagsQuote("github.com/egoist/mygo."+v[0]+"="+v[1]))
@@ -618,10 +633,14 @@ func packageFlags(c *Config) string {
 	return b.String()
 }
 
-// fileExtensions lists the extensions of all file associations.
-func (c *Config) fileExtensions() []string {
+// fileExtensions lists the extensions of the file associations for platform
+// (a GOOS), or of all of them when platform is "".
+func (c *Config) fileExtensions(platform string) []string {
 	var exts []string
 	for _, fa := range c.FileAssociations {
+		if !fa.appliesTo(platform) {
+			continue
+		}
 		for _, ext := range fa.Ext {
 			exts = append(exts, strings.ToLower(ext))
 		}
@@ -783,6 +802,9 @@ func linuxDesktopEntry(c *Config, exec, icon string) string {
 	localized(&b, "Comment", c.Linux.Comment, func(l appLanguage) string { return l.Description })
 	var mime []string
 	for _, fa := range c.FileAssociations {
+		if !fa.appliesTo("linux") {
+			continue
+		}
 		t, _ := c.mimeType(fa)
 		mime = append(mime, t)
 	}

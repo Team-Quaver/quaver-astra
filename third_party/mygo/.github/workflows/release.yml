@@ -70,8 +70,6 @@ jobs:
       - name: Update npm, for trusted publishing
         run: npm install -g npm@latest
       - name: Publish the npm packages
-        env:
-          # Needed until npm trusts this workflow to publish every package,
-          # which it can only for packages that exist.
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        # Through trusted publishing alone: every package names release.yml
+        # as its trusted publisher (see "Releasing" in docs/architecture.md).
         run: bun scripts/publish.ts --provenance

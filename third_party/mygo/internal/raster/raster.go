@@ -395,7 +395,7 @@ func (r *renderer) render(dst *Image, s *scene.Scene, area image.Rectangle, boun
 			if c.masked = cs.Masks(); c.masked {
 				c.mask = newClipMasking(&cs)
 			}
-			if !c.round && !c.transform.Set && !c.masked {
+			if !c.round && !c.transform.Set {
 				c.solidX = [2]int{int(math.Ceil(float64(c.r.X))), int(math.Floor(float64(c.r.X + c.r.W)))}
 			}
 			if c.continuous && !c.transform.Set {
@@ -499,10 +499,17 @@ func (r *renderer) clipCoverage(x, y int) float32 {
 // clipSolid returns the pixels of row y that the clips let through
 // entirely, so that clipCoverage need not run for them.
 func (r *renderer) clipSolid(y int) (lo, hi int) {
+	return r.clipSpan(y, true)
+}
+
+// A vertical gradient can leave a row entirely opaque. Don't use that
+// span for translucent blendSpan calls: they round the source to bytes
+// before blending, unlike the masked path's blend.
+func (r *renderer) clipSpan(y int, allowMask bool) (lo, hi int) {
 	lo, hi = r.x0, r.x1
 	for i := range r.clips {
 		c := &r.clips[i]
-		if c.transform.Set || c.masked {
+		if c.transform.Set || c.masked && (!allowMask || !c.mask.opaqueRow(y)) {
 			return lo, lo
 		}
 		var l, h int
@@ -1085,7 +1092,7 @@ func (r *renderer) fill(op *scene.Op) {
 	for y := y0; y < y1; y++ {
 		row := r.dst.Pix[y*r.dst.Stride:]
 		py := float32(y) + 0.5
-		cl, ch := r.clipSolid(y)
+		cl, ch := r.clipSpan(y, !solid || pt.c1[3] == 1)
 		ol, oh := solidSpan(&outer, float32(y), float32(y+1))
 		il, ih := ol, oh
 		if hasBorder {
@@ -1321,7 +1328,7 @@ func (r *renderer) shadow(op *scene.Op) {
 		}
 		straight := narrowest == hx
 		row := r.dst.Pix[y*r.dst.Stride:]
-		cl, ch := r.clipSolid(y)
+		cl, ch := r.clipSpan(y, false)
 		ml := max(int(math.Ceil(float64(cx-narrowest+far-0.5))), x0, cl)
 		mh := min(int(math.Floor(float64(cx+narrowest-far-0.5)))+1, x1, ch)
 		// On the row, the box casting the shadow touches kl..kh, which the
@@ -1732,15 +1739,20 @@ func (r *renderer) image(op *scene.Op) {
 // sampleOp reads op's image at (u, v), where a pixel spans du by dv of
 // its pixels, as op samples, grays and tints it.
 func sampleOp(op *scene.Op, u, v, du, dv float32) [4]float32 {
+	var c [4]float32
 	if op.Pixelated {
 		u, v = pixelated(u, du), pixelated(v, dv)
+		if s := op.Image.Surface; s == nil || s.Format != scene.SurfaceNV12 || s.Planes[1].Pix == nil {
+			c = samplePixelatedRGBA(op.Image, u, v, unflipped(op.Src))
+			goto color
+		}
 	}
-	var c [4]float32
 	if s := op.Image.Surface; s != nil && s.Format == scene.SurfaceNV12 && s.Planes[1].Pix != nil {
 		c = sampleNV12(op.Image, s, u, v, unflipped(op.Src))
 	} else {
 		c = sample(op.Image, u, v, unflipped(op.Src))
 	}
+color:
 	if op.Grayscale {
 		l := 0.2126*c[0] + 0.7152*c[1] + 0.0722*c[2]
 		c[0], c[1], c[2] = l, l, l
@@ -1836,9 +1848,9 @@ func sample(img *scene.Image, u, v float32, src scene.Rect) [4]float32 {
 	p00, p10, p01, p11 := at(x0, y0), at(x0+1, y0), at(x0, y0+1), at(x0+1, y0+1)
 	var c [4]float32
 	for i := range 4 {
-		top := float32(p00[i])*(1-tx) + float32(p10[i])*tx
-		bot := float32(p01[i])*(1-tx) + float32(p11[i])*tx
-		c[i] = (top*(1-ty) + bot*ty) / 255
+		top := float32(float32(p00[i])*(1-tx)) + float32(p10[i])*tx
+		bot := float32(float32(p01[i])*(1-tx)) + float32(p11[i])*tx
+		c[i] = (float32(top*(1-ty)) + bot*ty) / 255
 	}
 	return c
 }

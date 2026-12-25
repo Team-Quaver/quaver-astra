@@ -79,14 +79,13 @@ func Sheet(open *ui.Signal[bool], o SheetOptions, content func()) {
 	ui.OnCleanup(func() { stop() })
 	ui.Watch(open.Get, func(o, _ bool) {
 		if o {
-			shown.Set(true)
-			// From below the window, up to the first detent.
 			stop()
-			stop = c.After(time.Millisecond, func() {
-				if open.Peek() {
-					detent.Set(0)
-				}
-			})
+			// Shown, it goes back up from where it is; otherwise it comes
+			// up once laid out below the window (AfterFrame below).
+			if shown.Peek() {
+				detent.Set(0)
+			}
+			shown.Set(true)
 		} else if shown.Peek() {
 			detent.Set(closed)
 			d.stop()
@@ -114,6 +113,13 @@ func Sheet(open *ui.Signal[bool], o SheetOptions, content func()) {
 	}
 	safe := c.SafeArea()
 	ui.Show(shown, func() {
+		// Laid out below the window, it comes up from there: set before
+		// then, it would show at its detent at once.
+		ui.AfterFrame(func() {
+			if open.Peek() && detent.Peek() == closed {
+				detent.Set(0)
+			}
+		})
 		ui.Overlay(func() {
 			var panel ui.Element
 			back := ui.Box().Style(style.Dynamic(func() style.Attr {
@@ -242,7 +248,7 @@ func ActionSheet(open *ui.Signal[bool], o ActionSheetOptions, actions ...Action)
 				})
 				cancel := ui.Row().BaseStyle(style.Direction(style.Horizontal), style.Height(57), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center),
 					style.Background(style.Palette.Surface), style.Radius(14), pressStyle()).Role(ui.RoleButton).Label(o.Cancel).
-					OnClick(func() { open.Set(false) })
+					Focusable().OnClick(func() { open.Set(false) })
 				cancel.Children(func() {
 					ui.Text(o.Cancel).Style(style.FontWeight(style.Bold), style.TextColor(style.Palette.Accent), style.FontSize(20))
 				})
@@ -276,7 +282,7 @@ func actionRow(a Action, open *ui.Signal[bool], height float32, centered bool) {
 	}
 	row := ui.Row().BaseStyle(style.Direction(style.Horizontal), style.Height(height), style.Align(style.Center), style.Justify(justify),
 		style.Padding(0, 24), pressStyle(), style.Disabled(style.Opacity(0.4))).
-		Role(ui.RoleButton).Label(a.Label).Disabled(a.Disabled).OnClick(func() {
+		Role(ui.RoleButton).Label(a.Label).Disabled(a.Disabled).Focusable().FocusRingOffset(insideRing).OnClick(func() {
 		open.Set(false)
 		if a.OnTap != nil {
 			a.OnTap()

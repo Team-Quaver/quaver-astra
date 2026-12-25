@@ -24,13 +24,19 @@ type Time struct {
 // NewTime returns a time scale from from to to.
 func NewTime(from, to time.Time) Time { return Time{From: from, To: to} }
 
+// Sub clips spans longer than 292 years. Subtract the seconds before
+// converting to float64 so nearby instants stay distinct too.
+func elapsedNanos(from, to time.Time) float64 {
+	return float64(to.Unix()-from.Unix())*1e9 + float64(to.Nanosecond()-from.Nanosecond())
+}
+
 // At returns where t is along the plot.
 func (s Time) At(t time.Time) float32 {
-	span := s.To.Sub(s.From)
+	span := elapsedNanos(s.From, s.To)
 	if span == 0 {
 		return 0.5
 	}
-	return float32(float64(t.Sub(s.From)) / float64(span))
+	return float32(elapsedNanos(s.From, t) / span)
 }
 
 // Span returns the stretch from a to b along the plot.
@@ -38,7 +44,13 @@ func (s Time) Span(a, b time.Time) Span { return Span{s.At(a), s.At(b)} }
 
 // Invert returns the time at f along the plot.
 func (s Time) Invert(f float32) time.Time {
-	return s.From.Add(time.Duration(float64(f) * float64(s.To.Sub(s.From))))
+	// Scale seconds and nanoseconds separately so a long span doesn't
+	// round away the fractional second at either end.
+	seconds := float64(s.To.Unix() - s.From.Unix())
+	whole := int64(float64(f) * seconds)
+	frac := math.FMA(float64(f), seconds, -float64(whole))
+	ns := frac*1e9 + float64(f)*float64(s.To.Nanosecond()-s.From.Nanosecond())
+	return time.Unix(s.From.Unix()+whole, int64(s.From.Nanosecond())+int64(ns)).In(s.From.Location())
 }
 
 // unit is a calendar unit of time ticks.

@@ -25,6 +25,15 @@ func (m Affine) Translation() (x, y float32, ok bool) {
 // where it makes translations: apps that never translate carry none of
 // the code.
 type TranslationFolder struct {
+	// Snap folds images and glyphs moved by a fraction of a pixel too, at
+	// the nearest whole pixel, as Chrome's software compositor places its
+	// layers: a moving element's layer or text, which the GPU's renderers
+	// sample at its resting pixels' phase so that the text doesn't
+	// shimmer, then copies its pixels rather than resampling them every
+	// frame, and the text moves a pixel at a time. The window's CPU
+	// renderer sets it; renderers that tests compare with the GPU's don't.
+	Snap bool
+
 	s      Scene
 	ops    []Op
 	glyphs []Glyph
@@ -69,7 +78,7 @@ func (f *TranslationFolder) Fold(s *Scene) *Scene {
 func (f *TranslationFolder) fold(s *Scene) *Scene {
 	first := -1
 	for i := range s.Ops {
-		if folds(s, &s.Ops[i]) {
+		if s.Ops[i].Transform.Set && f.folds(s, &s.Ops[i]) {
 			first = i
 			break
 		}
@@ -83,10 +92,21 @@ func (f *TranslationFolder) fold(s *Scene) *Scene {
 	copied := false
 	for i := first; i < len(f.ops); i++ {
 		op := &f.ops[i]
-		if !folds(s, op) {
+		if !op.Transform.Set || !f.folds(s, op) {
 			continue
 		}
 		x, y := op.Transform.X, op.Transform.Y
+		if f.Snap && !whole(x, y) {
+			switch op.Kind {
+			case OpImage:
+				// Where its rectangle lands on whole pixels.
+				x = float32(math.Round(float64(op.Rect.X+x))) - op.Rect.X
+				y = float32(math.Round(float64(op.Rect.Y+y))) - op.Rect.Y
+			case OpGlyphs:
+				// Glyphs are placed on whole pixels (below).
+				x, y = float32(math.Round(float64(x))), float32(math.Round(float64(y)))
+			}
+		}
 		op.Transform = Affine{}
 		op.Rect.X, op.Rect.Y = op.Rect.X+x, op.Rect.Y+y
 		switch op.Kind {
@@ -113,13 +133,18 @@ func (f *TranslationFolder) fold(s *Scene) *Scene {
 	return &f.s
 }
 
+// whole reports whether x and y are whole pixels.
+func whole(x, y float32) bool {
+	return x == float32(math.Trunc(float64(x))) && y == float32(math.Trunc(float64(y)))
+}
+
 // folds reports whether Fold folds op of s.
-func folds(s *Scene, op *Op) bool {
+func (f *TranslationFolder) folds(s *Scene, op *Op) bool {
 	x, y, ok := op.Transform.Translation()
 	if !ok {
 		return false
 	}
-	whole := x == float32(math.Trunc(float64(x))) && y == float32(math.Trunc(float64(y)))
+	whole := whole(x, y) || f.Snap
 	switch op.Kind {
 	case OpFill, OpShadow, OpPushClip:
 		return true

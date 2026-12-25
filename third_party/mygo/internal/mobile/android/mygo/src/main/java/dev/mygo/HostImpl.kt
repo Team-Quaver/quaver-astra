@@ -9,6 +9,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.UiModeManager
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -769,9 +770,21 @@ object HostImpl : HostCalls {
         val a = activity ?: return
         val f = File(c.path)
         val uri = FileProvider.getUriForFile(app, app.packageName + ".mygo.files", f)
-        val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase()) ?: "application/octet-stream"
-        val send = Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        a.startActivity(Intent.createChooser(send, null))
+        val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase()) ?: "*/*"
+        val view = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, mime)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        view.clipData = ClipData.newRawUri("", uri)
+        try {
+            a.startActivity(view)
+        } catch (_: ActivityNotFoundException) {
+            val sendMime = if (mime == "*/*") "application/octet-stream" else mime
+            val send = Intent(Intent.ACTION_SEND)
+                .setType(sendMime)
+                .putExtra(Intent.EXTRA_STREAM, uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            a.startActivity(Intent.createChooser(send, null))
+        }
     }
 
     // The system.
@@ -807,6 +820,13 @@ object HostImpl : HostCalls {
     override fun secretGet(c: SecretGetCall): SecretGetReply = Secrets.get(app, activity, c)
     override fun secretSet(c: SecretSetCall): SecretSetReply = Secrets.set(app, c)
     override fun secretDelete(c: SecretDeleteCall): SecretDeleteReply = Secrets.delete(app, c)
+
+    override fun newDataStore(c: NewDataStoreCall): NewDataStoreReply = SiteData.newDataStore(c)
+    override fun closeDataStore(c: CloseDataStoreCall) {}
+    override fun listCookies(c: ListCookiesCall) = SiteData.list(c)
+    override fun setCookie(c: SetCookieCall) = SiteData.set(c)
+    override fun deleteCookie(c: DeleteCookieCall) = SiteData.delete(c)
+    override fun clearSiteData(c: ClearSiteDataCall) = SiteData.clear(c)
 
     override fun notify(c: NotifyCall) {
         val a = activity
@@ -863,16 +883,60 @@ object HostImpl : HostCalls {
             .setAutoCancel(true)
         if (c.subtitle.isNotEmpty()) b.setSubText(c.subtitle)
         if (c.group.isNotEmpty()) b.setGroup(c.group)
+        // Its actions: a background one tells Go through a receiver, which
+        // starts it without the Activity; a foreground one opens the
+        // Activity, as a click does. A request code of each (id, action),
+        // as the Intents differ only in their extras, which PendingIntent
+        // does not compare. Android has no style for a destructive action.
+        for ((i, action) in c.actionIDs.withIndex()) {
+            val code = (id + "\u0000" + action).hashCode()
+            val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            val tap = if (c.actionForeground.getOrElse(i) { false }) {
+                val intent = Intent(app, MyGoActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    .putExtra("mygo.notification", id).putExtra("mygo.notification.action", action)
+                PendingIntent.getActivity(app, code, intent, flags)
+            } else {
+                val intent = Intent(app, NotificationActionReceiver::class.java)
+                    .putExtra("mygo.notification", id).putExtra("mygo.notification.action", action)
+                PendingIntent.getBroadcast(app, code, intent, flags)
+            }
+            val title = c.actionTitles.getOrElse(i) { action }
+            b.addAction(android.app.Notification.Action.Builder(null as android.graphics.drawable.Icon?, title, tap).build())
+        }
         nm.notify(id, 0, b.build())
         Go.send(Event.notifyDone(c.req, ""))
     }
 
-    override fun removeNotification(c: RemoveNotificationCall) {
-        (app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(c.notificationID, 0)
+    override fun removeNotification(c: RemoveNotificationCall) = cancelNotification(app, c.notificationID)
+
+    /** Removes the notification post showed with id: Android leaves one whose action was tapped. */
+    fun cancelNotification(c: Context, id: String) {
+        (c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(id, 0)
     }
 
     override fun removeAllNotifications() {
         (app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancelAll()
+    }
+
+    private var nextActionReq = 1L
+    private val actionDone = HashMap<Long, android.content.BroadcastReceiver.PendingResult>()
+
+    /**
+     * Keeps a background action's broadcast alive until Go ran its listeners
+     * (and any Power.KeepRunning call reached the UI thread ahead of
+     * NotificationActionDone), or Android's ~10 s broadcast limit nears.
+     */
+    fun holdNotificationAction(result: android.content.BroadcastReceiver.PendingResult): Long {
+        val req = nextActionReq++
+        actionDone[req] = result
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            actionDone.remove(req)?.finish()
+        }, 9_000)
+        return req
+    }
+
+    override fun notificationActionDone(c: NotificationActionDoneCall) {
+        actionDone.remove(c.req)?.finish()
     }
 
     // keepRunning starts the short foreground service of Power.KeepRunning,

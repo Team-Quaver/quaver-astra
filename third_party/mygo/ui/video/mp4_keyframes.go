@@ -4,7 +4,6 @@ package video
 
 import (
 	"encoding/binary"
-	"io"
 	"os"
 	"slices"
 	"sort"
@@ -18,57 +17,11 @@ func mp4ReadMoov(path string) ([]byte, bool) {
 	}
 	defer f.Close()
 	st, err := f.Stat()
-	if err != nil || st.Size() < 16 {
+	if err != nil {
 		return nil, false
 	}
-	fileSize := st.Size()
-
-	// Locate top-level moov without reading mdat.
-	var hdr [16]byte
-	var moovOff, moovSize int64
-	seenFtyp := false
-	for off := int64(0); off+8 <= fileSize; {
-		if _, err := f.ReadAt(hdr[:8], off); err != nil {
-			return nil, false
-		}
-		sz := int64(binary.BigEndian.Uint32(hdr[0:4]))
-		typ := string(hdr[4:8])
-		hdrLen := int64(8)
-		if sz == 1 {
-			if off+16 > fileSize {
-				return nil, false
-			}
-			if _, err := f.ReadAt(hdr[8:16], off+8); err != nil {
-				return nil, false
-			}
-			sz = int64(binary.BigEndian.Uint64(hdr[8:16]))
-			hdrLen = 16
-		} else if sz == 0 {
-			sz = fileSize - off
-		}
-		if sz < hdrLen || off+sz > fileSize {
-			return nil, false
-		}
-		if typ == "ftyp" || typ == "moov" || typ == "wide" || typ == "mdat" || typ == "free" {
-			seenFtyp = true
-		} else if off == 0 {
-			return nil, false
-		}
-		if typ == "moov" {
-			moovOff = off + hdrLen
-			moovSize = sz - hdrLen
-			break
-		}
-		off += sz
-	}
-	if !seenFtyp || moovSize <= 0 || moovSize > 64<<20 {
-		return nil, false
-	}
-	moov := make([]byte, moovSize)
-	if _, err := io.ReadFull(io.NewSectionReader(f, moovOff, moovSize), moov); err != nil {
-		return nil, false
-	}
-	if mp4FindBox(moov, "mvex") != nil {
+	moov, ok := mp4ReadMoovRaw(f, st.Size())
+	if !ok || mp4FindBox(moov, "mvex") != nil {
 		return nil, false
 	}
 	return moov, true
@@ -191,42 +144,6 @@ func mp4Keyframes(path string) ([]time.Duration, bool) {
 		return false // stop at first video track
 	})
 	return result, ok
-}
-
-func mp4WalkBoxes(data []byte, fn func(typ string, body []byte) bool) {
-	for off := 0; off+8 <= len(data); {
-		sz := int64(binary.BigEndian.Uint32(data[off : off+4]))
-		typ := string(data[off+4 : off+8])
-		hdr := int64(8)
-		if sz == 1 {
-			if off+16 > len(data) {
-				return
-			}
-			sz = int64(binary.BigEndian.Uint64(data[off+8 : off+16]))
-			hdr = 16
-		} else if sz == 0 {
-			sz = int64(len(data) - off)
-		}
-		if sz < hdr || int64(off)+sz > int64(len(data)) {
-			return
-		}
-		if !fn(typ, data[off+int(hdr):off+int(sz)]) {
-			return
-		}
-		off += int(sz)
-	}
-}
-
-func mp4FindBox(data []byte, want string) []byte {
-	var found []byte
-	mp4WalkBoxes(data, func(typ string, body []byte) bool {
-		if typ == want {
-			found = body
-			return false
-		}
-		return true
-	})
-	return found
 }
 
 // mp4SimpleElst reports whether elst has at most one non-empty edit entry

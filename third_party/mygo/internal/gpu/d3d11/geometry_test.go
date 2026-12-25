@@ -47,6 +47,7 @@ func TestGeometryOptimizationsPreservePixels(t *testing.T) {
 		fixture{"corner-clips", gputest.CornerClipScene()},
 		fixture{"wide-colors", gputest.WideScene()},
 		fixture{"canvases", gputest.CanvasScene()},
+		fixture{"panes", gputest.PanesScene()},
 	)
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -321,6 +321,9 @@ type movingRef struct {
 // tracks show of it while they move, or with its paint-time values
 // (live.go).
 func (e *engine) paintStyle(id nodeID) *cstyle {
+	if id == e.looked && id != 0 {
+		return e.look
+	}
 	if n := e.n(id); n.flags&flagMoving != 0 || n.live {
 		return &e.ext[id].motion.style
 	}
@@ -1571,7 +1574,10 @@ func (e *engine) finishExit(id nodeID) {
 		return
 	}
 	parent := n.parent
-	if (n.kind == kindGroup || parent == 0) && n.first != 0 {
+	if n.kind == kindGroup && n.first != 0 {
+		return
+	}
+	if parent == 0 && e.hasExitingChild(id) {
 		return
 	}
 	if parent == 0 {
@@ -1579,8 +1585,35 @@ func (e *engine) finishExit(id nodeID) {
 		return
 	}
 	e.remove(id)
-	if e.n(parent).flags&flagExiting != 0 {
-		e.finishExit(parent)
+	for p := parent; p != 0; p = e.n(p).parent {
+		if e.n(p).flags&flagExiting != 0 {
+			e.finishExit(p)
+			break
+		}
+	}
+}
+
+func (e *engine) hasExitingChild(id nodeID) bool {
+	for c := e.n(id).first; c != 0; c = e.n(c).next {
+		if e.n(c).flags&flagExiting != 0 || e.hasExitingChild(c) {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *engine) startExitingChildren(id nodeID) {
+	for c := e.n(id).first; c != 0; {
+		next := e.n(c).next
+		n := e.n(c)
+		if n.flags&flagExiting == 0 {
+			if n.kind == kindGroup {
+				e.startExitingChildren(c)
+			} else if e.wouldExit(c) {
+				e.startExit(c)
+			}
+		}
+		c = next
 	}
 }
 
@@ -1592,11 +1625,15 @@ func (e *engine) leaveLayer(l *layer) bool {
 		return false
 	}
 	root := l.root
-	stays := e.leaveChildren(root)
 	if e.startExit(root) {
-		stays = true
+		// Keep ordinary children attached while the root panel exits so menus
+		// and popovers fade out with their text intact instead of turning blank.
+		e.startExitingChildren(root)
+		e.n(root).flags |= flagExiting
+		e.gone(root)
+		return true
 	}
-	if !stays {
+	if !e.leaveChildren(root) {
 		return false
 	}
 	e.n(root).flags |= flagExiting
@@ -1897,9 +1934,10 @@ func (e *engine) unposeAt(id nodeID, r Rect, p Point) (Point, bool) {
 // disablesAnimations: for a change that should not show as motion, as
 // restoring a window's state or jumping to a search result. Call it
 // before making the change. What moves already goes to its new target at
-// once too. A theme changed since the last frame takes its colors at
-// once, its cross-fades ending: call it in a watch of Theme for the
-// window to take the system's new appearance in one frame.
+// once too, but a sequence or loop that repeats for ever, having no
+// target, plays on. A theme changed since the last frame takes its
+// colors at once, its cross-fades ending: call it in a watch of Theme
+// for the window to take the system's new appearance in one frame.
 func (c *Context) DisableAnimations() {
 	e := c.e
 	e.instant = true

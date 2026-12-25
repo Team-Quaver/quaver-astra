@@ -16,7 +16,8 @@ type RowOptions struct {
 
 // ListRow shows a row of a list, of a height a finger can tap:
 // UITableViewCell's on Cupertino and Material's list item on Material,
-// with its look of being pressed. OnClick hears its taps.
+// with its look of being pressed. OnClick hears its taps; one that has it
+// takes Focusable too, for a keyboard to reach it.
 func ListRow(o RowOptions) ui.Element {
 	minH := float32(44)
 	if Current() == Material {
@@ -27,7 +28,7 @@ func ListRow(o RowOptions) ui.Element {
 		label += ", " + o.Subtitle // screen readers read the row as one
 	}
 	row := ui.Row().BaseStyle(style.Direction(style.Horizontal), style.Align(style.Center), style.Width(style.Fill), style.MinHeight(minH),
-		style.Padding(10, 16), style.Gap(12), pressStyle()).Role(ui.RoleButton).Label(label)
+		style.Padding(10, 16), style.Gap(12), pressStyle()).Role(ui.RoleButton).Label(label).FocusRingOffset(insideRing)
 	row.Children(func() {
 		if o.Leading != nil {
 			o.Leading()

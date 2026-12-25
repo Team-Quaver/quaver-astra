@@ -223,6 +223,9 @@ func (w *window) installMenu(m *platform.Menu) {
 	if old != 0 {
 		procDestroyMenu.Call(old)
 	}
+	if w.opts.ContentLimits && w.menuShown() {
+		w.keepLimits() // the bar takes its room from the content
+	}
 }
 
 // menuShown reports whether the menu bar is on the window. One that hides

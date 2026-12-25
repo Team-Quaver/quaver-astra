@@ -133,6 +133,9 @@ func TestOpenRecentWithoutDocuments(t *testing.T) {
 		t.Fatal(err)
 	}
 	var opened []string
+	var batches [][]string
+	offBatch := App.OnOpenFiles(func(paths []string) { batches = append(batches, paths) })
+	defer offBatch()
 	off := App.OnOpenFile(func(path string) { opened = append(opened, path) })
 	defer off()
 	items := NewMenu([]*MenuItem{{Role: RoleOpenRecent}}).Items()[0].Submenu
@@ -142,6 +145,9 @@ func TestOpenRecentWithoutDocuments(t *testing.T) {
 	onMain(func() { items[0].Click(items[0], nil) })
 	if !slices.Equal(opened, []string{p}) {
 		t.Errorf("OnOpenFile got %q, want [%q]", opened, p)
+	}
+	if len(batches) != 1 || !slices.Equal(batches[0], []string{p}) {
+		t.Errorf("OnOpenFiles got %q, want [[%q]]", batches, p)
 	}
 }
 

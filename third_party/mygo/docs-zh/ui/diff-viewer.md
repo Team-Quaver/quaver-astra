@@ -46,10 +46,20 @@ editor.DiffView(diff).Style(s.Grow(1), s.Width(s.Fill))
 - `ContextLines`：更改周围保留的未更改行数（为 0 时为 3；负数表示不保留）。折叠的连续行显示分隔条，每次单击展开 `ExpansionLines` 行（为 0 时为 100），按住 Shift 则全部展开。`ExpandUnchanged`、`ExpandAll()` 和 `CollapseAll()` 控制折叠。
 - `Wrap` 让长行换行，同时保持配对的行对齐；`FitContent` 让查看器的尺寸容纳所有行，以便嵌入滚动视图中。
 - `ScrollPastEnd`、`KeepScrollbars`、`NoScrollbars`、`Font`、`LineHeight`、`TabSize`、`Theme`、`Bindings` 和 `MultiCursorModifier` 与[代码编辑器](code-editor.md#选项)中的相同。
+- 垂直滚动条使用主题的 `Added`、`Deleted` 和 `Modified` 颜色标记两侧的更改；单击或拖动轨道即可跳转。用 `ScrollMarks` 可以在任一侧添加审查评论等应用标记（更新后调用 `diff.Refresh()`）。每个 `editor.DiffScrollMark` 为零基、左闭右开的范围 `[Start, End)` 着色，并跟随折叠的上下文、自动换行和合并视图中的删除行。行号使用该侧当前缓冲区中的索引（`SetPatch` 下为补丁中的行），编辑移动对应行后需更新范围：
+
+  ```go
+  diff.ScrollMarks = []editor.DiffScrollMark{
+  	{Side: editor.DiffOld, Start: 12, End: 13, Color: commentColor},
+  }
+  diff.Refresh()
+  ```
+
+  启用 `FitContent` 时由外层容器负责滚动，差异查看器本身没有垂直轨道可绘制标记。
 
 ## 编辑与审查
 
-设置 `Editable: true` 后，新文本一侧可以像代码编辑器一样编辑，每次按键都会更新差异。Cmd+F8 / Shift+Cmd+F8（macOS 以外为 Alt+F5 / Shift+Alt+F5）在更改之间跳转，`GoToHunk` 也一样。
+设置 `Editable: true` 后，新文本一侧可以像代码编辑器一样编辑，每次按键都会更新差异。`EditableOriginal: true` 让分栏视图的旧文本一侧也可以编辑，适合比较两段用户都会输入的文本的工具；统一视图中的旧行仍然只读。Cmd+F8 / Shift+Cmd+F8（macOS 以外为 Alt+F5 / Shift+Alt+F5）在更改之间跳转，`GoToHunk` 也一样。
 
 - `HunkActions: true` 在悬停或活动的差异块上显示 Revert 和 Keep 按钮（`Revert(i)` 在 `New` 中恢复旧的行；`Accept(i)` 把新的行复制到 `Old` 中）。
 - `LineSelection: true` 允许通过单击、Shift 单击或拖动行号选择一个 `DiffLineRange`，由 `OnLineSelection` 报告，并可通过 `SelectedLines`、`SetSelectedLines` 和 `DraggingLines` 读取和设置。单击唯一选中的行号会清除选择，`OnLineSelection` 以零值 `DiffLineRange` 报告（此时 `SelectedLines` 返回 false）；`SetSelectedLines` 不报告。
@@ -202,9 +212,9 @@ if err := os.WriteFile("notes.patch", []byte(p.Format()), 0o644); err != nil {
 辅助技术把每一侧看作一个文本框（`"Old text"` 和 `"New text"`），把分栏的分隔条看作 `RoleSplitter`（`"Divider"`），并把每个可见的行看作一个独立的无障碍节点，以行号描述：新增的行为 `ui.RoleInsertion`，删除的行为 `ui.RoleDeletion`，未更改的行为 `ui.RoleText`。分隔条和差异块的操作按钮以窗口的语言命名：
 
 ```go
-for _, a := range tt.Access().Nodes {
+for _, a := range tt.AccessAll() {
 	if a.Role == ui.RoleInsertion {
-		fmt.Println("added:", a.Description, a.Label)
+		fmt.Println("added:", a.Description, a.Name)
 	}
 }
 ```

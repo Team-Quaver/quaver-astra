@@ -1437,6 +1437,13 @@ func registerSurfaceClass() {
 			}
 		}),
 	}
+	if spiWantsKeyDownForEvent != "" {
+		// Every key goes to keyDown:, Control-Tab and Control-Shift-Tab
+		// too, which the window otherwise keeps for its key-view loop
+		// (#3341): the content moves the focus itself, and apps switch
+		// tabs with them. Chromium's and WebKit's views answer YES too.
+		methods = append(methods, method(spiWantsKeyDownForEvent, func(self id, _ objc.SEL, ev id) bool { return true }))
+	}
 	classDef("MyGoSurfaceView", "NSView", []string{"NSTextInputClient", "NSTextContent"}, append(append(methods, accessViewMethods()...), []objc.MethodDef{
 		method("isFlipped", func(self id, _ objc.SEL) bool { return true }),
 		// The pointer goes through to the web views under the surface

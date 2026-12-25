@@ -351,6 +351,116 @@ func TestCopyMarkdownCodeChunk(t *testing.T) {
 	}
 }
 
+// A selection from a code block into what follows it, or into one from
+// what is before it, copies as Markdown with both of its fences: with one
+// alone, the text after it would read as code.
+func TestCopyMarkdownCodeAcrossBlocks(t *testing.T) {
+	const fenced = "one **b**\n\n```go\nx := 1\ny := 2\n```\n\ntwo **s**"
+	for _, c := range []struct {
+		name, src  string
+		start, end int // in the code's text, or -1 for the paragraph
+		want       string
+	}{
+		{"from its start", fenced, 0, -1, "```go\nx := 1\ny := 2\n```\n\ntwo **s**"},
+		{"from its first line", fenced, 5, -1, "```go\n1\ny := 2\n```\n\ntwo **s**"},
+		{"from its second line", fenced, 7, -1, "```go\ny := 2\n```\n\ntwo **s**"},
+		{"to its end", fenced, -1, 13, "one **b**\n\n```go\nx := 1\ny := 2\n```"},
+		{"to its first line", fenced, -1, 6, "one **b**\n\n```go\nx := 1\n```"},
+		{"in a quote, from its second line", "one\n\n> ~~~\n> ab\n> cd\n> ~~~\n\ntwo", 3, -1, "> ~~~\n> cd\n> ~~~\n\ntwo"},
+		{"in a quote, to its first line", "one\n\n> ~~~\n> ab\n> cd\n> ~~~\n\ntwo", -1, 2, "one\n\n> ~~~\n> ab\n> ~~~"},
+		{"in a list, from its second line", "one\n\n- ```\n  ab\n  cd\n  ```\n\ntwo", 3, -1, "- ```\n  cd\n  ```\n\ntwo"},
+		{"in a list, to its end", "one\n\n- ```\n  ab\n  cd\n  ```\n\ntwo", -1, 5, "one\n\n- ```\n  ab\n  cd\n  ```"},
+		{"indented, from its start", "one\n\n    ab\n    cd\n\ntwo", 0, -1, "    ab\n    cd\n\ntwo"},
+		{"indented, from its second line", "one\n\n    ab\n    cd\n\ntwo", 3, -1, "    cd\n\ntwo"},
+		{"indented in a list, from its second line", "one\n\n-     ab\n      cd\n\ntwo", 3, -1, "-     cd\n\ntwo"},
+		{"indented, to its first line", "one\n\n    ab\n    cd\n\ntwo", -1, 2, "one\n\n    ab"},
+		{"closed by its quote's end", "one\n\n> ```\n> ab\n> cd\n\ntwo", -1, 2, "one\n\n> ```\n> ab"},
+		{"still open", "one\n\n```\nab\ncd", -1, 5, "one\n\n```\nab\ncd"},
+	} {
+		_, st := rvView(t, c.src, nil)
+		code, first, last := 0, 0, 0
+		for i := 1; i < st.doc.Len(); i++ {
+			switch st.doc.Block(i).Kind {
+			case parser.CodeBlock:
+				code = i
+			case parser.Paragraph:
+				if first == 0 {
+					first = i
+				}
+				last = i
+			}
+		}
+		var lines []string
+		for k := range st.doc.LineCount(code) {
+			line, _ := st.doc.Line(code, k)
+			lines = append(lines, line)
+		}
+		text := strings.Join(lines, "\n")
+		whole := func(i int) ui.SelectedText {
+			para := rvParaText(t, st, i)
+			return rvPart(rvElemOf(t, st, i), para, 0, len(para))
+		}
+		el := rvElemOf(t, st, code)
+		parts := []ui.SelectedText{whole(first), rvPart(el, text, 0, c.end)}
+		if c.start >= 0 {
+			parts = []ui.SelectedText{rvPart(el, text, c.start, len(text)), whole(last)}
+		}
+		if got := st.copyMarkdown(parts); got != c.want {
+			t.Errorf("%s: copied %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// A block of math selected with other text copies as Markdown with both
+// of its delimiters, as code does with its fences; part of one alone
+// copies without them.
+func TestCopyMarkdownMathAcrossBlocks(t *testing.T) {
+	const own, same = "$$\na+b\nc+d\n$$", "$$a+b\nc+d$$"
+	for _, c := range []struct {
+		name, math string
+		start, end int // in the math's text
+		with       string
+		want       string
+	}{
+		{"from its start", own, 0, 7, "after", own + "\n\ntwo"},
+		{"from its first line", own, 1, 7, "after", "$$\n+b\nc+d\n$$\n\ntwo"},
+		{"from its second line", own, 4, 7, "after", "$$\nc+d\n$$\n\ntwo"},
+		{"to its first line", own, 0, 2, "before", "one\n\n$$\na+\n$$"},
+		{"to its end", own, 0, 7, "before", "one\n\n" + own},
+		{"brackets, from its second line", "\\[\na+b\nc+d\n\\]", 4, 7, "after", "\\[\nc+d\n\\]\n\ntwo"},
+		{"on its lines, from the first", same, 1, 7, "after", "$$+b\nc+d$$\n\ntwo"},
+		{"on its lines, from the second", same, 4, 7, "after", "$$c+d$$\n\ntwo"},
+		{"on its lines, to the first", same, 0, 2, "before", "one\n\n$$a+$$"},
+		{"in a quote, from its second line", "> $$\n> a+b\n> c+d\n> $$", 4, 7, "after", "> $$\n> c+d\n> $$\n\ntwo"},
+		{"in a quote, to its first line", "> $$\n> a+b\n> c+d\n> $$", 0, 3, "before", "one\n\n> $$\n> a+b\n> $$"},
+		{"in a list, from its second line", "- $$\n  a+b\n  c+d\n  $$", 4, 7, "after", "- $$\n  c+d\n  $$\n\ntwo"},
+		{"alone, whole", own, 0, 7, "", own},
+		{"alone, its start", own, 0, 5, "", "a+b\nc"},
+		{"alone, its end", own, 2, 7, "", "b\nc+d"},
+	} {
+		_, st := rvView(t, "one\n\n"+c.math+"\n\ntwo", nil)
+		math, last := 0, 0
+		for i := 1; i < st.doc.Len(); i++ {
+			switch st.doc.Block(i).Kind {
+			case parser.MathBlock:
+				math = i
+			case parser.Paragraph:
+				last = i
+			}
+		}
+		parts := []ui.SelectedText{rvPart(rvElemOf(t, st, math), "a+b\nc+d", c.start, c.end)}
+		switch c.with {
+		case "before":
+			parts = append([]ui.SelectedText{rvPart(rvElemOf(t, st, 1), "one", 0, 3)}, parts...)
+		case "after":
+			parts = append(parts, rvPart(rvElemOf(t, st, last), "two", 0, 3))
+		}
+		if got := st.copyMarkdown(parts); got != c.want {
+			t.Errorf("%s: copied %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
 // Part of a code span: its start maps past the span's backticks.
 func TestCopyMarkdownInsideCodeSpan(t *testing.T) {
 	got, text := copyOne(t, "x `hello world` y", 1, 8, 13) // "world"
@@ -438,6 +548,39 @@ func TestSharedViewCopyMarkdown(t *testing.T) {
 	}
 }
 
+// A selection from or to the description an image shows in its place,
+// before it loads or when it can't, copies as Markdown with the image.
+func TestCopyMarkdownImageDescription(t *testing.T) {
+	src := "before **bold**\n\n![a photo](x.png)\n![](y.png)\n\nafter **strong**\n\n- ![listed](z.png)\n"
+	tt := ui.NewTester(func() { View(src, nil) }, 600, 400)
+	at := func(text string, end bool) ui.Point {
+		r, ok := tt.Find(text)
+		if !ok {
+			t.Fatalf("%q does not show", text)
+		}
+		if end {
+			return ui.Point{X: r.X + r.W - 1, Y: r.Y + r.H/2}
+		}
+		return ui.Point{X: r.X + 1, Y: r.Y + r.H/2}
+	}
+	for _, c := range []struct{ from, to, want string }{
+		{"a photo", "after strong", "![a photo](x.png)\n![](y.png)\n\nafter **strong**"},
+		{"before bold", "a photo", "before **bold**\n\n![a photo](x.png)"},
+		{"before bold", "after strong", "before **bold**\n\n![a photo](x.png)\n![](y.png)\n\nafter **strong**"},
+		{"a photo", "a photo", "![a photo](x.png)"},
+		{"Image", "Image", "![](y.png)"},
+		{"Image", "after strong", "![](y.png)\n\nafter **strong**"},
+		{"before bold", "listed", "before **bold**\n\n![a photo](x.png)\n![](y.png)\n\nafter **strong**\n\n- ![listed](z.png)"},
+		{"listed", "listed", "- ![listed](z.png)"},
+	} {
+		tt.Drag(at(c.from, false), at(c.to, true))
+		tt.Key(ui.Cmd|ui.Shift, ui.KeyC)
+		if got := tt.Clipboard(); got != c.want {
+			t.Errorf("from %q to %q copied as Markdown %q, want %q", c.from, c.to, got, c.want)
+		}
+	}
+}
+
 // A selection containing the inner view whole, and one from the outer
 // view's text into the middle of the inner's, whose link it completes.
 func TestSharedViewCopyMarkdownParts(t *testing.T) {
@@ -470,5 +613,25 @@ func TestSharedViewCopyMarkdownParts(t *testing.T) {
 		if got := outer.copyMarkdown(c.parts); got != c.want {
 			t.Errorf("%s: copied as Markdown %q, want %q", c.name, got, c.want)
 		}
+	}
+}
+
+// An alert selected from its title copies as Markdown with its marker,
+// > [!TIP], rather than the title's text before a plain quote; its title
+// alone copies as the marker's line.
+func TestCopyMarkdownAlert(t *testing.T) {
+	src := "> [!TIP]\n> alert paragraph one\n>\n> alert paragraph two\n"
+	tt := ui.NewTester(func() { View(src, nil) }, 600, 400)
+	title, _ := tt.Find("Tip")
+	end, _ := tt.Find("alert paragraph two")
+	tt.Drag(ui.Point{X: title.X + 1, Y: title.Y + title.H/2}, ui.Point{X: end.X + end.W - 1, Y: end.Y + end.H/2})
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyC)
+	if got, want := tt.Clipboard(), strings.TrimSuffix(src, "\n"); got != want {
+		t.Errorf("copied as Markdown %q, want %q", got, want)
+	}
+	tt.Drag(ui.Point{X: title.X + 1, Y: title.Y + title.H/2}, ui.Point{X: title.X + title.W - 1, Y: title.Y + title.H/2})
+	tt.Key(ui.Cmd|ui.Shift, ui.KeyC)
+	if got := tt.Clipboard(); got != "> [!TIP]" {
+		t.Errorf("its title copied as Markdown %q, want %q", got, "> [!TIP]")
 	}
 }

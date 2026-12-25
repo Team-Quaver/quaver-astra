@@ -9,7 +9,9 @@ be of any comparable type.
 
 `ui.RadioGroup` holds radio buttons as one stop of Tab: Tab goes to the one
 chosen (the first while none is), and the arrows choose among them, round
-from the last to the first, as do Home and End.
+from the last to the first, as do Home and End. Another control in the
+group, as a button beside a choice, is a stop of Tab of its own, which the
+arrows pass over.
 
 ```go
 size := ui.NewSignal("Medium")

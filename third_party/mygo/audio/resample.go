@@ -2,6 +2,7 @@ package audio
 
 import (
 	"math"
+	"runtime"
 	"sync"
 )
 
@@ -29,14 +30,14 @@ const (
 )
 
 // A fullTable holds one kernel for each phase visited at the two rates.
-// Each output frame advances inStep/phases source frames. Voices share
-// these tables, which never change once built.
+// Each output frame advances whole + remainder/phases source frames.
+// Voices share these tables, which never change once built.
 type fullTable struct {
-	srcRate, outRate int
-	inStep, phases   int
-	reach, taps      int
-	sym              bool
-	weights          []float32
+	srcRate, outRate         int
+	whole, remainder, phases int
+	reach, taps              int
+	sym                      bool
+	weights                  []float32
 }
 
 var (
@@ -90,7 +91,8 @@ func getFullTable(srcRate, outRate int) *fullTable {
 		taps--
 	}
 	ft := &fullTable{
-		srcRate: srcRate, outRate: outRate, inStep: inStep, phases: phases,
+		srcRate: srcRate, outRate: outRate,
+		whole: inStep / phases, remainder: inStep % phases, phases: phases,
 		reach: reach, taps: taps, sym: phases == 1,
 		weights: make([]float32, phases*taps),
 	}
@@ -148,8 +150,40 @@ func dotStereo(w, xl, xr []float32) (l, r float32) {
 	_ = xl[n-1]
 	_ = xr[n-1]
 	var l0, r0, l1, r1 float32
+	j := 0
+	// On ARM, use constant offsets within each group. On 386 the wider
+	// loop measured slower, short of registers.
+	// The same two sums per channel receive the same products in order.
+	const unroll = runtime.GOARCH == "arm" || runtime.GOARCH == "arm64"
+	for ; unroll && j <= n-8; j += 8 {
+		w, xl, xr := (*[8]float32)(w[j:]), (*[8]float32)(xl[j:]), (*[8]float32)(xr[j:])
+		h := w[0]
+		l0 += h * xl[0]
+		r0 += h * xr[0]
+		h = w[1]
+		l1 += h * xl[1]
+		r1 += h * xr[1]
+		h = w[2]
+		l0 += h * xl[2]
+		r0 += h * xr[2]
+		h = w[3]
+		l1 += h * xl[3]
+		r1 += h * xr[3]
+		h = w[4]
+		l0 += h * xl[4]
+		r0 += h * xr[4]
+		h = w[5]
+		l1 += h * xl[5]
+		r1 += h * xr[5]
+		h = w[6]
+		l0 += h * xl[6]
+		r0 += h * xr[6]
+		h = w[7]
+		l1 += h * xl[7]
+		r1 += h * xr[7]
+	}
 	// The kernels with more than one phase always have an even length.
-	for j := 0; j <= n-2; j += 2 {
+	for ; j <= n-2; j += 2 {
 		h := w[j]
 		l0 += h * xl[j]
 		r0 += h * xr[j]
@@ -226,6 +260,87 @@ var interTable = sync.OnceValue(func() [][2]float32 {
 	return t
 })
 
+func interWeight(t [][2]float32, x float64) float32 {
+	i := int(x)
+	e := t[i]
+	return e[0] + float32(x-float64(i))*e[1]
+}
+
+// Cache a few phases for one buffer, where scale and reach stay constant.
+// Each row holds pairs of weights, one for each side of the kernel.
+const (
+	maxInterRows  = 4
+	maxInterPairs = 256
+)
+
+type interRows struct {
+	mask       int
+	w          [maxInterPairs][2]float32
+	phase, inv [maxInterRows]float64
+}
+
+// After p frames the phase repeats if p*step is a whole number.
+// Consider only powers of two so the frame index selects a row by masking.
+func rowPeriod(step float64, reach int) int {
+	for p := 1; p <= maxInterRows && p*reach <= maxInterPairs; p *= 2 {
+		x := float64(p) * step
+		if x == float64(int(x)) {
+			return p
+		}
+	}
+	return 0
+}
+
+// fillRow computes the same weights and normalization as sampleInter.
+func fillRow(w [][2]float32, phase, scale float64) float64 {
+	t := interTable()
+	dx := interRes / scale
+	xLo, xHi := phase*dx, (1-phase)*dx
+	var sum float64
+	for i := range w {
+		hLo, hHi := interWeight(t, xLo), interWeight(t, xHi)
+		w[i] = [2]float32{hLo, hHi}
+		sum += float64(hLo) + float64(hHi)
+		xLo += dx
+		xHi += dx
+	}
+	return 1 / sum
+}
+
+func (v *voice) sampleRow(rows *interRows, slot, reach int, scale float64) (l, r float32) {
+	w := rows.w[slot*reach : (slot+1)*reach]
+	inv := rows.inv[slot]
+	// Zero marks an unused row. Rounding can change the phase even
+	// when the step predicts a repeat, so check it before every reuse.
+	if inv == 0 || v.phase != rows.phase[slot] {
+		inv = fillRow(w, v.phase, scale)
+		rows.phase[slot], rows.inv[slot] = v.phase, inv
+	}
+	o := int((v.idx - int64(reach) + 1) & (ringFrames - 1))
+	lLo, lHi := v.ringL[o:o+reach], v.ringL[o+reach:o+2*reach]
+	// A mono voice runs the stereo loop over its one channel. With a
+	// weight used once, amd64 would fold a load into the multiply and
+	// not fuse it with the add as sampleInter does where it has FMA.
+	xr := v.ringL
+	if !v.mono {
+		xr = v.ringR
+	}
+	rLo, rHi := xr[o:o+reach], xr[o+reach:o+2*reach]
+	var l1, r1 float32
+	for i := range w {
+		hLo, hHi := w[i][0], w[i][1]
+		l += hLo * lLo[len(lLo)-1-i]
+		l1 += hHi * lHi[i]
+		r += hLo * rLo[len(lLo)-1-i]
+		r1 += hHi * rHi[i]
+	}
+	l = float32(float64(l+l1) * inv)
+	if v.mono {
+		return l, l
+	}
+	return l, float32(float64(r+r1) * inv)
+}
+
 // kaiserTable is the window from its middle to its edge, for kernels the
 // ring cannot hold whole.
 var kaiserTable = sync.OnceValue(func() []float64 {
@@ -253,17 +368,35 @@ func (v *voice) sampleInter(step, scale float64, reach int) (l, r float32) {
 	if interReach*scale <= maxReach {
 		t := interTable()
 		dx := interRes / scale
-		for j := range n {
-			x := math.Abs(d0+float64(j)) * dx
-			i := int(x)
-			e := t[i]
-			h := e[0] + float32(x-float64(i))*e[1]
-			sum += float64(h)
-			l += h * xl[j]
-			if !v.mono {
-				r += h * xr[j]
+		// Walk both halves from the center out. Each pair uses two
+		// different weights, one on either side of the current position.
+		lLo, lHi := xl[:reach], xl[reach:][:reach]
+		rLo, rHi := xr[:reach], xr[reach:][:reach]
+		xLo, xHi := v.phase*dx, (1-v.phase)*dx
+		var l1, r1 float32
+		if v.mono {
+			for i := range lLo {
+				hLo, hHi := interWeight(t, xLo), interWeight(t, xHi)
+				sum += float64(hLo) + float64(hHi)
+				l += hLo * lLo[len(lLo)-1-i]
+				l1 += hHi * lHi[i]
+				xLo += dx
+				xHi += dx
+			}
+		} else {
+			for i := range lLo {
+				hLo, hHi := interWeight(t, xLo), interWeight(t, xHi)
+				sum += float64(hLo) + float64(hHi)
+				l += hLo * lLo[len(lLo)-1-i]
+				l1 += hHi * lHi[i]
+				r += hLo * rLo[len(lLo)-1-i]
+				r1 += hHi * rHi[i]
+				xLo += dx
+				xHi += dx
 			}
 		}
+		l += l1
+		r += r1
 	} else {
 		// The window is capped at maxReach. Rotate the sine by one
 		// source frame per tap at the adjusted cutoff.

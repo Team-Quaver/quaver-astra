@@ -185,12 +185,69 @@ func (w *window) showPopover() {
 		send(w.b.app, "activateIgnoringOtherApps:", 1)
 	}
 	w.fitPopoverContent(w.flyoutSize)
-	msgRectIDUint(w.popover, sel("showRelativeToRect:ofView:preferredEdge:"), r, view, edge)
-	w.adoptPopoverWindow()
-	// The arrow's region is known now that the popover shows: the content
-	// keeps the size asked for.
-	w.fitPopoverContent(w.flyoutSize)
+	w.withTrayOnScreen(func(moved bool) {
+		if moved {
+			// AppKit places an animated popover again as its animation
+			// ends, when the item is back off the screen.
+			send(w.popover, "setAnimates:", 0)
+			defer send(w.popover, "setAnimates:", 1)
+		}
+		msgRectIDUint(w.popover, sel("showRelativeToRect:ofView:preferredEdge:"), r, view, edge)
+		w.adoptPopoverWindow()
+		// The arrow's region is known now that the popover shows: the content
+		// keeps the size asked for.
+		w.fitPopoverContent(w.flyoutSize)
+	})
 	w.highlightTray(true)
+}
+
+// withTrayOnScreen calls place, which has AppKit place the popover, with the
+// window of the tray icon it shows from on its screen, and puts the window
+// back after. A menu bar that hides itself, as over a full-screen app, slides
+// its items' windows off the top of the screen, and AppKit places the popover
+// of a view on no screen at a side of a screen, far from the icon. moved
+// reports whether the window was off the screen.
+func (w *window) withTrayOnScreen(place func(moved bool)) {
+	var win id
+	if t, ok := w.flyout.Tray.(*tray); ok && t.item != 0 {
+		win = send(t.button, "window")
+	}
+	if win == 0 {
+		place(false)
+		return
+	}
+	var screens []NSRect
+	withPool(func() {
+		for _, s := range arrayItems(send(class("NSScreen"), "screens")) {
+			screens = append(screens, msgRect(s, sel("frame")))
+		}
+	})
+	frame := msgRect(win, sel("frame"))
+	over := aboveScreen(frame, screens)
+	if over == 0 {
+		place(false)
+		return
+	}
+	msgSetPoint(win, sel("setFrameOrigin:"), NSPoint{X: frame.Origin.X, Y: frame.Origin.Y - over})
+	defer msgSetPoint(win, sel("setFrameOrigin:"), frame.Origin)
+	place(true)
+}
+
+// aboveScreen returns how far a menu bar item's window reaches over the top
+// of the screen whose menu bar it is in, at most its height, once that menu
+// bar hid; 0 while it shows. The window may then be in another screen, one
+// above its own.
+func aboveScreen(item NSRect, screens []NSRect) float64 {
+	middle, top := item.Origin.X+item.Size.Width/2, item.Origin.Y+item.Size.Height
+	for _, s := range screens {
+		if middle < s.Origin.X || middle >= s.Origin.X+s.Size.Width {
+			continue
+		}
+		if over := top - (s.Origin.Y + s.Size.Height); over > 0 && over <= item.Size.Height {
+			return over
+		}
+	}
+	return 0
 }
 
 // highlightTray highlights the tray icon a popover shows from while it
@@ -273,7 +330,7 @@ func (w *window) placePopover() {
 	if !sendBool(w.popover, "isShown") {
 		return
 	}
-	w.fitPopoverContent(w.flyoutSize)
+	w.withTrayOnScreen(func(bool) { w.fitPopoverContent(w.flyoutSize) })
 	if _, r, _ := w.popoverAnchor(); w.flyout.Tray == nil {
 		msgSetRect(w.popover, sel("setPositioningRect:"), r)
 	}

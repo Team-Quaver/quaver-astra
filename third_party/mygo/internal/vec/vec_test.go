@@ -472,7 +472,7 @@ func TestRasterizerSumsOnlyWhatEdgesReach(t *testing.T) {
 		for y := range h {
 			var acc float32
 			for x := range w {
-				acc += z.acc[y*w+x]
+				acc += z.acc[y*z.stride+x]
 				nonZeroWant[y*w+x], evenOddWant[y*w+x] = nonZero(acc), evenOdd(acc)
 			}
 		}
@@ -584,9 +584,12 @@ func TestLineToInteriorMatchesGeneral(t *testing.T) {
 		}
 		refLineTo(ref, pts[len(pts)-1][0], pts[len(pts)-1][1], pts[0][0], pts[0][1])
 		z.ClosePath()
-		for i := range ref {
-			if d := z.acc[i] - ref[i]; d > 1e-5 || d < -1e-5 {
-				t.Fatalf("%s: acc[%d] (x=%d,y=%d) = %v, want %v", name, i, i%w, i/w, z.acc[i], ref[i])
+		for y := range h {
+			for x := range w {
+				i := y*w + x
+				if d := z.acc[y*z.stride+x] - ref[i]; d > 1e-5 || d < -1e-5 {
+					t.Fatalf("%s: acc[%d] (x=%d,y=%d) = %v, want %v", name, i, x, y, z.acc[y*z.stride+x], ref[i])
+				}
 			}
 		}
 		// Mask, which sums only the spans edges reached, as a running
@@ -594,7 +597,7 @@ func TestLineToInteriorMatchesGeneral(t *testing.T) {
 		for y := range h {
 			var a float32
 			for x := range w {
-				a += z.acc[y*w+x]
+				a += z.acc[y*z.stride+x]
 				want[y*w+x] = nonZero(a)
 			}
 		}
@@ -652,4 +655,351 @@ func TestLineToInteriorMatchesGeneral(t *testing.T) {
 	z.LineTo(20, nan)
 	dst := make([]byte, w*h)
 	z.Mask(dst, w)
+}
+
+func TestRasterizerZeroWidthAndNonFinite(t *testing.T) {
+	// Zero-width masks must not panic when LineTo reaches negative x.
+	var empty Rasterizer
+	empty.Reset(0, 10)
+	empty.MoveTo(-10, 0)
+	empty.LineTo(-5, 1)
+	empty.Mask(nil, 0)
+
+	// Non-finite x/y endpoints must be ignored without poisoning valid coverage.
+	var z Rasterizer
+	const w, h = 16, 16
+	z.Reset(w, h)
+	z.MoveTo(0, 0)
+	z.LineTo(w, 0)
+	z.LineTo(w, h)
+	z.LineTo(0, h)
+	z.LineTo(0, 0)
+
+	nan := float32(math.NaN())
+	posInf := float32(math.Inf(1))
+	negInf := float32(math.Inf(-1))
+	z.MoveTo(4, 4)
+	z.LineTo(nan, 12)
+	z.MoveTo(nan, 4)
+	z.LineTo(4, 12)
+	z.MoveTo(2, negInf)
+	z.LineTo(6, 10)
+	z.MoveTo(2, 2)
+	z.LineTo(posInf, 10)
+
+	for i, v := range z.acc {
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+			t.Fatalf("z.acc[%d] = %v, want finite value", i, v)
+		}
+	}
+	dst := make([]byte, w*h)
+	z.Mask(dst, w)
+	for i, px := range dst {
+		if px != 255 {
+			t.Fatalf("pixel %d = %d, want 255", i, px)
+		}
+	}
+}
+
+func TestRasterizerPaddedStrideReset(t *testing.T) {
+	// Exercise Reset transitions across cache-padded (w >= 256 && w&16 == 0),
+	// unpadded, and zero-width masks while verifying both Mask and MaskEvenOdd
+	// match full-row reference sums and leave no stale accumulation.
+	var z Rasterizer
+	sizes := [][2]int{
+		{256, 32},
+		{257, 32},
+		{272, 32},
+		{512, 48},
+		{516, 48},
+		{0, 16},
+		{256, 48},
+		{32, 16},
+		{288, 24},
+		{288, 24},
+	}
+	for idx, sz := range sizes {
+		w, h := sz[0], sz[1]
+		z.Reset(w, h)
+		if w == 0 {
+			z.MoveTo(-5, 0)
+			z.LineTo(5, 10)
+			z.Mask(nil, 0)
+			z.MaskEvenOdd(nil, 0)
+			continue
+		}
+		for i, v := range z.acc {
+			if v != 0 {
+				t.Fatalf("step %d (%dx%d): dirty acc[%d] = %v after Reset", idx, w, h, i, v)
+			}
+		}
+		// Draw both vertical (dxdy == 0) and slanted overlapping shapes.
+		z.MoveTo(4.25, 1.5)
+		z.LineTo(4.25, float32(h)-1.75)
+		z.LineTo(float32(w)-3.5, float32(h)-1.75)
+		z.LineTo(float32(w)-3.5, 1.5)
+		z.ClosePath()
+		z.MoveTo(10.5, 2.2)
+		z.LineTo(float32(w)-10.2, float32(h)-2.4)
+		z.LineTo(12.5, float32(h)-2.4)
+		z.ClosePath()
+		z.ClosePath()
+
+		nzWant, eoWant := make([]byte, w*h), make([]byte, w*h)
+		for y := range h {
+			var acc float32
+			for x := range w {
+				acc += z.acc[y*z.stride+x]
+				nzWant[y*w+x], eoWant[y*w+x] = nonZero(acc), evenOdd(acc)
+			}
+		}
+		got := bytes.Repeat([]byte{0x5A}, w*h)
+		z.Mask(got, w)
+		if !bytes.Equal(got, nzWant) {
+			t.Fatalf("step %d (%dx%d): Mask differs from reference", idx, w, h)
+		}
+		got = bytes.Repeat([]byte{0x5A}, w*h)
+		z.MaskEvenOdd(got, w)
+		if !bytes.Equal(got, eoWant) {
+			t.Fatalf("step %d (%dx%d): MaskEvenOdd differs from reference", idx, w, h)
+		}
+	}
+}
+
+func TestRasterizerVerticalAndMaskEdgeLengths(t *testing.T) {
+	// Test vertical edges (single-row, multi-row, fractional x, clipped y)
+	// and Mask/MaskEvenOdd spans of every length from 1 to 35, plus non-zero
+	// fillByte tails of lengths 1 to 25 and -0.0 cells.
+	var z Rasterizer
+	for w := 1; w <= 35; w++ {
+		const h = 6
+		z.Reset(w, h)
+		// Shape extending past the right edge exercises fillByte with cur > 0.
+		z.MoveTo(1.25, 0.25)
+		z.LineTo(float32(w+5), 0.25)
+		z.LineTo(float32(w+5), 5.75)
+		z.LineTo(1.25, 5.75)
+		z.ClosePath()
+		// Add a single-row vertical edge inside [1, w-2) when wide enough.
+		if w >= 6 {
+			z.MoveTo(3.4, 2.2)
+			z.LineTo(3.4, 2.8)
+			z.LineTo(4.6, 2.8)
+			z.LineTo(4.6, 2.2)
+			z.ClosePath()
+		}
+		// Inject a negative zero cell inside the span to verify zero-skip safety.
+		if w >= 4 {
+			negZero := float32(math.Copysign(0, -1))
+			z.acc[1*z.stride+2] = negZero
+		}
+		nzWant, eoWant := make([]byte, w*h), make([]byte, w*h)
+		for y := range h {
+			var acc float32
+			for x := range w {
+				acc += z.acc[y*z.stride+x]
+				nzWant[y*w+x], eoWant[y*w+x] = nonZero(acc), evenOdd(acc)
+			}
+		}
+		dst := bytes.Repeat([]byte{0xCC}, w*h)
+		z.Mask(dst, w)
+		if !bytes.Equal(dst, nzWant) {
+			t.Fatalf("w=%d: Mask mismatch", w)
+		}
+		dst = bytes.Repeat([]byte{0xCC}, w*h)
+		z.MaskEvenOdd(dst, w)
+		if !bytes.Equal(dst, eoWant) {
+			t.Fatalf("w=%d: MaskEvenOdd mismatch", w)
+		}
+	}
+}
+
+func TestNonZeroAndEvenOddValues(t *testing.T) {
+	refNonZero := func(a float32) uint8 {
+		if a < 0 {
+			a = -a
+		}
+		if a > 1 {
+			a = 1
+		}
+		return uint8(a*255 + 0.5)
+	}
+	refEvenOdd := func(a float32) uint8 {
+		if a < 0 {
+			a = -a
+		}
+		a -= 2 * float32(int(a/2))
+		if a > 1 {
+			a = 2 - a
+		}
+		return uint8(a*255 + 0.5)
+	}
+	negZero := float32(math.Copysign(0, -1))
+	specials := []float32{
+		0, negZero, 1e-7, -1e-7, 0.5 / 255, -0.5 / 255, 0.25, -0.25, 0.5, -0.5,
+		0.75, -0.75, 1 - 1e-6, 1, -1, 1 + 1e-6, 1.5, -1.5, 2 - 1e-6, 2, -2,
+		2 + 1e-6, 2.5, -2.5, 3, -3, 3.5, -3.5, 100.25, -100.25,
+	}
+	for _, a := range specials {
+		if got, want := nonZero(a), refNonZero(a); got != want {
+			t.Errorf("nonZero(%g) = %d, want %d", a, got, want)
+		}
+		if got, want := evenOdd(a), refEvenOdd(a); got != want {
+			t.Errorf("evenOdd(%g) = %d, want %d", a, got, want)
+		}
+	}
+	// Very large and infinite accumulations clamp to full coverage in nonZero.
+	for _, a := range []float32{1e10, -1e10, 1e38, -1e38, float32(math.Inf(1)), float32(math.Inf(-1))} {
+		if got := nonZero(a); got != 255 {
+			t.Errorf("nonZero(%g) = %d, want 255", a, got)
+		}
+	}
+	// Dense sweep across [-4, 4].
+	for i := -4000; i <= 4000; i++ {
+		a := float32(i) / 1000
+		if got, want := nonZero(a), refNonZero(a); got != want {
+			t.Fatalf("nonZero(%g) = %d, want %d", a, got, want)
+		}
+		if got, want := evenOdd(a), refEvenOdd(a); got != want {
+			t.Fatalf("evenOdd(%g) = %d, want %d", a, got, want)
+		}
+	}
+}
+
+func drawWavePath(z *Rasterizer, w, h int) {
+	// Mimics a high-frequency stroked chart waveform across w×h.
+	const halfW = 2.0
+	const steps = 1024
+	dx := float32(w-8) / steps
+	midY := float32(h) * 0.5
+	amp := float32(h) * 0.42
+	for i := range steps {
+		x0 := 4 + float32(i)*dx
+		x1 := 4 + float32(i+1)*dx
+		y0 := midY + amp*float32(math.Sin(float64(i)*0.7))
+		y1 := midY + amp*float32(math.Sin(float64(i+1)*0.7))
+		z.MoveTo(x0, y0-halfW)
+		z.LineTo(x1, y1-halfW)
+		z.LineTo(x1, y1+halfW)
+		z.LineTo(x0, y0+halfW)
+		z.ClosePath()
+	}
+}
+
+func drawSparsePath(z *Rasterizer, w, h int) {
+	// A few thin diagonal strokes across a large mask (mostly untouched zeros).
+	for k := range 4 {
+		off := float32(k) * 16
+		z.MoveTo(4+off, 4)
+		z.LineTo(float32(w-20)+off, float32(h-4))
+		z.LineTo(float32(w-18)+off, float32(h-4))
+		z.LineTo(6+off, 4)
+		z.ClosePath()
+	}
+}
+
+func drawFilledCircle(z *Rasterizer, w, h int) {
+	cx, cy := float32(w)*0.5, float32(h)*0.5
+	r := min(cx, cy) - 4
+	const k = 0.55228475
+	z.MoveTo(cx+r, cy)
+	z.CubeTo(cx+r, cy-r*k, cx+r*k, cy-r, cx, cy-r)
+	z.CubeTo(cx-r*k, cy-r, cx-r, cy-r*k, cx-r, cy)
+	z.CubeTo(cx-r, cy+r*k, cx-r*k, cy+r, cx, cy+r)
+	z.CubeTo(cx+r*k, cy+r, cx+r, cy+r*k, cx+r, cy)
+	z.ClosePath()
+}
+
+func BenchmarkMask(b *testing.B) {
+	for _, tc := range []struct {
+		name string
+		w, h int
+		draw func(*Rasterizer, int, int)
+	}{
+		{"DenseWave", 2048, 512, drawWavePath},
+		{"SparseStroke", 1024, 512, drawSparsePath},
+		{"FilledCircle", 512, 512, drawFilledCircle},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			var z Rasterizer
+			z.Reset(tc.w, tc.h)
+			tc.draw(&z, tc.w, tc.h)
+			dst := make([]byte, tc.w*tc.h)
+			b.SetBytes(int64(tc.w * tc.h))
+			b.ReportAllocs()
+			for b.Loop() {
+				z.Mask(dst, tc.w)
+			}
+		})
+	}
+}
+
+func BenchmarkMaskEvenOdd(b *testing.B) {
+	for _, tc := range []struct {
+		name string
+		w, h int
+		draw func(*Rasterizer, int, int)
+	}{
+		{"DenseWave", 2048, 512, drawWavePath},
+		{"FilledCircle", 512, 512, drawFilledCircle},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			var z Rasterizer
+			z.Reset(tc.w, tc.h)
+			tc.draw(&z, tc.w, tc.h)
+			dst := make([]byte, tc.w*tc.h)
+			b.SetBytes(int64(tc.w * tc.h))
+			b.ReportAllocs()
+			for b.Loop() {
+				z.MaskEvenOdd(dst, tc.w)
+			}
+		})
+	}
+}
+
+func BenchmarkLineTo(b *testing.B) {
+	b.Run("DenseWave", func(b *testing.B) {
+		var z Rasterizer
+		const w, h = 2048, 512
+		z.Reset(w, h)
+		b.ReportAllocs()
+		for b.Loop() {
+			z.Reset(w, h)
+			drawWavePath(&z, w, h)
+		}
+	})
+	b.Run("Vertical", func(b *testing.B) {
+		var z Rasterizer
+		const w, h = 1024, 512
+		z.Reset(w, h)
+		b.ReportAllocs()
+		for b.Loop() {
+			z.Reset(w, h)
+			for i := range 200 {
+				x := 4.25 + float32(i)*4.5
+				z.MoveTo(x, 2.3)
+				z.LineTo(x, float32(h)-2.7)
+				z.LineTo(x+2.0, float32(h)-2.7)
+				z.LineTo(x+2.0, 2.3)
+				z.ClosePath()
+			}
+		}
+	})
+	b.Run("Shallow", func(b *testing.B) {
+		var z Rasterizer
+		const w, h = 1024, 512
+		z.Reset(w, h)
+		b.ReportAllocs()
+		for b.Loop() {
+			z.Reset(w, h)
+			for i := range 100 {
+				y := 4.2 + float32(i)*4.5
+				z.MoveTo(4.2, y)
+				z.LineTo(float32(w)-4.3, y+3.6)
+				z.LineTo(float32(w)-4.3, y+5.6)
+				z.LineTo(4.2, y+2.0)
+				z.ClosePath()
+			}
+		}
+	})
 }

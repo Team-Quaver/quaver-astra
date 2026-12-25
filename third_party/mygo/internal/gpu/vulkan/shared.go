@@ -59,7 +59,11 @@ type device struct {
 	dual     bool // dual-source blending
 	// dmabuf tells that the device exports images as DMA-BUFs with DRM
 	// format modifiers.
-	dmabuf    bool
+	dmabuf bool
+	// nv12 are the DRM format modifiers of frames of video in DMA-BUFs
+	// that the device imports, found once asked for (video.go).
+	nv12      []uint64
+	nv12Once  sync.Once
 	semaphore bool // VK_KHR_external_semaphore_fd
 	// syncFile tells that semaphores export and import sync files, with
 	// which a window's DMA-BUFs carry the GPU's fences (syncfile.go).

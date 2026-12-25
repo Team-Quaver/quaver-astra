@@ -323,3 +323,35 @@ func inLayout() bool {
 		}
 	}
 }
+
+// ScrollToEnd before the items grow, in the handler that adds them, shows
+// the end they grew to and follows it on (#3382).
+func TestListScrollToEndBeforeItemsGrow(t *testing.T) {
+	for _, first := range []bool{true, false} {
+		n := NewSignal(10)
+		var l *ListElement[int, int]
+		tt := NewTester(func() {
+			l = List(func() []int { return ints(n.Get()) }, self, func(i int, r ListRow) {
+				Textf("Row %d", i).Style(style.Height(40))
+			}).Style(style.Height(200), style.Width(200))
+			l.FollowEnd()
+		}, 200, 200)
+		tt.Frame()
+		if first {
+			l.ScrollToEnd()
+			n.Set(11)
+		} else {
+			n.Set(11)
+			l.ScrollToEnd()
+		}
+		tt.Frame()
+		if f, last := l.Visible(); last != 11 || !l.AtEnd() {
+			t.Fatalf("first %v: ScrollToEnd showed rows %d..%d, AtEnd %v", first, f, last, l.AtEnd())
+		}
+		n.Set(12)
+		tt.Frame()
+		if f, last := l.Visible(); last != 12 || !l.AtEnd() {
+			t.Errorf("first %v: a row added after: rows %d..%d shown, AtEnd %v", first, f, last, l.AtEnd())
+		}
+	}
+}

@@ -17,10 +17,10 @@
 // The editor is retained, as the rest of package ui: it makes the
 // elements of the lines in view as they come into it, and lays out and
 // paints again only the lines whose look changed. It reads the State's
-// fields as it is made and as its methods are called; after setting
-// fields, call Refresh. A binding reading State.Version, CursorPos or
-// Selections, or a DiffState's Hunks or Stats, follows them, as a
-// status bar does; one reading ScrollY, ScrollX, MaxScrollX or
+// fields as it is made and as methods that change it are called; after
+// setting fields, call Refresh. A binding reading State.Version,
+// CursorPos or Selections, or a DiffState's Hunks or Stats, follows
+// them, as a status bar does; one reading ScrollY, ScrollX, MaxScrollX or
 // VisibleLines follows scrolling and resizes, and only those.
 //
 // DiffView shows the changes between two buffers, as Pierre's diffs:

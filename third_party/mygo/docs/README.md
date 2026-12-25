@@ -185,11 +185,13 @@ components, from buttons to tables.
   command line client for agents.
 - [PermissionFlow](plugins/permissionflow.md): the system's permissions,
   such as Accessibility and Screen Recording, checked and asked for, and a
-  guide to System Settings with the app to drag into its list.
+  guide to adding the app in System Settings.
 - [Render](plugins/render.md): videos of native UI, its frames drawn on
   the GPU and encoded with the system's encoders, with sound.
 - [Audio Capture](plugins/audiocapture.md): zero-cgo microphone and system
   audio loopback capture, real-time PCM streaming, metering, VAD, and WAV export.
+- [Screen capture](plugins/screencapture.md): screenshots of displays and
+  windows, and recordings of them as frames.
 
 ## Reference
 

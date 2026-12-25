@@ -186,25 +186,73 @@ func Dynamic(fn func()) {
 // A key Go can't compare, as a slice in an any, or one not equal to
 // itself, as a NaN, is the same key as another printing the same.
 func DynamicOn[K comparable](key func() K, fn func(K)) {
-	d := newDynamic(false)
-	m := reactive.NewMemoFunc(key, sameDynamicKey[K]())
+	dynamicOnKey(key, fn, sameDynamicKey[K])
+}
+
+// DynamicOnFunc is DynamicOn for keys == does not compare, as a slice of
+// ids: fn makes the elements anew when equal says the key changed, and
+// with a nil equal whenever what key read changes.
+//
+//	ui.DynamicOnFunc(selected.Get, func(ids []string) {
+//		detailsView(ids)
+//	}, slices.Equal)
+func DynamicOnFunc[K any](key func() K, fn func(K), equal func(a, b K) bool) {
+	same := equal
+	if equal != nil {
+		// What equal reads is not what key does.
+		same = func(a, b K) bool { return reactive.Untrack(func() bool { return equal(a, b) }) }
+	}
+	dynamicOnKey(key, fn, same)
+}
+
+// dynamicOnKey is DynamicOn with same telling a key unchanged, or with a
+// nil same none. The memo follows whether the key changed, not the key:
+// one Memo[bool] for every key type, which every app of native UI has,
+// where a Memo[K] was stenciled for each (a few KB of code and tables a
+// type, and apps key remade parts by small structs of what they depend
+// on, dozens of types).
+func dynamicOnKey[K any](key func() K, fn func(K), same func(a, b K) bool) {
 	var last K
+	read, flip := false, false
+	var keyed func(d *dynamic)
+	if inspectorBuilt {
+		var prev K
+		keyed = func(d *dynamic) {
+			if d.shown != nil {
+				d.rk.log.keyed(d, prev, last)
+			}
+			prev = last
+		}
+	}
+	dynamicOn(func() bool {
+		if k := key(); !read || same == nil || !same(last, k) {
+			last, read, flip = k, true, !flip
+		}
+		return flip
+	}, func() { fn(last) }, keyed)
+}
+
+// dynamicOn is DynamicOn over a value that key flips for each key it
+// tells from the last: a memo tells its readers when its value differs
+// from the one it holds, so a flip is a change and the same value none.
+// run makes the elements given the last key, and keyed logs it where the
+// engine counts remakes.
+func dynamicOn(key func() bool, run func(), keyed func(d *dynamic)) {
+	d := newDynamic(false)
+	m := reactive.NewMemo(key)
 	d.effect = reactive.NewEffect(func() {
 		if d.stopped() {
 			return
 		}
-		k := m.Get()
+		m.Get()
 		if inspectorBuilt && d.rk != nil {
-			if d.shown != nil {
-				d.rk.log.keyed(d, last, k)
-			}
-			last = k
+			keyed(d)
 		}
-		d.run(func() { fn(k) })
+		d.run(run)
 	})
 }
 
-// dynamic is what Dynamic and DynamicOn make into: their group, and the
+// dynamic is what Dynamic, DynamicOn and DynamicOnFunc make into: their group, and the
 // owner of what shows.
 type dynamic struct {
 	c      *Context
@@ -443,13 +491,23 @@ func hasInterfaceType(t reflect.Type) bool {
 	return false
 }
 
-// sameItem returns how For and lists tell an item unchanged: with ==
-// where T compares, and as reflect.DeepEqual where it doesn't (a struct
-// holding a slice) or where an interface in it holds a value that doesn't
-// (a slice in an any). Otherwise each such item would count as changed,
-// and each update make every row anew.
+// itemEqualer is a type with an Equal method, as time.Time's.
+type itemEqualer[T any] interface{ Equal(T) bool }
+
+// sameItem returns how For and lists tell an item unchanged: with its
+// Equal method, func (T) Equal(T) bool (or on *T), for a non-pointer T,
+// as stores do; otherwise with == where T compares, and as
+// reflect.DeepEqual where it doesn't (a struct holding a slice) or where
+// an interface in it holds a value that doesn't (a slice in an any).
+// Otherwise each such item would count as changed, and each update make
+// every row anew.
 func sameItem[T any]() func(a, b T) bool {
 	t := reflect.TypeFor[T]()
+	if t.Kind() != reflect.Pointer {
+		if _, ok := any((*T)(nil)).(itemEqualer[T]); ok {
+			return func(a, b T) bool { return any(&a).(itemEqualer[T]).Equal(b) }
+		}
+	}
 	if !t.Comparable() {
 		return func(a, b T) bool { return reflect.DeepEqual(a, b) }
 	}
@@ -491,22 +549,19 @@ func hashableKey[T any, K comparable](key func(T) K) func(T) K {
 	}
 }
 
-// sameDynamicKey returns how DynamicOn tells a key unchanged: with ==, but by
-// their values printed for keys == can't compare, as a slice in an any,
-// or that are not equal to themselves, as a NaN, as pre-1.0 keyed
-// elements.
-func sameDynamicKey[K comparable]() func(a, b K) bool {
-	printed := func(a, b K) bool { return fmt.Sprintf("%T:%v", a, a) == fmt.Sprintf("%T:%v", b, b) }
-	if reflect.TypeFor[K]().Kind() == reflect.Interface {
-		return func(a, b K) bool {
-			if !hashable(a) || !hashable(b) {
-				return printed(a, b)
-			}
-			return a == b || a != a && b != b && printed(a, b)
-		}
+// sameDynamicKey reports whether DynamicOn takes a and b for the same key:
+// with ==, but by their values printed for keys == can't compare, as a
+// slice in an any, or that are not equal to themselves, as a NaN, as
+// pre-1.0 keyed elements.
+func sameDynamicKey[K comparable](a, b K) bool {
+	if reflect.TypeFor[K]().Kind() == reflect.Interface && (!hashable(a) || !hashable(b)) {
+		return printsAlike(a, b)
 	}
-	return func(a, b K) bool { return a == b || a != a && b != b && printed(a, b) }
+	return a == b || a != a && b != b && printsAlike(a, b)
 }
+
+// printsAlike reports whether a and b print the same, with their types.
+func printsAlike(a, b any) bool { return fmt.Sprintf("%T:%v", a, a) == fmt.Sprintf("%T:%v", b, b) }
 
 // hashable reports whether k can key a map, which a slice, a map or a
 // func can't, nor a struct or an array holding one in an interface.
@@ -557,7 +612,9 @@ var rowsPlaced func(e *engine, id nodeID)
 // the items change, the rows of the keys that stay are kept, moved where
 // their items went, those of keys that went go, and rows are made for the
 // new ones. A row whose item changed under the same key is made anew, as
-// == tells, or reflect.DeepEqual for items == can't compare. ForStore keeps
+// its Equal method tells (func (T) Equal(T) bool, or on *T, for a
+// non-pointer T, as stores use), otherwise ==, or reflect.DeepEqual for
+// items == can't compare. ForStore keeps
 // the row instead, giving it the item's store, which follows the item:
 // only the bindings reading what changed run. Rows of keys not equal to themselves, as a NaN, are kept by their
 // order among such keys. A key Go can't compare, as a slice in an any,

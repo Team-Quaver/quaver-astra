@@ -134,8 +134,9 @@ func TestComboboxBaseChoiceContinues(t *testing.T) {
 	if text.Peek() != "status:4xx" || !tt.Focused("Query") {
 		t.Errorf("Enter chose %q, the focus in the input %v", text.Peek(), tt.Focused("Query"))
 	}
-	// A value without Suggest: the options close.
-	if tt.HasText("status:4xx") || cb.Open() {
+	// A value without Suggest: the options close, the input alone
+	// showing it.
+	if n := countTexts(tt.Texts(), "status:4xx"); n != 1 || cb.Open() {
 		t.Errorf("the value's options stay: %q, open %v", tt.Texts(), cb.Open())
 	}
 	// A click on the key, from the options a click shows, goes on too.
@@ -255,7 +256,7 @@ func TestComboboxBase(t *testing.T) {
 		t.Fatalf("typing highlighted %q", v)
 	}
 	courier, _ := accessNodeOf(tt, "Courier")
-	if f := tt.Access().Focus; f != courier.ID {
+	if f := tt.accessTree().Focus; f != courier.ID {
 		t.Errorf("assistive technology's focus is on %d, not the option highlighted %d", f, courier.ID)
 	}
 	if courier.States&platform.AccessSelected == 0 {
@@ -358,8 +359,8 @@ func TestComboboxHighlightFollowsTyping(t *testing.T) {
 	tt.UseScreenReader()
 	tt.Click("Font")
 	times, _ := accessNodeOf(tt, "Times")
-	if !tt.HasText("Arial") || tt.Access().Focus != times.ID {
-		t.Fatalf("a click shows %q, assistive technology on %d, not the choice", tt.Texts(), tt.Access().Focus)
+	if !tt.HasText("Arial") || tt.accessTree().Focus != times.ID {
+		t.Fatalf("a click shows %q, assistive technology on %d, not the choice", tt.Texts(), tt.accessTree().Focus)
 	}
 	// The click selected the text: typing replaces it.
 	tt.Type("he")
@@ -367,7 +368,7 @@ func TestComboboxHighlightFollowsTyping(t *testing.T) {
 		t.Errorf("typing after the click left %q", v)
 	}
 	hel, _ := accessNodeOf(tt, "Helvetica")
-	if tt.Access().Focus != hel.ID {
+	if tt.accessTree().Focus != hel.ID {
 		t.Errorf("typing does not highlight the first match")
 	}
 	tt.Key(0, KeyEnter)
@@ -394,8 +395,8 @@ func TestAutocompleteActiveDescendant(t *testing.T) {
 		t.Errorf("the input reads as states %v, autocomplete %v", in.States, in.AutoComplete)
 	}
 	paris, _ := accessNodeOf(tt, "Paris")
-	if tt.Access().Focus != paris.ID {
-		t.Errorf("assistive technology is on %d, not Paris", tt.Access().Focus)
+	if tt.accessTree().Focus != paris.ID {
+		t.Errorf("assistive technology is on %d, not Paris", tt.accessTree().Focus)
 	}
 	tt.Key(0, KeyEnter)
 	if city.Peek() != "Paris" || tt.HasText("Prague") {
@@ -478,7 +479,7 @@ func TestComboboxOptionsChangeWhileOpen(t *testing.T) {
 	defer tt.Close()
 	tt.UseScreenReader()
 	expanded := func() bool {
-		for _, n := range tt.Access().Nodes {
+		for _, n := range tt.accessTree().Nodes {
 			if n.Role == platform.RoleComboBox && n.Label == "Font" {
 				return n.States&platform.AccessExpanded != 0
 			}
@@ -520,4 +521,15 @@ func TestComboboxOptionsChangeWhileOpen(t *testing.T) {
 	if !tt.HasText("Small") || !tt.HasText("Large") || tt.HasText("Courier New") {
 		t.Fatalf("the other combobox: %q", tt.Texts())
 	}
+}
+
+// countTexts counts the texts of texts that are s.
+func countTexts(texts []string, s string) int {
+	n := 0
+	for _, x := range texts {
+		if x == s {
+			n++
+		}
+	}
+	return n
 }

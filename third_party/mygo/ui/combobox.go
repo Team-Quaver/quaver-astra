@@ -26,6 +26,9 @@ type ComboboxParts struct {
 	// empties counts the Empty rows the panel makes, which it shows
 	// without options.
 	empties *Signal[int]
+	// virt, when set, is a virtualized option list inside the panel
+	// (ComboboxParts.Items).
+	virt comboVirtual
 	// first highlights the first option as the user types, for Enter to
 	// choose (Combobox's); start is where the highlight goes as the
 	// options next show: 1 the first, -1 the last, 0 none.
@@ -34,6 +37,11 @@ type ComboboxParts struct {
 	start  int
 	l      layer
 	panel  nodeID
+	// rest is where the pointer was as the options showed, or as a key or
+	// what was typed last moved the highlight: it moves the highlight once
+	// it moves from there, rather than as the options scroll or change
+	// under it.
+	rest stillPointer
 	// seen is the text already handled by the watcher, setText or Close.
 	seen string
 	// For the widgets built on it: chose runs as an option is chosen, in
@@ -116,19 +124,20 @@ func newCombobox(c *Context, text *Signal[string], in *TextInputElement) *Combob
 		if cb.first {
 			cb.start = 1
 		}
+		cb.rest.hold(e.pointer)
 		cb.typed.Set(true)
 		if !cb.open.Peek() {
 			cb.open.Set(true)
-		} else if cb.first {
-			cb.highlight(cb.start)
 		} else {
-			cb.hi.Set(0)
+			cb.highlight(cb.start)
 		}
 	}, nil)
 	// The highlight follows the options as they come and go.
 	Watch(cb.changes.Get, func(int, int) {
 		if cb.start != 0 {
 			cb.highlight(cb.start)
+		} else if cb.virt != nil {
+			cb.virt.syncHighlight()
 		} else if h := cb.hi.Peek(); h != 0 {
 			if _, ok := cb.items[h]; !ok {
 				cb.hi.Set(0)
@@ -220,6 +229,8 @@ func (cb *ComboboxParts) Inline(fn func(panel Element)) Element {
 
 func (cb *ComboboxParts) fillPanel(panel Element, fn func(Element)) {
 	cb.panel = panel.id
+	cb.rest.hold(cb.e.pointer)
+	cb.virt = nil
 	panel.Role(RoleListBox).control()
 	// The input controls the options, for assistive technology.
 	in := cb.e.x(cb.Input.id)
@@ -229,14 +240,27 @@ func (cb *ComboboxParts) fillPanel(panel Element, fn func(Element)) {
 	}
 	fn(panel)
 	cb.highlight(cb.start)
+	if h := cb.hi.Peek(); h != 0 && !cb.inline.Peek() {
+		cb.e.revealOpened(h)
+	}
 	OnCleanup(func() {
 		cb.panel = 0
+		cb.virt = nil
 		cb.hi.Set(0)
+		cb.syncCount()
 		in.controls = nil
 		if cb.e.n(cb.Input.id).flags&flagRemoved == 0 {
 			cb.e.mark(cb.Input.id, dirtyAccess)
 		}
 	})
+}
+
+func (cb *ComboboxParts) syncCount() {
+	n := len(cb.items)
+	if cb.virt != nil {
+		n += cb.virt.count()
+	}
+	cb.count.Set(n)
 }
 
 // Item returns an option choosing value, which the app styles and fills:
@@ -250,16 +274,16 @@ func (cb *ComboboxParts) Item(value string) Element {
 	id := el.id
 	e.x(id).keepFocus = true
 	cb.items[id] = value
-	cb.count.Set(len(cb.items))
+	cb.syncCount()
 	cb.changes.Set(cb.changes.Peek() + 1)
 	OnCleanup(func() {
 		delete(cb.items, id)
-		cb.count.Set(len(cb.items))
+		cb.syncCount()
 		cb.changes.Set(cb.changes.Peek() + 1)
 	})
 	el.Checked(func() bool { return cb.sel.Is(id) })
 	el.OnHover(func(in bool) {
-		if in && e.n(id).flags&flagDisabled == 0 {
+		if in && cb.rest.moved(e.pointer) && e.n(id).flags&flagDisabled == 0 {
 			cb.start = 0
 			cb.hi.Set(id)
 		}
@@ -296,6 +320,10 @@ func (cb *ComboboxParts) choose(id nodeID) {
 	if !ok {
 		return
 	}
+	cb.chooseValue(v)
+}
+
+func (cb *ComboboxParts) chooseValue(v string) {
 	cb.Close()
 	if cb.Input.ed.readOnly {
 		return
@@ -347,6 +375,7 @@ func (cb *ComboboxParts) Suggest() {
 	if cb.first {
 		cb.start = 1
 	}
+	cb.rest.hold(cb.e.pointer)
 	cb.typed.Set(true)
 	if !cb.open.Peek() {
 		cb.open.Set(true)
@@ -383,6 +412,9 @@ func (cb *ComboboxParts) Filter() string {
 // Highlighted returns the value of the option highlighted, and whether
 // one is. A binding reading it follows it.
 func (cb *ComboboxParts) Highlighted() (string, bool) {
+	if cb.virt != nil {
+		return cb.virt.highlighted()
+	}
 	h := cb.hi.Get()
 	v, ok := cb.items[h]
 	return v, ok && h != 0
@@ -410,6 +442,10 @@ func (cb *ComboboxParts) options() []nodeID {
 
 // highlight highlights the first option (at 1), the last (-1), or none.
 func (cb *ComboboxParts) highlight(at int) {
+	if cb.virt != nil {
+		cb.virt.highlight(at)
+		return
+	}
 	ids := cb.options()
 	h := nodeID(0)
 	switch {
@@ -470,6 +506,11 @@ func (cb *ComboboxParts) key(k KeyEvent) bool {
 			return true
 		}
 		cb.start = 0
+		cb.rest.hold(cb.e.pointer)
+		if cb.virt != nil {
+			cb.virt.step(dir)
+			return true
+		}
 		ids := cb.options()
 		if len(ids) == 0 {
 			return true
@@ -492,6 +533,12 @@ func (cb *ComboboxParts) key(k KeyEvent) bool {
 		cb.e.reveal(ids[at])
 		return true
 	case KeyEnter:
+		if cb.virt != nil {
+			if open && cb.virt.activate() {
+				return true
+			}
+			return false
+		}
 		if _, ok := cb.items[cb.hi.Peek()]; open && ok {
 			cb.e.activate(cb.hi.Peek())
 			return true
@@ -519,14 +566,15 @@ func comboLooksOf() *comboLooks {
 	return looks(&comboLooksMade, func() *comboLooks {
 		hi := menuHiStyle()
 		return &comboLooks{
-			panel:  style.Of(menuStyle(), style.MaxHeight(280)),
+			panel:  style.Of(menuPanelStyle(), style.MaxHeight(280)),
 			option: style.Of(menuRowStyle(), style.Checked(hi)),
 		}
 	})
 }
 
 // themedOptions makes the options of cb with the theme's look: those
-// that options returns, which it follows.
+// that options returns, which it follows. Lists above
+// virtualOptionThreshold virtualize their rows via cb.Items.
 func (cb *ComboboxParts) themedOptions(options func() []string) {
 	// The popup, its expanded state and the rows share the same options.
 	// Reopening computes them again even if the source is a plain slice.
@@ -538,10 +586,32 @@ func (cb *ComboboxParts) themedOptions(options func() []string) {
 	}, nil)
 	l := comboLooksOf()
 	cb.Popup(func(panel Element) {
-		panel.baseStyle(l.panel)
-		For(items, func(s string) string { return s }, func(o string) {
-			cb.Item(o).Label(o).baseStyle(l.option).Children(func() {
-				Text(o).Style(style.SingleLine(true))
+		minW := style.MinWidth(cb.e.n(cb.l.anchor).w)
+		virt := len(items.Peek()) > virtualOptionThreshold
+		isVirt := NewMemo(func() bool {
+			if len(items.Get()) > virtualOptionThreshold {
+				virt = true
+			}
+			return virt
+		})
+		Effect(func() {
+			if isVirt.Get() {
+				panel.baseStyle(l.panel, minW)
+			} else {
+				panel.baseStyle(l.panel, style.Overflow(style.Scroll), minW)
+			}
+		})
+		Show(isVirt.Get, func() {
+			cb.Items(items, func(o string, item Element) {
+				item.Label(o).baseStyle(l.option).Children(func() {
+					Text(o).Style(style.SingleLine(true))
+				})
+			})
+		}, func() {
+			For(items, func(s string) string { return s }, func(o string) {
+				cb.Item(o).Label(o).baseStyle(l.option).Children(func() {
+					Text(o).Style(style.SingleLine(true))
+				})
 			})
 		})
 	})

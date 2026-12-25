@@ -1,7 +1,6 @@
 // Permissionflow lists the permissions the system keeps for apps, with
 // their status, and asks for them: with the system's prompt, or by
-// guiding the user to System Settings, where a panel under its window
-// holds the app to drag into the list (plugins/permissionflow).
+// guiding the user through System Settings (plugins/permissionflow).
 //
 //	go run ./examples/permissionflow
 //
@@ -64,7 +63,7 @@ func (m *model) view() {
 	ui.Column().Style(fill).Children(func() {
 		ui.Column().Style(header).Children(func() {
 			ui.Text("Permissions").Style(title)
-			ui.Text("Request asks with the system's prompt. Guide opens the system's settings, with the app to drag where they take it.").Style(muted)
+			ui.Text("Request asks the system for access. Guide opens the permission in Settings.").Style(muted)
 		})
 		if len(m.rows) == 0 {
 			ui.Column().Style(empty).Children(func() {

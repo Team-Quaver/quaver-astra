@@ -50,6 +50,7 @@ func (e *paintEngine) font(style Style) *Font {
 	m, ok := mobile.TextMetrics(key.family, float64(key.size), key.weight, key.italic)
 	if ok && m.Ascent > 0 {
 		f.Ascent, f.Descent = float32(m.Ascent), float32(m.Descent)
+		f.CapHeight, f.XHeight = float32(m.CapHeight), float32(m.XHeight)
 		f.underlineTop, f.underlineThick = -float32(m.UnderlinePosition), max(float32(m.UnderlineThickness), 0.5)
 		f.strikeTop, f.strikeThick = float32(m.StrikePosition), f.underlineThick
 	} else {

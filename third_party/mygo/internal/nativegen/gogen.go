@@ -375,6 +375,10 @@ func (g *goGen) method(it *Interface, m *Method) {
 	call := fmt.Sprintf("_x.NativeObject().Call(%q, %s, %s)", sym, flags, args)
 	if m.Ctx {
 		call = fmt.Sprintf("_x.NativeObject().CallContext(_ctx, %q, %s, %s)", sym, flags, args)
+		if m.Result != nil && m.Result.Kind == InterfaceType {
+			// The object a canceled call made anyway closes.
+			call = fmt.Sprintf("_x.NativeObject().CallContextLate(_ctx, %q, %s, %s, func(_d *_native.Decoder) { _native.Drop(%s(_d.Uint())) })", sym, flags, args, wrapName(m.Result))
+		}
 	}
 	ret := func(v string) string {
 		if m.Err {

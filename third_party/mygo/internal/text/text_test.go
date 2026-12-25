@@ -596,6 +596,101 @@ func TestMakeRoomKeepsRecentGlyphsWithinBudget(t *testing.T) {
 	}
 }
 
+func TestTrimAtlasesKeepsRecentGlyphs(t *testing.T) {
+	s := newSystem()
+	e := &squareEngine{color: true}
+	s.eng = e
+	f := e.font(Style{})
+	// More than half a 1024×1024 atlas, the limit for shrinking it.
+	paintPage(s, f, 0, 1300)
+	a := s.ColorAtlas
+	gen := a.Generation()
+	s.TrimAtlases()
+	if a.W != 2048 || a.Generation() != gen {
+		t.Fatalf("trimmed an atlas still in use to %d×%d", a.W, a.H)
+	}
+	// Mark the last pixel of the glyph that will move to the first shelf.
+	lastPixel := func() []byte {
+		g := s.Glyph(f, 1299, 1, 0, 0, false, true)
+		i := ((int(g.Y+g.H)-1)*a.W + int(g.X+g.W) - 1) * a.BPP
+		return a.Pix[i : i+4]
+	}
+	want := []byte{1, 2, 3, 4}
+	copy(lastPixel(), want)
+	for range keptGlyphFrames {
+		paintPage(s, f, 1299, 1)
+	}
+	s.TrimAtlases()
+	if a.W != 1024 || a.H != 1024 || cap(a.Pix) != keptAtlasBytes || len(s.glyphs) != 1 {
+		t.Fatalf("idle: %d×%d, %d bytes, %d glyphs", a.W, a.H, cap(a.Pix), len(s.glyphs))
+	}
+	gen = a.Generation()
+	s.TrimAtlases()
+	if a.Generation() != gen {
+		t.Error("the atlas at the budget was repacked again")
+	}
+	drawn := e.drawn
+	paintPage(s, f, 1299, 1)
+	if got := lastPixel(); !slices.Equal(got, want) {
+		t.Errorf("moved color glyph ends in %v, want %v", got, want)
+	}
+	if e.drawn != drawn {
+		t.Error("rasterized the recent glyph again")
+	}
+	paintPage(s, f, 1298, 1)
+	if e.drawn != drawn+1 {
+		t.Error("an evicted glyph was still cached")
+	}
+}
+
+// A thin run takes little area but must still fit with its padding.
+func TestTrimAtlasWideRun(t *testing.T) {
+	s := newSystem()
+	a := scene.NewAtlas(4, 4096, 4096)
+	s.ColorAtlas = a
+	x, y, _ := a.Alloc(1024, 1)
+	a.Put(x, y, 1024, 1, make([]byte, 4096), 4096)
+	s.runs[runKey{}] = &atlasEntry{
+		OK: true, Subpixel: true, X: uint16(x), Y: uint16(y), W: 1024, H: 1,
+	}
+	s.EndFrame()
+	s.TrimAtlases()
+	if a.W != 2048 || a.H != 2048 || len(s.runs) != 1 {
+		t.Fatalf("trimmed to %d×%d with %d runs", a.W, a.H, len(s.runs))
+	}
+	gen := a.Generation()
+	s.TrimAtlases()
+	if a.Generation() != gen || len(s.runs) != 1 {
+		t.Error("failed shrink changed the atlas or its cache")
+	}
+}
+
+func TestTrimAtlasesKeepsLastingMasks(t *testing.T) {
+	s := newSystem()
+	s.MaskAtlas = scene.NewAtlas(1, 4096, 4096)
+	var calls int
+	for range 2 {
+		s.BeginFrame()
+		s.Mask(1, square(50, 1, &calls))
+		s.Mask(2, square(10, 2, &calls))
+		s.EndFrame()
+	}
+	s.BeginFrame()
+	s.Mask(2, square(10, 2, &calls))
+	s.Mask(3, square(10, 3, &calls))
+	s.EndFrame()
+	s.TrimAtlases()
+	if len(s.transient) != 0 || len(s.masks) != 1 {
+		t.Fatalf("idle: %d transient masks, %d lasting", len(s.transient), len(s.masks))
+	}
+	s.BeginFrame()
+	calls = 0
+	if g := s.Mask(2, square(10, 2, &calls)); calls != 0 || !g.OK || s.maskPixel(g) != 2 {
+		t.Errorf("last frame's lasting mask: %+v, %d draws", g, calls)
+	}
+	s.EndFrame()
+}
+
 // What a frame draws many times counts once in the room it needs: an atlas
 // that grew by every use of a glyph took 2048×2048 pixels, 16 MB of memory and
 // as much of the GPU's, for 24 paragraphs that fill 3% of it.
@@ -879,6 +974,184 @@ func TestRepeatedMissingMaskUsesTransientRoom(t *testing.T) {
 		t.Fatalf("the repeated mask was not cached once lasting room was free: %+v", g)
 	}
 	s.EndFrame()
+}
+
+// TestMakeRoomTrialPacksShelfWaste checks that MakeRoom sizes the atlas by
+// trial-packing kept and left-out rectangles, not by pixel area alone:
+//   - masks whose combined area is under half the atlas but whose shelves do
+//     not fit grow in a single MakeRoom call;
+//   - lasting entries plus a tall transient mask that exceed the atlas height
+//     grow in a single MakeRoom call;
+//   - stale recent glyphs are dropped when their shelves prevent fitting
+//     within keptAtlasBytes;
+//   - a ColorAtlas MakeRoom in the same frame preserves MaskAtlas transient
+//     size tracking.
+func TestMakeRoomTrialPacksShelfWaste(t *testing.T) {
+	t.Run("wideShelvesUnderHalfArea", func(t *testing.T) {
+		s := newSystem()
+		s.MaskAtlas = scene.NewAtlas(1, 512, 512)
+		sizes := []image.Point{{260, 170}, {260, 135}, {260, 105}, {260, 80}}
+		draw := func(sz image.Point, v byte) func() (int, int, []byte) {
+			return func() (int, int, []byte) {
+				pix := make([]byte, sz.X*sz.Y)
+				pix[0] = v
+				return sz.X, sz.Y, pix
+			}
+		}
+		s.BeginFrame()
+		for i, sz := range sizes {
+			s.Mask(uint64(i+1), draw(sz, byte(i+1)))
+		}
+		if !s.MaskFull() {
+			t.Fatal("expected the 4 wide masks to exceed 512×512 shelves")
+		}
+		s.MakeRoom()
+		if s.MaskAtlas.W != 1024 || s.MaskAtlas.H != 1024 {
+			t.Fatalf("atlas = %dx%d, want 1024x1024 after one MakeRoom", s.MaskAtlas.W, s.MaskAtlas.H)
+		}
+		for i, sz := range sizes {
+			if g := s.Mask(uint64(i+1), draw(sz, byte(i+1))); !g.OK || s.maskPixel(g) != byte(i+1) {
+				t.Fatalf("mask %d (%v) failed after one MakeRoom: %+v", i, sz, g)
+			}
+		}
+		if s.Full() {
+			t.Fatal("still full after one MakeRoom")
+		}
+		s.EndFrame()
+	})
+
+	t.Run("lastingPlusTallTransient", func(t *testing.T) {
+		s := newSystem()
+		s.MaskAtlas = scene.NewAtlas(1, 512, 512)
+		draw := func(w, h int, v byte) func() (int, int, []byte) {
+			return func() (int, int, []byte) {
+				pix := make([]byte, w*h)
+				pix[0] = v
+				return w, h, pix
+			}
+		}
+		// Warm a lasting mask taking ~150 rows (small area, under half of 512×512).
+		for range 2 {
+			s.BeginFrame()
+			if !s.Mask(1, draw(200, 140, 11)).OK {
+				t.Fatal("lasting warm failed")
+			}
+			s.EndFrame()
+		}
+		s.BeginFrame()
+		if !s.Mask(1, draw(200, 140, 11)).OK {
+			t.Fatal("lasting hit failed")
+		}
+		// A 4×400 transient mask fits inside 512 alone, and total area is tiny,
+		// but lasting bottom (153) + 401 > 512.
+		if s.Mask(2, draw(4, 400, 22)).OK || !s.MaskFull() {
+			t.Fatal("expected 4×400 transient mask to miss below lasting shelf")
+		}
+		s.MakeRoom()
+		if s.MaskAtlas.W != 1024 || s.MaskAtlas.H != 1024 {
+			t.Fatalf("atlas = %dx%d, want 1024x1024", s.MaskAtlas.W, s.MaskAtlas.H)
+		}
+		if g := s.Mask(2, draw(4, 400, 22)); !g.OK || s.maskPixel(g) != 22 || s.Full() {
+			t.Fatalf("transient mask failed after one MakeRoom: %+v", g)
+		}
+		s.EndFrame()
+	})
+
+	t.Run("colorMakeRoomKeepsMaskTransientSizes", func(t *testing.T) {
+		s := newSystem()
+		s.MaskAtlas = scene.NewAtlas(1, 512, 512)
+		s.ColorAtlas = scene.NewAtlas(4, 32, 32)
+		draw := func(w, h int, v byte) func() (int, int, []byte) {
+			return func() (int, int, []byte) {
+				pix := make([]byte, w*h)
+				pix[0] = v
+				return w, h, pix
+			}
+		}
+		s.BeginFrame()
+		if !s.Mask(1, draw(260, 170, 1)).OK || !s.Mask(2, draw(260, 135, 2)).OK {
+			t.Fatal("initial transient masks did not fit")
+		}
+		// Trigger ColorAtlas MakeRoom alone.
+		s.leftOut(true, 16, 16)
+		s.MakeRoom()
+		if len(s.transientSizes) != 2 {
+			t.Fatalf("ColorAtlas MakeRoom dropped MaskAtlas transientSizes: got %d, want 2", len(s.transientSizes))
+		}
+		// Now overflow MaskAtlas with two more 260-wide masks.
+		s.Mask(3, draw(260, 105, 3))
+		s.Mask(4, draw(260, 80, 4))
+		if !s.MaskFull() {
+			t.Fatal("expected MaskAtlas to fill")
+		}
+		s.MakeRoom()
+		if s.MaskAtlas.W != 1024 || s.MaskAtlas.H != 1024 {
+			t.Fatalf("MaskAtlas = %dx%d, want 1024x1024", s.MaskAtlas.W, s.MaskAtlas.H)
+		}
+		s.EndFrame()
+	})
+
+	t.Run("staleRecentShelvesDropBeforeBudgetGrowth", func(t *testing.T) {
+		s := newSystem()
+		// ColorAtlas budget is keptAtlasBytes (4 MB = 1024×1024 at 4 BPP).
+		s.ColorAtlas = scene.NewAtlas(4, 1024, 1024)
+		// Insert two recent (previous-frame) 520×340 color entries: small area
+		// (~35% of 1024×1024), yet together with a current 520×340 miss they
+		// exceed 1024 height (three shelves of ~384 > 1024, cannot share width).
+		s.BeginFrame()
+		for id := uint32(1); id <= 2; id++ {
+			x, y, ok := s.ColorAtlas.Alloc(520, 340)
+			if !ok {
+				t.Fatalf("recent entry %d did not fit", id)
+			}
+			s.glyphs[glyphKey{id: id, subpixel: true}] = &atlasEntry{
+				OK: true, Subpixel: true, X: uint16(x), Y: uint16(y), W: 520, H: 340,
+				used: s.frame,
+			}
+		}
+		s.EndFrame()
+		s.BeginFrame()
+		// New frame needs one 520×340 color glyph, which does not fit beside
+		// the two stale entries in 1024×1024.
+		s.leftOut(true, 520, 340)
+		s.MakeRoom()
+		if s.ColorAtlas.W != 1024 || s.ColorAtlas.H != 1024 {
+			t.Fatalf("ColorAtlas grew to %dx%d past budget instead of evicting stale recent entries", s.ColorAtlas.W, s.ColorAtlas.H)
+		}
+		if len(s.glyphs) != 0 {
+			t.Fatalf("kept %d stale entries whose shelves overflowed budget", len(s.glyphs))
+		}
+		s.EndFrame()
+	})
+
+	t.Run("forgetClearsTransientSizes", func(t *testing.T) {
+		s := newSystem()
+		draw := func(w, h int) func() (int, int, []byte) {
+			return func() (int, int, []byte) {
+				return w, h, make([]byte, w*h)
+			}
+		}
+		s.BeginFrame()
+		// Allocate a transient mask and record a left-out mask, then Forget.
+		if !s.Mask(1, draw(200, 200)).OK {
+			t.Fatal("initial transient mask failed")
+		}
+		s.Mask(2, draw(200, 200))
+		s.Forget()
+		if len(s.transientSizes) != 0 || len(s.wantLasting[0]) != 0 || len(s.wantTransient) != 0 {
+			t.Fatalf("Forget left stale sizing slices: transient=%d lasting=%d wantTrans=%d",
+				len(s.transientSizes), len(s.wantLasting[0]), len(s.wantTransient))
+		}
+		// Next frame only needs a single 200×200 mask after a miss: must not
+		// grow beyond 256×256 because of pre-Forget transient entries.
+		s.BeginFrame()
+		s.leftOut(false, 10, 10)
+		s.MakeRoom()
+		if s.MaskAtlas.W != 256 || s.MaskAtlas.H != 256 {
+			t.Fatalf("MaskAtlas grew to %dx%d after Forget, want 256×256", s.MaskAtlas.W, s.MaskAtlas.H)
+		}
+		s.EndFrame()
+	})
 }
 
 func TestRightToLeft(t *testing.T) {
@@ -1350,7 +1623,10 @@ func TestTruncateMiddleSpans(t *testing.T) {
 	text := "src/components/settings/theme/picker.go"
 	name := strings.Index(text, "picker")
 	spans := EncodeSpans([]Span{{End: name}, {End: len(text), Size: 20}})
-	l := s.Layout(Params{Text: text, Style: Style{Size: 12}, Spans: spans, Width: 180, MaxLines: 1, TruncateMiddle: true})
+	// The line keeps as much of its start as of its end, so room for the
+	// name twice and the ellipsis, in any font, keeps the name whole.
+	width := 2*s.Layout(Params{Text: text[name:], Style: Style{Size: 20}}).Width + 30
+	l := s.Layout(Params{Text: text, Style: Style{Size: 12}, Spans: spans, Width: width, MaxLines: 1, TruncateMiddle: true})
 	cut, resume := checkMiddleCut(t, l)
 	if resume > name {
 		t.Fatalf("resumes at %d, after the name at %d", resume, name)
@@ -1634,6 +1910,80 @@ func TestRegisterFont(t *testing.T) {
 	system := font("")
 	if font("MyGo Test Sans") == system || font("Go") == system {
 		t.Error("text does not use the registered font")
+	}
+}
+
+// Registering a font forgets the layouts of the styles that name its
+// family alone, and the ones that fell back for a glyph, which it may
+// cover: the layouts of other families still draw, as they would have,
+// where registering a book's faces once laid out every window's text
+// again (#245).
+func TestRegisterFontKeepsOtherLayouts(t *testing.T) {
+	const family = "MyGo Test Registered"
+	s := newSystem()
+	lay := func(text, family string) *Layout {
+		return s.Layout(Params{Text: text, Style: Style{Size: 20, Family: family}})
+	}
+	span := func(family string) *Layout {
+		return s.Layout(Params{Text: "a b", Style: Style{Size: 20}, Spans: EncodeSpans([]Span{{End: 1, Family: family}})})
+	}
+	mine, spanned := lay("Mine", family), span(family)
+	other, plain, otherSpan := lay("Other", "Go Mono"), lay("Plain", ""), span("Go Smallcaps")
+	made := s.LayoutsMade()
+	if err := s.RegisterFont(goregular.TTF, family); err != nil {
+		t.Fatal(err)
+	}
+	if got := lay("Mine", family); got == mine {
+		t.Error("the layout of the family registered is the one made before")
+	} else if got.Lines[0].Glyphs[0].Font == mine.Lines[0].Glyphs[0].Font {
+		t.Error("the layout of the family registered draws with the font it drew with before")
+	}
+	if got := span(family); got == spanned {
+		t.Error("the layout of a span that names the family registered is the one made before")
+	}
+	for name, l := range map[string]*Layout{"another family": other, "no family": plain, "a span of another family": otherSpan} {
+		got := s.Layout(l.Params)
+		if got != l {
+			t.Errorf("the layout of %s was made anew, which the font cannot change", name)
+		} else if fresh := newSystem().Layout(l.Params); fresh.Width != got.Width || len(fresh.Lines) != len(got.Lines) {
+			t.Errorf("the layout of %s kept is %v×%d, which a system made after the registration lays out %v×%d",
+				name, got.Width, len(got.Lines), fresh.Width, len(fresh.Lines))
+		}
+	}
+	if now := s.LayoutsMade(); now != made+2 {
+		t.Errorf("the registration made %d layouts anew, not 2", int64(now)-int64(made))
+	}
+}
+
+// A layout that drew a glyph from a font its styles do not name fell back
+// for it, and any font registered may cover that glyph: the layout is
+// made anew, whatever family it names.
+func TestRegisterFontForgetsLayoutsThatFellBack(t *testing.T) {
+	s := newSystem()
+	p := Params{Text: "日本語", Style: Style{Size: 20, Family: "Go Mono"}}
+	l := s.Layout(p)
+	if !s.fellBack(l, p, nil) {
+		t.Skip("no font of the system covers 日本語")
+	}
+	if err := s.RegisterFont(goregular.TTF, "MyGo Test Fallback Unrelated"); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Layout(p); got == l {
+		t.Error("a layout that fell back for a glyph is kept")
+	}
+}
+
+// A font registered under no family is found under its own, which the
+// layouts naming it must not keep drawing without.
+func TestRegisterFontUnderOwnFamilyForgetsItsLayouts(t *testing.T) {
+	s := newSystem()
+	p := Params{Text: "Mono", Style: Style{Size: 20, Family: "Go Mono"}}
+	l := s.Layout(p)
+	if err := s.RegisterFont(gomono.TTF, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Layout(p); got == l {
+		t.Error("a layout naming the family of the font registered is kept")
 	}
 }
 
@@ -2757,7 +3107,9 @@ func TestNewSystemsUnreachable(t *testing.T) {
 // TestPlacement checks that glyphs go to the positions within a pixel the
 // system's text stack draws them at, and baselines to its whole pixels:
 // Core Graphics' two positions a pixel at 26 pixels an em, left of the pen,
-// and baselines down to the next pixel; GTK's whole pixels.
+// and baselines down to the next pixel; GSK's four positions a pixel, the
+// nearest to the pen, and baselines on the nearest pixel, or whole pixels
+// and baselines up to the pixel where metrics are hinted, as GTK 3.
 func TestPlacement(t *testing.T) {
 	s := newSystem()
 	l := s.Layout(Params{Text: "l", Style: Style{Size: 13}})
@@ -2773,12 +3125,24 @@ func TestPlacement(t *testing.T) {
 			t.Errorf("baseline 20.01 drawn at %v", b)
 		}
 	case "linux":
-		// Pango rounds glyph positions to the nearest whole pixel, as GTK.
+		if !same(at(10), at(10.12)) || same(at(10), at(10.13)) || !same(at(10.13), at(10.37)) || same(at(10.37), at(10.38)) {
+			t.Error("not four positions a pixel")
+		}
+		if b := s.Baseline(20.49); b != 20 {
+			t.Errorf("baseline 20.49 drawn at %v", b)
+		}
+		if b := s.Baseline(20.5); b != 21 {
+			t.Errorf("baseline 20.5 drawn at %v", b)
+		}
+		// Where metrics are hinted, Pango rounds glyph positions to the
+		// nearest whole pixel, as GTK 3.
+		s.SetFontRendering("gray", "slight", "", true)
+		g = s.Layout(Params{Text: "l", Style: Style{Size: 13}}).Lines[0].Glyphs[0]
 		if !same(at(10), at(10.49)) || same(at(10), at(10.5)) {
-			t.Error("not two positions a pixel")
+			t.Error("not whole pixels where metrics are hinted")
 		}
 		if b := s.Baseline(20.9); b != 20 {
-			t.Errorf("baseline 20.9 drawn at %v", b)
+			t.Errorf("baseline 20.9 drawn at %v where metrics are hinted", b)
 		}
 	case "windows":
 		if b := s.Baseline(20.6); b != 21 {
@@ -3310,4 +3674,48 @@ func TestSpanMargin(t *testing.T) {
 		Spans: EncodeSpans([]Span{{End: 5}, {End: 9, MarginLeft: m, MarginLogical: true}, {End: 12}})})
 	rtlPlain := s.Layout(Params{Text: "שלום עולם זה", Style: Style{Size: 14}})
 	moves("right to left", rtl, rtlPlain, map[int]float32{11: 0, 8: 0, 5: 0, 4: m, 0: m})
+}
+
+// A right-to-left paragraph breaks its lines, and cuts them, with its
+// spans' logical margins at the sides it draws them: a line that fits
+// stays whole, and none is wider than its width.
+func TestSpanMarginRightToLeftWraps(t *testing.T) {
+	const text = "שלום עולם זה"
+	const m = 20
+	for _, c := range []struct {
+		name string
+		span Span
+		// room is what the margin takes between the words: none at the
+		// start of the line.
+		room float32
+	}{
+		{"at its start", Span{End: 4, MarginLeft: m, MarginLogical: true}, 0},
+		{"at its end", Span{End: 4, MarginRight: m, MarginLogical: true}, m},
+	} {
+		for how, p := range map[string]Params{"wrapped": {}, "broken anywhere": {BreakAll: true}, "cut": {MaxLines: 1}} {
+			p.Text, p.Style = text, Style{Size: 14}
+			plain := newSystem().Layout(p).Width
+			p.Spans = EncodeSpans([]Span{c.span, {End: 12}})
+			lay := func(width float32) *Layout {
+				// Anew: a layout kept without a width would answer for it.
+				s := newSystem()
+				s.UseBreakAll()
+				p.Width = width
+				return s.Layout(p)
+			}
+			fits := plain + c.room
+			if l := lay(fits + 0.5); len(l.Lines) != 1 || l.Truncated {
+				t.Errorf("%s, %s: %v wide in %v, it has %d lines, cut %v", c.name, how, fits, p.Width, len(l.Lines), l.Truncated)
+			}
+			for _, less := range []float32{1, 5, m - 1} {
+				l := lay(fits - less)
+				if len(l.Lines) == 1 && !l.Truncated {
+					t.Errorf("%s, %s: %v wide, it is whole in %v", c.name, how, fits, p.Width)
+				}
+				if l.Width > p.Width+0.01 {
+					t.Errorf("%s, %s: lines %v wide in %v", c.name, how, l.Width, p.Width)
+				}
+			}
+		}
+	}
 }

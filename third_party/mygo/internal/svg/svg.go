@@ -124,12 +124,12 @@ func ParseBasic(data []byte) (*Doc, error) {
 		if e.name == "#text" {
 			return
 		}
-		for name, v := range e.attrs {
-			if properties[name] {
-				e.props = append(e.props, decl{name, strings.TrimSpace(v)})
+		for _, a := range e.attrs {
+			if properties[a.name] {
+				e.props = append(e.props, decl{a.name, strings.TrimSpace(a.value)})
 			}
 		}
-		if s, ok := e.attrs["style"]; ok {
+		if s, ok := e.lookupAttr("style"); ok {
 			e.props = append(e.props, parseDecls(s, rep)...)
 		}
 	})

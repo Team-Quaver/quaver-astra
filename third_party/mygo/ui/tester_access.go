@@ -1,12 +1,20 @@
 package ui
 
-import "github.com/egoist/mygo/internal/platform"
+import (
+	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
+)
 
 // AccessInfo is what assistive technology reads of an element of the
 // window (Tester.AccessNamed, AccessByRole, AccessAll): its role, name,
 // value and states, as the accessibility tree gives them to screen
 // readers.
 type AccessInfo struct {
+	// ID identifies the element's node for as long as the element lasts,
+	// the same from frame to frame.
+	ID uint64
+	// ParentID is the ID of the node holding this one, 0 for a root.
+	ParentID uint64
 	// Role is the element's role as the platforms read it: a list box's
 	// is RoleList, its options RoleListItem, which are Selectable.
 	Role AccessRole
@@ -25,6 +33,11 @@ type AccessInfo struct {
 	// it collapses, and to none of a face turned away (BackfaceHidden);
 	// its W and H 0 where none of it shows (Offscreen).
 	Bounds Rect
+	// UnclippedBounds is the element's box before those cuts: where the
+	// layout and the poses around it put it in the window, in DIPs, also
+	// where a scroll container or a clip hides it, or the window's edges
+	// cut it. Bounds is what shows of it.
+	UnclippedBounds Rect
 	// Checked is set on a check box, switch, radio button or menu item
 	// that is on, and on a toggle button pressed; Mixed in its place on
 	// one partly on.
@@ -88,6 +101,14 @@ type AccessInfo struct {
 	// bar, meter or stepper; Step is how far the keys move it, 0 for
 	// none.
 	Min, Max, Now, Step float64
+	// SelStart and SelEnd are the selection of a text field, in runes of
+	// Value, the caret where they are equal (AccessText).
+	SelStart, SelEnd int
+	// TextRuns are the formats of the runs of a text field's Value, and
+	// Lines where its lines show, their Bounds in the window, in DIPs, as
+	// Bounds (AccessText). Empty for none.
+	TextRuns []AccessTextRun
+	Lines    []AccessTextLine
 }
 
 // AccessNamed returns what assistive technology reads of the first
@@ -123,8 +144,7 @@ func (t *Tester) AccessAll() []AccessInfo {
 	tree, shown := t.accessShown()
 	all := make([]AccessInfo, len(tree.Nodes))
 	for i := range tree.Nodes {
-		all[i] = accessInfo(tree, &tree.Nodes[i])
-		all[i].Bounds = shown[i]
+		all[i] = t.accessInfoAt(tree, shown, i)
 	}
 	return all
 }
@@ -134,10 +154,8 @@ func (t *Tester) AccessAll() []AccessInfo {
 func (t *Tester) accessFind(match func(n *platform.AccessNode) bool) (AccessInfo, bool) {
 	tree, shown := t.accessShown()
 	for i := range tree.Nodes {
-		if n := &tree.Nodes[i]; match(n) {
-			a := accessInfo(tree, n)
-			a.Bounds = shown[i]
-			return a, true
+		if match(&tree.Nodes[i]) {
+			return t.accessInfoAt(tree, shown, i), true
 		}
 	}
 	return AccessInfo{}, false
@@ -151,6 +169,20 @@ func (t *Tester) accessShown() (*platform.AccessTree, []Rect) {
 	defer func() { t.e.accessShown = nil }()
 	tree := t.e.accessTree()
 	return tree, shown
+}
+
+// accessInfoAt describes node i of tree, with shown, what shows of each
+// node (accessShown), as its Bounds.
+func (t *Tester) accessInfoAt(tree *platform.AccessTree, shown []Rect, i int) AccessInfo {
+	a := accessInfo(tree, &tree.Nodes[i])
+	a.UnclippedBounds = t.e.windowRect(a.Bounds)
+	a.Bounds = shown[i]
+	for _, l := range tree.Nodes[i].LineBoxes {
+		b := l.Bounds
+		a.Lines = append(a.Lines, AccessTextLine{Line: l.Line, Count: l.Count,
+			Bounds: t.e.windowRect(Rect{float32(b.X), float32(b.Y), float32(b.W), float32(b.H)})})
+	}
+	return a
 }
 
 // accessInfo describes n, a node of tree.
@@ -186,8 +218,13 @@ func accessInfo(tree *platform.AccessTree, n *platform.AccessNode) AccessInfo {
 	case platform.RoleTab, platform.RoleTreeItem, platform.RoleRow, platform.RoleListItem, platform.RoleCell, platform.RoleColumnHeader, platform.RoleRowHeader:
 		chosen = on(platform.AccessChecked)
 	}
+	var parentID uint64
+	if n.Parent >= 0 && n.Parent < len(tree.Nodes) {
+		parentID = tree.Nodes[n.Parent].ID
+	}
 	b := n.Bounds
 	return AccessInfo{
+		ID: n.ID, ParentID: parentID,
 		Role: n.Role, Name: n.Label, Value: n.Value, Description: n.Description, Placeholder: n.Placeholder,
 		RoleDescription: n.RoleDescription,
 		Bounds:          Rect{float32(b.X), float32(b.Y), float32(b.W), float32(b.H)},
@@ -209,5 +246,26 @@ func accessInfo(tree *platform.AccessTree, n *platform.AccessNode) AccessInfo {
 		RowCount: n.RowCount, ColumnCount: n.ColCount, RowIndex: n.RowIndex, ColumnIndex: n.ColIndex,
 		RowSpan: n.RowSpan, ColumnSpan: n.ColSpan,
 		Min: n.Min, Max: n.Max, Now: n.Now, Step: n.Step,
+		SelStart: n.SelStart, SelEnd: n.SelEnd, TextRuns: accessRuns(n.TextRuns),
 	}
+}
+
+// accessRuns returns runs as an AccessText tells them.
+func accessRuns(runs []platform.AccessTextRun) []AccessTextRun {
+	if len(runs) == 0 {
+		return nil
+	}
+	color := func(c [4]uint8) style.Color {
+		if c == ([4]uint8{}) {
+			return style.Color{}
+		}
+		return style.RGBA(c[0], c[1], c[2], float32(c[3])/255)
+	}
+	out := make([]AccessTextRun, len(runs))
+	for i, r := range runs {
+		out[i] = AccessTextRun{Start: r.Start, End: r.End, Family: r.Family, Size: r.Size, Weight: style.Weight(r.Weight),
+			Italic: r.Italic, Underline: r.Underline, Strikethrough: r.Strikethrough,
+			Color: color(r.Color), Background: color(r.Background), Link: r.Link, Heading: r.Heading}
+	}
+	return out
 }

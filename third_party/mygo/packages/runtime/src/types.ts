@@ -144,7 +144,7 @@ export interface CallOptions {
   signal?: AbortSignal;
 }
 
-/** The runtime MyGo injects into every page as `window.mygo`. */
+/** The runtime MyGo injects into every page as `window.mygo` by default. */
 export interface Runtime {
   /** Calls a bound Go method, e.g. `call("Greeter.Greet", "Ada")`. */
   call<T = unknown>(method: string, ...args: unknown[]): Promise<T>;

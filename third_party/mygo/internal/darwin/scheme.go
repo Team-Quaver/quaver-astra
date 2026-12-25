@@ -4,12 +4,14 @@ package darwin
 
 import (
 	"context"
+	"io"
 	"net/textproto"
 	"strings"
 	"unsafe"
 
 	"github.com/ebitengine/purego/objc"
 
+	"github.com/egoist/mygo/internal/bridge"
 	"github.com/egoist/mygo/internal/platform"
 )
 
@@ -47,7 +49,11 @@ func registerSchemeHandler() {
 				st.Finish()
 				return
 			}
-			req := readRequest(task)
+			req, status := readRequest(task)
+			if status != 0 {
+				req.BodyReservation.Release()
+				req.RejectStatus = status
+			}
 			req.Context = ctx
 			req.Responder = st
 			w.h.SchemeRequest(req)
@@ -62,7 +68,8 @@ func registerSchemeHandler() {
 	})
 }
 
-func readRequest(task id) *platform.SchemeRequest {
+func readRequest(task id) (*platform.SchemeRequest, int) {
+	var status int
 	header := textproto.MIMEHeader{}
 	req := &platform.SchemeRequest{Header: header}
 	withPool(func() {
@@ -76,28 +83,39 @@ func readRequest(task id) *platform.SchemeRequest {
 		for _, k := range arrayItems(send(fields, "allKeys")) {
 			header.Add(goString(k), goString(send(fields, "objectForKey:", uintptr(k))))
 		}
+		// The bridge's messages don't count (BridgeFetch): they are no
+		// uploads, and a page never learns that one was refused. The
+		// core counts what else is posted to their path.
+		deferLimit := webKitConvertsWithJSC() && req.Method == "POST" && goString(send(send(r, "URL"), "path")) == bridge.IPCPath
 		if data := send(r, "HTTPBody"); data != 0 {
-			req.Body = platform.BytesBody(goBytes(data))
+			if deferLimit {
+				req.BodyUncounted = true
+			} else {
+				status = req.BodyReservation.Reserve(int64(sendInt(data, "length")))
+			}
+			if status == 0 {
+				req.Body = platform.BytesBody(goBytes(data))
+			}
 		} else if stream := send(r, "HTTPBodyStream"); stream != 0 {
-			req.Body = platform.BytesBody(readStream(stream))
+			if deferLimit {
+				req.BodyUncounted = true
+				req.Body, status = readStream(stream, nil)
+			} else {
+				req.Body, status = readStream(stream, &req.BodyReservation)
+			}
 		}
 	})
-	return req
+	return req, status
 }
 
 // readStream drains an NSInputStream.
-func readStream(stream id) []byte {
+func readStream(stream id, budget *platform.SchemeBodyReservation) (io.ReadCloser, int) {
 	send(stream, "open")
 	defer send(stream, "close")
-	var out []byte
-	buf := make([]byte, 64<<10)
-	for {
+	return budget.Read(func(buf []byte) (int, bool, error) {
 		n := sendInt(stream, "read:maxLength:", uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
-		if n <= 0 {
-			return out
-		}
-		out = append(out, buf[:n]...)
-	}
+		return n, n == 0, nil
+	})
 }
 
 func (st *schemeTask) release() {

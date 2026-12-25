@@ -35,14 +35,18 @@ type GridElement[T any, K comparable] struct {
 	activate func(T)
 	focus    *Signal[bool]
 	// cols is how many items a row takes, minW and cellH the size of the
-	// cells, and gen the generation of the items.
+	// cells, gap the room between a row's, and gen the generation of the
+	// items and of the gap.
 	cols        int
 	minW, cellH float32
+	gap         float32
 	gen         uint32
 	// reorder moves items dragged (Reorder); held is a press on an item
-	// chosen among several, which chooses it alone as it is released.
+	// chosen among several, which chooses it alone as it is released;
+	// tapped is a finger's press, which chooses as it lifts.
 	reorder func(items []int, to int)
 	held    bool
+	tapped  bool
 	// cells are the cells made, by their items' keys: a row of the grid
 	// is made anew as the items change, but the cells of the items that
 	// stay move into the rows they go to, with what they hold. parked
@@ -78,8 +82,9 @@ func (r *gridCellRow[T]) index() int {
 // view: as many columns as fit cells at least 120 DIPs wide (CellSize),
 // which share the width left, in rows made only as they show, so grids of
 // millions of items are as fast as small ones. cell makes the content of
-// an item's cell; the grid's Gap spaces them. With Select a click or the
-// arrow keys, in both directions, choose an item, with SelectMany several.
+// an item's cell; the grid's Gap spaces them, or its GapX and GapY. With
+// Select a click or the arrow keys, in both directions, choose an item,
+// with SelectMany several.
 //
 //	ui.GridView(app.photos, func(p Photo) int { return p.ID }, func(p Photo, r ui.ListRow) {
 //		ui.Text(p.Name)
@@ -99,8 +104,17 @@ func GridView[T any, K comparable, V ListValue[T]](items V, key func(T) K, cell 
 	v.rowStyle = e.styles.styleID(style.Direction(style.Horizontal), style.Align(style.Stretch))
 	t := &e.styles
 	v.chosen = chosenStyles{t.styleID(gridCellStyle.get()), t.styleID(gridCellStyle.get(), chosenDim.get()), t.styleID(gridCellStyle.get(), chosenFocus.get())}
-	v.sized = func(w float32) {
-		gap := e.style(el.id).Gap
+	v.columns = func(w, gap float32) {
+		if w == v.w && gap == g.gap {
+			return
+		}
+		if gap != g.gap {
+			// The rows in view are made again, the room between their
+			// cells their own.
+			g.gap = gap
+			g.gen++
+			v.count(g.rows())
+		}
 		cols := max(1, int(math.Floor(float64((w+gap)/(g.minW+gap)))))
 		if cols == g.cols {
 			return
@@ -112,9 +126,9 @@ func GridView[T any, K comparable, V ListValue[T]](items V, key func(T) K, cell 
 		v.anchor, v.off, v.keyed = first/cols, 0, false
 	}
 	v.mount = func(r *vrow[gridChunk, int]) {
-		st := t.styleID(style.Direction(style.Horizontal), style.Align(style.Stretch), style.Gap(e.style(el.id).Gap))
-		e.n(r.node).base = st
-		e.setStyle(r.node, st)
+		// Over the row's style as an app's is: the gap follows the theme's
+		// Spacing as the grid's does, not once more in the row.
+		Element{c: c, id: r.node, gen: e.n(r.node).gen}.Style(style.Gap(g.gap))
 		for j := r.item.start; j < r.item.start+r.item.cols; j++ {
 			if j >= len(g.items) {
 				Box().Style(style.Grow(1), style.Width(0))
@@ -129,6 +143,7 @@ func GridView[T any, K comparable, V ListValue[T]](items V, key func(T) K, cell 
 		for id := e.n(r.node).first; id != 0; {
 			next := e.n(id).next
 			if cr := g.cellOf(id); cr != nil {
+				e.n(id).painted = false
 				e.detach(id)
 				cr.parked = true
 				g.parked = append(g.parked, cr)
@@ -154,14 +169,23 @@ func GridView[T any, K comparable, V ListValue[T]](items V, key func(T) K, cell 
 	g.ch = &choice[K]{
 		e:     e,
 		owner: el.id,
+		scope: v.owner,
 		count: func() int { return len(g.items) },
 		key:   func(i int) K { return key(g.items[i]) },
 		gen:   func() uint32 { return g.gen },
 		show:  func(i int) { v.show(i/g.cols, 0) },
 		step:  g.step,
 	}
-	el.OnFocus(func(on bool) { g.focus.Set(on) })
-	el.OnKey(func(k KeyEvent) bool { return g.ch.keyDown(k) || v.pageKeys(k) })
+	el.OnFocus(func(on bool) {
+		g.ch.focusIn(on)
+		g.focus.Set(on)
+	})
+	el.OnKey(func(k KeyEvent) bool {
+		if e.focused != el.id && e.editor() != nil || e.clicksInside(el.id, k) {
+			return false
+		}
+		return g.ch.keyDown(k) || v.pageKeys(k)
+	})
 	// The menu key opens the menu of the item chosen.
 	e.x(el.id).widget = g
 	if e.rowMenu == nil {
@@ -244,6 +268,9 @@ func (g *GridElement[T, K]) placeCell(c *Context, row nodeID, j int, same func(a
 	}
 	// Kept: into its place in row, at its index.
 	cr.parked, cr.placed = false, g.gen
+	if e.n(cr.node).parent != row {
+		e.n(cr.node).painted = false
+	}
 	e.unlink(cr.node)
 	e.insert(row, cr.node, 0)
 	cr.item = item
@@ -284,6 +311,16 @@ func (g *GridElement[T, K]) mountCell(c *Context, cr *gridCellRow[T], cell func(
 		i, ok := g.current(cr.i, k)
 		switch ev.Kind {
 		case PointerRelease:
+			if g.tapped {
+				g.tapped = false
+				if ok {
+					g.ch.click(i, ev.Mods)
+					if ev.Clicks == 2 && g.activate != nil {
+						g.activate(g.items[i])
+					}
+				}
+				return
+			}
 			if g.held {
 				g.held = false
 				if ok {
@@ -292,13 +329,18 @@ func (g *GridElement[T, K]) mountCell(c *Context, cr *gridCellRow[T], cell func(
 			}
 			return
 		case PointerCancel:
-			g.held = false
+			g.held, g.tapped = false, false
 			return
 		case PointerPress:
+			g.held, g.tapped = false, false
 			if !ok {
 				return
 			}
 		default:
+			return
+		}
+		if e.byFinger && x.fingerPans {
+			g.tapped = true
 			return
 		}
 		if g.reorder != nil && ev.Mods == 0 && ev.Clicks < 2 && g.ch.set != nil && g.ch.set.PeekLen() > 1 && g.ch.set.PeekHas(k) {
@@ -311,6 +353,7 @@ func (g *GridElement[T, K]) mountCell(c *Context, cr *gridCellRow[T], cell func(
 			g.activate(g.items[i])
 		}
 	})
+	x.fingerPans = true
 	if g.reorder != nil {
 		el.DragFrom(func() any {
 			if i, ok := g.current(cr.i, k); ok {
@@ -367,6 +410,7 @@ type gridCell[T any, K comparable] struct {
 
 func (c gridCell[T, K]) index() int       { return c.r.index() }
 func (c gridCell[T, K]) selected() bool   { return c.ch.chosen(c.k) }
+func (c gridCell[T, K]) focused() bool    { return c.ch.focused(c.k) }
 func (c gridCell[T, K]) element() Element { return c.el }
 
 // step is how the keys move through the cells, in two directions.
@@ -421,7 +465,7 @@ func (g *GridElement[T, K]) CellSize(minWidth, height float32) *GridElement[T, K
 // sel holds its key, which the app may set too: a key no item has chooses
 // none.
 func (g *GridElement[T, K]) Select(sel *Signal[K]) *GridElement[T, K] {
-	g.ch.sel, g.ch.appSel = sel, true
+	g.ch.sel, g.ch.appSel, g.ch.keyRow = sel, true, nil
 	if g.ch.set == nil {
 		g.ch.selector = NewSelector[K](sel)
 	}

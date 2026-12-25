@@ -1,7 +1,6 @@
 package reactive
 
 import (
-	"reflect"
 	"slices"
 	"testing"
 )
@@ -215,7 +214,7 @@ func TestReconcileInStore(t *testing.T) {
 
 // An item's store changes with SetItem, and is not written by Update.
 func TestStoreItem(t *testing.T) {
-	it := NewItem(storeTodo{ID: 1}, KindOf(reflect.TypeFor[storeTodo]()), func(a, b storeTodo) bool { return a == b })
+	it := NewItem(storeTodo{ID: 1}, KindOf[storeTodo](), func(a, b storeTodo) bool { return a == b })
 	var runs int
 	root(t, func() {
 		follow(&runs, it.Select(func(t *storeTodo) bool { return t.Done }).Get)
@@ -279,4 +278,31 @@ func TestStoreFieldsGoWithOwners(t *testing.T) {
 		t.Fatalf("%d kids, want 1", len(st.kids))
 	}
 	st.Update(func(m *storeModel) { m.Name = "x" })
+}
+
+// A part found through another, as the item an index picks, follows that
+// other's own Update.
+func TestStoreFieldPlacedByAnother(t *testing.T) {
+	type model struct {
+		Selected int
+		Items    [2]storeSettings
+	}
+	st := NewStore(model{Items: [2]storeSettings{{Theme: "a"}, {Theme: "b"}}})
+	var selected *Store[int]
+	var item *Store[storeSettings]
+	var got string
+	var runs int
+	root(t, func() {
+		selected = st.Field(func(m *model) *int { return &m.Selected })
+		item = st.Field(func(m *model) *storeSettings { return &m.Items[m.Selected] })
+		follow(&runs, func() string { got = item.Get().Theme; return got })
+	})
+	selected.Set(1)
+	if got != "b" || runs != 2 {
+		t.Errorf("the item picked reads %q after %d runs, want b after 2", got, runs)
+	}
+	item.Update(func(s *storeSettings) { s.Theme = "c" })
+	if got != "c" || runs != 3 || st.Peek().Items[1].Theme != "c" {
+		t.Errorf("its Update: reads %q after %d runs, the store holds %v", got, runs, st.Peek())
+	}
 }

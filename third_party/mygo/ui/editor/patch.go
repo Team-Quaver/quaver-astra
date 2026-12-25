@@ -79,10 +79,10 @@ func ParsePatch(text string) ([]FilePatch, error) {
 			if cur == nil || len(cur.Hunks) > 0 {
 				cur = start()
 			}
-			if a := patchName(line[4:], "a/"); a != "" || cur.OldName == "" {
+			if a, ok := patchName(line[4:], "a/"); ok || cur.OldName == "" {
 				cur.OldName = a
 			}
-			if b := patchName(strings.TrimSuffix(lines[i+1], "\r")[4:], "b/"); b != "" || cur.NewName == "" {
+			if b, ok := patchName(strings.TrimSuffix(lines[i+1], "\r")[4:], "b/"); ok || cur.NewName == "" {
 				cur.NewName = b
 			}
 			i++
@@ -171,18 +171,23 @@ func unquoteName(s string) string {
 }
 
 // patchName reads the name of a --- or +++ line, "" for /dev/null.
-func patchName(s, prefix string) string {
+// ok is true when the line gave a name or /dev/null.
+func patchName(s, prefix string) (string, bool) {
 	if i := strings.IndexByte(s, '\t'); i >= 0 {
 		s = s[:i]
 	}
 	s = strings.TrimSpace(s)
 	if s == "/dev/null" {
-		return ""
+		return "", true
+	}
+	if s == "" {
+		return "", false
 	}
 	if uq, err := strconv.Unquote(s); err == nil {
 		s = uq
 	}
-	return strings.TrimPrefix(s, prefix)
+	name := strings.TrimPrefix(s, prefix)
+	return name, name != ""
 }
 
 func parseHunkHeader(line string) (PatchHunk, error) {
@@ -310,6 +315,8 @@ type diffPartial struct {
 	// oldVer and newVer SetPatch made (noLines).
 	oldBlank, newBlank bool
 	oldVer, newVer     uint64
+	// maxLine is the largest 1-based file line number shown on either side.
+	maxLine int
 }
 
 // SetPatch shows a file's patch without the files: its hunks' lines,
@@ -327,10 +334,12 @@ func (d *DiffState) SetPatch(p FilePatch) {
 	var hunks []diff.Hunk
 	for _, h := range p.Hunks {
 		hunks = patchRuns(hunks, h, oldLine, newLine)
-		pt.oldStarts = append(pt.oldStarts, oldLine)
-		pt.newStarts = append(pt.newStarts, newLine)
-		pt.oldFile = append(pt.oldFile, max(0, h.OldStart-1))
-		pt.newFile = append(pt.newFile, max(0, h.NewStart-1))
+		oldStart, newStart := oldLine, newLine
+		oldFile, newFile := max(0, h.OldStart-1), max(0, h.NewStart-1)
+		pt.oldStarts = append(pt.oldStarts, oldStart)
+		pt.newStarts = append(pt.newStarts, newStart)
+		pt.oldFile = append(pt.oldFile, oldFile)
+		pt.newFile = append(pt.newFile, newFile)
 		header := fmt.Sprintf("@@ -%d,%d +%d,%d @@", h.OldStart, h.OldLines, h.NewStart, h.NewLines)
 		if h.Section != "" {
 			header += " " + h.Section
@@ -355,6 +364,7 @@ func (d *DiffState) SetPatch(p FilePatch) {
 				}
 				old.WriteString(text)
 				oldLine++
+				pt.maxLine = max(pt.maxLine, oldFile+oldLine-oldStart)
 			}
 			if l[0] != '-' {
 				if newLine > 0 {
@@ -362,6 +372,7 @@ func (d *DiffState) SetPatch(p FilePatch) {
 				}
 				nw.WriteString(text)
 				newLine++
+				pt.maxLine = max(pt.maxLine, newFile+newLine-newStart)
 			}
 		}
 	}
@@ -370,7 +381,7 @@ func (d *DiffState) SetPatch(p FilePatch) {
 	pt.oldVer, pt.newVer = pt.old.Version(), pt.new.Version()
 	pt.old.setRestarts(pt.oldStarts)
 	pt.new.setRestarts(pt.newStarts)
-	d.Editable = false
+	d.Editable, d.EditableOriginal = false, false
 	d.showPatch(p, pt.old, pt.new, hunks)
 	d.partial = pt
 }
@@ -414,7 +425,7 @@ func (d *DiffState) showPatch(p FilePatch, old, new *Buffer, hunks []diff.Hunk) 
 	d.partial = nil
 	d.prepared = diffPrepared{}
 	m := &d.model
-	m.set(d.Old, d.New, !d.Editable, false)
+	m.set(d.Old, d.New, !d.editable(), false)
 	m.oldText, m.oldVer = d.Old.snapshot()
 	m.newText, m.newVer = d.New.snapshot()
 	m.hunks, m.words = hunks, nil

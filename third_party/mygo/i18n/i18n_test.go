@@ -38,6 +38,8 @@ func TestMatch(t *testing.T) {
 		want                 string
 	}{
 		{[]string{"zh-TW"}, []string{"en", "zh-Hans", "zh-Hant"}, "zh-Hant"},
+		{[]string{"zh-Hans-SG", "zh-Hant-HK", "zh-Hant-MO", "zh-Hant-TW", "en-CN"}, []string{"en", "ja", "ko", "zh-Hans", "zh-Hant"}, "zh-Hans"},
+		{[]string{"zh-Hant-HK", "zh-Hans-CN"}, []string{"en", "zh-Hans", "zh-Hant"}, "zh-Hant"},
 		{[]string{"zh-HK"}, []string{"en", "zh-TW"}, "zh-TW"},
 		{[]string{"zh-TW"}, []string{"en", "zh-Hans"}, ""},
 		{[]string{"zh"}, []string{"en", "zh-Hant", "zh-Hans"}, "zh-Hans"},

@@ -2,7 +2,10 @@ package websocket
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/binary"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -297,5 +300,70 @@ func TestWebSocketBlockedWrite(t *testing.T) {
 				t.Error("the message was sent")
 			}
 		})
+	}
+}
+
+type noopRWC struct{ *bytes.Reader }
+
+func (noopRWC) Write(p []byte) (int, error) { return len(p), nil }
+func (noopRWC) Close() error                { return nil }
+
+func TestReadFrameLargeIncrementalAndTruncated(t *testing.T) {
+	// Valid frame larger than maxPrealloc reads cleanly.
+	want := bytes.Repeat([]byte("a"), 100<<10)
+	var valid bytes.Buffer
+	valid.WriteByte(0x80 | opBinary)
+	valid.WriteByte(127)
+	_ = binary.Write(&valid, binary.BigEndian, uint64(len(want)))
+	valid.Write(want)
+	c := newConn(noopRWC{bytes.NewReader(valid.Bytes())}, nil, false, 1<<20)
+	fin, op, got, err := c.readFrame()
+	if err != nil || !fin || op != opBinary || !bytes.Equal(got, want) {
+		t.Fatalf("large frame: fin=%v op=%d len=%d err=%v", fin, op, len(got), err)
+	}
+
+	// Truncated header claiming 64 MiB fails with ErrUnexpectedEOF without
+	// allocating the claimed payload size.
+	var trunc bytes.Buffer
+	trunc.WriteByte(0x80 | opBinary)
+	trunc.WriteByte(127)
+	_ = binary.Write(&trunc, binary.BigEndian, uint64(64<<20))
+	trunc.Write([]byte("short"))
+	c2 := newConn(noopRWC{bytes.NewReader(trunc.Bytes())}, nil, false, 64<<20)
+	if _, _, _, err := c2.readFrame(); err != io.ErrUnexpectedEOF {
+		t.Fatalf("truncated large frame err = %v, want io.ErrUnexpectedEOF", err)
+	}
+}
+
+func TestInTurnRejectsStaleAndDuplicateSequence(t *testing.T) {
+	c := newConn(noopRWC{bytes.NewReader(nil)}, nil, false, 1024)
+	if err := c.inTurn(0, func() error { return nil }); err == nil {
+		t.Fatal("inTurn(0) succeeded, want stale sequence error")
+	}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	dupErr := make(chan error, 1)
+	done1 := make(chan error, 1)
+	go func() {
+		done1 <- c.inTurn(1, func() error {
+			close(started)
+			<-release
+			return nil
+		})
+	}()
+	<-started
+	go func() {
+		dupErr <- c.inTurn(1, func() error { return nil })
+	}()
+	close(release)
+	if err := wait.For(t, "first turn", done1); err != nil {
+		t.Fatalf("first inTurn(1) = %v", err)
+	}
+	if err := wait.For(t, "duplicate turn", dupErr); err == nil {
+		t.Fatal("duplicate inTurn(1) succeeded, want error")
+	}
+	// Sequence 2 must still work cleanly (next was not incremented twice).
+	if err := c.inTurn(2, func() error { return nil }); err != nil {
+		t.Fatalf("inTurn(2) after duplicate = %v", err)
 	}
 }

@@ -33,11 +33,11 @@ func TestAccessGrid(t *testing.T) {
 		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20), style.Gap(10)).Draw(countFrames(&frames)).Children(func() {
 			spreadsheet()
 			ui.List(files, func(i int) int { return i }, func(i int, _ ui.ListRow) {
-				gridCell(fmt.Sprintf("File %d", i), nil)
+				gridCell(fmt.Sprintf("File %d", i))
 			}).Select(chosen).RowLabel(func(i int) string { return fmt.Sprintf("File %d", i) }).
 				Role(ui.RoleGrid).Label("Files").Style(style.Height(100))
 			ui.Column().Role(platform.RoleTreeGrid).Label("Outline").Children(func() {
-				gridRow("src", func(n *platform.AccessNode) { n.Level = 1 }, func() { gridCell("src", nil) })
+				gridRow("src", func() { gridCell("src") }).Level(1)
 			})
 		})
 	}

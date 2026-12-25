@@ -412,7 +412,7 @@ func TestRouterView(t *testing.T) {
 		t.Fatalf("the Forward button's menu: %q", got)
 	}
 	tt.Key(0, KeyEscape)
-	acc := tt.Access()
+	acc := tt.accessTree()
 	if n := accessNode(t, acc, platform.RoleButton, "Back"); n.States&platform.AccessDisabled == 0 {
 		t.Error("Back is not disabled at the start of the history")
 	}
@@ -714,7 +714,7 @@ func TestRouterFocus(t *testing.T) {
 	if !focused(tt, "Open settings") {
 		t.Fatal("Shift+Tab did not go past the page")
 	}
-	accessNode(t, tt.Access(), platform.RoleGroup, "Font settings")
+	accessNode(t, tt.accessTree(), platform.RoleGroup, "Font settings")
 }
 
 func TestRouterLayouts(t *testing.T) {

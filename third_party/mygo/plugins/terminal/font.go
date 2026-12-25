@@ -43,6 +43,10 @@ type Font struct {
 	// the text's color and the system's setting. It changes nothing on
 	// Linux and Windows.
 	Thicken bool
+	// Antialiased draws text without Core Text's font smoothing, thinner,
+	// on macOS, as ui.Font.Antialiased does. It changes nothing on Linux
+	// and Windows.
+	Antialiased bool
 }
 
 // fontKey is a Font at a scale, with the defaults, comparable.
@@ -54,11 +58,12 @@ type fontKey struct {
 	cellWidth  float32
 	lineHeight float32
 	thicken    bool
+	flat       bool
 	scale      float32
 }
 
 func (f *Font) key(scale float32) fontKey {
-	k := fontKey{family: f.Family, size: f.Size, weight: f.Weight, features: featureList(f.Features), cellWidth: f.CellWidth, lineHeight: f.LineHeight, thicken: f.Thicken, scale: scale}
+	k := fontKey{family: f.Family, size: f.Size, weight: f.Weight, features: featureList(f.Features), cellWidth: f.CellWidth, lineHeight: f.LineHeight, thicken: f.Thicken, flat: f.Antialiased, scale: scale}
 	if runtime.GOOS == "darwin" {
 		k.features = unkerned(k.features)
 	}
@@ -87,7 +92,7 @@ func (k fontKey) variant(i int) ui.Font {
 	if i&1 != 0 {
 		w = min(max(w+300, 700), 900)
 	}
-	return ui.Font{Family: k.family, Size: k.size, Weight: w, Italic: i&2 != 0, Features: k.features, Thicken: k.thicken}
+	return ui.Font{Family: k.family, Size: k.size, Weight: w, Italic: i&2 != 0, Features: k.features, Thicken: k.thicken, Antialiased: k.flat}
 }
 
 // featureList converts features as Font.Features has them into the list

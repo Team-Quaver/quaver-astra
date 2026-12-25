@@ -143,7 +143,7 @@ func TestSplitShrinks(t *testing.T) {
 		t.Errorf("shrinking the window changed the size to %v", size.Peek())
 	}
 	dividers := 0
-	for _, n := range tt.Access().Nodes {
+	for _, n := range tt.accessTree().Nodes {
 		if n.Role == platform.RoleSplitter {
 			dividers++
 			if n.Now != 259 || n.Max != 259 {

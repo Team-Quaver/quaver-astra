@@ -27,14 +27,18 @@ func newGPURenderer(n platform.SurfaceNative) (gpuRenderer, error) {
 	// nothing and is not swapped: the surface keeps showing the last
 	// one, and the GPU, which the views' frames share, stays free (#2339).
 	r.Unchanged = true
+	r.Partial = w.Preserved()
 	return &windowRenderer{Renderer: r, w: w}, nil
 }
 
-// windowRenderer draws a frame and shows it: an EGL window's buffers keep
-// nothing from one frame to the next, so frames draw whole, but for one
-// the same as the last, which draws nothing and is not swapped
-// (gl.Renderer.Unchanged); the first frame on a new EGL surface, after a
-// resize or the background, draws (Invalidate). It outlives the
+// windowRenderer draws a frame and shows it: by default changed frames
+// draw whole and unchanged frames draw nothing and are not swapped
+// (gl.Renderer.Unchanged), because some Android drivers report
+// EGL_BUFFER_PRESERVED without preserving the buffer across swaps (#4426).
+// When MYGO_PARTIAL=1 opts in and the EGL surface keeps its buffer across
+// a swap (gl.Window.Preserved), a frame draws only what changed since the
+// last (gl.Renderer.Partial). The first frame on a new EGL surface, after
+// a resize or the background, draws whole (Invalidate). It outlives the
 // SurfaceView's surface (renewableRenderer): as the app goes to the
 // background and comes back, the EGL context and the renderer's
 // programs, atlases and textures stay, and only the EGL surface is made
@@ -70,5 +74,7 @@ func (r *windowRenderer) Attach(n platform.SurfaceNative) error {
 	if n.Window == 0 {
 		return errors.New("ui: no window to draw into")
 	}
-	return r.w.Attach(n.Window)
+	err := r.w.Attach(n.Window)
+	r.Partial = r.w.Preserved()
+	return err
 }

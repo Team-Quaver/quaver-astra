@@ -134,8 +134,9 @@ func TestChunkedRenderedFrameMatchesWholeLayout(t *testing.T) {
 }
 
 // TestChunkedEditsMatchWholeLayout types and deletes in a giant
-// paragraph: only a chunk or two are laid out again, and the lines are
-// those of one layout of the new text.
+// paragraph: only the chunks whose lines the edit wraps anew are laid out
+// again, and one more at most, and the lines are those of one layout of
+// the new text.
 func TestChunkedEditsMatchWholeLayout(t *testing.T) {
 	doc := NewDocument(giantText(3000))
 	_, ced := chunkTester(t, doc, true)
@@ -143,12 +144,34 @@ func TestChunkedEditsMatchWholeLayout(t *testing.T) {
 	ct := ed.view(0, ed.width).t.(*chunkText)
 	at := ct.chunks[len(ct.chunks)/2].r0 + 10
 	for k, s := range []string{"x", "hello world ", "a much longer piece of text that wraps a line or two of the paragraph further on, and then some "} {
+		before := ed.ts.Layout(ed.view(0, ed.width).t.(*chunkText).wholeParams())
 		doc.SetSelection(at, at)
 		laid := ed.stats.laid
 		doc.InsertText(s)
 		pv := ed.view(0, ed.width)
-		if n := ed.stats.laid - laid; n > 4 {
-			t.Errorf("edit %d: %d chunks laid out again of %d", k, n, len(ct.chunks))
+		after := ed.ts.Layout(pv.t.(*chunkText).wholeParams())
+		// Lines after the edit wrap anew until one starts where it did:
+		// the edit reaches the chunks up to that line, from the one whose
+		// runes ahead it changes.
+		shift, starts := len([]rune(s)), map[int]bool{}
+		for _, ln := range after.Lines {
+			starts[ln.Start] = true
+		}
+		back := len(after.Runes)
+		for _, ln := range before.Lines {
+			if ln.Start > at && starts[ln.Start+shift] {
+				back = ln.Start + shift
+				break
+			}
+		}
+		reach := 0
+		for _, c := range pv.t.(*chunkText).chunks {
+			if c.r1+chunkAhead > at && c.r0 < back {
+				reach++
+			}
+		}
+		if n := ed.stats.laid - laid; n > reach+1 {
+			t.Errorf("edit %d: %d chunks laid out again of %d, where the edit wraps %d anew", k, n, len(ct.chunks), reach)
 		}
 		chunked := linesOf(pv.t)
 		whole := linesOf(plainText{ed.ts.Layout(pv.t.(*chunkText).wholeParams())})

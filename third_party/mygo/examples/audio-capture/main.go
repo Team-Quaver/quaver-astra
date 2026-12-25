@@ -72,12 +72,15 @@ func newModel(backend audiocapture.Backend, outDir string) *appModel {
 		backend: backend,
 		devIdx:  ui.NewSignal(0),
 		preIdx:  ui.NewSignal(0),
-		state:   ui.NewSignal(uiState{status: "Loading devices..."}),
-		outDir:  outDir,
+		state: ui.NewSignal(uiState{
+			status: "Loading devices...",
+			level:  audiocapture.Level{PeakDB: -100, RMSDB: -100}, // silence: 0 dBFS is the loudest
+		}),
+		outDir: outDir,
 	}
 }
 
-// loadDevices enumerates devices off the UI thread after App.Run has started.
+// loadDevices enumerates devices, on a goroutine the view starts.
 func (m *appModel) loadDevices() {
 	var (
 		devs []audiocapture.Device
@@ -119,6 +122,7 @@ func (m *appModel) view() {
 	m.mu.Lock()
 	m.uiCtx = ui.Current()
 	m.mu.Unlock()
+	go m.loadDevices()
 
 	ui.Column().Style(rootStyle).Children(func() {
 		ui.Column().Style(s.Gap(4)).Children(func() {
@@ -199,8 +203,8 @@ func (m *appModel) view() {
 			})
 
 			// VU level bar.
-			ui.Box().Style(meterTrack).Draw(func(p *ui.Painter, bounds ui.Rect) {
-				lvl := m.state.Get().level
+			bar := ui.Box().Style(meterTrack).Draw(func(p *ui.Painter, bounds ui.Rect) {
+				lvl := m.state.Peek().level
 				frac := min(1, max(0, (lvl.RMSDB+60)/60))
 				col := s.RGBA(59, 130, 246, 255)
 				if lvl.Clipped {
@@ -212,10 +216,10 @@ func (m *appModel) view() {
 					p.Fill(ui.Rect{X: bounds.X, Y: bounds.Y, W: w, H: bounds.H}, col, 5)
 				}
 			})
+			ui.Watch(func() audiocapture.Level { return m.state.Get().level }, func(_, _ audiocapture.Level) { bar.Repaint() })
 
 			// Live scrolling waveform canvas.
-			ui.Box().Style(waveBox).Draw(func(p *ui.Painter, bounds ui.Rect) {
-				_ = m.state.Get().peakTick
+			wave := ui.Box().Style(waveBox).Draw(func(p *ui.Painter, bounds ui.Rect) {
 				m.mu.Lock()
 				peaks := m.peaks
 				m.mu.Unlock()
@@ -234,6 +238,7 @@ func (m *appModel) view() {
 					p.Fill(ui.Rect{X: x, Y: midY - h/2, W: max(1, barW-1), H: h}, s.RGBA(59, 130, 246, 220), 1)
 				}
 			})
+			ui.Watch(func() int { return m.state.Get().peakTick }, func(_, _ int) { wave.Repaint() })
 		})
 
 		// Transport controls.
@@ -298,11 +303,7 @@ func (m *appModel) postUpdate(fn func(uiState) uiState) {
 	m.mu.Lock()
 	ctx := m.uiCtx
 	m.mu.Unlock()
-	if ctx != nil {
-		ctx.Post(func() { m.state.Update(fn) })
-	} else {
-		m.state.Update(fn)
-	}
+	ctx.Post(func() { m.state.Update(fn) })
 }
 
 func (m *appModel) start() {
@@ -593,7 +594,6 @@ func main() {
 			}
 		})
 		win.Show()
-		go m.loadDevices()
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)

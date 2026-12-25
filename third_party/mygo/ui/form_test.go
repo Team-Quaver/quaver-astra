@@ -35,7 +35,7 @@ func textRect(t *testing.T, tt *Tester, s string) Rect {
 // focusedRole reports whether the element with the focus has role and
 // label for assistive technology.
 func focusedRole(tt *Tester, role AccessRole, label string) bool {
-	tree := tt.Access()
+	tree := tt.accessTree()
 	for _, n := range tree.Nodes {
 		if n.ID == tree.Focus {
 			return n.Role == role && n.Label == label
@@ -48,7 +48,7 @@ func focusedRole(tt *Tester, role AccessRole, label string) bool {
 func accessOn(tt *Tester) *platform.AccessTree {
 	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
 	tt.Frame()
-	return tt.Access()
+	return tt.accessTree()
 }
 
 func TestField(t *testing.T) {
@@ -89,7 +89,7 @@ func TestField(t *testing.T) {
 	// The error goes as it is corrected, and the input is valid again.
 	emailError.Set("")
 	tt.Frame()
-	if n := accessNode(t, tt.Access(), RoleTextField, "Email"); n.Description != "For receipts." || n.States&platform.AccessInvalid != 0 || n.ErrorMessage != nil {
+	if n := accessNode(t, tt.accessTree(), RoleTextField, "Email"); n.Description != "For receipts." || n.States&platform.AccessInvalid != 0 || n.ErrorMessage != nil {
 		t.Errorf("Email corrected: %+v", n)
 	}
 	if tt.HasText("Enter an email address.") {
@@ -258,14 +258,14 @@ func TestFormLayout(t *testing.T) {
 	// A field coming with a longer label moves the controls.
 	more.Set(true)
 	tt.Frame()
-	tree = tt.Access()
+	tree = tt.accessTree()
 	long := find("A much longer label")
 	if n := box(RoleTextField, "Name"); n.X <= nameIn.X || !near(n.X, box(RoleTextField, "A much longer label").X) || float64(long.X+long.W) > n.X {
 		t.Errorf("with a longer label, the controls start at %v (from %v)", n.X, nameIn.X)
 	}
 	more.Set(false)
 	tt.Frame()
-	tree = tt.Access()
+	tree = tt.accessTree()
 	if n := box(RoleTextField, "Name"); !near(n.X, nameIn.X) {
 		t.Errorf("once it went, the controls start at %v, not %v", n.X, nameIn.X)
 	}
@@ -333,7 +333,7 @@ func TestInvalidErrorMessage(t *testing.T) {
 	touched.Set(true)
 	bad.Set(true)
 	tt.Frame()
-	tree = tt.Access()
+	tree = tt.accessTree()
 	if n := accessNode(t, tree, RoleTextField, "Card"); n.States&platform.AccessInvalid == 0 || n.Description != "16 digits" {
 		t.Errorf("the empty card touched: %+v", n)
 	}
@@ -366,13 +366,13 @@ func TestDecimalInputError(t *testing.T) {
 	retype(t, tt, "Amount", "1.005")
 	price := func(s string) {
 		t.Helper()
-		tt.e.setFocus(nodeID(accessNode(t, tt.Access(), RoleTextField, "Price").ID), false)
+		tt.e.setFocus(nodeID(accessNode(t, tt.accessTree(), RoleTextField, "Price").ID), false)
 		tt.Frame()
 		tt.Key(Cmd, KeyA)
 		tt.Type(s)
 	}
 	price("500")
-	tree = tt.Access()
+	tree = tt.accessTree()
 	if n := accessNode(t, tree, RoleTextField, "Amount"); n.States&platform.AccessInvalid == 0 || n.Description != "Use at most 2 decimal places" {
 		t.Errorf("the amount: %+v", n)
 	}

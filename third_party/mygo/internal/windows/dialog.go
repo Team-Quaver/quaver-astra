@@ -33,19 +33,20 @@ var (
 
 // IFileDialog (IModalWindow) and IFileOpenDialog vtable indices.
 const (
-	fdShow             = 3
-	fdSetFileTypes     = 4
-	fdAdvise           = 7
-	fdUnadvise         = 8
-	fdSetOptions       = 9
-	fdGetOptions       = 10
-	fdSetFolder        = 12
-	fdSetFileName      = 15
-	fdSetTitle         = 17
-	fdSetOkButtonLabel = 18
-	fdSetFileNameLabel = 19
-	fdGetResult        = 20
-	fodGetResults      = 27
+	fdShow                = 3
+	fdSetFileTypes        = 4
+	fdAdvise              = 7
+	fdUnadvise            = 8
+	fdSetOptions          = 9
+	fdGetOptions          = 10
+	fdSetFolder           = 12
+	fdSetFileName         = 15
+	fdSetTitle            = 17
+	fdSetOkButtonLabel    = 18
+	fdSetFileNameLabel    = 19
+	fdGetResult           = 20
+	fdSetDefaultExtension = 22
+	fodGetResults         = 27
 
 	siGetDisplayName = 5
 	siaGetCount      = 7
@@ -284,7 +285,9 @@ func (d dialogs) ShowSaveDialog(parent platform.Window, o *platform.SaveDialogOp
 	if o.ShowHiddenFiles {
 		opts |= fosForceShowHidden
 	}
-	setupFileDialog(dlg, dialogOptions(dlg)|opts, o.Title, o.ButtonLabel, o.NameFieldLabel, o.DefaultPath, o.Filters)
+	if ext := setupFileDialog(dlg, dialogOptions(dlg)|opts, o.Title, o.ButtonLabel, o.NameFieldLabel, o.DefaultPath, o.Filters); ext != "" {
+		comCall(dlg, fdSetDefaultExtension, uintptr(unsafe.Pointer(u16(ext))))
+	}
 	if failed(comCall(dlg, fdShow, ownerOf(parent))) {
 		cb("", nil)
 		return
@@ -315,8 +318,9 @@ func dialogOptions(dlg uintptr) uint32 {
 }
 
 // setupFileDialog sets a dialog's options (all of them: start from
-// dialogOptions), its labels, folder and filters.
-func setupFileDialog(dlg uintptr, opts uint32, title, button, nameLabel, defaultPath string, filters []platform.FileFilter) {
+// dialogOptions), its labels, folder and filters. It returns the default
+// extension for the initial filter, without a leading dot.
+func setupFileDialog(dlg uintptr, opts uint32, title, button, nameLabel, defaultPath string, filters []platform.FileFilter) string {
 	comCall(dlg, fdSetOptions, uintptr(opts))
 	if title != "" {
 		comCall(dlg, fdSetTitle, uintptr(unsafe.Pointer(u16(title))))
@@ -341,18 +345,29 @@ func setupFileDialog(dlg uintptr, opts uint32, title, button, nameLabel, default
 			comCall(dlg, fdSetFileName, uintptr(unsafe.Pointer(u16(name))))
 		}
 	}
-	// COMDLG_FILTERSPEC {pszName, pszSpec} pairs; the strings stay alive
-	// in specs until the call returns.
-	type filterSpec struct{ Name, Spec *uint16 }
-	var specs []filterSpec
+	specs, ext := fileDialogFilters(filters)
+	if len(specs) > 0 {
+		comCall(dlg, fdSetFileTypes, uintptr(len(specs)), uintptr(unsafe.Pointer(&specs[0])))
+	}
+	return ext
+}
+
+// COMDLG_FILTERSPEC {pszName, pszSpec} pairs; the strings stay alive in
+// specs until SetFileTypes returns.
+type filterSpec struct{ Name, Spec *uint16 }
+
+func fileDialogFilters(filters []platform.FileFilter) (specs []filterSpec, defaultExt string) {
 	var types *mimeTypes
 	for _, f := range filters {
 		var patterns []string
 		for _, e := range f.Extensions {
-			if e == "*" {
+			switch e {
+			case "*", "*.*":
 				patterns = append(patterns, "*.*")
-			} else {
-				patterns = append(patterns, "*."+strings.TrimPrefix(e, "."))
+			default:
+				if ext := strings.TrimPrefix(strings.TrimPrefix(e, "*."), "."); ext != "" {
+					patterns = append(patterns, "*."+ext)
+				}
 			}
 		}
 		if len(f.MIMETypes) > 0 && types == nil {
@@ -365,13 +380,20 @@ func setupFileDialog(dlg uintptr, opts uint32, title, button, nameLabel, default
 				}
 			}
 		}
-		if len(patterns) > 0 {
-			specs = append(specs, filterSpec{u16(f.Name), u16(strings.Join(patterns, ";"))})
+		if len(patterns) == 0 {
+			continue
 		}
+		if len(specs) == 0 && !slices.Contains(patterns, "*.*") {
+			for _, p := range patterns {
+				if ext := strings.TrimPrefix(p, "*."); ext != "" && !strings.ContainsAny(ext, "*?") {
+					defaultExt = ext
+					break
+				}
+			}
+		}
+		specs = append(specs, filterSpec{u16(f.Name), u16(strings.Join(patterns, ";"))})
 	}
-	if len(specs) > 0 {
-		comCall(dlg, fdSetFileTypes, uintptr(len(specs)), uintptr(unsafe.Pointer(&specs[0])))
-	}
+	return specs, defaultExt
 }
 
 func itemPath(item uintptr) string {

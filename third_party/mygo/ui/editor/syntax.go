@@ -406,10 +406,8 @@ func (b *Buffer) highlighter() Highlighter {
 		s.h = newHighlighter(lang, s.text, b.invalidateHighlighter)
 		return s.h
 	}
-	for _, e := range entries {
-		next := Snapshot{t: e.text, version: e.version, ends: e.ends, restarts: e.restarts}
-		s.h.Edit(s.text, next, publicChanges(e.changes))
-		s.text = next
+	if len(entries) != 0 {
+		s.followEdits(entries)
 	}
 	_ = version
 	return s.h
@@ -433,4 +431,130 @@ func (b *Buffer) setRestarts(lines []int) {
 	defer b.mu.Unlock()
 	b.restarts, b.restartsText = lines, b.text
 	b.syntax = nil
+}
+
+// followEdits replays versions only when the buffer has changed.
+func (s *syntaxState) followEdits(entries []logEntry) {
+	for _, e := range entries {
+		next := Snapshot{t: e.text, version: e.version, ends: e.ends, restarts: e.restarts}
+		if len(e.changes) > 64 {
+			if h, ok := s.h.(*tokenHighlighter); ok {
+				h.editLogged(next, e.changes)
+				s.text = next
+				continue
+			}
+		}
+		s.h.Edit(s.text, next, publicChanges(e.changes))
+		s.text = next
+	}
+}
+
+// replaceStates performs one zero-filled splice after clipping the deletion.
+func replaceStates(s []uint64, from, removed, added int) []uint64 {
+	old := len(s)
+	n := old - removed + added
+	if n > old {
+		s = slices.Grow(s, n-old)[:n]
+	}
+	if removed != added {
+		copy(s[from+added:n], s[from+removed:old])
+	}
+	clear(s[from : from+added])
+	if n < old {
+		clear(s[n:old])
+	}
+	return s[:n]
+}
+
+// editLogged follows edits whose line coordinates the buffer already computed.
+// In particular, no snapshot lookups or public Change slice are necessary.
+func (h *tokenHighlighter) editLogged(new Snapshot, changes []change) {
+	h.text = new
+	var dst []uint64
+	var rest []uint64
+	at, zeros := 0, 0
+	if len(h.states) > 1024 {
+		// Simulate the splices to get the final length and maximum temporary
+		// expansion. Do not copy the untouched prefix for late edits.
+		n, peak := len(h.states), len(h.states)
+		first, work := n, int64(0)
+		for _, c := range changes {
+			from := c.newLine + 1
+			removed, added := c.oldEndLine-c.oldLine, c.newEndLine-c.newLine
+			if from >= n || removed == 0 && added == 0 {
+				continue
+			}
+			first = min(first, from)
+			cut := min(removed, n-from)
+			if cut != added {
+				work += int64(n - from - cut)
+			}
+			n += added - cut
+			peak = max(peak, n)
+		}
+		if work > 2*int64(len(h.states)-first) && first < len(h.states) {
+			at = first
+			old := len(h.states)
+			if peak <= cap(h.states) {
+				// Shift the unread suffix once, enough that the streaming
+				// output can never cover a source state it has not read.
+				s := h.states[:peak]
+				headroom := peak - old
+				copy(s[first+headroom:peak], s[first:old])
+				rest = s[first+headroom : peak]
+				dst = s[:n]
+			} else {
+				dst = make([]uint64, n)
+				copy(dst, h.states[:first])
+				rest = h.states[first:]
+			}
+		}
+	}
+	for _, c := range changes {
+		oldEndLine, newLine, newEndLine := c.oldEndLine, c.newLine, c.newEndLine
+		removed, added := oldEndLine-c.oldLine, newEndLine-newLine
+		from := newLine + 1
+		if removed != 0 || added != 0 {
+			if dst != nil {
+				if from < at+zeros+len(rest) {
+					z := min(zeros, from-at)
+					clear(dst[at : at+z])
+					at += z
+					zeros -= z
+					count := from - at
+					copy(dst[at:from], rest[:count])
+					rest = rest[count:]
+					at = from
+					z = min(zeros, removed)
+					zeros -= z
+					rest = rest[min(removed-z, len(rest)):]
+					zeros += added
+				}
+			} else if from < len(h.states) {
+				h.states = replaceStates(h.states, from, min(removed, len(h.states)-from), added)
+			}
+		}
+		// Line newLine starts as before; confirmed lines after the edit move.
+		h.frontier = min(h.frontier, from)
+		if oldEndLine < h.confirmed {
+			h.confirmed += added - removed
+		} else {
+			h.confirmed = min(h.confirmed, from)
+		}
+		if h.dirty > oldEndLine {
+			h.dirty += added - removed
+		}
+		h.dirty = max(h.dirty, newEndLine)
+	}
+	if dst != nil {
+		clear(dst[at : at+zeros])
+		copy(dst[at+zeros:], rest)
+		h.states = dst
+	}
+	// Restarts may now coincide with a line whose state was retained.
+	for _, r := range new.restarts {
+		if r < len(h.states) {
+			h.states[r] = 0
+		}
+	}
 }

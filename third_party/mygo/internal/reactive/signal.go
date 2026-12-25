@@ -4,6 +4,11 @@ import "fmt"
 
 // Signal holds a value that memos and effects read and are run again for
 // when it changes.
+//
+// The zero Signal is ready to use, holding the zero value, as a field of
+// a struct the app keeps by pointer: every write wakes what reads it, as
+// NewSignalFunc's with a nil equal (NewSignal's compares with ==).
+// Readers link to its address, so it must not be copied once used.
 type Signal[T any] struct {
 	n     node
 	value T
@@ -268,6 +273,7 @@ func refreshQuiet(n *node) (ok bool) {
 
 // Peek returns the value, computing it if needed, without subscribing.
 func (m *Memo[T]) Peek() T {
+	offMain(false)
 	if DisposedMemoDiagnostics && m.n.flags&disposed != 0 && DisposedRead != nil {
 		readDisposed(&m.n, true)
 	}
@@ -280,6 +286,7 @@ func (m *Memo[T]) Peek() T {
 // the text of a field seeded from a document, or a selection that a new
 // list resets. Its readers follow v, unless equal says it is the value.
 func (m *Memo[T]) Set(v T) {
+	offMain(true)
 	if inOwned() {
 		checkWrite(&m.n)
 	}

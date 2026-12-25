@@ -47,7 +47,7 @@ when cross-compiling, set `CC` to a suitable cross compiler.
 |---|---|
 | macOS | `My App.app`, signed, and `my-app-0.1.0-arm64.dmg` (`my-app-0.1.0.dmg` for `darwin/universal`), with [updates](updates.md) also `install.sh` |
 | Windows | `My App.exe`, the files of the app, and the installer `my-app-setup-0.1.0-amd64.exe`, with [updates](updates.md) also [`install.ps1`](#install-scripts-for-macos-and-windows) |
-| Linux | `my-app`, `my-app.desktop`, `my-app.png`, `my-app.xml` for the file types the app defines, the files of the app, their archive `my-app-0.1.0-linux-amd64.tar.gz` with [`install.sh`](#the-install-script), and the packages of [`linux.formats`](#linux), by default all three: the Debian package `my-app_0.1.0_amd64.deb`, the RPM package `my-app-0.1.0-1.x86_64.rpm`, and a [`PKGBUILD`](#arch-linux) with the icons it installs, `my-app-256x256.png` and `my-app-512x512.png` |
+| Linux | `my-app`, `my-app.desktop`, `my-app.png`, `my-app.xml` for the file types the app defines, the files of the app, their archive `my-app-0.1.0-linux-amd64.tar.gz` with [`install.sh`](#the-install-script), and the packages of [`linux.formats`](#linux), by default all three: the Debian package `my-app_0.1.0_amd64.deb`, the RPM package `my-app-0.1.0-1.x86_64.rpm`, and a [`PKGBUILD`](#arch-linux) with the icons it installs, `my-app-256x256.png` and `my-app-512x512.png`; with `appimage` in `linux.formats`, also the [AppImage](#appimage) `my-app-0.1.0-linux-x86_64.AppImage` |
 
 Other flags: `-debug` keeps development features such as the inspector,
 `-skip-dmg`, `-skip-notarize` and `-skip-installer` (the Windows
@@ -533,6 +533,50 @@ widget or a Network Extension's packet tunnel — are flat bundles in the
 app's `PlugIns/`, each with a provisioning profile of its own. They go in
 [`ios.extensions`](mobile/building.md#app-extensions).
 
+### System extensions
+
+A system extension, as a Network Extension's content filter or DNS proxy,
+or a DriverKit driver, runs outside the app, and macOS activates it only
+from the app's `Contents/Library/SystemExtensions`. Build it apart, with
+Xcode or a script, sign it with its entitlements and embed its
+provisioning profile, which grants them (as
+`com.apple.developer.networking.networkextension`), and name it in
+`macos.extensions` like an app extension:
+
+```ts
+export default defineConfig({
+  identifier: "com.example.app",
+  macos: {
+    signingIdentity: "Developer ID Application: Jane Doe (TEAMID)",
+    provisioningProfile: "build/app.provisionprofile",
+    entitlements: "app.entitlements",
+    extensions: [{ path: "build/com.example.app.filter.systemextension" }],
+  },
+});
+```
+
+`mygo build` copies each `.systemextension` into
+`Contents/Library/SystemExtensions` and signs it as it signs app
+extensions: before the app, with `signingIdentity`, keeping the
+entitlements it was signed with and its `embedded.provisionprofile`. A
+system extension need not be in the App Sandbox. Its identifier must
+start with the app's and a dot. The app itself needs the
+`com.apple.developer.system-extension.install` entitlement, with the
+Network Extension values its extension uses, in `macos.entitlements` and
+its profile in `macos.provisioningProfile`. With the extension inside the
+app, notarization and the [update archive](updates.md#build-and-publish) cover it like the
+rest of the app.
+
+The app activates its extension with `OSSystemExtensionManager` (a
+[native module](native-modules.md) can call it), and only once it runs
+from `/Applications`, so `mygo dev` leaves system extensions out too. When
+the app activates an extension again, as after an update, macOS compares
+it with the installed one by `CFBundleVersion` and
+`CFBundleShortVersionString` and asks the app's delegate
+(`actionForReplacingExtension`) whether to replace it, so raise the
+extension's version with each release. `systemextensionsctl list` shows
+the extensions macOS knows and their state.
+
 ### The Mac App Store
 
 Build with the `mygo_appstore` Go tag to leave MyGo's private AppKit and
@@ -549,7 +593,8 @@ submission are separate steps. Check any native code your app adds too.
 - Titled windows keep the system corners and report an estimated radius.
   Frameless windows still honor `CornerRadius`. AppKit controls the active
   appearance. Cursors without a public equivalent fall back to the arrow.
-- WebKit manages its page cache and background throttling, and pages loaded
+- WebKit manages its page cache, background throttling and 60 FPS refresh-rate
+  preference (`PageOptions.HighRefreshRate` does nothing), and pages loaded
   from `file://` URLs can't read other local files. Use Safari to inspect an
   inspectable page. MyGo can't open the inspector itself.
 - WebKit process IDs, audio playback state, mute controls, display capture
@@ -757,6 +802,16 @@ export default defineConfig({
 });
 ```
 
+Signing usually shortens the first start too. Windows checks an executable
+it has not seen before any of the app's code runs, so the first start after
+an install or an update can take a second or more, and the next ones are
+fast. The check is of each new file, whatever made it: a tiny unsigned
+program waits about as long. On a Windows 11 virtual machine with Smart
+App Control evaluating apps, as it first does on new installations, an
+unsigned MyGo app's first window took about 1.6 seconds to show, and the
+next ones less than 0.1. Of other programs that machine had never run,
+signed ones took 0.2 to 0.3 seconds to start and unsigned ones 0.3 to 2.
+
 ## Linux
 
 `mygo build` writes the executable, named after the app's
@@ -839,8 +894,9 @@ command, `/usr/bin/my-app` from the packages and `~/.local/bin/my-app` from
 which adds a short name; without it, neither adds a command, which leaves
 the name to a command-line tool of the same name, such as the app's own.
 
-`formats` chooses the packages a build writes, of `deb`, `rpm` and
-`pkgbuild`, all three by default; a name it does not know is an error.
+`formats` chooses the packages a build writes, of `deb`, `rpm`,
+`pkgbuild` and `appimage`, all but the [AppImage](#appimage) by default;
+a name it does not know is an error.
 The archive with [`install.sh`](#the-install-script) is always written:
 `install.sh` installs and [updates](updates.md) the app from it, and the
 PKGBUILD packages it. `formats: ["deb"]` writes the Debian package and
@@ -868,6 +924,28 @@ that `install.sh` registered still runs, and a Debian or RPM package of the
 new slug is another package, installed next to the old one. Choose the
 slug before the first release, as `cloud-music` for `云音乐`, whose own
 would be `yun-yin-le`.
+
+### AppImage
+
+With `appimage` in [`linux.formats`](#linux), the amd64 and arm64 builds
+also get the app as an AppImage, `my-app-0.1.0-linux-x86_64.AppImage` or
+`my-app-0.1.0-linux-arm64.AppImage`: one executable file that runs on most
+distributions without being installed, from wherever the user keeps it.
+
+```ts
+export default defineConfig({
+  linux: { formats: ["deb", "rpm", "pkgbuild", "appimage"] },
+});
+```
+
+It holds the app's folder as the archive does, with its desktop entry and
+icon, after the runtime of
+[AppImage/type2-runtime](https://github.com/AppImage/type2-runtime), which
+mounts it with FUSE and runs the app from it. `mygo build` writes it in
+pure Go on any system, and downloads the runtime the first time, checked
+against its SHA-256, into the user's cache folder. With
+[updates](updates.md), the AppImage is signed and named in the manifest,
+and an app running as one updates itself by replacing the file.
 
 ### Arch Linux
 
@@ -1027,12 +1105,12 @@ its source language first, which the system falls back to:
 - Windows: the installer is in each of the languages, and picks the
   one of the user's display language, or else the source language; an
   app written in Chinese alone (`"i18n": { "source": "zh-Hans" }`) has
-  an installer in Chinese only, but for MyGo's own few texts in it, the
-  messages about the running app, which are in English. The finish
-  page's check box that creates a desktop shortcut is MyGo's string
-  `mygo.desktopShortcut`, in English and
+  an installer in Chinese only. MyGo's own strings in it—the finish
+  page's desktop shortcut check box (`mygo.desktopShortcut`) and the
+  prompts about a running app (`mygo.installerAppRunning`,
+  `mygo.installerAppStillRunning`)—are in English and
   [MyGo's own languages](i18n.md#mygos-own-strings); an app translates
-  it to its other languages, or changes it, in its catalogs. NSIS 3
+  them to its other languages, or changes them, in its catalogs. NSIS 3
   has files of some 60 languages, and a language it has none of stops
   the build, saying which it has. The file properties have a table of
   strings per language.
@@ -1063,8 +1141,8 @@ property list in XML.
 
 `urlSchemes` and `fileAssociations` in the configuration (see
 [deep links](app.md#deep-links) and [file associations](app.md#file-associations))
-are registered by each package: in the macOS app's `Info.plist`, by the
-Windows installer, and by the Linux desktop entry, install script,
+are registered by each package, subject to each association's optional
+`platforms` filter: in the macOS app's `Info.plist`, by the Windows installer, and by the Linux desktop entry, install script,
 Debian and RPM packages and PKGBUILD.
 
 ## Publishing

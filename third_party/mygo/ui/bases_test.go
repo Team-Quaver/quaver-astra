@@ -32,7 +32,7 @@ func TestControlBases(t *testing.T) {
 		t.Helper()
 		n, ok := accessNodeOf(tt, label)
 		if !ok {
-			t.Fatalf("no %q in %+v", label, tt.Access().Nodes)
+			t.Fatalf("no %q in %+v", label, tt.accessTree().Nodes)
 		}
 		return n
 	}
@@ -410,7 +410,7 @@ func TestChoiceAndDisclosureBases(t *testing.T) {
 		t.Error("Space did not open the second section")
 	}
 	var items []platform.AccessNode
-	for _, n := range tt.Access().Nodes {
+	for _, n := range tt.accessTree().Nodes {
 		if n.Role == platform.RoleTreeItem {
 			items = append(items, n)
 		}
@@ -729,7 +729,7 @@ func TestTooltipBaseEmpty(t *testing.T) {
 	tt.Hover("Bare")
 	tt.Advance(time.Second)
 	tt.UseScreenReader()
-	for _, n := range tt.Access().Nodes {
+	for _, n := range tt.accessTree().Nodes {
 		if n.Role == platform.RoleTooltip {
 			t.Errorf("a tip without text or content shows: %+v", n)
 		}

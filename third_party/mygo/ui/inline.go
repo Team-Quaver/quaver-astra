@@ -38,6 +38,11 @@ type inliner interface {
 	// runRect returns the box of run id's words in the window, around
 	// all of its lines (richtext_compose.go).
 	runRect(id nodeID) Rect
+	// focusRun gives the keyboard focus to link run id of a RichText
+	// (richtext_compose.go).
+	focusRun(id nodeID, options []FocusOptions)
+	// focusedRun returns the focused link run inside RichText p, or 0.
+	focusedRun(p nodeID) nodeID
 	// posed reports whether a run of text id has a pose, which may show
 	// its words out of the text's box (richtext_pose.go).
 	posed(id nodeID) bool
@@ -268,19 +273,19 @@ func (ic inlineCode) place(id nodeID, l, t, iw float32) {
 			st.placed[i] = true
 			e.arrange(kd.id, kd.cw, kd.ch)
 			e.place(kd.id, l+g.X+kd.ml, t+g.Y-kd.asc+kd.mt)
-			ic.cut(id, kd.id, false)
+			ic.cut(kd.id, false)
 		}
 	}
 	for i, kd := range st.kids {
 		if kd.shown && !st.placed[i] {
-			ic.cut(id, kd.id, true)
+			ic.cut(kd.id, true)
 		}
 	}
 }
 
-// cut hides child c of text id as its lines cut it, or shows it again,
+// cut hides child c of a text as its lines cut it, or shows it again,
 // as a toolbar hides what does not fit (nodeExt.over).
-func (ic inlineCode) cut(id, c nodeID, on bool) {
+func (ic inlineCode) cut(c nodeID, on bool) {
 	e := ic.e
 	n := e.n(c)
 	if on == (n.flags&flagHidden != 0) {
@@ -297,7 +302,9 @@ func (ic inlineCode) cut(id, c nodeID, on bool) {
 		e.ext[c].over = false
 	}
 	e.moved++
-	e.mark(id, dirtyPaint|dirtyAccess)
+	// The child itself, as what is between it and the text (a For, a Show)
+	// keeps what it painted too.
+	e.mark(c, dirtyPaint|dirtyAccess)
 }
 
 // inlineName returns what assistive technology reads of child c.

@@ -39,7 +39,10 @@ func (l *ListElement[T, K]) DragLabel(fn func(rows []int) string) *ListElement[T
 // dragOutRow makes row r drag the rows out of the list.
 func (l *ListElement[T, K]) dragOutRow(r *vrow[T, K]) {
 	r.element().DragFrom(func() any {
-		rows := l.dragged(r.i)
+		rows := l.dragged(r)
+		if rows == nil {
+			return nil
+		}
 		v := l.out(rows)
 		if v == nil {
 			return nil

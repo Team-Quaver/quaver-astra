@@ -45,6 +45,19 @@ type localeHost interface{ locale() string }
 // Mac, "Ctrl+Shift+K" elsewhere.
 func ShortcutText(mods Modifiers, key Key) string { return shortcutText(mods, key) }
 
+// Blur clears keyboard focus and dismisses the software keyboard.
+// Call on the UI thread.
+func (c *Context) Blur() {
+	if c == nil || c.e == nil || c.e.closed {
+		return
+	}
+	c.e.byFinger = false
+	c.e.focusAfter = nil
+	c.e.revealFocus = false
+	c.e.setFocus(0, false)
+	c.e.updateTextInput()
+}
+
 // SafeToOpen reports whether a link to url can open in the system when
 // others wrote it, as a message, a language model's reply or a pasted
 // document: an http, https or mailto address. Other schemes and paths

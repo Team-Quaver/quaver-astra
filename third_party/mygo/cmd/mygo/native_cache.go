@@ -318,7 +318,7 @@ func swiftPathDeps(src string, args []string) ([]string, error) {
 	if !bytes.Contains(manifest, []byte("path:")) {
 		return nil, nil // .package(path:) is how a package uses another by path
 	}
-	out, err := exec.Command("swift", append(append([]string{"package", "--package-path", src}, args...), "show-dependencies", "--format", "json")...).Output()
+	out, err := exec.Command("swift", append(append(append([]string{"package", "--package-path", src}, args...), swiftFlags()...), "show-dependencies", "--format", "json")...).Output()
 	if err != nil {
 		return nil, fmt.Errorf("swift package show-dependencies: %v", err)
 	}

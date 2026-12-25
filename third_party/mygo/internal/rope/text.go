@@ -138,7 +138,7 @@ func (t Text) RuneAt(off int) (rune, int) {
 
 // RuneBefore returns the rune ending at off and its size.
 func (t Text) RuneBefore(off int) (rune, int) {
-	if off <= 0 {
+	if off <= 0 || off > t.Len() {
 		return 0, 0
 	}
 	if b := t.ByteAt(off - 1); b < utf8.RuneSelf {
@@ -163,32 +163,71 @@ func (t Text) Replace(a, b int, s string) Text { return Text{ReplaceBytes(t.n, a
 const batchBytes = 64 << 10
 
 // EachLine calls fn with lines from to to, exclusive, and the byte each
-// starts at, reading them a batch at a time rather than finding each in
-// the tree, until fn returns false. Batches of long lines are short, so
-// that fn stopping early leaves little copied for nothing.
+// starts at, streaming leaf chunks directly rather than copying batches,
+// until fn returns false.
 func (t Text) EachLine(from, to int, fn func(i, start int, s string) bool) {
+	from = max(0, from)
 	to = min(to, t.LineCount())
-	for i := max(0, from); i < to; {
-		a := t.LineStart(i)
-		end := min(i+256, to, max(i+1, t.LineOf(a+batchBytes)))
-		text := t.Slice(a, t.LineEnd(end-1))
-		for i < end {
-			n := strings.IndexByte(text, '\n')
+	if from >= to {
+		return
+	}
+	a := t.LineStart(from)
+	i := from
+	lineStart := a
+	var carry string
+	var buf strings.Builder
+	stopped := false
+	Chunks(t.n, a, t.Len(), func(chunk string) bool {
+		for len(chunk) > 0 {
+			n := strings.IndexByte(chunk, '\n')
 			if n < 0 {
-				n = len(text)
+				if buf.Len() > 0 {
+					buf.WriteString(chunk)
+				} else if carry != "" {
+					buf.Grow(len(carry) + len(chunk))
+					buf.WriteString(carry)
+					buf.WriteString(chunk)
+					carry = ""
+				} else {
+					carry = chunk
+				}
+				return true
 			}
-			if !fn(i, a, text[:n]) {
-				return
+			var line string
+			switch {
+			case buf.Len() > 0:
+				buf.WriteString(chunk[:n])
+				line = buf.String()
+				buf.Reset()
+			case carry != "":
+				line = carry + chunk[:n]
+				carry = ""
+			default:
+				line = chunk[:n]
 			}
-			a += n + 1
-			if n < len(text) {
-				text = text[n+1:]
-			} else {
-				text = ""
+			lineBytes := len(line)
+			if !fn(i, lineStart, line) {
+				stopped = true
+				return false
 			}
 			i++
+			if i >= to {
+				stopped = true
+				return false
+			}
+			lineStart += lineBytes + 1
+			chunk = chunk[n+1:]
 		}
+		return true
+	})
+	if stopped || i >= to {
+		return
 	}
+	line := carry
+	if buf.Len() > 0 {
+		line = buf.String()
+	}
+	fn(i, lineStart, line)
 }
 
 // EachLineBack calls fn with lines from down to to, inclusive, as

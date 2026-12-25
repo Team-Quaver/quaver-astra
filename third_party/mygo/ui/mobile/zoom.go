@@ -27,7 +27,8 @@ type ZoomOptions struct {
 // Zoomable shows content that two fingers pinch to zoom, one drags once
 // zoomed, and a double tap zooms, as UIScrollView's zooming and Flutter's
 // InteractiveViewer, for a photo or a map: around the point between the
-// fingers. It clips the content to its box; size it with its Style.
+// fingers. It clips the content to its box; size it with its Style. Zoomed,
+// the content covers the box whatever its size becomes and X and Y say.
 func Zoomable(z *ui.Signal[Zoom], o ZoomOptions, content func()) ui.Element {
 	if o.Min <= 0 {
 		o.Min = 1
@@ -38,28 +39,29 @@ func Zoomable(z *ui.Signal[Zoom], o ZoomOptions, content func()) ui.Element {
 	if o.DoubleTap <= 0 {
 		o.DoubleTap = 2
 	}
-	// animate says the last change goes there with a spring, as a double
-	// tap's; fingers move it at once.
-	animate := ui.NewSignal(false)
+	// sprung is the box's size as a double tap zoomed, which goes there
+	// with a spring; fingers, and another size, move it at once.
+	sprung := ui.NewSignal(ui.Size{})
 	box := ui.Box().BaseStyle(style.Grow(1), style.Overflow(style.Clip)).Role(ui.RoleImage)
-	clamp := func(v Zoom) Zoom {
-		b := box.Bounds()
+	size := box.Size()
+	// within is v as a box of size b shows it, covered by the content;
+	// smaller than its box, the content stays in the middle.
+	within := func(v Zoom, b ui.Size) Zoom {
 		if v.Scale == 0 {
 			v.Scale = 1
 		}
-		v.Scale = max(o.Min, min(v.Scale, o.Max))
-		// Smaller than its box, it stays in the middle.
-		mx, my := max(0, b.W*(v.Scale-1)/2), max(0, b.H*(v.Scale-1)/2)
+		mx, my := max(0, b.Width*(v.Scale-1)/2), max(0, b.Height*(v.Scale-1)/2)
 		v.X = max(-mx, min(v.X, mx))
 		v.Y = max(-my, min(v.Y, my))
 		return v
 	}
+	clamp := func(v Zoom) Zoom {
+		v.Scale = max(o.Min, min(v.Scale, o.Max))
+		return within(v, size.Peek())
+	}
 	box.OnPinch(func(p ui.Pinch) {
 		b := box.Bounds()
-		v := z.Peek()
-		if v.Scale == 0 {
-			v.Scale = 1
-		}
+		v := within(z.Peek(), size.Peek())
 		// Around the point between the fingers.
 		k := max(o.Min, min(v.Scale*p.Scale, o.Max)) / v.Scale
 		cx, cy := p.X-b.W/2, p.Y-b.H/2
@@ -69,7 +71,7 @@ func Zoomable(z *ui.Signal[Zoom], o ZoomOptions, content func()) ui.Element {
 		if o.Rotate {
 			v.Rotation += p.Rotation * 180 / 3.14159265
 		}
-		animate.Set(false)
+		sprung.Set(ui.Size{})
 		z.Set(clamp(v))
 	})
 	var last ui.Point
@@ -83,33 +85,35 @@ func Zoomable(z *ui.Signal[Zoom], o ZoomOptions, content func()) ui.Element {
 				if v.Scale > o.Min {
 					v = Zoom{Scale: o.Min, Rotation: v.Rotation}
 				} else {
-					v.Scale = o.DoubleTap
+					v.Scale = max(o.Min, min(o.DoubleTap, o.Max))
 					v.X = (b.W/2 - ev.X) * (v.Scale - 1)
 					v.Y = (b.H/2 - ev.Y) * (v.Scale - 1)
 				}
-				animate.Set(true)
+				sprung.Set(size.Peek())
 				z.Set(clamp(v))
 			}
 		case ui.PointerMove:
-			v := z.Peek()
+			v := within(z.Peek(), size.Peek())
 			if v.Scale <= 1 {
 				return
 			}
 			v.X += ev.Window.X - last.X
 			v.Y += ev.Window.Y - last.Y
 			last = ev.Window
-			animate.Set(false)
+			sprung.Set(ui.Size{})
 			z.Set(clamp(v))
 		}
 	})
 	box.Children(func() {
 		ui.Box().Style(style.Dynamic(func() style.Attr {
-			v := z.Get()
-			if v.Scale == 0 {
+			v, b := z.Get(), size.Get()
+			if b != (ui.Size{}) {
+				v = within(v, b)
+			} else if v.Scale == 0 {
 				v.Scale = 1
 			}
 			st := style.Of(style.Width(style.Fill), style.Height(style.Fill), style.Translate(v.X, v.Y), style.Scale(v.Scale), style.Rotate(v.Rotation))
-			if animate.Get() {
+			if b == sprung.Get() {
 				st = style.Of(st, ui.Animate(settleTransition()))
 			}
 			return st

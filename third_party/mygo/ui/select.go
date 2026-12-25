@@ -110,9 +110,8 @@ func selectWith[V ListValue[string]](c *Context, sel *SelectParts[string], optio
 		dropArrow(c)
 	})
 	sel.Popup(func(panel Element) {
-		panel.baseStyle(menuStyle(), style.MinWidth(e.n(id).w))
-		for _, o := range readList[string](options) {
-			item := sel.Item(o)
+		opts := readList[string](options)
+		fill := func(o string, item Element) {
 			if name == nil {
 				item.Label(o)
 			} else {
@@ -131,6 +130,18 @@ func selectWith[V ListValue[string]](c *Context, sel *SelectParts[string], optio
 					Text(func() string { return name(o) })
 				}
 			})
+		}
+		if len(opts) > virtualOptionThreshold {
+			panel.baseStyle(menuPanelStyle(), style.MinWidth(e.n(id).w))
+			list := sel.Items(opts, fill)
+			if name != nil {
+				list.ItemLabel(name)
+			}
+			return
+		}
+		panel.baseStyle(menuStyle(), style.MinWidth(e.n(id).w))
+		for _, o := range opts {
+			fill(o, sel.Item(o))
 		}
 	})
 	return el
@@ -203,9 +214,9 @@ func MultiSelect[V ListValue[string]](selected *Signal[[]string], options V) *Mu
 		dropArrow(c)
 	})
 	sel.Popup(func(panel Element) {
-		panel.baseStyle(menuStyle(), style.MinWidth(e.n(id).w))
-		for _, o := range readList[string](options) {
-			sel.Item(o).Label(o).baseStyle(optionStyle()).Children(func() {
+		opts := readList[string](options)
+		fill := func(o string, item Element) {
+			item.Label(o).baseStyle(optionStyle()).Children(func() {
 				Text(func() string {
 					if slices.Contains(selected.Get(), o) {
 						return "✓"
@@ -214,6 +225,15 @@ func MultiSelect[V ListValue[string]](selected *Signal[[]string], options V) *Mu
 				}).Style(style.Width(12), style.NoShrink(true))
 				Text(o)
 			})
+		}
+		if len(opts) > virtualOptionThreshold {
+			panel.baseStyle(menuPanelStyle(), style.MinWidth(e.n(id).w))
+			sel.Items(opts, fill)
+			return
+		}
+		panel.baseStyle(menuStyle(), style.MinWidth(e.n(id).w))
+		for _, o := range opts {
+			fill(o, sel.Item(o))
 		}
 	})
 	return m

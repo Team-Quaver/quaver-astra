@@ -136,6 +136,58 @@ mygo.NewNotification(mygo.NotificationOptions{
 }).Show()
 ```
 
+A notification of an earlier run that the app no longer wants, such as
+one about a message read elsewhere, goes with `Close` of a notification
+with its `ID`: `mygo.NewNotification(mygo.NotificationOptions{ID: id}).Close()`.
+macOS removes it from Notification Center; on Linux MyGo knows only the
+notifications of the run, as the desktop's notification service names
+them.
+
+`Actions` puts buttons on a notification, at most three, such as
+"Mark as read". A tap of one reaches the notification's `OnAction` and
+`App.OnNotificationAction` with the action's `ID`, and is no click. The
+notification is gone then: the system removed it, or MyGo did. An action
+marked `Foreground` opens the app, as a click does; without it, the app
+does what the action says in the background:
+
+```go
+mygo.App.OnNotificationAction(func(id, action string) {
+	switch action {
+	case "read":
+		markRead(id)
+	case "reply":
+		openReply(id)
+	}
+})
+
+mygo.NewNotification(mygo.NotificationOptions{
+	ID:    msg.ID,
+	Title: msg.From,
+	Body:  msg.Subject,
+	Actions: []mygo.NotificationAction{
+		{ID: "read", Title: "Mark as read"},
+		{ID: "reply", Title: "Reply", Foreground: true},
+	},
+}).Show()
+```
+
+macOS shows the actions as the notification's buttons, a `Destructive`
+one in red; it activates the app for a `Foreground` action, and launches an
+app that is not running for any action. Linux gives them to the desktop's
+notification service, which shows them as buttons where it can; the
+listener of a `Foreground` action gets the activation token, with which it
+can bring a window to the front, as for a click. Windows, whose
+notification-area balloons have no buttons, and browsers ignore actions.
+iOS shows them as macOS does, and Android as the notification's action
+buttons, where a `Destructive` one looks like the others. On phones a
+`Foreground` action opens the app; another one starts an app that is not
+running in the background, without showing it, and the system may end it
+soon after the listeners ran: work that takes longer holds
+`Power.KeepRunning`, from the listener. Listeners of clicks and actions run
+on the main thread.
+`NewNotification` copies them, leaves out an action whose `ID` or `Title`
+is empty or whose `ID` an earlier one has, and keeps the first three.
+
 `Image` shows an image with the notification, the bytes of a PNG or JPEG,
 such as the cover of the track that started playing. macOS attaches it,
 as a thumbnail that grows as the notification expands; Linux gives the
@@ -537,7 +589,8 @@ connection of an SSH session or a transfer the user just started.
 (`beginBackgroundTask`), about 30 seconds, ended before iOS suspends the
 app; on Android a short foreground service, about 3 minutes, whose
 notification shows the reason. Android starts one only while the app is
-in front, so hold it as the work starts. Work that can wait for the system
+in front, or right after the user tapped one of its notifications, so hold
+it as the work starts. Work that can wait for the system
 belongs to the background plugin.
 
 On Linux, `OnLockScreen` is called when the screen saver starts,
@@ -1068,7 +1121,9 @@ func TestArchive(t *testing.T) {
   in order, with their IDs; `ClickNotification(id)` clicks one as the user
   does and returns once the app's `OnClick` and `App.OnNotificationClick`
   listeners ran, and an ID the app did not show is one of an earlier run.
-  `FailNotifications(mygo.ErrNotificationsDenied)` has them refused.
+  `ClickNotificationAction(id, action)` taps an action of one, which is
+  gone then, and returns once `OnAction` and `App.OnNotificationAction`
+  ran. `FailNotifications(mygo.ErrNotificationsDenied)` has them refused.
 - **File manager.** `Revealed` records requests from `Shell.RevealItem`
   (absolute paths) and `Shell.ShowItemInFolder` (paths as given).
   `FailReveals(err)` makes `RevealItem` report an error until
@@ -1088,3 +1143,28 @@ notifications and badge. It keeps running when its last window
 closes, as one with an `App.OnWindowAllClosed` listener does; a test that
 quits it ends it for the tests after it. Views of native UI are tested
 with a [`Tester`](ui/testing.md).
+
+To run a built binary headlessly without a display server — for example,
+end-to-end tests driving the real executable over
+[`plugins/automation`](plugins/automation.md) in CI — call `apptest.Install`
+before `App.Run`, kept out of release builds with a build tag:
+
+```go
+//go:build e2e
+
+package main
+
+import (
+	"github.com/egoist/mygo/apptest"
+	_ "github.com/egoist/mygo/plugins/automation"
+)
+
+func init() {
+	apptest.Install()
+}
+```
+
+`Install` puts the fake desktop in place of the platform's so `App.Run` pumps
+events, draws requested frames at 60 Hz (idling when settled), and returns once
+the app quits (`App.Quit`, `SIGINT`/`SIGTERM`, or closing the last window).
+Unlike `Run`, it leaves the app's own window-close and quit behavior untouched.

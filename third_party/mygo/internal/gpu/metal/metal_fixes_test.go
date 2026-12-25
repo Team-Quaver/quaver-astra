@@ -346,12 +346,13 @@ func TestSetLayerOpaqueWaitsForPresenter(t *testing.T) {
 		return origNext(l)
 	}
 	defer func() {
-		nextDrawable = origNext
 		select {
 		case <-gate:
 		default:
 			close(gate)
 		}
+		r.pre.wait() // the last fetch, whose thread reads nextDrawable
+		nextDrawable = origNext
 	}()
 
 	var busyAtOpaqueFlush atomic.Bool

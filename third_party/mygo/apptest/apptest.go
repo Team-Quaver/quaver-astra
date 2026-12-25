@@ -26,8 +26,25 @@
 //		}
 //	}
 //
-// Only tests import this package: an app built with go build links none
-// of it.
+// To run a built app headlessly without a display server — for example,
+// end-to-end tests driving the real binary through plugins/automation —
+// call Install before App.Run:
+//
+//	//go:build e2e
+//
+//	package main
+//
+//	import (
+//		"github.com/egoist/mygo/apptest"
+//		_ "github.com/egoist/mygo/plugins/automation"
+//	)
+//
+//	func init() {
+//		apptest.Install()
+//	}
+//
+// Keep this package out of release builds (only tests or build-tagged e2e
+// files import it) so a shipped app links none of it.
 package apptest
 
 import (
@@ -35,6 +52,7 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/egoist/mygo"
@@ -44,10 +62,11 @@ import (
 )
 
 var (
-	// fb is the fake backend Run installed.
-	fb *fake.Backend
-	// ended is closed once App.Run has returned.
-	ended = make(chan struct{})
+	// fb is the fake backend Install or Run installed.
+	fb atomic.Pointer[fake.Backend]
+	// ended is closed once App.Run has finished.
+	ended     = make(chan struct{})
+	endedOnce sync.Once
 
 	mu sync.Mutex
 	// opens, saves and messages are the answers of the dialogs to come.
@@ -65,6 +84,55 @@ var (
 	openedFrom, revealedFrom, trashedFrom, launchedFrom int
 )
 
+// Install installs the fake desktop so that mygo.App.Run runs headlessly
+// without a display server, pumping events and drawing requested frames at
+// 60 Hz until the app quits (App.Quit, SIGINT/SIGTERM, or closing the last
+// window). Call it before App.Run, for example from init in a build-tagged
+// file for end-to-end tests driving the real binary over plugins/automation.
+//
+// Dialogs, notifications, shell requests and windows are wired just as in
+// Run, so AnswerOpen, Notifications and the rest work in the same process.
+// Unlike Run, Install leaves the app's own window-close and quit behavior
+// untouched. Calling Install more than once has no effect. Install panics
+// if something already made the app's desktop before it.
+func Install() {
+	install("Install")
+}
+
+// install puts the fake backend in place of the platform's, once, and wires
+// dialogs, windows and quit tracking.
+func install(caller string) *fake.Backend {
+	if b := fb.Load(); b != nil {
+		return b
+	}
+	b := fake.New()
+	b.FrameRate = 60
+	b.OnOpenDialog = openDialog
+	b.OnSaveDialog = saveDialog
+	b.OnMessageBox = messageBox
+	installed := false
+	appbackend.Once.Do(func() {
+		appbackend.Backend = b
+		fb.Store(b)
+		installed = true
+	})
+	if !installed {
+		if existing := fb.Load(); existing != nil {
+			return existing
+		}
+		panic("apptest: " + caller + " must come before the app's desktop is created")
+	}
+	mygo.App.OnWindowCreated(func(w *mygo.Window) {
+		mu.Lock()
+		windows = append(windows, w)
+		mu.Unlock()
+	})
+	mygo.App.OnQuit(func() {
+		endedOnce.Do(func() { close(ended) })
+	})
+	return b
+}
+
 // Run runs the tests of m inside the app, on a fake desktop, and returns
 // their exit code: call it from TestMain, which runs on the main goroutine
 // as App.Run needs. It starts the app with App.Run, runs the tests once
@@ -78,21 +146,7 @@ var (
 // Run panics if something made the app's desktop before it, such as a
 // call of mygo.WebViewAvailable in TestMain.
 func Run(m *testing.M) int {
-	b := fake.New()
-	installed := false
-	appbackend.Once.Do(func() { appbackend.Backend, installed = b, true })
-	if !installed {
-		panic("apptest: Run must come first in TestMain: the app's desktop was made before it")
-	}
-	fb = b
-	b.OnOpenDialog = openDialog
-	b.OnSaveDialog = saveDialog
-	b.OnMessageBox = messageBox
-	mygo.App.OnWindowCreated(func(w *mygo.Window) {
-		mu.Lock()
-		windows = append(windows, w)
-		mu.Unlock()
-	})
+	b := install("Run")
 	mygo.App.OnWindowAllClosed(func() {})
 
 	code := make(chan int, 1)
@@ -105,7 +159,7 @@ func Run(m *testing.M) int {
 		}()
 	})
 	err := mygo.App.Run()
-	close(ended)
+	endedOnce.Do(func() { close(ended) })
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "apptest:", err)
 		return 1
@@ -114,12 +168,13 @@ func Run(m *testing.M) int {
 	return <-code
 }
 
-// backend returns the fake backend, or panics without Run.
+// backend returns the fake backend, or panics without Install or Run.
 func backend() *fake.Backend {
-	if fb == nil {
-		panic("apptest: call apptest.Run from TestMain first")
+	b := fb.Load()
+	if b == nil {
+		panic("apptest: call apptest.Install or apptest.Run first")
 	}
-	return fb
+	return b
 }
 
 // onMain runs fn on the app's main thread and waits for it, as the
@@ -220,7 +275,7 @@ func parentOf(nw platform.Window) *mygo.Window {
 	if nw == nil {
 		return nil
 	}
-	i := slices.IndexFunc(fb.Windows(), func(w *fake.Window) bool { return platform.Window(w) == nw })
+	i := slices.IndexFunc(backend().Windows(), func(w *fake.Window) bool { return platform.Window(w) == nw })
 	mu.Lock()
 	defer mu.Unlock()
 	if i < 0 || i >= len(windows) {
@@ -244,7 +299,7 @@ func toFilters(fs []platform.FileFilter) []mygo.FileFilter {
 // thread, as the fake backend shows them.
 func openDialog(o *platform.OpenDialogOptions) []string {
 	d := Dialog{Open: &mygo.OpenDialogOptions{
-		Parent:                     parentOf(fb.DialogParent),
+		Parent:                     parentOf(backend().DialogParent),
 		Title:                      o.Title,
 		DefaultPath:                o.DefaultPath,
 		ButtonLabel:                o.ButtonLabel,
@@ -268,7 +323,7 @@ func openDialog(o *platform.OpenDialogOptions) []string {
 
 func saveDialog(o *platform.SaveDialogOptions) string {
 	d := Dialog{Save: &mygo.SaveDialogOptions{
-		Parent:                     parentOf(fb.DialogParent),
+		Parent:                     parentOf(backend().DialogParent),
 		Title:                      o.Title,
 		DefaultPath:                o.DefaultPath,
 		ButtonLabel:                o.ButtonLabel,
@@ -291,7 +346,7 @@ func saveDialog(o *platform.SaveDialogOptions) string {
 
 func messageBox(o *platform.MessageBoxOptions) platform.MessageBoxResult {
 	d := Dialog{Message: &mygo.MessageOptions{
-		Parent:             parentOf(fb.DialogParent),
+		Parent:             parentOf(backend().DialogParent),
 		Type:               mygo.MessageType(o.Type),
 		Title:              o.Title,
 		Message:            o.Message,
@@ -333,6 +388,9 @@ func Notifications() []mygo.NotificationOptions {
 		if s := n.Sender; s != nil {
 			o.Sender = &mygo.NotificationSender{ID: s.ID, Name: s.Name, Avatar: slices.Clone(s.Avatar)}
 		}
+		for _, a := range n.Actions {
+			o.Actions = append(o.Actions, mygo.NotificationAction(a))
+		}
 		out = append(out, o)
 	}
 	return out
@@ -346,6 +404,18 @@ func Notifications() []mygo.NotificationOptions {
 func ClickNotification(id string) {
 	b := backend()
 	onMain(func() { b.ClickNotification(id) })
+}
+
+// ClickNotificationAction taps the action (mygo.NotificationAction.ID) of
+// the notification with id, as the user does in the system's
+// notifications, and returns once the app's listeners ran: the
+// notification's OnAction and App.OnNotificationAction. The notification
+// is gone then, as on the platforms, and Notifications no longer lists
+// it. An id the app did not show in this run is one an earlier run
+// showed, which only App.OnNotificationAction receives.
+func ClickNotificationAction(id, action string) {
+	b := backend()
+	onMain(func() { b.ClickNotificationAction(id, action) })
 }
 
 // FailNotifications makes the notifications the app shows from now on

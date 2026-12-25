@@ -160,7 +160,7 @@ func saveRecentLocked() error {
 func openRecentDocument(path string) {
 	_, open := linkedDocuments()
 	if open == nil {
-		fire1(&App.onOpenFile, path)
+		deliverOpenFiles([]string{path})
 		return
 	}
 	go open(path)

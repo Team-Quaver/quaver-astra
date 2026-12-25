@@ -206,7 +206,7 @@ func (v *routeView) peekStart(prev *routeEntry) {
 	if v.unpeek != nil {
 		v.unpeek(true)
 	}
-	v.done()
+	v.clearTransition()
 	e := v.c.e
 	id := v.r.pageAt(prev, v.level)
 	loc := ""
@@ -252,6 +252,7 @@ func (v *routeView) peekStart(prev *routeEntry) {
 		p.inner = append(p.inner, innerPeek{pg, loc, inner.shown})
 		inner.shown = target
 	}
+	prev.restoring = false
 	e.setSlideLayer(under.frame.id, true, false)
 	e.setSlideLayer(shown.frame.id, true, false)
 	upper, lower, _ := v.slide()
@@ -268,6 +269,7 @@ func (v *routeView) peekStart(prev *routeEntry) {
 	p.side = side
 	v.peek, v.peekX, v.unpeek, v.giveUp = p, 0, p.end, v.peekGiveUp
 	v.peekAt(0)
+	v.r.syncTransitioning()
 }
 
 // peekAt takes the page shown x of the way back, from 0 to 1, the page
@@ -405,6 +407,7 @@ func (p *pagePeek) end(reset bool) {
 		p.under.loc.Set(p.loc)
 	}
 	v.keep()
+	v.r.syncTransitioning()
 	e.wake()
 }
 

@@ -886,3 +886,22 @@ func TestRecorderCanceledReaderAndInFlightStartCancel(t *testing.T) {
 		t.Fatalf("Start after closeAsync = %v, want ErrClosed", err)
 	}
 }
+
+func TestBuiltInMicRequest(t *testing.T) {
+	for _, builtIn := range []bool{false, true} {
+		backend := NewFakeBackend(nil, func(req StreamRequest) (Stream, error) {
+			if req.BuiltInMic != builtIn {
+				t.Errorf("BuiltInMic = %v, want %v", req.BuiltInMic, builtIn)
+			}
+			return nil, ErrNoDevice
+		})
+		rec, err := Open(Options{Backend: backend, BuiltInMic: builtIn})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := rec.Start(); !errors.Is(err, ErrNoDevice) {
+			t.Fatal(err)
+		}
+		rec.Close()
+	}
+}

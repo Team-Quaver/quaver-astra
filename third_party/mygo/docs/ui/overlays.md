@@ -85,6 +85,9 @@ its edge facing the anchor, unless its style sets `OriginX` or
   before the dialog). Clicking outside a `Popover` closes it and lets the
   click reach what is underneath (clicking the anchor itself does not
   double-toggle it). `Select` popups and menus swallow the outside click.
+  `Placement.SwallowOutside` makes any panel it places take the click that
+  dismisses it: it reaches neither the control under it nor the dialog the
+  panel opened in, which stays open.
   When a popover closes while holding focus, focus returns to the previous
   element.
 

@@ -118,7 +118,8 @@ func TestDiffViewMadeAgainByDynamic(t *testing.T) {
 			// The diff's own and its new side's editor's.
 			t.Errorf("run %d: %d watches of the new text, want 2", i, got)
 		}
-		if got, want := len(d.Old.wake), map[DiffLayout]int{DiffSplit: 1, DiffUnified: 0}[layout]; got != want {
+		if got, want := len(d.Old.wake), map[DiffLayout]int{DiffSplit: 2, DiffUnified: 1}[layout]; got != want {
+			// The diff's own, and its old side's editor's in a split view.
 			t.Errorf("run %d, layout %v: %d watches of the old text, want %d", i, layout, got, want)
 		}
 	}

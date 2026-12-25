@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/internal/uihook"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -21,7 +22,9 @@ func clickBox(tt *ui.Tester, a platform.AccessNode) {
 }
 
 // boxFocused reports whether check box a has the keyboard focus.
-func boxFocused(tt *ui.Tester, a platform.AccessNode) bool { return tt.Access().Focus == a.ID }
+func boxFocused(tt *ui.Tester, a platform.AccessNode) bool {
+	return uihook.AccessTree(tt).Focus == a.ID
+}
 
 // lines joins ls with sep, ending the last one too: line k of the
 // result, from 1, is ls[k-1].
@@ -156,7 +159,7 @@ func TestTaskNameFollowsItsText(t *testing.T) {
 // take neither the focus nor clicks.
 func TestTasksWithoutOnTaskAreReadOnly(t *testing.T) {
 	src := "- [ ] milk\n- [x] eggs\n"
-	for _, o := range []*Options{nil, {OnLink: func(string) {}}} {
+	for _, o := range []*Options{nil, {OnLink: func(string) bool { return true }}} {
 		tt := ui.NewTester(func() { View(src, o) }, 400, 200)
 		checked := func(b []platform.AccessNode, k int) bool { return b[k].States&platform.AccessChecked != 0 }
 		boxes := checkBoxes(tt)

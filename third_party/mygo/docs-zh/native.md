@@ -95,6 +95,33 @@ mygo.NewNotification(mygo.NotificationOptions{
 }).Show()
 ```
 
+应用不再需要的、之前某次运行留下的通知，例如关于一封已在别处读过的消息的通知，可以用带有其 `ID` 的通知的 `Close` 移除：`mygo.NewNotification(mygo.NotificationOptions{ID: id}).Close()`。macOS 会把它从通知中心移除；在 Linux 上，MyGo 只知道本次运行的通知，因为桌面的通知服务按自己的编号称呼它们。
+
+`Actions` 在通知上放置按钮，最多三个，例如“标为已读”。点按其中一个会以该操作的 `ID` 到达通知的 `OnAction` 和 `App.OnNotificationAction`，它不算单击。此时通知已经消失：由系统或 MyGo 移除。标记为 `Foreground` 的操作会像单击一样打开应用；不标记的话，应用在后台执行该操作：
+
+```go
+mygo.App.OnNotificationAction(func(id, action string) {
+	switch action {
+	case "read":
+		markRead(id)
+	case "reply":
+		openReply(id)
+	}
+})
+
+mygo.NewNotification(mygo.NotificationOptions{
+	ID:    msg.ID,
+	Title: msg.From,
+	Body:  msg.Subject,
+	Actions: []mygo.NotificationAction{
+		{ID: "read", Title: "Mark as read"},
+		{ID: "reply", Title: "Reply", Foreground: true},
+	},
+}).Show()
+```
+
+macOS 把这些操作显示为通知的按钮，`Destructive` 操作显示为红色；对于 `Foreground` 操作它会激活应用，对于任何操作它都会启动未在运行的应用。Linux 把这些操作交给桌面的通知服务，由它在能显示的地方显示为按钮；`Foreground` 操作的监听器会拿到激活令牌，可以像单击时一样用它把窗口带到前面。Windows（其通知区域气泡没有按钮）和浏览器会忽略操作。iOS 像 macOS 一样显示它们，Android 把它们显示为通知的操作按钮，`Destructive` 操作与其他操作看起来一样。在手机上，`Foreground` 操作会打开应用；其他操作会在后台启动未在运行的应用而不显示它，系统可能在监听器运行后不久就结束它：耗时更长的工作要在监听器中持有 `Power.KeepRunning`。单击和操作的监听器在主线程上运行。`NewNotification` 复制它们，去掉 `ID` 或 `Title` 为空的操作以及 `ID` 与前面某个操作相同的操作，并保留前三个。
+
 `Image` 在通知中显示一张图像，即 PNG 或 JPEG 的字节，例如刚开始播放的曲目的封面。macOS 会把它作为缩略图附上，通知展开时缩略图随之变大；Linux 把它的像素交给桌面的通知服务，并缩小到 256 像素以内；Windows 把它显示为气泡的大图标，代替应用的图标。系统无法解码的图像会使通知不显示图像。`NewNotification` 复制它，因此应用可以重用自己的缓冲区；MyGo 不获取远程图像：
 
 ```go
@@ -334,7 +361,7 @@ idle := mygo.Power.IdleTime() // since the last keyboard or mouse input
 
 macOS 会在一分钟内把没有任何窗口显示的应用——窗口被隐藏、最小化、被遮挡，或位于锁屏之后——置于 App Nap：它降低应用的优先级，合并计时器并限制 I/O，这会拖慢在后台提供网络服务、串流或同步的应用。托盘图标只要还显示在菜单栏上，就算作一个正在显示的窗口。`KeepRunning` 会在释放之前一直阻止 App Nap，并让计算机在空闲时仍能休眠，正如整天待在菜单栏里的应用所希望的那样；`KeepAwake` 也会阻止 App Nap，但同时让计算机保持唤醒。Windows 对看不见的进程也做类似的节流：EcoQoS 会放慢它的线程，在混合架构处理器上还会把它们移到能效核心上。`KeepRunning` 会在释放之前关掉这种节流，释放后再把节流交还给 Windows，于是重新显示窗口的应用会和其他应用一样由 Windows 决定。Linux 桌面不会放慢看不见的应用，对 `KeepRunning` 不做任何事。
 
-手机会在应用离开屏幕后不久把它挂起，这会断开用户刚开始的 SSH 会话或传输的连接。`KeepRunning` 在手机上给它时间完成：在 iOS 上是一个后台任务（`beginBackgroundTask`），约 30 秒，在 iOS 挂起应用之前结束；在 Android 上是一个短时前台服务，约 3 分钟，它的通知会显示原因。Android 只在应用位于前台时才会启动它，所以要在工作开始时持有它。可以等系统安排的工作属于 background 插件。
+手机会在应用离开屏幕后不久把它挂起，这会断开用户刚开始的 SSH 会话或传输的连接。`KeepRunning` 在手机上给它时间完成：在 iOS 上是一个后台任务（`beginBackgroundTask`），约 30 秒，在 iOS 挂起应用之前结束；在 Android 上是一个短时前台服务，约 3 分钟，它的通知会显示原因。Android 只在应用位于前台时，或用户刚点按了它的某条通知之后，才会启动它，所以要在工作开始时持有它。可以等系统安排的工作属于 background 插件。
 
 在 Linux 上，`OnLockScreen` 会在屏幕保护程序启动时被调用（它通常会锁定屏幕）；在不上报空闲时间的桌面上，`IdleTime` 为 0。
 
@@ -612,9 +639,28 @@ func TestArchive(t *testing.T) {
 ```
 
 - **对话框。** `AnswerOpen`、`AnswerSave` 和 `AnswerMessage` 回答下一个同类对话框，每个对话框调用一次，按顺序使用；没有回答的对话框会被取消，消息对话框则如同按下 Escape，选择它的 `CancelButton`。`Dialogs` 返回显示过的对话框，每个都带有它显示时的选项（`Open`、`Save` 或 `Message`，包括其 `Parent`），以及是否得到了回答。
-- **通知。** `Notifications` 按顺序返回已显示且未关闭的通知及其 ID；`ClickNotification(id)` 像用户一样单击其中一个，并在应用的 `OnClick` 和 `App.OnNotificationClick` 监听器运行后返回；应用没有显示过的 ID 视为之前某次运行留下的通知。`FailNotifications(mygo.ErrNotificationsDenied)` 让通知被拒绝。
+- **通知。** `Notifications` 按顺序返回已显示且未关闭的通知及其 ID；`ClickNotification(id)` 像用户一样单击其中一个，并在应用的 `OnClick` 和 `App.OnNotificationClick` 监听器运行后返回；应用没有显示过的 ID 视为之前某次运行留下的通知。`ClickNotificationAction(id, action)` 点按其中一个通知的某个操作，该通知随之消失，并在 `OnAction` 和 `App.OnNotificationAction` 运行后返回。`FailNotifications(mygo.ErrNotificationsDenied)` 让通知被拒绝。
 - **文件管理器。** `Revealed` 记录 `Shell.RevealItem` 请求定位的绝对路径和 `Shell.ShowItemInFolder` 收到的原始路径。`FailReveals(err)` 让 `RevealItem` 返回指定错误，调用 `FailReveals(nil)` 可恢复正常响应。
 - **应用启动。** `Launches` 记录路径和选项，不会真的启动应用。`NewProcess` 表示是否请求了新进程。
 - **其余部分。** `Badge` 是 `App.SetBadgeCount` 和 `App.Dock.SetBadge` 显示在图标上的文本，`OpenedURLs` 是 `Shell.OpenExternal` 打开的 URL，`Trashed` 是 `Shell.TrashItem` 的路径（文件留在原处），`Windows` 是应用创建过的窗口，包括已关闭的。
 
 测试共用同一个应用，就像它们共用同一个进程：`Reset` 会忘掉对话框、剩下的回答、URL、启动请求、请求定位或移到废纸篓的路径和窗口，让每个测试只读到自己的部分。应用的状态保持不变：它的窗口、通知和角标。最后一个窗口关闭时应用会继续运行，如同注册了 `App.OnWindowAllClosed` 监听器的应用；退出应用的测试会让之后的测试无应用可用。原生 UI 的视图用 [`Tester`](ui/testing.md) 测试。
+
+如果需要在没有显示服务器的环境中无头运行构建好的应用——例如在 CI 中通过 [`plugins/automation`](plugins/automation.md) 驱动真实可执行文件做端到端测试——在 `App.Run` 之前调用 `apptest.Install`，并用构建标签将其排除在发布版本之外：
+
+```go
+//go:build e2e
+
+package main
+
+import (
+	"github.com/egoist/mygo/apptest"
+	_ "github.com/egoist/mygo/plugins/automation"
+)
+
+func init() {
+	apptest.Install()
+}
+```
+
+`Install` 会用假桌面替换平台后端，使 `App.Run` 持续泵送事件、按 60 Hz 绘制请求的帧（界面稳定时保持空闲），并在应用退出时正常返回（`App.Quit`、`SIGINT`/`SIGTERM` 或关闭最后一个窗口）。与 `Run` 不同，它不会改动应用自身的关闭窗口与退出行为。

@@ -34,7 +34,10 @@ import (
 // desktop asks for less motion (Preferences.ReduceMotion) it goes to its
 // targets at once, and a sequence ends at its last value, unless the
 // Animation's or the KeyframeOptions' NonMotion says it moves nothing, as
-// an opacity.
+// an opacity: a sequence that repeats for ever rests at its last value
+// while the desktop asks, and plays again from its first frame once it
+// asks no more. Context.DisableAnimations takes it to its targets at
+// once too, but a sequence that repeats for ever, having none, plays on.
 type Animated struct {
 	e    *engine
 	loop *FrameLoop
@@ -69,7 +72,7 @@ func NewAnimated(v float32, a Animation) *Animated {
 	}
 	x := &Animated{e: c.e, a: a, cur: a, val: NewSignal(v).OwnedWrite(), rest: NewSignal(true).OwnedWrite()}
 	x.tr.jump([]float64{float64(v)}, c.e.time())
-	x.loop = newFrameLoop(c.e, x.step)
+	x.loop = newRepeatLoop(c, x.step)
 	reactive.OnCleanup(x.loop.dispose)
 	return x
 }
@@ -126,7 +129,8 @@ func Keyframes(frames []Keyframe, options ...KeyframeOptions) *Animated {
 // spinner turns with Loop(time.Second, ui.Linear) times 360 degrees, and
 // a placeholder pulses with an opacity of 0.5 + 0.5 times Loop(d,
 // ui.Bounce(ui.EaseInOut)). It rests at 1 while the desktop asks for less
-// motion; Stop stops it where it is.
+// motion, and starts over once it asks no more; DisableAnimations does
+// not stop it, and Stop stops it where it is.
 func Loop(period time.Duration, ease Easing) *Animated {
 	if ease == nil {
 		ease = Linear
@@ -274,13 +278,33 @@ func (x *Animated) Play(frames []Keyframe, options ...KeyframeOptions) {
 	}
 	now := x.e.time()
 	s := &sequence{frames: slices.Clone(frames), options: o, start: now.Add(o.Delay), from: x.val.Peek()}
-	if x.e.reduceMotion && !o.NonMotion || x.e.instant {
+	if x.e.reduceMotion && !o.NonMotion && s.forever() {
+		x.hold(s, now)
+		return
+	}
+	if x.e.reduceMotion && !o.NonMotion || x.e.instant && !s.forever() {
 		x.settle(s.final(), now)
 		return
 	}
 	x.jumped = false
 	x.seq = s
 	x.moving(true)
+}
+
+// hold rests the value at the last value of s, a sequence repeating for
+// ever, while the desktop asks for less motion, and plays s again from its
+// first frame once it asks no more, unless something else took the value
+// over meanwhile.
+func (x *Animated) hold(s *sequence, now time.Time) {
+	x.settle(s.final(), now)
+	x.seq = s
+	x.loop.hold(func() {
+		if x.seq != s {
+			return
+		}
+		x.seq = &sequence{frames: s.frames, options: s.options, start: x.e.time().Add(s.options.Delay), from: s.frames[0].Value}
+		x.moving(true)
+	})
 }
 
 // settle sets the value at v, at rest.
@@ -294,6 +318,7 @@ func (x *Animated) settle(v float32, now time.Time) {
 // moving starts or stops the value's frames.
 func (x *Animated) moving(on bool) {
 	x.rest.Set(!on)
+	x.loop.repeats = x.seq != nil && x.seq.options.Repeat == RepeatForever
 	if on {
 		x.loop.Start()
 	} else {
@@ -306,8 +331,14 @@ func (x *Animated) moving(on bool) {
 func (x *Animated) step(f Frame) bool {
 	reduce, instant := x.e.reduceMotion, x.e.instant
 	if s := x.seq; s != nil {
+		if reduce && !s.options.NonMotion && s.forever() {
+			x.hold(s, f.Now)
+			return false
+		}
 		v, done := s.sample(f.Now)
-		if reduce && !s.options.NonMotion || instant {
+		// A sequence repeating for ever has no end to go to at once: it
+		// plays on through DisableAnimations.
+		if reduce && !s.options.NonMotion || instant && !s.forever() {
 			v, done = s.final(), true
 		}
 		if done {
@@ -371,7 +402,10 @@ type Keyframe struct {
 }
 
 // RepeatForever repeats a sequence of Keyframes, or a Timeline, for as
-// long as it lasts (KeyframeOptions.Repeat, TimelineOptions.Repeat).
+// long as it lasts (KeyframeOptions.Repeat, TimelineOptions.Repeat). While
+// the element it was made in is hidden, as a page a Router keeps, it holds
+// still, asking for no frames, and goes on from where the time puts it as
+// the element shows again.
 const RepeatForever = -1
 
 // KeyframeOptions say how a sequence of keyframes plays.
@@ -449,6 +483,9 @@ type sequence struct {
 	// a sequence starts from.
 	from float32
 }
+
+// forever reports whether the sequence repeats for ever.
+func (s *sequence) forever() bool { return s.options.Repeat == RepeatForever }
 
 func (s *sequence) final() float32 {
 	plays := int64(s.options.Repeat) + 1

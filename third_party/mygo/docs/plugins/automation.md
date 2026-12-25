@@ -20,24 +20,38 @@ client for agents.
 
 ## Turning it on
 
-An app opts in by importing the package. Keep it out of the app's
-release with a build tag, in a file of its own:
+An app opts in by importing the package. Release builds of `mygo build`
+(and `go build -tags mygo_noinspector`) leave the plugin out, so the
+import needs no build tag of its own:
 
 ```go
-//go:build e2e
-
-package main
-
 import _ "github.com/egoist/mygo/plugins/automation"
 ```
 
 ```sh
-go build -tags e2e -o app .
+go build -o app .
 MYGO_AUTOMATION=/tmp/app.sock ./app
 ```
 
-It listens only when `MYGO_AUTOMATION` names the path of the socket, and
-does nothing otherwise. It starts listening once the app is ready
+On desktops, leave `MYGO_AUTOMATION` unset to find the app later, even
+if you opened it by double-clicking. An explicit address as above keeps
+the app out of discovery.
+
+```sh
+./app &
+mygo-automation list
+mygo-automation open --pid 1234 --session work # use the PID from list
+mygo-automation windows --session work
+```
+
+`list` shows the PID, app name, working directory, executable and start
+time of each running instance. `list --json` prints an array with fields
+`pid`, `name`, `cwd`, `executable` and `started` (UTC). Pick one with
+`open --pid`, or use `open --socket` for an explicit address. With neither
+flag, `open` reads `MYGO_AUTOMATION`. Each session keeps the socket of the
+launch it opened, even if another process later takes its PID.
+
+The plugin starts listening once the app is ready
 (`App.WhenReady`), so a process that never runs the app, or `main`'s own
 checks before `App.Run`, leave no socket behind; windows opened before
 that are still reached. Builds without the inspector of native UI leave
@@ -50,12 +64,16 @@ A socket left at the path by an app that ended without closing it is
 replaced; one that another app listens on is not, nor a file that is no
 socket. The app removes its socket when it quits.
 
+To run the built binary in CI without a display server, call
+`apptest.Install` before `App.Run` in a build-tagged file (see
+[Testing](../native.md#testing)): `App.Run` then runs on the fake desktop,
+pumping events and drawing requested frames at 60 Hz until the app quits.
+
 
 ## On phones
 
 The same protocol drives an app in a simulator or on a device, so that a test
-written once runs on all of them. Release builds leave the plugin out, so the
-import needs no tag.
+written once runs on all of them.
 
 The iOS simulator shares the Mac's files, and takes the variable through `simctl`:
 
@@ -100,18 +118,28 @@ connections.
 | `invalid_request` | No method, params the method does not take, or values it cannot use. |
 | `unknown_method` | No such method. |
 | `no_window` | No window has the ID, or the app has none. |
+| `no_tray` | No active tray matches the selector. |
+| `no_tray_menu` | The selected tray has no menu. |
+| `no_tray_item` | No tray menu item matches the path. |
 | `no_element` | No element of the window's last frame has the ID or the key. |
 | `unsupported` | The window cannot do it, as reading the elements of a page. |
 | `timeout` | `idle` gave up after its `timeout`. |
 | `failed` | The app could not do it, as a script that threw. |
 
-Every method but `windows` takes a `window`, the ID `windows` lists; left
-out, it is the focused window, else the first. Coordinates and sizes are
+Every method except `instance`, `windows` and the tray methods takes a
+`window`, the ID `windows` lists. The default is the focused window or, if
+none has focus, the first. The tray methods (`trays`, `trayMenu`, `tray`)
+take a tray selector instead, which may be left out when the app has one
+tray. Coordinates and sizes are
 in DIPs, relative to the window's content, as the elements' bounds are.
 
 | Method | Params | Result |
 | --- | --- | --- |
+| `instance` | | `{pid, started}` (discoverable instances only) |
 | `windows` | | `{windows: [{id, title, kind, url?, bounds, contentBounds, focused, visible}]}` |
+| `trays` | | `{trays: [{index, id?, title?, tooltip?, hasMenu, hasClick}]}` |
+| `trayMenu` | `tray?`, `index?`, `id?`, `title?`, `tooltip?` | `{tray, items}` |
+| `tray` | `tray?`, `index?`, `id?`, `title?`, `tooltip?`, `path?`, `action?` | `{}` |
 | `tree` | `window` | `{window, focus?, nodes: [...], announcements?}` |
 | `act` | `window`, `id` or `key`, `action`, `text?`, `from?`, `to?` | `{}` |
 | `input` | `window`, `events` | `{}` |
@@ -262,6 +290,23 @@ click focused, wait with `idle` in between. Input goes to windows of
 native UI; pages answer `unsupported`, and clients drive them with
 `eval`.
 
+### trayMenu and tray
+
+`trays` lists active tray icons in creation order. `trayMenu` returns the
+selected tray's nested menu items, including labels, roles, enabled and
+checked state, separators and submenus. With one tray, the selector may be
+omitted. With several trays, select by `index`, `id`, `title` or `tooltip`.
+
+`tray` invokes the tray icon's click handler when `path` is omitted, or an
+enabled menu item along `path` when it is supplied. A disabled item, a
+separator, a submenu or a missing item returns an error without invoking it.
+
+```json
+{"id": 8, "method": "trays"}
+{"id": 9, "method": "trayMenu", "params": {"id": "player"}}
+{"id": 10, "method": "tray", "params": {"id": "player", "path": ["Playback", "Next"]}}
+```
+
 ### menu
 
 Chooses an item of the application menu by the labels along its path, as
@@ -272,10 +317,10 @@ the menu bar does, and answers once the item's `Click` returned:
 ```
 
 On Linux and Windows it chooses from the window's menu bar, which shows
-the application menu. The menus of the Dock and of tray icons, and open
-context menus, are left out: the system shows a context menu in a loop
-of its own, which the plugin cannot choose from on every platform, so
-don't open one with a right click through `input`. Test them with
+the application menu. Dock menus and open context menus are left out: the
+system shows a context menu in a loop of its own, which the plugin cannot
+choose from on every platform, so don't open one with a right click through
+`input`. Test them with
 [ui.Tester](../ui/testing.md), whose `RightClick` and `ChooseMenuItem`
 open and choose from the view's context menus.
 
@@ -450,10 +495,22 @@ Do not probe first with --help or --version. Only if the command is missing, ins
 Whoever opens the socket drives the app as its user would, and runs
 scripts in its pages: keep the plugin out of the builds you ship.
 `mygo-automation` is a client of the socket like any other: it adds no
-listener, and reaches only apps that listen. It is
-opt-in twice: an app links it only by importing it, which a build tag
-keeps to test builds, and listens only when `MYGO_AUTOMATION` is set.
-Builds without the inspector leave it out whatever they import.
+listener, and reaches only apps that listen. Importing the plugin enables
+automation in desktop builds with the inspector; release builds of
+`mygo build` (and `go build -tags mygo_noinspector`) leave it out
+whatever they import. Put the import behind a build tag if you ship
+builds that keep the inspector.
+
+Discovery records live in `mygo-automation` under
+`$XDG_RUNTIME_DIR` on Linux (the user cache if unset), `~/Library/Caches`
+on macOS and `%LOCALAPPDATA%` on Windows. Sockets live beside the records
+unless the path is too long on macOS or Linux, in which case only the
+socket moves to `/tmp/mygo-automation-<uid>`. On Unix both directories
+must belong to the user with mode `0700`, and the records have mode `0600`.
+On Windows, discovery rejects a directory that grants access beyond the
+current user, LocalSystem and Administrators. Only the app creates the
+directory. It removes its record on quit. Both `list` and `open --pid` check
+the PID and start time with the listener and discard stale records.
 
 The socket is the user's alone: on macOS and Linux it is made with mode
 `0600`, and on Windows, where a socket's file has no mode, it takes the

@@ -68,3 +68,7 @@ func launchedByDev() bool {
 	takeDevMarker()
 	return devLaunched.Load()
 }
+
+// startDevBrowser starts serving the app to browser tabs, which only the
+// builds of `mygo dev` do (devbrowser.go): nil in every other build.
+var startDevBrowser func()

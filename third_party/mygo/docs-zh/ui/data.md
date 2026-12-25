@@ -181,7 +181,65 @@ func todosView(st *ui.Store[Model]) {
 - **`Select(fn)`** 返回 `fn` 从值派生出的内容的记忆值，只有它变化时才唤醒读取者（`==` 不能比较的值用 `SelectFunc`）。`Get` 读取整个值并跟随；`Peek` 读取一次。
 - **在切片的 store 上用 `ui.ForStore`**，只要键不变就保留每一行，并把条目的 store 交给它。`Update` 改变一个条目时，它所在行的 store 唤醒读取了变化部分的绑定，行的其他部分都不运行。行自己的 `Update` 写入它的条目。（在 `st.Get` 上用 `ui.For` 把条目作为值显示，条目变化时重新创建它的行。）
 
+### 零值
+
+零值的 `ui.Store` 和零值的 `ui.Signal` 可以直接使用，持有零值，就像 `sync.Mutex` 一样。应用通过指针持有的模型可以把它们作为字段，测试中的结构体字面量（`&App{}`）就是一个可用的模型，既不需要构造函数，也不需要在首次使用时创建它们的访问器：
+
+```go
+type App struct {
+	todos ui.Store[[]Todo]
+	hover ui.Signal[bool]
+}
+
+a := &App{}
+ui.ForStore(&a.todos, todoID, todoRow)
+a.todos.Update(func(l *[]Todo) { *l = append(*l, t) })
+a.hover.Set(true)
+```
+
+零值 `Signal` 的每次 `Set` 都会唤醒它的读取者，与 `NewSignalFunc(v, nil)` 相同，值相等也一样：`Set` 相等的值时什么也不唤醒的，是 `NewSignal` 创建的信号，它用 `==` 比较（在每个信号的 `Set` 中比较会让每个应用都变大）。零值 `Store` 比较各部分的方式与 `NewStore` 创建的 store 相同。读取零值 store 不会向它写入任何东西；它的第一次 `Update` 或 `Field` 确定它的类型如何比较，与所有写入一样在 UI 的 goroutine 上进行。读取者和部分链接到 store 或信号的地址，所以两者在使用后都不能复制（`go vet` 会报告对 store 的复制，就像对 mutex 的复制）。通过指针持有包含它们的结构体。
+
+### 筛选、限制数量和排序的行
+
+在 store 切片的函数（筛选它的 `func() []Todo`）上用 `ui.ForStore`，每一行得到的是条目的只读副本，副本随列表变化，所以处理器必须按键找到条目，再通过 store 写入。`ui.Pick` 让行保持可写：它接受一个切片的 store，以及一个按显示顺序返回要显示的条目索引的函数，每一行的 store 就是该条目在 store 中自己的 store：
+
+```go
+open := ui.Pick(todos, func(l []Todo) []int {
+	var ix []int
+	for i, t := range l {
+		if !t.Done && (filter.Get() == "" || strings.Contains(t.Title, filter.Get())) {
+			ix = append(ix, i)
+		}
+	}
+	return ix[max(0, len(ix)-50):] // the newest 50
+})
+ui.ForStore(open, todoID, func(t *ui.Store[Todo]) {
+	ui.Text(t.Select(func(t *Todo) string { return t.Title }))
+	ui.Button("Done").OnClick(func() { t.Update(func(t *Todo) { t.Done = true }) })
+})
+```
+
+store 变化时，这个函数再次运行；它读取的信号和记忆值（上面的 `filter`）变化时也是如此，就像 `Watch` 的 compute 跟随它们一样。它只读取。选出的键保持原有顺序时，每一行的 store 比较它的条目，只唤醒变化的内容；否则像 `ForStore` 的行一样重新放置各行，保留键仍在的行。行自己的 `Update` 把它的条目移出选出的范围时（上面的 `Done`），会移除这一行。改变条目的 `Update` 会在整个切片上运行这个函数，所以这里一行的 `Update` 代价是 O(条目数)，而不是直接用在 store 上时的 O(1)。超出范围的索引被略去；键相同的条目，最先选出的那个生效。
+
 一部分如何判断自己变化了，取决于它的类型。不包含指针、切片、map、接口、通道或函数的类型（如上面的 `Todo`）用 `==` 比较（指向这种类型的指针按它指向的值比较），因此读取它在变化之前不花任何代价。其他部分（如模型本身）在每次到达它们的 `Update` 时都可能已经变化：它们的读取者会运行，而它们的 `Select` 只在值变化时才唤醒。通过行的 store 的 `Select` 读取行，而不是通过整个模型的，这样一行的变化只运行这一行的绑定。
+
+包含函数、切片或 map 的类型（例如提示条，它的按钮运行函数）可以用 `Equal` 方法自己说明何时变化，就像 `time.Time` 那样。store 中这种类型的部分，以及在它的列表上用 `ForStore` 得到的每一行，于是都用 `Equal` 比较，不再在每次 `Update` 时都算作已变化，因此改变一个条目的 `Update` 只运行那一行的绑定：
+
+```go
+type Toast struct {
+	ID      int
+	Text    string
+	Buttons []Button // each with a Title and a Run func
+}
+
+// Equal compares what a toast shows, not the funcs its buttons run.
+func (t Toast) Equal(o Toast) bool {
+	return t.ID == o.ID && t.Text == o.Text &&
+		slices.EqualFunc(t.Buttons, o.Buttons, func(a, b Button) bool { return a.Title == b.Title })
+}
+```
+
+方法是 `func (T) Equal(T) bool`（也可以定义在 `*T` 上），`T` 不能是指针：指针的 store 仍按原来的方式比较。`For`、`List`、`Table`、`Tree` 和 `GridView` 也用同一个方法判断同一键下的条目是否变化。`Equal` 忽略的内容仍会到达 store：行的 store 给出条目当前的样子，包括它的新函数，但不会为这些函数唤醒任何东西。`Equal` 把值与上次通知的值的浅拷贝比较，浅拷贝与它共享切片和 map，所以 `Update` 改变 `Equal` 读取的切片时，要替换这个切片（`t.Buttons = append(t.Buttons[:len(t.Buttons):len(t.Buttons)], b)`），而不是原地写入它的元素：那样的写入 `Equal` 在两边都会看到。
 
 ### 协调新数据
 
@@ -212,6 +270,19 @@ ui.Watch(selectedID.Get, func(id, prev string) {
 ```
 
 `compute` 读取未就绪的异步值时，`apply` 不运行：值到来后它才运行。`apply` 中创建的内容（`ui.OnCleanup`、记忆值、副作用）属于这次监视：在 `apply` 再次运行之前以及组件移除时销毁，`compute` 返回相等的值时保留。两者运行时窗口的 `ui.Current()` 都处于活动状态。对于 `==` 无法比较的值，用 `ui.WatchFunc(compute, apply, equal)`；`equal` 为 `nil` 时，每次 `compute` 运行都会运行 `apply`。
+
+**同时跟随多个值。** 如果 `apply` 只需要知道几个值中有一个变了（列表、悬停状态或窗口焦点变化后重新启动计时器），就在 `compute` 中读取全部这些值，返回 `struct{}` 并让 `equal` 为 `nil`，不必为它们的值定义一个可比较的结构体：
+
+```go
+ui.WatchFunc(func() struct{} {
+	keys.Get()   // a Select of the store
+	hover.Get()  // a signal
+	active.Get() // c.WindowActive()
+	return struct{}{}
+}, func(struct{}, struct{}) { restartClock() }, nil)
+```
+
+`compute` 只在它读取的内容变化后再次运行：信号在 `Set` 相等的值时不唤醒任何东西，记忆值和 `Select` 算出相同的值也不唤醒，所以 `apply` 运行的次数与使用结构体时相同，每批变化一次。在那里读取 store 的 `Select` 或记忆值，而不是它的 `Get`：类型无法用 `==` 比较的 store 每次 `Update` 都会唤醒。`apply` 需要这些值时，从 `compute` 返回它们（一个结构体，或一个值），并使用 `ui.Watch`。
 
 `ui.Effect(fn)` 在一步之中读取并行动，它读取的每个信号都会让它订阅：用于边读边做的工作，例如把一个值画到窗口之外的某处。它不可以写入信号；读取未就绪的异步值时，它在那里停下（只完成了一部分），值到来时再次运行。
 

@@ -1149,11 +1149,42 @@ func TestBackgroundThrottlingOff(handle uintptr, webView bool) (off bool, featur
 	}
 	settings := webkitWebViewGetSettings(web)
 	off = true
-	eachBackgroundFeature(func(f ptr) {
+	eachWebKitFeature(backgroundFeatures[:], func(f ptr) {
 		features++
 		off = off && !enabled(settings, f)
 	})
 	return off, features
+}
+
+// TestHighRefreshRate reports whether the page of a window, or of its web
+// view at index webView (or the window's own page when webView < 0), has
+// WebKitGTK's PreferPageRenderingUpdatesNear60FPS feature turned off, and
+// whether WebKitGTK exposes that feature.
+func TestHighRefreshRate(handle uintptr, webView int) (enabled, supported bool) {
+	w := windowByHandle(handle)
+	if w == nil {
+		return false, false
+	}
+	web := w.web
+	if webView >= 0 {
+		if webView >= len(w.webViews) {
+			return false, false
+		}
+		web = w.webViews[webView].web
+	}
+	if web == 0 {
+		return false, false
+	}
+	var isEnabled func(settings, f ptr) bool
+	if !bind(libWebKit, &isEnabled, "webkit_settings_get_feature_enabled") {
+		return false, false
+	}
+	settings := webkitWebViewGetSettings(web)
+	eachWebKitFeature([]string{highRefreshRateFeature}, func(f ptr) {
+		supported = true
+		enabled = !isEnabled(settings, f)
+	})
+	return enabled, supported
 }
 
 // TestMockCaptureDevices turns on a window's MediaStream and WebKit's
@@ -1614,4 +1645,36 @@ func TestHoveredTitleButtonColor(handle uintptr, name string) ([4]uint8, bool) {
 		return rgba, true
 	}
 	return [4]uint8{}, false
+}
+
+// TitleBarCompositor is what a hidden title bar's buttons depend on under
+// a Wayland compositor (titlebar.go).
+type TitleBarCompositor struct {
+	// PrefersServer reports a compositor besides KWin that prefers
+	// server-side decorations, and Tiles that it has shown no window of
+	// the app a window menu or minimizing, so that hidden title bars have
+	// no buttons.
+	PrefersServer, Tiles bool
+	// Capabilities are the window's GdkToplevelCapabilities, and Known
+	// reports that GTK has them (GTK 4.20) and the window is mapped.
+	Capabilities uint32
+	Known        bool
+	// Start and End are the window buttons of the desktop's layout.
+	Start, End string
+}
+
+// TestTitleBarCompositor tells what the window's compositor decides of its
+// hidden title bar's buttons.
+func TestTitleBarCompositor(handle uintptr) TitleBarCompositor {
+	w := windowByHandle(handle)
+	b := w.b
+	c := TitleBarCompositor{PrefersServer: b.prefersServerDecorations(), Tiles: b.compositorTiles()}
+	c.Start, c.End = buttonLayout()
+	if gdkToplevelGetCapabilities == nil {
+		bind(libGDK, &gdkToplevelGetCapabilities, "gdk_toplevel_get_capabilities")
+	}
+	if s := w.gdkSurface(); s != 0 && gdkToplevelGetCapabilities != nil && gtkWidgetGetMapped(w.win) {
+		c.Capabilities, c.Known = gdkToplevelGetCapabilities(s), true
+	}
+	return c
 }

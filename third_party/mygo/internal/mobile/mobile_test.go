@@ -80,6 +80,8 @@ type app struct {
 	files []string
 	// themes counts ThemeChanged.
 	themes atomic.Int32
+	// actions are the notification actions heard, "id action".
+	actions []string
 }
 
 func (a *app) Ready() { close(a.ready) }
@@ -118,6 +120,11 @@ func (a *app) HotkeyPressed(int)                                 {}
 func (a *app) NotificationClicked(string)                        {}
 func (a *app) MediaCommand(platform.MediaCommand, time.Duration) {}
 func (a *app) MemoryWarning()                                    {}
+func (a *app) NotificationAction(id, action string) {
+	a.mu.Lock()
+	a.actions = append(a.actions, id+" "+action)
+	a.mu.Unlock()
+}
 
 // startBackend runs a backend with a fake host, its loop on a goroutine of its
 // own, the main thread, and returns them once the app is ready.

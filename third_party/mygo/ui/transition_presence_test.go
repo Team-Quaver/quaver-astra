@@ -799,6 +799,53 @@ func TestTransitionFlipsWithItsAttachment(t *testing.T) {
 	}
 }
 
+// TestTransitionFlipReusedLayer checks that reopening a reused overlay layer
+// (PopoverBase) resets Transition.Flip mirroring so Enter starts from the
+// right side on repeated flipped opens and when switching back to unflipped.
+func TestTransitionFlipReusedLayer(t *testing.T) {
+	top, open := NewSignal(float32(150)), NewSignal(false)
+	var anchor, panel Element
+	tt := NewTester(func() {
+		anchor = ButtonBase().Label("anchor").Style(style.Dynamic(func() style.Attr {
+			return style.Of(style.Position(style.Absolute), style.Left(20), style.Top(top.Get()), style.Width(40), style.Height(20))
+		}))
+		PopoverBase(anchor, open, func(p Element) {
+			panel = p
+			tr := &Transition{Animation: Animation{Duration: time.Second, Ease: Linear}, Flip: true}
+			p.Style(style.Width(60), style.Height(60), Animate(tr),
+				style.Enter(style.Y(-8)), style.Exit(style.Y(-8)))
+		})
+	}, 200, 200)
+	for _, c := range []struct {
+		name string
+		top  float32
+		from float32
+	}{
+		{"above first", 150, 8},
+		{"above reopen", 150, 8},
+		{"below after flip", 20, -8},
+	} {
+		top.Set(c.top)
+		tt.Frame()
+		open.Set(true)
+		tt.Frame()
+		if y := tt.e.paintStyle(panel.node()).Pose.Y; !within(y, c.from, 0.2) {
+			t.Errorf("%s, it comes from %v, not %v", c.name, y, c.from)
+		}
+		untilRest(t, tt)
+		id := panel.node()
+		open.Set(false)
+		tt.Advance(484 * time.Millisecond)
+		if tt.e.n(id).flags&flagExiting == 0 {
+			t.Fatalf("%s, it does not leave", c.name)
+		}
+		if y := tt.e.paintStyle(id).Pose.Y; !within(y, c.from/2, 0.2) {
+			t.Errorf("%s, halfway out, it is at %v, not %v", c.name, y, c.from/2)
+		}
+		untilRest(t, tt)
+	}
+}
+
 // TestTransitionMatchesListRows checks an element of a Match in a row a
 // List makes as its items change, which it makes as it lays out, coming
 // from where the element of its Match showed in a row going: a download's

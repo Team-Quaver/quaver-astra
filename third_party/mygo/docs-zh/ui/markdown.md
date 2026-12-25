@@ -101,10 +101,16 @@ markdown.View(doc, nil).HighlightText(found)
 
 ## 链接、提及和图像
 
-默认情况下，指向 `http`、`https` 和 `mailto` 地址的链接在系统浏览器中打开，其他协议的链接（例如 `javascript:`）不做任何事。`OnLink` 改为处理每一次链接单击：
+默认情况下，`#anchor` 链接在视图内滚动，`http`、`https` 和 `mailto` 地址在系统浏览器中打开。其他链接（包括相对路径和 `javascript:` URL）不会触发任何操作。在 `OnLink` 中返回 `true` 表示自行处理或忽略链接，返回 `false` 则保留默认行为。下面的处理器在应用内打开指定的指南，其他链接交给视图处理。
 
 ```go
-opts.OnLink = func(url string) { openLink(url) }
+opts.OnLink = func(url string) bool {
+	if url != "guide.md" {
+		return false
+	}
+	showGuide()
+	return true
+}
 ```
 
 - `LinkColor` 按链接的目标（包括提及、引用和代码链接）为链接文本着色，返回 true 时代替 `Theme.Link`：
@@ -134,18 +140,11 @@ opts.LinkMenu = func(m *ui.Menu, url string) {
 
 ### 锚点
 
-没有设置 `OnLink` 时，指向 `#某个标题` 的链接把视图滚动到该 slug 的标题，脚注引用滚动到它的脚注。`Anchor` 让文档打开在某个标题处，就像文档阅读器打开 `guide.md#install`：它是一个函数（例如信号的 `Get`），返回带或不带 `#` 的 slug。和 GitHub 一样，slug 与前面某个标题相同的标题依次加上 `-1`、`-2` 等：第二个 `## Install` 是 `#install-1`。文档首次显示时、另一个文档替换它时，以及 `Anchor` 变化时，视图把该标题滚动到外围滚动容器的顶部；仍在流式传入的标题会在出现时滚动到。`ViewElement.ScrollToAnchor` 随时滚动到某个锚点，并报告文档中是否有它：
+当 `OnLink` 为 nil 或返回 `false` 时，单击 `#a-heading` 链接只会滚动当前视图，即使多个视图共用同一个 `*markdown.Options`。脚注引用始终直接滚动到对应的脚注，不调用 `OnLink`，并将焦点交给脚注旁的返回链接；激活返回链接会滚动回刚才的引用并恢复其键盘焦点，同一脚注有多处引用时也是如此。`Anchor` 让文档打开在某个标题处，就像文档阅读器打开 `guide.md#install`：它是一个函数（例如信号的 `Get`），返回带或不带 `#` 的 slug。和 GitHub 一样，slug 与前面某个标题相同的标题依次加上 `-1`、`-2` 等：第二个 `## Install` 是 `#install-1`。文档首次显示时、另一个文档替换它时，以及 `Anchor` 变化时，视图把该标题滚动到外围滚动容器的顶部；仍在流式传入的标题会在出现时滚动到。`ViewElement.ScrollToAnchor` 随时滚动到某个锚点，并报告文档中是否有它：
 
 ```go
 anchor := ui.NewSignal("#install")
 opts.Anchor = anchor.Get
-opts.OnLink = func(url string) {
-	if strings.HasPrefix(url, "#") {
-		anchor.Set(url)
-		return
-	}
-	openLink(url)
-}
 
 md := markdown.View(guide, &opts)
 // Later, from a table of contents:

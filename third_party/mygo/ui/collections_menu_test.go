@@ -137,7 +137,7 @@ func TestTableSortBy(t *testing.T) {
 				SortBy(by).Sort(first)
 		})
 	}, 500, 300)
-	header := func(title string) platform.AccessNode { return accessNode(t, tt.Access(), RoleColumnHeader, title) }
+	header := func(title string) platform.AccessNode { return accessNode(t, tt.accessTree(), RoleColumnHeader, title) }
 	check := func(step string, want []SortOrder, arrows ...string) {
 		t.Helper()
 		if !slices.Equal(by.Peek(), want) {
@@ -194,7 +194,7 @@ func TestListAsAGrid(t *testing.T) {
 			Box().Role(RoleCell).Label(fmt.Sprint("File ", i)).Children(func() { Textf("File %d", i) })
 		}).RowLabel(func(i int) string { return fmt.Sprint("File ", i) }).Role(RoleGrid).Label("Files")
 	}, 300, 300)
-	tree := tt.Access()
+	tree := tt.accessTree()
 	if g := accessNode(t, tree, RoleGrid, "Files"); g.Role != RoleGrid {
 		t.Errorf("the list: %+v", g)
 	}
@@ -205,14 +205,14 @@ func TestListAsAGrid(t *testing.T) {
 	// Back to a list: list items.
 	l.Role(RoleList)
 	tt.Frame()
-	accessNode(t, tt.Access(), RoleListItem, "File 1")
+	accessNode(t, tt.accessTree(), RoleListItem, "File 1")
 }
 
 // sortArrows returns the arrows the headers of a table show, each after
 // its place among the columns sorting when they show one: "▲", or "2 ▼".
 func sortArrows(tt *Tester) []string {
 	var out []string
-	for _, n := range tt.Access().Nodes {
+	for _, n := range tt.accessTree().Nodes {
 		if n.Role != RoleColumnHeader {
 			continue
 		}

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/internal/uihook"
 	_ "github.com/egoist/mygo/locales/zh-Hans"
 	"github.com/egoist/mygo/ui"
 )
@@ -67,7 +68,7 @@ func click(t *testing.T, tt *ui.Tester, label string) {
 // chosen returns the title of the row chosen, as assistive technology
 // reads it.
 func chosen(tt *ui.Tester) string {
-	for _, n := range tt.Access().Nodes {
+	for _, n := range uihook.AccessTree(tt).Nodes {
 		if n.Role == ui.RoleListItem && n.States&platform.AccessSelected != 0 {
 			return n.Label
 		}
@@ -386,7 +387,7 @@ func TestActiveDescendant(t *testing.T) {
 	_, tt, _ := paletteTest(items)
 	click(t, tt, "Open palette")
 	focusLabel := func() string {
-		tree := tt.Access()
+		tree := uihook.AccessTree(tt)
 		for _, n := range tree.Nodes {
 			if n.ID == tree.Focus {
 				return n.Label
@@ -402,7 +403,7 @@ func TestActiveDescendant(t *testing.T) {
 		t.Fatalf("after Down, assistive technology's focus is on %q", got)
 	}
 	var field, list platform.AccessNode
-	for _, n := range tt.Access().Nodes {
+	for _, n := range uihook.AccessTree(tt).Nodes {
 		switch {
 		case n.Role == ui.RoleComboBox:
 			field = n

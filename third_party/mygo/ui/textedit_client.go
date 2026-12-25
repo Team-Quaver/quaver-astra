@@ -217,8 +217,13 @@ func (ed *textEdit) UnmarkText() {
 }
 
 // SetTextSelection moves the selection, as an on-screen keyboard's cursor
-// does.
+// does. The selection it has already keeps what is composed, as Android's
+// setSelection keeps the composing span: a keyboard that sets it between
+// the results of voice input replaces them rather than following them.
 func (ed *textEdit) SetTextSelection(r TextInputRange) {
+	if ed.composing != "" && platform.NormalizeTextRange(r) == ed.Selection().Range {
+		return
+	}
 	ed.commitComposition()
 	ed.tx = false
 	r = platform.NormalizeTextRange(r)

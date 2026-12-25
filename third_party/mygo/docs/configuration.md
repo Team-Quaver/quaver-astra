@@ -85,6 +85,7 @@ Each file association has:
 | `name` | what the files are: `"Markdown Document"` |
 | `mimeType` | their MIME type, by which Linux identifies files; the app defines an unregistered one (`x-`), and without one `application/x-<app>-<ext>` |
 | `role` | `Editor` (the default) or `Viewer`, on macOS |
+| `platforms` | the build platforms that register the association: `darwin`, `windows`, `linux`, `ios` or `android`; omitted or empty means every platform |
 
 ## i18n
 
@@ -125,7 +126,7 @@ Signed [auto-updates](updates.md). `publicKey` and one of `github` and
 | `entitlements` | | a property list of entitlements to sign the app with |
 | `provisioningProfile` | | a profile embedded as `Contents/embedded.provisionprofile` before signing; must match the app's identifier, entitlements and signing identity; cannot be used with ad-hoc signing. See [provisioning profiles](distribution.md#provisioning-profiles) |
 | `helperEntitlements` | | property lists of entitlements for code among the resources, by its path there, e.g. `{ "bin/server": "server.entitlements.plist" }`; other code keeps the entitlements it is signed with. See [helper executables](distribution.md#helper-executables) |
-| `extensions` | | prebuilt app extensions, as a share extension, each `path`, its `.appex`, signed with its own entitlements: copied into `Contents/PlugIns/` and signed with the app's identity, keeping those entitlements; `mygo dev` leaves them out. See [app extensions](distribution.md#app-extensions) |
+| `extensions` | | prebuilt app extensions and system extensions, as a share extension or a Network Extension's content filter, each `path`, its `.appex` or `.systemextension`, signed with its own entitlements: copied into `Contents/PlugIns/` (an `.appex`) or `Contents/Library/SystemExtensions/` (a `.systemextension`) and signed with the app's identity, keeping those entitlements and its profile; `mygo dev` leaves them out. See [app extensions](distribution.md#app-extensions) and [system extensions](distribution.md#system-extensions) |
 | `infoPlist` | | keys added to the app's `Info.plist`, replacing MyGo's, e.g. `NSCameraUsageDescription` |
 | `dmgTitle` | `name` | the volume name of the disk image |
 | `formats` | `["dmg"]` | what `mygo build` packages the app in: `dmg`, a disk image, and `pkg`, an installer package (see [the installer package](distribution.md#the-installer-package)) |
@@ -159,7 +160,7 @@ See [Windows](distribution.md#windows).
 | `depends` | | packages the app needs besides GTK and WebKitGTK, by package format (`deb`, `rpm` and `arch`), or as a list of Debian packages mapped to the Arch Linux and RPM packages MyGo knows |
 | `webview` | `true` | `false` for an app that shows no web page, as one of native UI: the Debian and RPM packages and the PKGBUILD depend on GTK alone, and install.sh and `mygo doctor` do not ask for WebKitGTK |
 | `command` | none | a command that runs the app, or a list of names, as `["my-app", "ma"]`, which adds a short one: `/usr/bin/<command>` from the Debian and RPM packages and the PKGBUILD, `~/.local/bin/<command>` from install.sh, for each |
-| `formats` | `["deb", "rpm", "pkgbuild"]` | the packages `mygo build` writes, of `deb`, `rpm` and `pkgbuild`; the archive with install.sh is always written, as install.sh updates the app from it and the PKGBUILD packages it, so `[]` writes it alone |
+| `formats` | `["deb", "rpm", "pkgbuild"]` | the packages `mygo build` writes, of `deb`, `rpm`, `pkgbuild` and `appimage` (the [AppImage](distribution.md#appimage), whose runtime `mygo build` downloads); the archive with install.sh is always written, as install.sh updates the app from it and the PKGBUILD packages it, so `[]` writes it alone |
 
 See [Linux](distribution.md#linux).
 

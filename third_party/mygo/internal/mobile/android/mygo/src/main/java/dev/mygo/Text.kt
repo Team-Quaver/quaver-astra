@@ -4,8 +4,10 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.fonts.FontStyle
 import android.graphics.fonts.SystemFonts
@@ -30,9 +32,27 @@ object Text {
     private val faces = HashMap<String, Typeface>()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
     private val bounds = Rect()
+    private val inkPath = Path()
+    private val ink = RectF()
     private var bitmap: Bitmap? = null
     private var canvas: Canvas? = null
     private var pixelBuf: ByteBuffer? = null
+
+    // The largest width and height the reused bitmap grows to: a larger
+    // run draws into a bitmap of its own, let go of at once, so that one
+    // large glyph does not keep megabytes for the app's life.
+    private const val MAX_SCRATCH = 256
+
+    /** Lets go of the scratch bitmap and the typefaces looked up, which
+     * the next text makes again, as the system runs short of memory. */
+    @Synchronized
+    fun trim() {
+        bitmap?.recycle()
+        bitmap = null
+        canvas = null
+        pixelBuf = null
+        faces.clear()
+    }
 
     private val systemMono: Typeface by lazy {
         if (isMonospaced(Typeface.MONOSPACE)) return@lazy Typeface.MONOSPACE
@@ -145,8 +165,8 @@ object Text {
         val r = TextMetricsReply()
         r.ascent = -m.ascent.toDouble()
         r.descent = m.descent.toDouble()
-        p.getTextBounds("x", 0, 1, bounds)
-        r.xHeight = -bounds.top.toDouble()
+        r.xHeight = inkTop(p, "x")
+        r.capHeight = inkTop(p, "H")
         if (Build.VERSION.SDK_INT >= 29) {
             r.underlinePosition = p.underlinePosition.toDouble()
             r.underlineThickness = p.underlineThickness.toDouble()
@@ -157,6 +177,15 @@ object Text {
             r.strikePosition = r.xHeight / 2
         }
         return r
+    }
+
+    // How high a glyph's outline reaches above the baseline, unrounded,
+    // as getTextBounds's whole pixels are not.
+    private fun inkTop(p: Paint, s: String): Double {
+        inkPath.reset()
+        p.getTextPath(s, 0, s.length, 0f, 0f, inkPath)
+        inkPath.computeBounds(ink, true)
+        return -ink.top.toDouble()
     }
 
     @Synchronized
@@ -237,71 +266,86 @@ object Text {
         var w = right - left
         val h = bottom - top
         if (w <= 2 * pad || h <= 2 * pad || w > 2048 || h > 2048) return r
-        var bm = bitmap
-        if (bm == null || bm.width < w || bm.height < h) {
-            bm?.recycle()
-            bm = Bitmap.createBitmap(maxOf(w, bm?.width ?: 0, 64), maxOf(h, bm?.height ?: 0, 64), Bitmap.Config.ARGB_8888)
-            bitmap = bm
-            canvas = Canvas(bm)
-            if (pixelBuf == null || pixelBuf!!.capacity() < bm.byteCount) {
-                pixelBuf = ByteBuffer.allocate(bm.byteCount)
-            }
-        }
-        val cv = canvas!!
-        cv.save()
-        cv.clipRect(0, 0, w, h)
-        cv.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-        cv.translate((c.dx - left).toFloat(), (-top).toFloat())
-        cv.scale(s.toFloat(), s.toFloat())
-        if (run) cv.drawTextRun(t, start, end, 0, t.length, 0f, 0f, c.rtl, p) else cv.drawText(t, 0f, 0f, p)
-        cv.restore()
-        val buf = pixelBuf!!
-        buf.clear()
-        bm.copyPixelsToBuffer(buf)
-        val px = buf.array()
-        val stride = bm.width * 4
-        // A run's box holds its whole word's room: only the columns it
-        // inked are kept, with the pad around them.
-        var x0 = 0
-        if (run) {
-            var lo = w
-            var hi = -1
-            for (y in 0 until h) for (x in 0 until w) {
-                if (px[y * stride + x * 4 + 3].toInt() != 0) {
-                    if (x < lo) lo = x
-                    if (x > hi) hi = x
+        val reuse = w <= MAX_SCRATCH && h <= MAX_SCRATCH
+        val bm: Bitmap
+        val cv: Canvas
+        val buf: ByteBuffer
+        if (reuse) {
+            var b = bitmap
+            if (b == null || b.width < w || b.height < h) {
+                b?.recycle()
+                b = Bitmap.createBitmap(maxOf(w, b?.width ?: 0, 64), maxOf(h, b?.height ?: 0, 64), Bitmap.Config.ARGB_8888)
+                bitmap = b
+                canvas = Canvas(b)
+                if (pixelBuf == null || pixelBuf!!.capacity() < b.byteCount) {
+                    pixelBuf = ByteBuffer.allocate(b.byteCount)
                 }
             }
-            if (hi < 0) return r
-            x0 = maxOf(lo - pad, 0)
-            w = minOf(hi + pad + 1, w) - x0
-            left += x0
-        }
-        // White text is as covered as it is opaque; other colors are an
-        // emoji's.
-        var color = false
-        loop@ for (y in 0 until h) for (x in 0 until w) {
-            val i = y * stride + (x0 + x) * 4
-            val a = px[i + 3].toInt() and 0xff
-            if (a > 32) {
-                val lim = a - 24
-                if ((px[i].toInt() and 0xff) < lim || (px[i + 1].toInt() and 0xff) < lim || (px[i + 2].toInt() and 0xff) < lim) {
-                    color = true
-                    break@loop
-                }
-            }
-        }
-        r.left = left.toLong()
-        r.top = top.toLong()
-        r.width = w.toLong()
-        r.height = h.toLong()
-        r.color = color
-        r.pixels = if (color) {
-            ByteArray(w * h * 4).also { out -> for (y in 0 until h) System.arraycopy(px, y * stride + x0 * 4, out, y * w * 4, w * 4) }
+            bm = b!!
+            cv = canvas!!
+            buf = pixelBuf!!
         } else {
-            ByteArray(w * h) { k -> px[(k / w) * stride + (x0 + k % w) * 4 + 3] }
+            bm = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            cv = Canvas(bm)
+            buf = ByteBuffer.allocate(bm.byteCount)
         }
-        return r
+        try {
+            cv.save()
+            cv.clipRect(0, 0, w, h)
+            cv.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+            cv.translate((c.dx - left).toFloat(), (-top).toFloat())
+            cv.scale(s.toFloat(), s.toFloat())
+            if (run) cv.drawTextRun(t, start, end, 0, t.length, 0f, 0f, c.rtl, p) else cv.drawText(t, 0f, 0f, p)
+            cv.restore()
+            buf.clear()
+            bm.copyPixelsToBuffer(buf)
+            val px = buf.array()
+            val stride = bm.width * 4
+            // A run's box holds its whole word's room: only the columns it
+            // inked are kept, with the pad around them.
+            var x0 = 0
+            if (run) {
+                var lo = w
+                var hi = -1
+                for (y in 0 until h) for (x in 0 until w) {
+                    if (px[y * stride + x * 4 + 3].toInt() != 0) {
+                        if (x < lo) lo = x
+                        if (x > hi) hi = x
+                    }
+                }
+                if (hi < 0) return r
+                x0 = maxOf(lo - pad, 0)
+                w = minOf(hi + pad + 1, w) - x0
+                left += x0
+            }
+            // White text is as covered as it is opaque; other colors are an
+            // emoji's.
+            var color = false
+            loop@ for (y in 0 until h) for (x in 0 until w) {
+                val i = y * stride + (x0 + x) * 4
+                val a = px[i + 3].toInt() and 0xff
+                if (a > 32) {
+                    val lim = a - 24
+                    if ((px[i].toInt() and 0xff) < lim || (px[i + 1].toInt() and 0xff) < lim || (px[i + 2].toInt() and 0xff) < lim) {
+                        color = true
+                        break@loop
+                    }
+                }
+            }
+            r.left = left.toLong()
+            r.top = top.toLong()
+            r.width = w.toLong()
+            r.height = h.toLong()
+            r.color = color
+            r.pixels = if (color) {
+                ByteArray(w * h * 4).also { out -> for (y in 0 until h) System.arraycopy(px, y * stride + x0 * 4, out, y * w * 4, w * 4) }
+            } else {
+                ByteArray(w * h) { k -> px[(k / w) * stride + (x0 + k % w) * 4 + 3] }
+            }
+            return r
+        } finally {
+            if (!reuse) bm.recycle()
+        }
     }
 
     @Synchronized

@@ -362,3 +362,107 @@ func TestNotificationsInOrder(t *testing.T) {
 		t.Errorf("notifications %q, want %q", ids, want)
 	}
 }
+
+// TestNotificationAction: a tap of an action reaches the notification's
+// OnAction, then App.OnNotificationAction with the notification's ID, and
+// is no click. The notification is gone: its Close removes nothing, not a
+// notification shown since with its ID either.
+func TestNotificationAction(t *testing.T) {
+	var got []string
+	off := App.OnNotificationAction(func(id, action string) { got = append(got, "app "+id+" "+action) })
+	defer off()
+	offClick := App.OnNotificationClick(func(id string) { got = append(got, "app click "+id) })
+	defer offClick()
+	n := showNotification(t, NotificationOptions{ID: "mail/7", Title: "Ada", Actions: []NotificationAction{
+		{ID: "read", Title: "Mark as read"},
+		{ID: "open", Title: "Open", Foreground: true},
+	}})
+	n.OnAction(func(action string) { got = append(got, "notification "+action) })
+	n.OnClick(func() { got = append(got, "notification click") })
+	onMain(func() { fb.ClickNotificationAction("mail/7", "read") })
+	if want := []string{"notification read", "app mail/7 read"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if fb.Notification("mail/7") != nil {
+		t.Error("the notification stayed after its action")
+	}
+	notifications.Lock()
+	_, held := notifications.byID["mail/7"]
+	notifications.Unlock()
+	if held {
+		t.Error("the core still holds the notification after its action")
+	}
+
+	// A notification shown since with the ID stays when the old one closes.
+	again := showNotification(t, NotificationOptions{ID: "mail/7", Title: "Ada again"})
+	n.Close()
+	if got := fb.Notification("mail/7"); got == nil || got.Title != "Ada again" {
+		t.Errorf("after the acted-on notification closed, shown = %v, want the new one", got)
+	}
+	again.Close()
+
+	// One of an earlier run reaches App.OnNotificationAction alone.
+	got = nil
+	onMain(func() { fb.ClickNotificationAction("mail/earlier-run", "open") })
+	if want := []string{"app mail/earlier-run open"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// TestNotificationActionsShown: Show gives the backend the actions, in
+// their order, with their options.
+func TestNotificationActionsShown(t *testing.T) {
+	actions := []NotificationAction{
+		{ID: "read", Title: "Mark as read"},
+		{ID: "reply", Title: "Reply", Foreground: true},
+		{ID: "delete", Title: "Delete", Destructive: true},
+	}
+	showNotification(t, NotificationOptions{ID: "actions-shown", Actions: actions})
+	shown := fb.Notification("actions-shown")
+	if shown == nil {
+		t.Fatal("not shown")
+	}
+	want := []platform.NotificationAction{
+		{ID: "read", Title: "Mark as read"},
+		{ID: "reply", Title: "Reply", Foreground: true},
+		{ID: "delete", Title: "Delete", Destructive: true},
+	}
+	if !slices.Equal(shown.Actions, want) {
+		t.Errorf("shown actions %+v, want %+v", shown.Actions, want)
+	}
+	showNotification(t, NotificationOptions{ID: "no-actions"})
+	if a := fb.Notification("no-actions").Actions; a != nil {
+		t.Errorf("a notification without actions has %+v", a)
+	}
+}
+
+// TestNewNotificationActions: NewNotification copies the actions, leaves
+// out those without an ID or Title and those whose ID an earlier one has,
+// and keeps the first 3 of the rest.
+func TestNewNotificationActions(t *testing.T) {
+	actions := []NotificationAction{
+		{ID: "a", Title: "A"},
+		{ID: "", Title: "No ID"},
+		{ID: "no-title"},
+		{ID: "a", Title: "A again"},
+		{ID: "b", Title: "B", Foreground: true},
+		{ID: "c", Title: "C", Destructive: true},
+		{ID: "d", Title: "D"},
+	}
+	n := NewNotification(NotificationOptions{Actions: actions})
+	want := []NotificationAction{
+		{ID: "a", Title: "A"},
+		{ID: "b", Title: "B", Foreground: true},
+		{ID: "c", Title: "C", Destructive: true},
+	}
+	if !slices.Equal(n.opts.Actions, want) {
+		t.Errorf("actions %+v, want %+v", n.opts.Actions, want)
+	}
+	actions[0].Title = "changed"
+	if n.opts.Actions[0].Title != "A" {
+		t.Error("NewNotification did not copy the actions")
+	}
+	if n := NewNotification(NotificationOptions{}); n.opts.Actions != nil {
+		t.Errorf("no actions became %+v", n.opts.Actions)
+	}
+}

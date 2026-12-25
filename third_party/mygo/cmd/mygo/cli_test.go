@@ -468,7 +468,7 @@ func main() {
 
 func TestPackageFlags(t *testing.T) {
 	c := &Config{Name: "Bob's App", Version: "1.0.0", Identifier: "com.example.bob", URLSchemes: []string{"bob", "bob-dev"}}
-	got := packageFlags(c)
+	got := packageFlags(c, "")
 	want := ` -X "github.com/egoist/mygo.packageName=Bob's App" -X github.com/egoist/mygo.packageVersion=1.0.0` +
 		` -X github.com/egoist/mygo.packageIdentifier=com.example.bob -X github.com/egoist/mygo.packageURLSchemes=bob,bob-dev`
 	if got != want {
@@ -916,7 +916,7 @@ func TestBuildVersion(t *testing.T) {
 			t.Errorf("setVersion(%q) took it", bad)
 		}
 	}
-	if got := packageFlags(c); !strings.Contains(got, "packageVersion=1.3.0-beta.1") {
+	if got := packageFlags(c, ""); !strings.Contains(got, "packageVersion=1.3.0-beta.1") {
 		t.Errorf("the version is not linked in: %s", got)
 	}
 	// The tag prefix of the updates, in place of v.

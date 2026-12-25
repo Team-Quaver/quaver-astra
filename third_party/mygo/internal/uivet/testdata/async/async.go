@@ -44,6 +44,10 @@ func (a *app) view() {
 			go func() {
 				ui.Refresh(user) // want `ui.Refresh in a goroutine`
 			}()
+			ui.RefreshCoalesced(user) // want `ui.RefreshCoalesced in a view's body fetches again`
+			go func() {
+				ui.RefreshCoalesced(user) // want `ui.RefreshCoalesced in a goroutine`
+			}()
 			ui.Button("Load").OnClick(func() {
 				ui.NewAsync(a.id.Get, fetchUser) // want `ui.NewAsync made in an event handler panics`
 			})

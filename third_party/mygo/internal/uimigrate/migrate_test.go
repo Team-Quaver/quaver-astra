@@ -502,6 +502,17 @@ func TestOtherCode(t *testing.T) {
 				"\tname := ui.Text(\"x\")\n\tcut, moving := name.Truncated(), name.Transitioning()\n\tvar shown = name.Truncated()\n" +
 				"\tui.Text(func() string {\n\t\tif cut.Get() || moving.Get() || shown.Peek() {\n\t\t\treturn \"…\"\n\t\t}\n\t\treturn \"\"\n\t})\n}\n",
 		},
+		{
+			// Calls of ui's generic functions with their type arguments
+			// written out, one or several, are left as they are.
+			name: "explicit type arguments",
+			src: "package app\n\nimport (\n\t\"context\"\n\n\t\"github.com/egoist/mygo/ui\"\n)\n\n" +
+				"func load(ctx context.Context, q string) ([]string, error) { return nil, nil }\n\n" +
+				"func view(c *ui.Context, q *ui.Signal[string]) {\n\tn := ui.NewMemo[int](func() int { return len(q.Get()) })\n" +
+				"\tres := ui.NewAsync[string, []string](q.Get, load)\n\tui.Text(c, \"x\")\n\t_, _ = n, res\n}\n",
+			want: []string{"func view(q *ui.Signal[string]) {", "ui.NewMemo[int](func() int", "res := ui.NewAsync[string, []string](q.Get, load)", `ui.Text("x")`},
+			not:  []string{"TODO"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := File("app.go", []byte(tc.src))

@@ -107,7 +107,7 @@ func (t *iosToolchain) buildApp(ctx context.Context, c, dc *Config, tk *task, op
 		return "", err
 	}
 	lib := filepath.Join(work, "libapp.a")
-	ldflags := "-s -w" + packageFlags(dc)
+	ldflags := "-s -w" + packageFlags(dc, "ios")
 	if !opts.debug {
 		ldflags += " -X github.com/egoist/mygo.production=1"
 	}
@@ -172,7 +172,7 @@ func (t *iosToolchain) buildApp(ctx context.Context, c, dc *Config, tk *task, op
 		noteSwiftCompiled(host, t.target, hostObject)
 	}
 	tk.set("linking")
-	link := []string{"--sdk", t.sdkName, "swiftc", "-target", t.target, "-sdk", t.sdk, hostObject, lib, "-o", filepath.Join(bundle, exe), "-Xlinker", "-dead_strip", "-lresolv"}
+	link := []string{"--sdk", t.sdkName, "swiftc", "-target", t.target, "-sdk", t.sdk, hostObject, lib, "-o", filepath.Join(bundle, exe), "-Xlinker", "-rpath", "-Xlinker", "@executable_path/Frameworks", "-Xlinker", "-dead_strip", "-lresolv"}
 	link = append(link, frameworks...)
 	if t.simulator {
 		flags, err := plugins.simulatorEntitlements(work, dc.Identifier)
@@ -190,7 +190,25 @@ func (t *iosToolchain) buildApp(ctx context.Context, c, dc *Config, tk *task, op
 	}
 
 	tk.set("bundling")
-	res, err := dc.appResources("ios", t.goarch)
+	targetPrefix := "ios"
+	if t.simulator {
+		targetPrefix = "ios-simulator"
+	}
+	iosNatives, err := dc.nativesForTarget("ios", t.goarch, targetPrefix)
+	if err != nil {
+		return "", err
+	}
+	var otherNatives []source
+	for _, n := range iosNatives {
+		if strings.HasSuffix(n.name, ".dylib") {
+			if err := t.stageIOSDylibFramework(dc, bundle, n.name, n.path); err != nil {
+				return "", err
+			}
+			continue
+		}
+		otherNatives = append(otherNatives, n)
+	}
+	res, err := dc.resourcesWith("ios", t.goarch, otherNatives, reservedNames(dc, "ios")...)
 	if err != nil {
 		return "", err
 	}
@@ -238,6 +256,48 @@ func (t *iosToolchain) buildApp(ctx context.Context, c, dc *Config, tk *task, op
 		return "", err
 	}
 	return bundle, nil
+}
+
+// stageIOSDylibFramework wraps a plugin's dynamic library as an iOS
+// .framework inside bundle/Frameworks/ (App Store validation rejects bare
+// .dylib files in Frameworks/). signFrameworks then signs every .framework
+// with the app.
+func (t *iosToolchain) stageIOSDylibFramework(c *Config, bundle, name, src string) error {
+	stem := strings.TrimSuffix(filepath.Base(name), ".dylib")
+	fwDir := filepath.Join(bundle, "Frameworks", stem+".framework")
+	if err := os.MkdirAll(fwDir, 0o755); err != nil {
+		return err
+	}
+	dst := filepath.Join(fwDir, stem)
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return fmt.Errorf("read iOS native library %s: %w", name, err)
+	}
+	if err := os.WriteFile(dst, data, 0o755); err != nil {
+		return fmt.Errorf("write iOS framework binary %s: %w", stem, err)
+	}
+	if out, err := exec.Command("install_name_tool", "-id", "@rpath/"+stem+".framework/"+stem, dst).CombinedOutput(); err != nil {
+		return fmt.Errorf("install_name_tool %s: %v\n%s", stem, err, bytes.TrimSpace(out))
+	}
+	platform := "iPhoneOS"
+	if t.simulator {
+		platform = "iPhoneSimulator"
+	}
+	fwInfo := map[string]any{
+		"CFBundleIdentifier":            c.Identifier + "." + stem,
+		"CFBundleExecutable":            stem,
+		"CFBundleName":                  stem,
+		"CFBundlePackageType":           "FMWK",
+		"CFBundleShortVersionString":    "1.0",
+		"CFBundleVersion":               "1",
+		"CFBundleInfoDictionaryVersion": "6.0",
+		"CFBundleSupportedPlatforms":    []any{platform},
+		"MinimumOSVersion":              t.minimumVersion,
+	}
+	if err := os.WriteFile(filepath.Join(fwDir, "Info.plist"), plistBytes(fwInfo), 0o644); err != nil {
+		return fmt.Errorf("write iOS framework Info.plist %s: %w", stem, err)
+	}
+	return nil
 }
 
 // infoPlist is the app's Info.plist, with the keys of the build that App
@@ -329,7 +389,7 @@ func (t *iosToolchain) infoPlist(c *Config, exe string) (map[string]any, error) 
 // when the app defines the MIME type and imported otherwise.
 func iosDocumentTypes(c *Config, systemType func(ext string) string) (docs, exported, imported []any) {
 	for _, fa := range c.FileAssociations {
-		if len(fa.Ext) == 0 {
+		if len(fa.Ext) == 0 || !fa.appliesTo("ios") {
 			continue
 		}
 		role := fa.Role

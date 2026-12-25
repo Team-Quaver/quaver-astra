@@ -1,6 +1,11 @@
 package reactive
 
-import "testing"
+import (
+	"runtime/debug"
+	"slices"
+	"strings"
+	"testing"
+)
 
 // A branch made by a watch's apply, as a Show's, is a component's body:
 // a read there is reported as untracked, as at the top.
@@ -77,6 +82,52 @@ func TestDisposeSurvivesChildCleanupPanic(t *testing.T) {
 	}
 	if len(ran) != 2 || ran[0] != "a" || ran[1] != "parent" {
 		t.Errorf("cleanups ran %v, want [a parent]", ran)
+	}
+}
+
+// failsToClose is a cleanup that panics, by a name to find in a stack.
+//
+//go:noinline
+func failsToClose() { panic("boom") }
+
+// What recovers the panic of a cleanup finds the cleanup in the stack,
+// whatever is left to dispose: siblings, cleanups, and the owners around.
+func TestCleanupPanicKeepsItsStack(t *testing.T) {
+	parent := NewRoot()
+	var ran []string
+	left := func(name string) {
+		OnCleanup(func() {
+			ran = append(ran, name)
+			panic(name) // dropped: the first goes on
+		})
+	}
+	parent.Run(func() {
+		left("parent")
+		NewOwner().Run(func() { left("before") })
+		NewOwner().Run(func() {
+			left("beside")
+			OnCleanup(failsToClose)
+		})
+	})
+	func() {
+		defer func() {
+			if r := recover(); r != "boom" {
+				t.Errorf("recovered %v, want boom", r)
+			}
+			if stack := string(debug.Stack()); !strings.Contains(stack, "failsToClose") {
+				t.Errorf("the stack does not say which cleanup panicked:\n%s", stack)
+			}
+		}()
+		parent.Dispose()
+	}()
+	if want := []string{"beside", "before", "parent"}; !slices.Equal(ran, want) {
+		t.Errorf("cleanups ran %v, want %v", ran, want)
+	}
+	if !parent.disposed || len(parent.owned) != 0 || len(parent.cleanups) != 0 {
+		t.Errorf("the parent is left disposed %v, owning %d, with %d cleanups", parent.disposed, len(parent.owned), len(parent.cleanups))
+	}
+	if rt.owner != nil || rt.untracked {
+		t.Error("the disposal's scope lasts after it")
 	}
 }
 

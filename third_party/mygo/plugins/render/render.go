@@ -28,6 +28,7 @@ package render
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"image"
@@ -255,9 +256,18 @@ func (f *funcSink) frame(i int, pix []byte) error {
 func (f *funcSink) close() error { return nil }
 func (f *funcSink) abort()       {}
 
-// bgraToRGBA copies BGRA pixels into RGBA ones.
+// bgraToRGBA copies BGRA pixels into RGBA ones using 64-bit SWAR (2 pixels/iter).
 func bgraToRGBA(dst, src []byte) {
-	for i := 0; i+3 < len(src) && i+3 < len(dst); i += 4 {
+	n := min(len(src), len(dst)) &^ 3
+	i := 0
+	for ; i+8 <= n; i += 8 {
+		v := binary.LittleEndian.Uint64(src[i:])
+		swapped := (v & 0xFF00FF00FF00FF00) |
+			((v & 0x00FF000000FF0000) >> 16) |
+			((v & 0x000000FF000000FF) << 16)
+		binary.LittleEndian.PutUint64(dst[i:], swapped)
+	}
+	for ; i+4 <= n; i += 4 {
 		dst[i], dst[i+1], dst[i+2], dst[i+3] = src[i+2], src[i+1], src[i], src[i+3]
 	}
 }
@@ -313,6 +323,12 @@ type drawer interface {
 	// name names the renderer, as "Metal (Apple M2)".
 	name() string
 	release()
+}
+
+// pipelinedDrawer is an optional double-buffered drawer whose previous frame's
+// pixels remain readable via pixelsPrev after submitting the next frame.
+type pipelinedDrawer interface {
+	pixelsPrev() ([]byte, error)
 }
 
 // newDrawer returns the drawer o asks for, of frames of w×h pixels.
@@ -570,6 +586,7 @@ func run(ctx context.Context, comp Composition, o Options, open func(*session, d
 	// prev is the frame drawn last, whose pixels are not written yet, or
 	// -1.
 	prev := -1
+	pipe, _ := raw.(pipelinedDrawer)
 	for i := from; i < to; i++ {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -613,10 +630,28 @@ func run(ctx context.Context, comp Composition, o Options, open func(*session, d
 			prev = i
 			continue
 		}
+		// Double-buffered drawers submit frame i before reading prev so the
+		// GPU draws frame i while the CPU reads and encodes prev.
+		submitted := false
+		if pipe != nil && !held && !s.current {
+			if err := s.drawn(d, sc); err != nil {
+				return err
+			}
+			submitted = true
+		}
 		// The GPU draws the frame before while this one built: its pixels
 		// first, then this one's drawing.
 		if prev >= 0 {
-			if err := writePixels(d, out, prev); err != nil {
+			var pix []byte
+			if submitted {
+				pix, err = pipe.pixelsPrev()
+			} else {
+				pix, err = d.pixels()
+			}
+			if err != nil {
+				return err
+			}
+			if err := out.frame(prev, pix); err != nil {
 				return err
 			}
 			report(prev)
@@ -631,8 +666,10 @@ func run(ctx context.Context, comp Composition, o Options, open func(*session, d
 		}
 		// A frame showing what the one before showed is not drawn again:
 		// its pixels are those read.
-		if err := s.drawn(d, sc); err != nil {
-			return err
+		if !submitted {
+			if err := s.drawn(d, sc); err != nil {
+				return err
+			}
 		}
 		prev = i
 	}

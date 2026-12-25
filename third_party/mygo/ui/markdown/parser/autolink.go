@@ -270,7 +270,10 @@ func (ip *inlineParser) splitEmails(c int32) {
 
 // findEmail finds the first email address in data, as cmark-gfm does:
 // its bytes, and whether its link needs mailto: (not when written with
-// mailto: or xmpp:).
+// mailto: or xmpp:). Unlike cmark-gfm, whose links GitHub then drops or
+// sends nowhere, the address starts at its mailto: or xmpp: (not with
+// the text before it), needs something before its @, and a second @
+// starts a new one that needs mailto: again.
 func findEmail(data string) (a, b int, mailto, ok bool) {
 	offset := 0
 	for offset < len(data) {
@@ -279,8 +282,8 @@ func findEmail(data string) (a, b int, mailto, ok bool) {
 			return
 		}
 		maxRewind := at
-		auto, xmpp := true, false
 	foundAt:
+		auto, xmpp := true, false
 		base := offset + maxRewind // the @
 		rewind := 0
 		for ; rewind < maxRewind; rewind++ {
@@ -288,14 +291,16 @@ func findEmail(data string) (a, b int, mailto, ok bool) {
 			if isASCIILetter(ch) || isASCIIDigit(ch) || strings.IndexByte(".+-_", ch) >= 0 {
 				continue
 			}
-			if ch == ':' {
-				if validProtocol("mailto:", data, base, rewind) {
+			if ch == ':' && rewind > 0 {
+				if validProtocol("mailto:", data, offset, base, rewind) {
 					auto = false
-					continue
+					rewind += len("mailto:")
+					break
 				}
-				if validProtocol("xmpp:", data, base, rewind) {
+				if validProtocol("xmpp:", data, offset, base, rewind) {
 					auto, xmpp = false, true
-					continue
+					rewind += len("xmpp:")
+					break
 				}
 			}
 			break
@@ -337,11 +342,12 @@ func findEmail(data string) (a, b int, mailto, ok bool) {
 }
 
 // validProtocol reports whether protocol ends rewind bytes before the @
-// at base, after something other than a letter or a digit.
-func validProtocol(protocol, data string, base, rewind int) bool {
+// at base, starts at minStart or after, and follows something other than
+// a letter or a digit.
+func validProtocol(protocol, data string, minStart, base, rewind int) bool {
 	end := base - rewind
 	start := end - len(protocol)
-	if start < 0 || data[start:end] != protocol {
+	if start < minStart || data[start:end] != protocol {
 		return false
 	}
 	if start == 0 {

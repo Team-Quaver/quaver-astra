@@ -55,7 +55,7 @@ func (w *Window) startDataDrag(data transfer.Data, local any, options DragOption
 	return w.startDataDragPrepared(data, local, options, x, y, pix, width, height)
 }
 
-func (w *Window) startDataDragPrepared(data transfer.Data, local any, options DragOptions, x, y float64, pix []byte, width, height int) error {
+func (w *Window) checkDataDrag() error {
 	if w.native == nil {
 		return errDestroyed
 	}
@@ -64,6 +64,13 @@ func (w *Window) startDataDragPrepared(data transfer.Data, local any, options Dr
 	}
 	if activeDataDrag != nil {
 		return errDragBusy
+	}
+	return nil
+}
+
+func (w *Window) startDataDragPrepared(data transfer.Data, local any, options DragOptions, x, y float64, pix []byte, width, height int) error {
+	if err := w.checkDataDrag(); err != nil {
+		return err
 	}
 	formats := data.Formats()
 	if len(formats) == 0 || slices.Contains(formats, platform.DragSessionFormat) {
@@ -93,16 +100,23 @@ func (w *Window) startDataDragPrepared(data transfer.Data, local any, options Dr
 	// OLE tracks in a nested event loop. Enter it after the input callback
 	// returns, so UI input and frames are never suspended halfway through.
 	postMain(func() {
-		if src.finished {
-			return
+		if src.ready() {
+			src.w.conn.Surface.StartDataDrag(req)
 		}
-		if w.native == nil {
-			src.finish(transfer.Result{Canceled: true, Escaped: true, Point: cursorPoint()})
-			return
-		}
-		w.conn.Surface.StartDataDrag(req)
 	})
 	return nil
+}
+
+// ready reports whether a scheduled native drag can still start.
+func (s *dataSource) ready() bool {
+	if activeDataDrag != s {
+		return false
+	}
+	if s.w.native == nil {
+		s.w.cancelDataDrag()
+		return false
+	}
+	return true
 }
 
 func dragImage(img image.Image) ([]byte, int, int) {

@@ -22,7 +22,7 @@ func TestBreadcrumbs(t *testing.T) {
 	if chosen != 1 || tt.HasText("ada") || !tt.HasText("Users") {
 		t.Fatalf("a click: chose %d, shows %q", chosen, tt.Texts())
 	}
-	acc := tt.Access()
+	acc := tt.accessTree()
 	accessNode(t, acc, platform.RoleNavigation, "Path")
 	accessNode(t, acc, platform.RoleLink, "Macintosh HD")
 	if n := accessNode(t, acc, platform.RoleText, "Users"); n.Current != platform.CurrentPage {
@@ -60,7 +60,7 @@ func TestStepper(t *testing.T) {
 		t.Errorf("below lo: %v", v.Peek())
 	}
 	tt.Key(0, KeyEnd)
-	if n := accessNode(t, tt.Access(), platform.RoleStepper, "Copies"); n.Now != 3 || n.Max != 3 {
+	if n := accessNode(t, tt.accessTree(), platform.RoleStepper, "Copies"); n.Now != 3 || n.Max != 3 {
 		t.Errorf("for assistive technology: %+v", n)
 	}
 }
@@ -127,7 +127,7 @@ func TestMeterAndRating(t *testing.T) {
 	if d := diff(tt.Stats(), before); d.Measured != 0 || d.Painted > 3 {
 		t.Errorf("the meter's value: %+v", d)
 	}
-	if n := accessNode(t, tt.Access(), platform.RoleMeter, "Disk"); n.Now != 90 {
+	if n := accessNode(t, tt.accessTree(), platform.RoleMeter, "Disk"); n.Now != 90 {
 		t.Errorf("the meter: %+v", n)
 	}
 	r := box(t, tt, "Stars")
@@ -163,7 +163,7 @@ func TestAvatar(t *testing.T) {
 	if !tt.HasText("AL") || !tt.HasText("G") {
 		t.Errorf("initials: %q", tt.Texts())
 	}
-	accessNode(t, tt.Access(), platform.RoleImage, "Ada Lovelace")
+	accessNode(t, tt.accessTree(), platform.RoleImage, "Ada Lovelace")
 	if initials("  ") != "" || initials("Jean-Luc Picard") != "JP" {
 		t.Error("initials")
 	}

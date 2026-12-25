@@ -200,7 +200,7 @@ func (t *androidToolchain) buildGo(ctx context.Context, c, dc *Config, tk *task,
 	if overlay != "" {
 		buildFlags = append(buildFlags, "-overlay", overlay)
 	}
-	ldflags := "-s -w" + packageFlags(dc)
+	ldflags := "-s -w" + packageFlags(dc, "android")
 	if !opts.debug {
 		ldflags += " -X github.com/egoist/mygo.production=1"
 	}
@@ -216,6 +216,22 @@ func (t *androidToolchain) buildGo(ctx context.Context, c, dc *Config, tk *task,
 		return err
 	}
 	os.Remove(strings.TrimSuffix(out, ".so") + ".h")
+	natives, err := c.natives("android", a.goarch)
+	if err != nil {
+		return err
+	}
+	for _, n := range natives {
+		if !strings.HasSuffix(n.name, ".so") {
+			continue
+		}
+		data, err := os.ReadFile(n.path)
+		if err != nil {
+			return fmt.Errorf("read android native library %s: %w", n.name, err)
+		}
+		if err := os.WriteFile(filepath.Join(jniLibs, abi, filepath.Base(n.name)), data, 0o755); err != nil {
+			return fmt.Errorf("stage android native library %s: %w", n.name, err)
+		}
+	}
 	return checkSize(out, opts.maxSize)
 }
 
@@ -417,6 +433,9 @@ func androidManifest(c *Config, plugins mobilePlugins) []byte {
 	}
 	shareMIMEs := make(map[string]bool)
 	for _, fa := range c.FileAssociations {
+		if !fa.appliesTo("android") {
+			continue
+		}
 		mimeType := fa.MimeType
 		if mimeType == "" && len(fa.Ext) > 0 {
 			mimeType, _ = c.mimeType(fa)
@@ -742,7 +761,7 @@ func (t *androidToolchain) gradle(ctx context.Context, c, dc *Config, dir, work,
 	}
 	assets := filepath.Join(work, "assets")
 	os.RemoveAll(assets)
-	list, err := dc.appResources("android", "arm64")
+	list, err := dc.resourcesWith("android", "arm64", nil, reservedNames(dc, "android")...)
 	if err != nil {
 		return err
 	}
@@ -824,6 +843,13 @@ func (t *androidToolchain) gradle(ctx context.Context, c, dc *Config, dir, work,
 	return nil
 }
 
+// androidSkipABIWarning formats the warning printed when an automatic
+// multi-ABI build skips an ABI that a plugin's native library lacks.
+func androidSkipABIWarning(abi string, miss *missingNativeError) string {
+	plugin := filepath.Base(miss.pkgDir)
+	return fmt.Sprintf("skipping %s: plugin %q (%s) has no build for %s; set android.abis to 64-bit ABIs (e.g. [\"arm64\", \"amd64\"]) to silence this warning", abi, plugin, miss.library, miss.target)
+}
+
 // abisIn returns the ABIs that Go was built for in jniLibs, which the
 // native modules' C builds for too.
 func abisIn(jniLibs string) []string {
@@ -862,10 +888,33 @@ func buildAndroid(c *Config, opts buildOptions, arch string) ([]string, error) {
 		if _, err := c.phoneModules("android", opts.debug); err != nil {
 			return err
 		}
+		autoABIs := arch == "" && len(c.Android.ABIs) == 0
+		built := 0
+		var lastSkipErr error
 		for _, abi := range abis {
+			if autoABIs {
+				var goarch string
+				for _, x := range androidABIs {
+					if x.abi == abi {
+						goarch = x.goarch
+					}
+				}
+				if _, err := c.natives("android", goarch); err != nil {
+					if miss, ok := errors.AsType[*missingNativeError](err); ok {
+						warnf("%s", androidSkipABIWarning(abi, miss))
+						lastSkipErr = err
+						continue
+					}
+					return err
+				}
+			}
 			if err := t.buildGo(context.Background(), c, c, tk, opts, abi, jniLibs); err != nil {
 				return err
 			}
+			built++
+		}
+		if built == 0 && lastSkipErr != nil {
+			return lastSkipErr
 		}
 		tk.set("building the APK and the bundle (Gradle)")
 		return t.gradle(context.Background(), c, c, dir, work, jniLibs, opts.debug, ":app:assembleRelease", ":app:bundleRelease")

@@ -54,15 +54,15 @@ func main() {
 
 ## 自定义协议
 
-`mygo.Protocol.Handle` 用 `http.Handler` 处理 URL 协议，提供应用在运行时生成或读取的内容：页面、图片、用户文件。处理器各自在独立的 goroutine 中运行，以流式方式发送响应：webview 读取不及时，写入就会等待，因此无需将整个大文件放入内存。页面可以像普通 Web URL 一样，通过 `fetch`、`<img>`、ES 模块和相对 URL 加载这些内容：
+`protocol.Handle`（包 `github.com/egoist/mygo/protocol`）用 `http.Handler` 处理 URL 协议，提供应用在运行时生成或读取的内容：页面、图片、用户文件。处理器各自在独立的 goroutine 中运行，以流式方式发送响应：webview 读取不及时，写入就会等待，因此无需将整个大文件放入内存。页面可以像普通 Web URL 一样，通过 `fetch`、`<img>`、ES 模块和相对 URL 加载这些内容：
 
 ```go
 // Thumbnails generated into the cache directory.
 cache, _ := mygo.App.Path(mygo.PathCache)
-mygo.Protocol.Handle("thumbs", mygo.FileServer(os.DirFS(cache)))
+protocol.Handle("thumbs", protocol.FileServer(os.DirFS(cache)))
 
 // Anything an http.Handler does.
-mygo.Protocol.HandleFunc("api", func(w http.ResponseWriter, r *http.Request) {
+protocol.HandleFunc("api", func(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"path": r.URL.Path})
 })
@@ -72,9 +72,22 @@ mygo.Protocol.HandleFunc("api", func(w http.ResponseWriter, r *http.Request) {
 <img src="thumbs://localhost/photo-42.png" />
 ```
 
-在创建使用这些协议的窗口之前注册它们。`mygo.FileServer` 为 `fs.FS` 提供 HTTP 服务，支持内容类型和范围请求，并像前端一样回退到 `index.html`。处理 `mygo` 协议会用你的处理器替换前端。自定义协议的页面属于应用自己：它们可以调用 Go 方法，见[信任](#信任)。
+在创建使用这些协议的窗口之前注册它们。`protocol.FileServer` 为 `fs.FS` 提供 HTTP 服务，支持内容类型和范围请求，并像前端一样回退到 `index.html`。处理 `mygo` 协议会用你的处理器替换前端。自定义协议的页面属于应用自己：它们可以调用 Go 方法，见[信任](#信任)。`protocol` 包独立于 `mygo` 包，这样不处理任何协议的应用就不会链接 `net/http`（约 1 MB）：由 `mygo` 协议提供的前端不需要它。
 
-在 Windows 上，处理器返回或写入达到 1 MB 后，WebView2 才开始接收响应，其余部分随后流式传输；WebView2 读取不及时，处理器的写入就会等待。WebView2 一次只读取一个自定义协议响应，而且似乎读完整个响应后才向页面交付内容。因此，服务器发送事件或长轮询等持续保持响应连接的处理器，只有返回后才能将内容交给页面；写入超过 1 MB 后，还会阻塞应用的其他响应。这类更新请改用[事件](bindings.md#事件)发送。同样，请求文件剩余部分的 `<video>` 或 `<audio>`（`Range: bytes=X-`）一次最多获取 4 MB：处理器收到的范围会缩小为 `bytes=X-(X+4 MB-1)`，并返回该部分内容（206），`mygo.FileServer` 和 `http.ServeFile` 均如此处理。播放时，元素会继续请求后续内容。WebView2 释放响应后，请求上下文会被取消，处理器便可停止写入。
+### 请求体限制
+
+`protocol.SetBodyLimits` 限制 MyGo 为自定义协议在内存中保存的请求体，涵盖 `protocol.Handle` 处理的每个协议和 `mygo` 协议。零表示不设该项限制（默认值）：
+
+```go
+protocol.SetBodyLimits(protocol.BodyLimits{
+	MaxRequestBodyBytes:         64 << 20,  // one upload
+	MaxInFlightRequestBodyBytes: 256 << 20, // all uploads being served
+})
+```
+
+超出限制的请求不经处理器直接应答：请求体本身就超出任一限制时返回 413，因为它永远放不下；会超出正在处理的上传所剩额度时返回 503。在处理器中设限（如 `http.MaxBytesReader`）来不及保护内存：那时后端已经读完了请求体。在桌面上，已知大小的请求体在复制前检查，流式请求体在每块到达时计数。请求体一直计数到处理器返回，因此读完上传后再流式发送长响应的处理器，会一直占用这些字节。在较旧的 macOS 上，页面对 Go 方法的调用也经由协议到达 Go，但不计数，也不会被拒绝。没有请求体 API 的 WebKitGTK 版本不向 Go 提供可计数的请求体。手机的宿主会交来完整的请求体，因此限制在那里不起作用；浏览器没有自定义协议。
+
+在 Windows 上，处理器返回或写入达到 1 MB 后，WebView2 才开始接收响应，其余部分随后流式传输；WebView2 读取不及时，处理器的写入就会等待。WebView2 一次只读取一个自定义协议响应，而且似乎读完整个响应后才向页面交付内容。因此，服务器发送事件或长轮询等持续保持响应连接的处理器，只有返回后才能将内容交给页面；写入超过 1 MB 后，还会阻塞应用的其他响应。这类更新请改用[事件](bindings.md#事件)发送。同样，请求文件剩余部分的 `<video>` 或 `<audio>`（`Range: bytes=X-`）一次最多获取 4 MB：处理器收到的范围会缩小为 `bytes=X-(X+4 MB-1)`，并返回该部分内容（206），`protocol.FileServer` 和 `http.ServeFile` 均如此处理。播放时，元素会继续请求后续内容。WebView2 释放响应后，请求上下文会被取消，处理器便可停止写入。
 
 音频和视频是例外：WebKitGTK 的媒体播放器无法播放自定义协议中的媒体，因此在 Linux 上，来自自定义协议的 `<video>` 或 `<audio>` 会以 `MEDIA_ERR_SRC_NOT_SUPPORTED`（`error.code` 4）失败，无论处理器如何作答。改为从环回 HTTP 服务器提供媒体，各平台做法相同，并把它的 URL 交给页面：
 
@@ -83,7 +96,7 @@ ln, err := net.Listen("tcp", "127.0.0.1:0") // a free port
 if err != nil {
 	log.Fatal(err)
 }
-go http.Serve(ln, mygo.FileServer(os.DirFS(videos)))
+go http.Serve(ln, protocol.FileServer(os.DirFS(videos)))
 mediaURL := "http://" + ln.Addr().String() + "/" // <video src="{mediaURL}clip.mp4">
 ```
 
@@ -114,7 +127,7 @@ mediaURL := "http://" + ln.Addr().String() + "/" // <video src="{mediaURL}clip.m
 它仍能像任何页面一样读取自己的协议，它的请求会到达处理器，处理器用 `mygo.CallerPage(r.Context())` 判断是哪个页面在请求。插件的 UI 就是这样与应用通信，应用则用 `EmitPage` 作答：
 
 ```go
-mygo.Protocol.HandleFunc("plugin", func(w http.ResponseWriter, r *http.Request) {
+protocol.HandleFunc("plugin", func(w http.ResponseWriter, r *http.Request) {
 	p := mygo.CallerPage(r.Context())
 	plugin := pluginOf[p] // the plugin whose web view made the request
 	if plugin == nil || r.URL.Host != plugin.ID {
@@ -155,7 +168,9 @@ window.mygo.on("plugin-reply", (reply) => { ... });
 
 ## mygo-runtime 包
 
-MyGo 把它的运行时作为 `window.mygo` 注入每个页面。新项目依赖的 `mygo-runtime` npm 包为它提供类型和导入方式；生成的客户端就建立在它之上。
+MyGo 默认把运行时作为 `window.mygo` 注入每个页面。新项目依赖的 `mygo-runtime` npm 包为它提供类型和导入方式，生成的客户端也基于这个包。
+
+如果网页自身需要使用 `window.mygo`，可以在窗口或 Web 视图的选项中设置 `Page: mygo.PageOptions{RuntimeName: "desktop"}`。从预加载脚本开始，就可以通过 `window.desktop` 访问运行时。请选择未占用的属性名。如果浏览器已占用该名称或 MyGo 保留了该名称，运行时会回退到 `window.mygo`。配套版本的 `mygo-runtime` 包和生成的客户端支持这两种名称。改名不会改变页面的信任范围。
 
 ```ts
 import { currentWindow, isMyGo, onFileDrop, runtime } from "mygo-runtime";
@@ -225,7 +240,7 @@ closeButton.onclick = () => currentWindow.close();
 
 - 在 macOS 上，是交通灯按钮。`mygo.TitleBarHiddenInset` 在它们周围留出更多空间，`TrafficLightPosition` 可以移动它们，其值为关闭按钮左上角在窗口中的位置。
 - 在 Windows 上，右上角则是最小化、最大化或还原，以及关闭按钮，按照 Windows 11 的样式绘制。它们的高度填满标题栏，即 `TitleBarHeight`（默认 32），将鼠标悬停在最大化按钮上会打开贴靠布局。窗口仍可从上边缘调整大小。
-- 在 Linux 上，是 GTK 自己的标题按钮，位置由桌面的按钮布局决定，并在 `TitleBarHeight` 中居中（默认是桌面标题栏的高度）。布局决定显示哪些按钮，可能一个也没有，平铺窗口管理器常常如此设置。自己装饰窗口的平铺式 Wayland 合成器（如 Hyprland 和 Sway）则没有按钮，合成器自己也不显示按钮。在 KDE Plasma 上，KWin 不会在页面上方加标题栏：按钮是 GTK 的，位置由 KDE 的按钮布局决定。页面最外侧的像素用于调整窗口大小，与无边框窗口一样。窗口的菜单栏会隐藏，如同 `AutoHideMenuBar`：在其菜单打开时，Alt 和 F10 会在页面上方显示它，其快捷键始终有效。`Theme.SetGTKCSS` 可以改变按钮的样式，例如改成 GTK 4 的圆形按钮（[GTK 的样式](windows.md#linux-上的-gtk-样式)）。
+- 在 Linux 上，是 GTK 自己的标题按钮，位置由桌面的按钮布局决定，并在 `TitleBarHeight` 中居中（默认是桌面标题栏的高度）。布局决定显示哪些按钮，可能一个也没有，平铺窗口管理器常常如此设置。自己装饰窗口的平铺式 Wayland 合成器（如 Hyprland 和 Sway）则没有按钮，合成器自己也不显示按钮。可以最小化窗口的堆叠式合成器（如 Xfce 的 xfwl4 和 labwc）则有 GTK 的按钮（GTK 4.20 及以后才能区分两者）。在 KDE Plasma 上，KWin 不会在页面上方加标题栏：按钮是 GTK 的，位置由 KDE 的按钮布局决定。页面最外侧的像素用于调整窗口大小，与无边框窗口一样。窗口的菜单栏会隐藏，如同 `AutoHideMenuBar`：在其菜单打开时，Alt 和 F10 会在页面上方显示它，其快捷键始终有效。`Theme.SetGTKCSS` 可以改变按钮的样式，例如改成 GTK 4 的圆形按钮（[GTK 的样式](windows.md#linux-上的-gtk-样式)）。
 
 ```go
 mygo.NewWindow(mygo.WindowOptions{
@@ -397,13 +412,13 @@ win.Page().SetWindowOpenHandler(func(req mygo.WindowOpenRequest) *mygo.WindowOpt
 
 ## 预加载脚本
 
-`PageOptions.PreloadScript` 在窗口的每个页面中运行 JavaScript，且早于页面自己的脚本，此时 `window.mygo` 已存在。
+`PageOptions.PreloadScript` 在窗口的每个页面中运行 JavaScript，且早于页面自己的脚本，此时 MyGo 运行时已经可用。
 
-它只在顶层框架中运行。`PreloadAllFrames` 让它也在页面的 iframe 中运行，无论 iframe 的源是什么，且在每个 iframe 启动时运行，浏览器需要这样才能看到从其他站点嵌入的播放器加载了什么。iframe 中没有 `window.mygo`：要把 iframe 发现的内容告诉页面，请发送到 `window.top`。
+它只在顶层框架中运行。`PreloadAllFrames` 让它也在页面的 iframe 中运行，无论 iframe 的源是什么，且在每个 iframe 启动时运行，浏览器需要这样才能看到从其他站点嵌入的播放器加载了什么。iframe 中没有 MyGo 运行时。要把 iframe 发现的内容告诉页面，请发送到 `window.top`。
 
 ## 网页检查器
 
-开发构建带有网页检查器：右键单击页面并选择“检查元素”（Windows 上为“检查”），或调用 `win.Page().OpenDevTools()`。生产构建没有，除非用 `mygo build -debug` 构建，或窗口的页面在 `WindowOptions.Page` 中设置 `DevTools: mygo.DevToolsEnabled`。
+开发构建带有网页检查器：右键单击页面并选择“检查元素”（Windows 上为“检查”），或调用 `win.Page().OpenDevTools()`。生产构建没有，除非用 `mygo build -debug` 构建，或窗口的页面在 `WindowOptions.Page` 中设置 `DevTools: mygo.DevToolsEnabled`。在任何构建中，[`Page.OnConsoleMessage`](windows.md#页面的控制台) 都能接收页面用控制台输出的内容和页面未捕获的错误。
 
 在 Windows 上，应用会像其他 WebView2 应用一样读取 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 和 `WEBVIEW2_USER_DATA_FOLDER`。使用 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222` 时，另一个进程可以通过 DevTools 协议驱动它的页面，如同测试运行器、Playwright 的 `connectOverCDP` 或智能体所做的那样。这在每个构建中都有效，与 Microsoft 的加载器一样：启动应用的人设置它的环境。
 

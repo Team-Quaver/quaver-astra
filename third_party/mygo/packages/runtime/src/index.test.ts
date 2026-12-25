@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { currentLocale } from "./i18n";
 import {
   Channel,
   Source,
@@ -88,6 +89,7 @@ const fake: Runtime = {
 };
 
 afterEach(() => {
+  delete (globalThis as { __mygo?: unknown }).__mygo;
   delete (globalThis as { mygo?: Runtime }).mygo;
   calls.length = 0;
   listeners.clear();
@@ -97,6 +99,16 @@ test("outside MyGo", async () => {
   expect(isMyGo()).toBe(false);
   expect(() => runtime()).toThrow("runtime not found");
   await expect(call("Svc.Method")).rejects.toThrow("runtime not found");
+});
+
+test("a page can use window.mygo for its own object with a custom runtime name", async () => {
+  const page = globalThis as { __mygo?: { runtime: Runtime }; mygo?: unknown };
+  page.__mygo = { runtime: fake };
+  expect(isMyGo()).toBe(true);
+  page.mygo = { locale: "fr" };
+  expect(runtime()).toBe(fake);
+  expect(currentLocale()).toBe(fake.locale);
+  expect(await call<string>("Svc.Method")).toBe("Svc.Method");
 });
 
 test("delegates to window.mygo", async () => {

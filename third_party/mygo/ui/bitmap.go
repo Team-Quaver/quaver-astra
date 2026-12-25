@@ -377,10 +377,21 @@ func halveInto(dst, img *scene.Image) {
 		y0, y1 := 2*y, min(2*y+1, img.H-1)
 		r0, r1 := src[y0*stride:], src[y1*stride:]
 		o := out[4*w*y:]
-		for x := range w {
-			x0, x1 := 4*2*x, 4*min(2*x+1, img.W-1)
+		// Load both horizontal neighbors at once. Each 16-bit lane
+		// accumulates a single channel without carries into the next.
+		for x := range img.W / 2 {
+			a := binary.LittleEndian.Uint64(r0[8*x:])
+			b := binary.LittleEndian.Uint64(r1[8*x:])
+			const mask = 0x00ff00ff00ff00ff
+			rb := (a & mask) + (b & mask)
+			ga := ((a >> 8) & mask) + ((b >> 8) & mask)
+			rb = ((rb + (rb >> 32) + 0x20002) >> 2) & 0xff00ff
+			ga = ((ga + (ga >> 32) + 0x20002) >> 2) & 0xff00ff
+			binary.LittleEndian.PutUint32(o[4*x:], uint32(rb|ga<<8))
+		}
+		if img.W%2 != 0 {
 			for c := range 4 {
-				o[4*x+c] = uint8((uint32(r0[x0+c]) + uint32(r0[x1+c]) + uint32(r1[x0+c]) + uint32(r1[x1+c]) + 2) / 4)
+				o[4*(w-1)+c] = byte((uint16(r0[stride-4+c]) + uint16(r1[stride-4+c]) + 1) / 2)
 			}
 		}
 	}

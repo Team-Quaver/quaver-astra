@@ -411,3 +411,41 @@ func TestFlyoutFitNativeContentHidden(t *testing.T) {
 		}
 	}, 100, 90)
 }
+
+// A flyout of native UI with FitContent shown as soon as its first frame
+// measured its content, before it took that size, shows at that size,
+// with a frame drawn at it: a window shows the frame it last presented,
+// stretched to its size, until it presents another.
+func TestFlyoutFitNativeContentShownAtOnce(t *testing.T) {
+	parent, _ := testWindow(t, WindowOptions{X: 100, Y: 100, Width: 400, Height: 300})
+	rows, width := ui.NewSignal(2), ui.NewSignal(float32(100))
+	fl, fw := testFlyout(t, FlyoutOptions{
+		Parent:     parent,
+		Anchor:     Rectangle{Y: 200},
+		Width:      150,
+		Height:     120,
+		FitContent: true,
+		MinWidth:   100,
+		MinHeight:  40,
+		Hidden:     true,
+		Content:    ui.View(fitView(rows, width, nil)),
+	})
+	s := fw.FakeSurface()
+	var shown platform.Size
+	var drawn [2]int
+	fl.OnShow(func() {
+		b := fw.Bounds()
+		shown = platform.Size{Width: b.Width, Height: b.Height}
+		drawn[0], drawn[1] = s.FrameSize()
+	})
+	onMain(func() {
+		s.Frame()
+		fl.Show()
+	})
+	if want := (platform.Size{Width: 120, Height: 65}); shown != want {
+		t.Errorf("shown at %v, want %v", shown, want)
+	}
+	if want := [2]int{int(120 * s.Scale), int(65 * s.Scale)}; drawn != want {
+		t.Errorf("shown with a frame of %v pixels, want %v", drawn, want)
+	}
+}

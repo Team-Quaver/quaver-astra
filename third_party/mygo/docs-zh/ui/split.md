@@ -49,6 +49,12 @@ ui.SplitVerticalPercent(editorPercent, editorPane, resultsPane).Style(s.Grow(1))
   ui.Split(sidebarWidth, filesPane, editorPane).Gap(8).Style(s.Width(s.Fill), s.Height(s.Fill))
   ```
 
+- `Handle(v)` 让拖动分隔条的区域厚 `v` DIP，以分隔条为中心（默认 6 DIP，间距更大时取间距），适合用户觉得细分隔条难以抓住的应用。窗格的空间不变。
+
+  ```go
+  ui.Split(sidebarWidth, filesPane, editorPane).Handle(12)
+  ```
+
 把尺寸信号放在应用的状态中，并保存下来，以便下次启动时恢复布局。指针在分隔条上显示为调整大小的光标；分隔条获得焦点时，Left/Right（或 Up/Down）每次将它移动 10 DIP。
 
 ## 限制

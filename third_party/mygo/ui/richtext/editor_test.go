@@ -11,6 +11,10 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+
+	// MyGo's own strings in the languages the tests show.
+	_ "github.com/egoist/mygo/locales/ja"
+	_ "github.com/egoist/mygo/locales/zh-Hans"
 )
 
 // The tests' clock stands still: typing joins the step of undo typing
@@ -173,5 +177,32 @@ func TestRichTextRightClickMovesCaret(t *testing.T) {
 	tt.RightClickAt(ui.Point{X: ed.X + 30, Y: y})
 	if a, z := doc.Selection(); a != 0 || z != len("first paragraph") {
 		t.Errorf("a right-click in the selection made it %d…%d", a, z)
+	}
+}
+
+// An editor the app gives no label is named to assistive technology in the
+// window's language, and one it labels keeps its label.
+func TestEditorNamedInTheLanguage(t *testing.T) {
+	made := 0
+	tt := ui.NewTester(func() {
+		made++
+		Editor(NewDocument(NewText("")), EditorOptions{})
+		Editor(NewDocument(NewText("")), EditorOptions{Label: "Notes"})
+	}, 400, 300)
+	defer tt.SetLocale("")
+	for _, x := range []struct{ lang, want string }{
+		{"en", "Rich text"}, {"ja", "リッチテキスト"}, {"zh-Hans", "富文本"}, {"en", "Rich text"},
+	} {
+		tt.SetLocale(x.lang)
+		tt.Frame()
+		if _, ok := tt.AccessByRole(ui.RoleTextField, x.want); !ok {
+			t.Errorf("in %s: no editor named %q", x.lang, x.want)
+		}
+		if _, ok := tt.AccessByRole(ui.RoleTextField, "Notes"); !ok {
+			t.Errorf("in %s: the app's label is gone", x.lang)
+		}
+	}
+	if made != 1 {
+		t.Errorf("the view was made %d times, want once", made)
 	}
 }

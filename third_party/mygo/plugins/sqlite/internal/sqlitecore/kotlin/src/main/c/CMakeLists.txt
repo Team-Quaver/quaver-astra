@@ -6,6 +6,9 @@ project(sqlitecore C)
 
 set(SQLITE_VERSION 3530400)
 set(SQLITE_SHA256 1e71ddf93849c6a6ecf58b827c0692073d2dd7ee40196158068f7b29f422e87d)
+# The build passes the directory as the host writes it: on Windows, with
+# backslashes, which CMake would read as escapes.
+file(TO_CMAKE_PATH "${SQLITE_DOWNLOADS}" SQLITE_DOWNLOADS)
 set(SQLITE_DIR ${SQLITE_DOWNLOADS}/sqlite-amalgamation-${SQLITE_VERSION})
 if(NOT EXISTS ${SQLITE_DIR}/sqlite3.c)
   set(zip ${SQLITE_DOWNLOADS}/sqlite-${SQLITE_VERSION}-${ANDROID_ABI}.zip)

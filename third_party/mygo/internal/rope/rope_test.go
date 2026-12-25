@@ -139,6 +139,81 @@ func testEachLine(t *testing.T, s string) {
 	}
 }
 
+func TestEachLineEdgeCases(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+	}{
+		{"empty", ""},
+		{"single", "hello"},
+		{"trailing-newline", "a\nb\n"},
+		{"only-newlines", "\n\n\n"},
+		{"chunk-boundary-before-nl", strings.Repeat("a", ChunkBytes) + "\n\nb\n"},
+		{"chunk-boundary-at-nl", strings.Repeat("a", ChunkBytes-1) + "\n\nb"},
+		{"chunk-boundary-after-nl", strings.Repeat("a", ChunkBytes+1) + "\n\nb"},
+		{"multi-chunk-lines", "head\n" + strings.Repeat("x", ChunkBytes*3+17) + "\n" + strings.Repeat("y", ChunkBytes*2+5) + "\ntail"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			txt := New(tc.text)
+			want := strings.Split(tc.text, "\n")
+			starts := make([]int, len(want))
+			for i := 1; i < len(want); i++ {
+				starts[i] = starts[i-1] + len(want[i-1]) + 1
+			}
+			// Retained slices from EachLine must remain immutable across calls.
+			var got []string
+			var gotStarts []int
+			txt.EachLine(0, len(want), func(i, start int, s string) bool {
+				if i != len(got) {
+					t.Fatalf("line index %d, want %d", i, len(got))
+				}
+				got = append(got, s)
+				gotStarts = append(gotStarts, start)
+				return true
+			})
+			if len(got) != len(want) {
+				t.Fatalf("got %d lines, want %d", len(got), len(want))
+			}
+			for i := range want {
+				if got[i] != want[i] || gotStarts[i] != starts[i] {
+					t.Fatalf("line %d: got (%d, len=%d), want (%d, len=%d)", i, gotStarts[i], len(got[i]), starts[i], len(want[i]))
+				}
+			}
+			// Every valid sub-range and empty/out-of-bounds range.
+			for from := -1; from <= len(want)+1; from++ {
+				for to := -1; to <= len(want)+1; to++ {
+					lo := max(0, from)
+					hi := min(len(want), to)
+					next := lo
+					txt.EachLine(from, to, func(i, start int, s string) bool {
+						if i != next || start != starts[i] || s != want[i] {
+							t.Fatalf("EachLine(%d,%d) line %d: got (%d,len=%d) want (%d,len=%d)", from, to, i, start, len(s), starts[next], len(want[next]))
+						}
+						next++
+						return true
+					})
+					wantEnd := max(lo, hi)
+					if next != wantEnd {
+						t.Fatalf("EachLine(%d,%d) ended at %d, want %d", from, to, next, wantEnd)
+					}
+				}
+			}
+			// Stopping early at every line index.
+			for stop := range want {
+				calls := 0
+				txt.EachLine(0, len(want), func(i, _ int, _ string) bool {
+					calls++
+					return i < stop
+				})
+				if calls != stop+1 {
+					t.Fatalf("stop=%d: calls=%d, want %d", stop, calls, stop+1)
+				}
+			}
+		})
+	}
+}
+
 func TestUTF16(t *testing.T) {
 	s := sample()
 	text := New(s)
@@ -198,5 +273,34 @@ func TestByteAfterRunes(t *testing.T) {
 	}
 	if got := ByteAfterRunes(nil, 0, 3); got != 0 {
 		t.Fatalf("ByteAfterRunes of the empty text = %d", got)
+	}
+}
+
+func TestBoundsSafety(t *testing.T) {
+	text := New("abc")
+	if r, n := text.RuneBefore(len("abc") + 1); r != 0 || n != 0 {
+		t.Errorf("RuneBefore(past end) = (%q, %d), want (0, 0)", r, n)
+	}
+	if r, n := text.RuneBefore(100); r != 0 || n != 0 {
+		t.Errorf("RuneBefore(100) = (%q, %d), want (0, 0)", r, n)
+	}
+	if got := RuneOfUnit(text.Root(), -5); got != 0 {
+		t.Errorf("RuneOfUnit(ASCII, -5) = %d, want 0", got)
+	}
+	if got := RuneOfUnit(Build("😀a"), -5); got != 0 {
+		t.Errorf("RuneOfUnit(non-ASCII, -5) = %d, want 0", got)
+	}
+	var out strings.Builder
+	Read(text.Root(), -10, 100, &out)
+	if out.String() != "abc" {
+		t.Errorf("Read(-10, 100) = %q, want %q", out.String(), "abc")
+	}
+	out.Reset()
+	Read(text.Root(), -5, -1, &out)
+	if out.String() != "" {
+		t.Errorf("Read(-5, -1) = %q, want empty", out.String())
+	}
+	if got := text.Replace(3, 1, "X").String(); got != "aX" {
+		t.Errorf("Replace(3, 1, X) = %q, want %q", got, "aX")
 	}
 }

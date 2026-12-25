@@ -4,8 +4,8 @@ import (
 	"encoding/binary"
 	"fmt"
 
-	"github.com/egoist/mygo/internal/media"
 	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/internal/videobridge"
 )
 
 // A YUVImage is a picture in Y′CbCr with its chroma at half the size both
@@ -77,7 +77,7 @@ func (b *Bitmap) UpdateYUV(img *YUVImage) {
 	}
 	s := img.surface(&b.chroma)
 	w, h := img.Width, img.Height
-	b.showPicture(media.Picture{Surface: s, W: w, H: h, RGBA: func(dst []byte) []byte { return s.RGBA(dst, w, h) }})
+	b.showPicture(VideoPicture{&videobridge.Picture{Surface: s, W: w, H: h, RGBA: func(dst []byte) []byte { return s.RGBA(dst, w, h) }}})
 }
 
 // surface returns the frame of video showing img, NV12's planes as they

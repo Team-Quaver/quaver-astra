@@ -1405,3 +1405,22 @@ func TestPlayerSeeksToFrameStarts(t *testing.T) {
 		}
 	}
 }
+
+func TestBGRAToRGBA(t *testing.T) {
+	for _, pixels := range []int{0, 1, 2, 3, 5, 16, 17} {
+		src := make([]byte, pixels*4)
+		for p := range pixels {
+			src[p*4+0] = byte(p*7 + 1)  // B
+			src[p*4+1] = byte(p*11 + 2) // G
+			src[p*4+2] = byte(p*13 + 3) // R
+			src[p*4+3] = byte(p*17 + 4) // A
+		}
+		dst := make([]byte, len(src))
+		bgraToRGBA(dst, src)
+		for p := range pixels {
+			if dst[p*4+0] != src[p*4+2] || dst[p*4+1] != src[p*4+1] || dst[p*4+2] != src[p*4+0] || dst[p*4+3] != src[p*4+3] {
+				t.Fatalf("pixels=%d at %d: got %v, want [%d %d %d %d]", pixels, p, dst[p*4:p*4+4], src[p*4+2], src[p*4+1], src[p*4+0], src[p*4+3])
+			}
+		}
+	}
+}

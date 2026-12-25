@@ -160,6 +160,23 @@ func TestCellSelectRightClick(t *testing.T) {
 	tt.RightClick("r2c3")
 	s.want(t, "right-click r2c3, a chosen row out of the block's columns", []int{2}, ColumnRange{Cursor: "C", Anchor: "C"}, []string{"C"})
 	tt.CloseMenu()
+	// The row headers of whole rows chosen are in the block, and those
+	// beside a block of some columns are not.
+	all, letters := ColumnRange{Cursor: "A", Anchor: "A", All: true}, []string{"A", "B", "C"}
+	tt.Click("r1c1")
+	tt.Click("r1c0")
+	clickWith(tt, "r3c0", Shift)
+	tt.RightClick("r2c0")
+	s.want(t, "right-click the row header of whole rows chosen", []int{1, 2, 3}, all, letters)
+	tt.CloseMenu()
+	tt.RightClick("r5c0")
+	s.want(t, "right-click the row header of another row", []int{5}, all, letters)
+	tt.CloseMenu()
+	tt.Click("r1c1")
+	clickWith(tt, "r3c2", Shift)
+	tt.RightClick("r2c0")
+	s.want(t, "right-click a row header beside the block", []int{2}, all, letters)
+	tt.CloseMenu()
 }
 
 // The cells of the block show in the accent and tell assistive technology
@@ -170,7 +187,7 @@ func TestCellSelectLooks(t *testing.T) {
 	tt := s.tt
 	tt.Click("r1c1")
 	clickWith(tt, "r2c2", Shift)
-	tree := tt.Access()
+	tree := tt.accessTree()
 	cell := func(text string) platform.AccessNode {
 		t.Helper()
 		id := uint64(cellNode(tt, text))

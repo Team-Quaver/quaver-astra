@@ -73,9 +73,9 @@ func TestScrollEventWheel(t *testing.T) {
 	}
 }
 
-// A smooth scroll is a touchpad's, by its pixels in GDK's surface unit,
-// or on X11 one in the wheel's unit (a touchpad's or a trackpoint's),
-// precise unless it is whole notches.
+// A smooth scroll is a touchpad's, by 2.5 times its pixels in GDK's
+// surface unit as GTK scrolls them, or on X11 one in the wheel's unit (a
+// touchpad's or a trackpoint's), precise unless it is whole notches.
 func TestScrollEventSmooth(t *testing.T) {
 	scrollSurface(t)
 	for _, c := range []struct {
@@ -84,8 +84,8 @@ func TestScrollEventSmooth(t *testing.T) {
 		DX, DY  float64
 		precise bool
 	}{
-		{"a finger", testScroll{direction: scrollSmooth, unit: gdkScrollUnitSurface, dy: 3.25}, 0, 3.25, true},
-		{"a finger, whole pixels", testScroll{direction: scrollSmooth, unit: gdkScrollUnitSurface, dx: -4}, -4, 0, true},
+		{"a finger", testScroll{direction: scrollSmooth, unit: gdkScrollUnitSurface, dy: 3.25}, 0, 8.125, true},
+		{"a finger, whole pixels", testScroll{direction: scrollSmooth, unit: gdkScrollUnitSurface, dx: -4}, -10, 0, true},
 		{"X11's touchpad", testScroll{direction: scrollSmooth, dy: 0.3}, 0, 15, true},
 		{"X11's whole notch", testScroll{direction: scrollSmooth, dy: 1}, 0, 50, false},
 	} {

@@ -232,25 +232,56 @@ ui.Button("Export").OnClick(func() {
 
 ## Custom descriptions
 
-Widgets that keep their own text, selection, range or virtual items, such
-as a code editor or diff viewer, describe them with `Element.Access` and
-`Element.AccessChildren`:
+A widget that keeps its own text, such as a code or rich text editor,
+tells it with `Element.AccessText`, and one that draws parts with no
+element of their own, such as the lines of a diff, adds them with
+`Element.AccessChildren`. Both run only while assistive technology reads
+the window, so a large document isn't flattened every frame. They are the
+hooks MyGo's own editors (`ui/editor`, `ui/richtext`) use, and a package
+outside MyGo builds the same widgets with them:
 
 ```go
-el.Access(func(n *platform.AccessNode) {
-	n.Value = doc.Text()
-	n.SelStart, n.SelEnd = doc.Selection()
-})
+field := ui.Box().Draw(ed.draw).Focusable().TextInputClient(ed).
+	Role(ui.RoleTextField).Label("Notes").Multiline(true).Placeholder("Write something").
+	AccessText(func(t *ui.AccessText) {
+		t.Value = ed.String()
+		t.SelStart, t.SelEnd = ed.Selection() // in runes of Value
+		t.Runs = append(t.Runs, ui.AccessTextRun{Start: 6, End: 10, Weight: style.Bold})
+		t.Lines = ed.lineBoxes(t.Lines) // relative to the element's box
+	}).
+	AccessChildren(func(add func(ui.AccessChild)) {
+		for _, l := range ed.changedLinesInView() {
+			add(ui.AccessChild{Key: uint64(l.Number), Role: ui.RoleInsertion,
+				Label: l.Text, Bounds: l.Box})
+		}
+	})
 ```
 
-`Access` runs when the accessibility tree is read, after the element's
-role, label and states are filled in. Call `el.Repaint()` or
-`el.Relayout()` when what it describes changes. `AccessChildren` appends
-synthetic child nodes under the element (for example, the visible lines of
-a diff) with stable IDs derived from the parent's `ID`. `platform` is
-internal to MyGo: these hooks are for the widgets of package `ui` and its
-subpackages, and an app's elements describe themselves with the methods
-above.
+`ui.AccessText` holds:
+
+- `Value`, the text, and `SelStart`/`SelEnd`, the selection in runes of
+  `Value` (equal for the caret). `fn` gets them pre-filled with what
+  `Value` and `Placeholder` told; positions outside the text are cut to
+  it.
+- `Placeholder`, read while the field is empty.
+- `Runs`, the formats screen readers announce (`ui.AccessTextRun`: family,
+  size, `Weight`, italic, underline, strikethrough, `Color` and
+  `Background` as `style.Color`, `Link`, `Heading` rank). Zero fields are
+  the field's own format.
+- `Lines`, where each line of `Value` shows (`ui.AccessTextLine`: `Line`,
+  `Count` for collapsed lines, `Bounds` relative to the element), by which
+  assistive technology finds where a range of the text is.
+
+An element with a `TextInputClient` tells the client's text and selection
+by itself (converted from UTF-16 to runes) and whether it's read-only;
+`AccessText` replaces the text and selection, as `ui/editor` does to tell
+only the lines around the caret of a very large file.
+
+`ui.AccessChild` is a `Key` (the same from frame to frame, unique among
+the element's children), a `Role`, a `Label`, `Value` and `Description`,
+and `Bounds` relative to the element's box. Children are read after the
+element's own. Mark the element with `el.Repaint()` when what either hook
+describes changes; the last call of each says what is told.
 
 ## Testing
 
@@ -259,7 +290,8 @@ A `ui.Tester` reads what assistive technology reads.
 an accessible name, as Testing Library's `getByRole`, "" for any name;
 `Tester.AccessNamed(name)` the first of that name, whatever its role; and
 `Tester.AccessAll()` every element in the order screen readers read them.
-Each is a `ui.AccessInfo`: its role, name, value, description, bounds,
+Each is a `ui.AccessInfo`: its `ID` (the same from frame to frame) and
+`ParentID` (0 for a root), role, name, value, description, bounds,
 states (`Checked`, `Expanded`, `Selected`, `Busy`, `Disabled`,
 `Invalid`, `Focused` and the others) and properties (`Level`,
 `Current`, `HasPopup`, `KeyShortcuts`, `Min`, `Max`, `Now`, the
@@ -277,8 +309,9 @@ for _, a := range tt.AccessAll() {
 }
 ```
 
-`Tester.Access()` returns the whole tree as the platforms get it. Reading
-any of them runs no frame.
+A text field's `AccessInfo` also has its `SelStart`, `SelEnd`,
+`TextRuns` and `Lines` (their bounds in the window). Reading any of them
+runs no frame.
 
 `Tester.Find`, `Click`, `Focus` and `Checked` also match elements by their
 text or `Label`. `Tester.UseScreenReader` has the window read as by a

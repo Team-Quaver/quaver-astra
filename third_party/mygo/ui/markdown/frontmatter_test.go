@@ -1,6 +1,7 @@
 package markdown
 
 import (
+	"bytes"
 	"fmt"
 	"image"
 	"image/color"
@@ -191,6 +192,32 @@ func TestViewFrontmatterLooks(t *testing.T) {
 		if open := box(cy-half, cy+half); open.Dx() <= open.Dy() {
 			t.Errorf("rtl %v: the open chevron is %v, not pointing down", rtl, open)
 		}
+	}
+}
+
+// TestViewFrontmatterTurns checks that the chevron turns with the
+// direction, as the app's language changes under the view: closed and
+// open, it is drawn as in a view made right to left.
+func TestViewFrontmatterTurns(t *testing.T) {
+	view := func(turned bool) *ui.Tester {
+		show := ui.NewSignal(turned)
+		tt := ui.NewTester(func() { ui.Show(show, func() { View(fmDoc, fmOptions()) }) }, 600, 160)
+		tt.SetDirection(ui.RightToLeft)
+		show.Set(true)
+		tt.Frame()
+		tt.Advance(time.Second)
+		return tt
+	}
+	turned, made := view(true), view(false)
+	if !bytes.Equal(turned.Image().Pix, made.Image().Pix) {
+		t.Error("closed: the view turned is not drawn as the one made right to left")
+	}
+	for _, tt := range []*ui.Tester{turned, made} {
+		toggleFrontmatter(t, tt)
+		tt.Advance(time.Second)
+	}
+	if !bytes.Equal(turned.Image().Pix, made.Image().Pix) {
+		t.Error("open: the view turned is not drawn as the one made right to left")
 	}
 }
 

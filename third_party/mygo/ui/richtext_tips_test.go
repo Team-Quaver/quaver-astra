@@ -79,7 +79,7 @@ func TestLinkTooltip(t *testing.T) {
 	}
 	// Assistive technology reads the tip as the link's description.
 	found := false
-	for _, n := range tt.Access().Nodes {
+	for _, n := range tt.accessTree().Nodes {
 		if n.Label == "here" && n.Description == "Goes to https://a.example" {
 			found = true
 		}

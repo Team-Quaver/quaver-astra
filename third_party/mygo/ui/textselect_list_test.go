@@ -1,8 +1,11 @@
 package ui
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/style"
 )
@@ -80,5 +83,94 @@ func TestSelectableListUnselectableAndChoosing(t *testing.T) {
 	}
 	if sel.Peek() != 1 {
 		t.Errorf("a click chose row %d, want 1", sel.Peek())
+	}
+}
+
+// Dragging a selection past the bottom of a Selectable list scrolls it,
+// a step every frame while the pointer stays, the selection's end
+// following the rows coming into view, and holding the rows scrolled out
+// of view, over more than a screen, to the last row (#4088).
+func TestSelectableListDragScrolls(t *testing.T) {
+	tt := NewTester(func() {
+		List(ints(30), self, func(i int, r ListRow) {
+			Textf("Row %02d", i)
+		}).RowHeight(20).Style(style.Height(100)).Label("list").Selectable()
+	}, 300, 200)
+	list := tt.find("list")
+	v := tt.e.x(list).virt
+	sc := tt.e.ext[list].scoped()
+	tt.PressButton(textAt(t, tt, "Row 01", 2), 0, 1)
+	past := Point{X: 50, Y: 120}
+	tt.MoveTo(past)
+	first, _, _ := v.bar()
+	if first <= 0 {
+		t.Fatalf("past the bottom, the list did not scroll: %v", first)
+	}
+	tt.Advance(16 * time.Millisecond)
+	if later, _, _ := v.bar(); later <= first {
+		t.Fatalf("held past the bottom, it stopped at %v", later)
+	}
+	for range 40 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	if off, content, view := v.bar(); off+view < content-0.5 {
+		t.Fatalf("held past the bottom, it stopped at %v of %v", off, content-view)
+	}
+	if got := tt.e.texts[sc.caret.id]; got != "Row 29" {
+		t.Fatalf("the selection's end is in %q, want the last row", got)
+	}
+	tt.ReleaseButton(past, 0)
+	var want strings.Builder
+	want.WriteString("w 01")
+	for i := 2; i < 30; i++ {
+		fmt.Fprintf(&want, "\nRow %02d", i)
+	}
+	if got := copied(tt); got != want.String() {
+		t.Errorf("copied %q, want %q", got, want.String())
+	}
+}
+
+// A selectable text in a row of a list scrolls the list as the pointer
+// drags its selection past the bottom, the row kept as it scrolls away.
+func TestSelectableTextInListDragScrolls(t *testing.T) {
+	tt := NewTester(func() {
+		List(ints(30), self, func(i int, r ListRow) {
+			Textf("Row %02d of the list", i).Selectable()
+		}).RowHeight(20).Style(style.Height(100)).Label("list")
+	}, 300, 200)
+	v := tt.e.x(tt.find("list")).virt
+	tt.PressButton(textAt(t, tt, "Row 01 of the list", 0), 0, 1)
+	past := Point{X: 50, Y: 120}
+	tt.MoveTo(past)
+	for range 10 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	if off, _, _ := v.bar(); off <= 40 {
+		t.Fatalf("past the bottom, the list scrolled to %v", off)
+	}
+	tt.ReleaseButton(past, 0)
+	if got := copied(tt); !strings.HasPrefix(got, "Row 01") {
+		t.Errorf("copied %q, want the row's text", got)
+	}
+}
+
+// A selection from a text before a list into its rows holds as the list
+// scrolls them out of view.
+func TestSelectionIntoListHoldsAsItScrolls(t *testing.T) {
+	tt := NewTester(func() {
+		Column().Selectable().Children(func() {
+			Text("Before")
+			List(ints(30), self, func(i int, r ListRow) {
+				Textf("Row %02d", i)
+			}).RowHeight(20).Style(style.Height(100))
+		})
+	}, 300, 300)
+	selectBetween(t, tt, "Before", 0, "Row 02", 6)
+	tt.Scroll(textAt(t, tt, "Row 03", 2), 0, 200)
+	if tt.HasText("Row 02") && !tt.HasText("Row 12") {
+		t.Fatalf("the list did not scroll: %q", tt.Texts())
+	}
+	if got, want := copied(tt), "Before\nRow 00\nRow 01\nRow 02"; got != want {
+		t.Errorf("copied %q, want %q", got, want)
 	}
 }

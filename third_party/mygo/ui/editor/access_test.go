@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/internal/uihook"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -32,7 +33,7 @@ func accessDiff() (old, nw string) {
 
 // accessAll returns the nodes assistive technology reads of the window,
 // in the order it reads them.
-func accessAll(tt *tester) []platform.AccessNode { return tt.Access().Nodes }
+func accessAll(tt *tester) []platform.AccessNode { return uihook.AccessTree(tt.Tester).Nodes }
 
 // accessByRole returns the node of a role named name.
 func accessByRole(tt *tester, role ui.AccessRole, name string) (platform.AccessNode, bool) {
@@ -305,7 +306,7 @@ func TestEditorLineBoxes(t *testing.T) {
 	tt.Frame()
 	var n platform.AccessNode
 	n.Bounds = platform.RectF{W: 600, H: 400}
-	st.ed.accessibility(&n)
+	describeText(&st.ed, &n)
 	boxes := n.LineBoxes
 	if len(boxes) == 0 || len(boxes) > 30 || boxes[0].Line < 99 || boxes[0].Line > 101 {
 		t.Fatalf("scrolled to line 100, the boxes are of %d lines from %v", len(boxes), boxes)
@@ -358,7 +359,7 @@ func TestDiffLineBoxes(t *testing.T) {
 		for _, side := range sides {
 			field, _ := accessNamed(tt, side.name)
 			n := platform.AccessNode{Bounds: field.Bounds}
-			side.ed.accessibility(&n)
+			describeText(side.ed, &n)
 			if len(n.LineBoxes) == 0 || len(n.LineBoxes) > 40 {
 				t.Fatalf("layout %d, %s: %d line boxes", layout, side.name, len(n.LineBoxes))
 			}
@@ -470,11 +471,26 @@ func TestEditorLineBoxesFolded(t *testing.T) {
 	}
 	var n platform.AccessNode
 	n.Bounds = platform.RectF{W: 600, H: 400}
-	st.ed.accessibility(&n)
+	describeText(&st.ed, &n)
 	first, _, _ := platform.LineUnits(n.Value, 0)
 	inside, _, _ := platform.LineUnits(n.Value, 2)
 	head, folded := platform.RangeBounds(&n, first, 1), platform.RangeBounds(&n, inside, 1)
 	if head == n.Bounds || folded != head {
 		t.Errorf("c(), folded, is at %v, the line folding it at %v (%+v)", folded, head, n.LineBoxes)
+	}
+}
+
+// describeText describes the text of ed on n as the tree does
+// (Element.AccessText), its lines' boxes from n's Bounds.
+func describeText(ed *editor, n *platform.AccessNode) {
+	t := ui.AccessText{Value: n.Value, Placeholder: n.Placeholder}
+	ed.accessText(&t)
+	n.Value, n.Placeholder, n.SelStart, n.SelEnd = t.Value, t.Placeholder, t.SelStart, t.SelEnd
+	n.LineBoxes = nil
+	for _, l := range t.Lines {
+		b := l.Bounds
+		n.LineBoxes = append(n.LineBoxes, platform.AccessLineBox{Line: l.Line, Count: l.Count, Bounds: platform.RectF{
+			X: n.Bounds.X + float64(b.X), Y: n.Bounds.Y + float64(b.Y), W: float64(b.W), H: float64(b.H),
+		}})
 	}
 }

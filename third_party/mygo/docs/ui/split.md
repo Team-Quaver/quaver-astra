@@ -83,6 +83,24 @@ methods to configure how the panes share space:
   ui.Split(sidebarWidth, filesPane, editorPane).Collapsed(sidebarHidden).Style(s.Width(s.Fill), s.Height(s.Fill))
   ```
 
+- `Handle(v)` makes the band the divider is dragged by `v` DIPs thick,
+  centered on it (6 by default, or the gap when that is thicker), as an
+  app whose users find a thin divider hard to catch wants. The panes keep
+  their room.
+
+  ```go
+  ui.Split(sidebarWidth, filesPane, editorPane).Handle(12)
+  ```
+
+- `Label(v)` names the divider for assistive technology and `ui.Tester`
+  lookups, in place of the default `"Divider"` (localized in the
+  window's language). `v` is a `string`, or a function, signal or memo
+  giving one.
+
+  ```go
+  ui.Split(sidebarWidth, filesPane, editorPane).Label("Sidebar width").Style(s.Width(s.Fill), s.Height(s.Fill))
+  ```
+
 Keep the size signal in your app's state and save it to restore the
 layout on the next launch. The pointer shows a resize cursor over the
 divider, and Left/Right (or Up/Down) move it in 10 DIP steps while it
@@ -140,6 +158,7 @@ ui.Effect(func() {
 ## Accessibility
 
 Assistive technology sees the divider as a splitter (`RoleSplitter`)
-named `"Divider"`, which takes focus and moves with the arrow keys. Its
-value is its position from the start of the split, even with `Second()`,
-so increasing it moves it toward the end.
+named `"Divider"` in the window's language, or the name given to
+`Label`, which takes focus and moves with the arrow keys. Its value is
+its position from the start of the split, even with `Second()`, so
+increasing it moves it toward the end.

@@ -66,6 +66,15 @@ func drainMainQueue() {
 	}
 }
 
+// The actionIdentifier of a response to a notification for a click on it
+// (UNNotificationDefaultActionIdentifier), and for its dismissal
+// (UNNotificationDismissActionIdentifier), which only a category with the
+// option customDismissAction reports, as MyGo's have not.
+const (
+	unDefaultActionIdentifier = "com.apple.UNNotificationDefaultActionIdentifier"
+	unDismissActionIdentifier = "com.apple.UNNotificationDismissActionIdentifier"
+)
+
 func registerNotificationDelegate() {
 	if !hasClass("UNUserNotificationCenter") {
 		return
@@ -83,7 +92,17 @@ func registerNotificationDelegate() {
 		}),
 		method("userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:", func(self id, _ objc.SEL, center, resp id, handler uintptr) {
 			ident := goString(send(send(send(send(resp, "notification"), "request"), "identifier"), "self"))
-			theBackend.runOnMain(func() { theBackend.h.NotificationClicked(ident) })
+			action := goString(send(resp, "actionIdentifier"))
+			theBackend.runOnMain(func() {
+				switch {
+				case action == unDefaultActionIdentifier:
+					theBackend.h.NotificationClicked(ident)
+				case action == unDismissActionIdentifier:
+				case notificationActionResponse != nil:
+					// One of the notification's actions (notify_actions.go).
+					notificationActionResponse(ident, action)
+				}
+			})
 			callBlock(handler)
 		}),
 	})
@@ -180,6 +199,9 @@ func (b *Backend) addNotification(n *platform.Notification, done func(error)) {
 		if n.Level != platform.NotificationActive && respondsTo(content, "setInterruptionLevel:") { // macOS 12+
 			send(content, "setInterruptionLevel:", interruptionLevel(n.Level))
 		}
+		if len(n.Actions) > 0 && notificationCategory != nil {
+			notificationCategory(content, n.Actions)
+		}
 		if len(n.Image) > 0 && attachNotificationImage != nil {
 			done = attachNotificationImage(content, n.Image, done)
 		}
@@ -209,6 +231,9 @@ func interruptionLevel(l platform.NotificationLevel) uintptr {
 }
 
 func (b *Backend) submitNotification(n *platform.Notification, content id, done func(error)) {
+	if len(n.Actions) > 0 && awaitNotificationCategory != nil && awaitNotificationCategory(b, n, content, done) {
+		return
+	}
 	req := send(class("UNNotificationRequest"), "requestWithIdentifier:content:trigger:",
 		uintptr(nsString(n.ID)), uintptr(content), 0)
 	blk := newBlock(func(_ objc.Block, nsErr id) {

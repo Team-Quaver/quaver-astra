@@ -2,6 +2,9 @@ package update
 
 import (
 	"bytes"
+	"compress/flate"
+	"compress/gzip"
+	"io"
 	"io/fs"
 	"maps"
 	"math/rand/v2"
@@ -10,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -74,6 +78,44 @@ func readTree(t testing.TB, dir string) map[string]string {
 	return tree
 }
 
+// A base that needs the whole file and one with a small patch share its
+// compressed bytes. A failed probe must not change the resulting stream.
+func TestDeflateLimit(t *testing.T) {
+	zeros := &targetFile{data: make([]byte, 256<<10)}
+	if got, ok := zeros.deflatedSmaller(4096); !ok || len(got) >= 4096 {
+		t.Fatalf("compressing zeros gave %d bytes, %v", len(got), ok)
+	}
+
+	data := make([]byte, 2<<20+137)
+	r := rand.New(rand.NewPCG(9, 10))
+	for i := range data {
+		data[i] = byte(r.Uint32())
+	}
+	whole, ok := (&targetFile{data: data}).deflatedSmaller(0)
+	if !ok {
+		t.Fatal("unlimited compression failed")
+	}
+	f := &targetFile{data: data}
+	if _, ok := f.deflatedSmaller(64 << 10); ok || f.offset >= len(data) {
+		t.Fatal("a small patch should stop compression early")
+	}
+	var wg sync.WaitGroup
+	for _, limit := range []int{0, len(whole), len(whole) + 1, 1} {
+		wg.Go(func() {
+			got, ok := f.deflatedSmaller(limit)
+			if ok != (limit == 0 || len(whole) < limit) || ok && !bytes.Equal(got, whole) {
+				t.Errorf("limit %d gave %d bytes, %v, whole file takes %d", limit, len(got), ok, len(whole))
+			}
+		})
+	}
+	wg.Wait()
+	z := flate.NewReader(bytes.NewReader(whole))
+	defer z.Close()
+	if decoded, err := io.ReadAll(z); err != nil || !bytes.Equal(decoded, data) {
+		t.Fatalf("decoding the full file gave %d bytes, %v", len(decoded), err)
+	}
+}
+
 func TestDelta(t *testing.T) {
 	r := rand.New(rand.NewPCG(5, 6))
 	code := make([]byte, 100_000)
@@ -114,6 +156,11 @@ func TestDelta(t *testing.T) {
 		delete(newApp, "lib/current")
 	}
 	oldDir, newDir := writeTree(t, oldApp), writeTree(t, newApp)
+	bundle := filepath.Join(t.TempDir(), "Old.app")
+	if err := os.Rename(oldDir, bundle); err != nil {
+		t.Fatal(err)
+	}
+	oldDir = bundle
 
 	var delta bytes.Buffer
 	if err := WriteDelta(&delta, "1.0.0", "1.1.0", oldDir, newDir, nil); err != nil {
@@ -132,6 +179,28 @@ func TestDelta(t *testing.T) {
 	}
 	if got, want := readTree(t, out), readTree(t, newDir); !maps.Equal(got, want) {
 		t.Errorf("applying the delta made\n%v\nwant\n%v", slices.Sorted(maps.Keys(got)), slices.Sorted(maps.Keys(want)))
+	}
+
+	// The CLI reads the old app straight from tar. The same tree under
+	// a renamed bundle must give exactly the same delta as the directory.
+	target, err := LoadDeltaTarget("1.1.0", newDir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var archive, fromTar bytes.Buffer
+	if err := WriteArchive(&archive, filepath.Dir(oldDir), []string{filepath.Base(oldDir)}); err != nil {
+		t.Fatal(err)
+	}
+	gz, err := gzip.NewReader(&archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gz.Close()
+	if err := target.WriteDeltaFromTar(&fromTar, "1.0.0", gz, true); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(delta.Bytes(), fromTar.Bytes()) {
+		t.Fatal("archive and directory made different deltas")
 	}
 
 	// Only the entries named.
@@ -164,6 +233,9 @@ func TestDelta(t *testing.T) {
 	damaged[len(damaged)-10] ^= 0xff
 	if _, err := apply(damaged, "1.0.0", "1.1.0", oldDir); err == nil {
 		t.Error("a damaged delta applied")
+	}
+	if err := ApplyDelta(bytes.NewReader(delta.Bytes()), -1, "1.0.0", "1.1.0", oldDir, filepath.Join(t.TempDir(), "neg")); err != errDamagedDelta {
+		t.Errorf("ApplyDelta with negative size = %v, want errDamagedDelta", err)
 	}
 }
 

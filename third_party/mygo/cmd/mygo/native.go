@@ -484,6 +484,10 @@ func swiftProduct(dir, src, product, what string, args []string, key, goarch, co
 	// The arguments of libraries are part of their sources' hash, and
 	// those of modules name the builds of the modules they use, which
 	// key names.
+	if f := swiftFlags(); f != nil && toolchain != "" {
+		// They may change what it builds, as -Xswiftc ones.
+		toolchain += "\nMYGO_SWIFT_FLAGS=" + strings.Join(f, " ")
+	}
 	cacheKey := nativeCacheKey(group, key, toolchain)
 	if toolchain != "" {
 		if files, e, ok := lookupNativeCache(cacheKey, src); ok {
@@ -508,7 +512,7 @@ func swiftProduct(dir, src, product, what string, args []string, key, goarch, co
 	if !linux {
 		cmdArgs = append(cmdArgs, swiftArchs(goarch)...)
 	}
-	cmdArgs = append(cmdArgs, args...)
+	cmdArgs = append(append(cmdArgs, args...), swiftFlags()...)
 	out := &progress{t: t}
 	cmd := exec.Command("swift", cmdArgs...)
 	cmd.Stdout, cmd.Stderr = out, out
@@ -586,25 +590,61 @@ var (
 	built   = map[string]nativeBuild{}
 )
 
-// swiftProblems keeps the lines of the compiler's errors, with what
-// follows each, out of swift build's output.
+// swiftProblems keeps the errors out of swift build's output, each with the
+// lines that follow and explain it: the source it points at, or the message
+// of the tool that failed, as sandbox-exec's when SwiftPM cannot sandbox
+// the manifest's build, and says how to get past the failures of the
+// machine rather than of the sources.
 func swiftProblems(out string) string {
 	out = ansiEscape.ReplaceAllString(out, "")
 	var keep []string
+	seen := map[string]bool{}
 	lines := strings.Split(out, "\n")
 	for i, l := range lines {
-		if strings.Contains(l, "error:") {
-			keep = append(keep, l)
-			for j := i + 1; j < len(lines) && j < i+4 && strings.HasPrefix(strings.TrimSpace(lines[j]), "|"); j++ {
-				keep = append(keep, lines[j])
+		if !strings.Contains(l, "error:") {
+			continue
+		}
+		block := []string{l}
+		for j := i + 1; j < len(lines) && j < i+4; j++ {
+			n := strings.TrimSpace(lines[j])
+			if n == "" || strings.HasPrefix(n, "[") || strings.Contains(n, "error:") || strings.Contains(n, "warning:") {
+				break
 			}
+			block = append(block, lines[j])
+		}
+		// SwiftPM tells a manifest's error once per load, with the
+		// temporary files of each.
+		b := strings.Join(block, "\n")
+		if k := compiledWith.ReplaceAllString(b, ""); !seen[k] {
+			seen[k] = true
+			keep = append(keep, b)
 		}
 	}
 	if len(keep) == 0 {
 		return strings.TrimSpace(out)
 	}
-	return strings.Join(slices.Compact(keep), "\n")
+	if strings.Contains(out, "sandbox_apply") {
+		keep = append(keep, "SwiftPM cannot sandbox the build inside another sandbox: run it with MYGO_SWIFT_FLAGS=--disable-sandbox")
+	}
+	if strings.Contains(out, "xcbuild executable") {
+		keep = append(keep, "swift build needs Xcode to build both of a Mac's architectures, which the Command Line Tools cannot: install Xcode, or build this Mac's alone (mygo native build -target host, mygo build -platform darwin/"+runtime.GOARCH+")")
+	}
+	return strings.Join(keep, "\n")
 }
+
+// swiftFlags returns the arguments of MYGO_SWIFT_FLAGS, split at spaces,
+// which every swift build and swift package of the CLI adds after its own,
+// such as --disable-sandbox where SwiftPM runs inside another sandbox.
+func swiftFlags() []string {
+	f := strings.Fields(os.Getenv("MYGO_SWIFT_FLAGS"))
+	if len(f) == 0 {
+		return nil
+	}
+	return f
+}
+
+// compiledWith is how SwiftPM tells the command that compiled a manifest.
+var compiledWith = regexp.MustCompile(` \(compiled with: \[.*\]\)`)
 
 var ansiEscape = regexp.MustCompile(`\x1b\[[0-9;]*m|\x1b\]8;;[^\x1b]*\x1b\\`)
 

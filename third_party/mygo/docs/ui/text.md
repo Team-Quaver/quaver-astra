@@ -88,6 +88,21 @@ the nearest element that sets one gives it, `false` and `0` too:
   spaces ending a line hang, and selecting or copying gives the text as
   it is. `NoWrap` wins over it. The text inside the element takes it, as
   a log view sets it once on its list.
+- `s.TextBoxTrim` trims the top of the text's first line, the bottom of
+  its last, or both (`s.TrimStart`, `s.TrimEnd`, `s.TrimBoth`) to the
+  edges of its fonts that `s.TextBoxEdge` gives, as CSS's `text-box-trim`
+  and `text-box-edge`, so that the element's padding is the room around
+  the glyphs, whatever font the system gives the text:
+  `s.TextBoxEdge(s.EdgeCap, s.EdgeAlphabetic)` from the top of its
+  capitals to its baseline, a label centred on its capitals in a badge;
+  `s.EdgeIdeographic` the ideographic em box that Han characters, kana and
+  hangul are set in, of the font they fall back to, as Chinese in a Latin
+  interface font; `s.EdgeText` (the default) the font's ascent and
+  descent; `s.EdgeEx` the top of an x. The lines keep their height, moving
+  up with the first, and the element is shorter by what it trims; ink may
+  reach past it. `s.TextBoxTrim` applies to the element's own text, and
+  text inputs don't trim theirs; `s.TextBoxEdge` is inherited. Apps that
+  trim none link none of it.
 - `s.SelectionColor`: the highlight of selected text in place of the
   theme's `Selection`, as text on a colored bubble needs one that shows
   on it; `s.CaretColor`: the color of a text input's caret.
@@ -359,6 +374,20 @@ ui.RichText(func() {
 ui.Spans([]ui.Span{
 	{Text: "3 matches in "},
 	{Text: "main.go", Style: s.FontWeight(s.Bold)},
+})
+```
+
+Spans side by side with the same nonzero `Box` are one inline box, as
+the runs of one HTML element are: its `Padding` and rounded corners go
+only at the two ends of the group, not between the spans nor where a
+line breaks inside it (CSS's `box-decoration-break: slice`), so that a
+word made bold in a code span keeps one background:
+
+```go
+code := s.Of(s.Font("monospace"), s.Background(s.Palette.Surface), s.Radius(4), s.PaddingX(4))
+ui.Spans([]ui.Span{
+	{Text: "go test ", Style: code, Box: 1},
+	{Text: "-run", Style: s.Of(code, s.FontWeight(s.Bold)), Box: 1},
 })
 ```
 

@@ -43,9 +43,12 @@ func click(w *mygo.Window, x, y float64) (ok bool) {
 	return ok
 }
 
-// Clicks reach windows showing native UI only: a web view's page is
-// not clicked.
-func clickPage(*mygo.Window, float64, float64) bool { return false }
+// clickPage left-clicks (x, y) in a window's page, with the DevTools
+// protocol's mouse events.
+func clickPage(w *mygo.Window, x, y float64) (ok bool) {
+	mygo.RunOnMain(func() { ok = win.TestClickPage(w.NativeHandle(), x, y) })
+	return ok
+}
 
 // appClick clicks with the system's input, which activates windows, and
 // returns once the app handled the click.
@@ -437,6 +440,9 @@ func throttlingOff(w *mygo.Window, webView bool) (off bool, settings int) {
 	mygo.RunOnMain(func() { off, settings = win.TestBackgroundThrottlingOff(w.NativeHandle(), webView) })
 	return off, settings
 }
+
+// WebView2 already follows the display's refresh rate without a feature flag.
+func highRefreshRate(*mygo.Window, int) (bool, bool) { return false, false }
 
 // WebView2 tells no capture.
 func mockCapture(*mygo.Window) bool { return false }

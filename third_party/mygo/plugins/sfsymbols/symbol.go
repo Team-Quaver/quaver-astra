@@ -24,6 +24,10 @@ type symbol struct {
 	fill     bool
 	natural  bool
 	fallback *ui.SVG
+	size     float32 // as Size sets it, or 0 for the theme's font size
+	// The theme's font, for the baseline, and its size.
+	font     string
+	fontSize float32
 }
 
 // Symbol shows the SF Symbol named name, as SwiftUI's
@@ -36,16 +40,35 @@ type symbol struct {
 //
 // Where the system has no symbol of that name, on another OS or a macOS
 // without it, it draws its Fallback, or nothing, at the same size.
+//
+// In a row aligned by baselines (s.Align(s.Baseline)) it sits on the
+// text's baseline as SwiftUI's symbols do, its middle halfway up the
+// capital letters of the theme's font at its size.
 func Symbol(name string) SymbolElement {
 	c := ui.Current()
 	s := &symbol{name: name, color: style.Palette.Text}
-	size := c.Theme().FontSize
-	if size <= 0 {
-		size = 13
-	}
-	e := ui.Box().BaseStyle(box(size)).Role(ui.RoleImage).Label(name)
+	e := SymbolElement{Element: ui.Box().Role(ui.RoleImage).Label(name), s: s}
 	e.Draw(s.paint)
-	return SymbolElement{Element: e, s: s}
+	e.Children(func() {
+		// Makes nothing: in a Dynamic, Context.Theme is that of a Themed
+		// around the symbol as it changes too.
+		ui.Dynamic(func() {
+			t := c.Theme()
+			size := t.FontSize
+			if size <= 0 {
+				size = 13
+			}
+			if t.Font == s.font && size == s.fontSize {
+				return // its colors changed, which paint reads
+			}
+			s.font, s.fontSize = t.Font, size
+			if s.size > 0 {
+				size = s.size
+			}
+			e.fit(size)
+		})
+	})
+	return e
 }
 
 // box is the style of a symbol size DIPs square.
@@ -56,8 +79,20 @@ func box(size float32) style.Attr {
 // Size sets the symbol's box, size DIPs square. Call it before Style,
 // whose sizes it would replace.
 func (e SymbolElement) Size(size float32) SymbolElement {
-	e.Element.BaseStyle(box(size))
+	if e.s != nil {
+		e.s.size = size
+		e.fit(size)
+	}
 	return e
+}
+
+// fit makes the symbol's box size DIPs square. Its ink is centered in it:
+// the box's middle goes halfway up the capitals, as SwiftUI places a
+// symbol in text.
+func (e SymbolElement) fit(size float32) {
+	e.BaseStyle(box(size))
+	capHeight := ui.Font{Family: e.s.font, Size: size}.Metrics().CapHeight
+	e.Baseline((size + capHeight) / 2)
 }
 
 // Color draws the symbol in col rather than the theme's text color, as

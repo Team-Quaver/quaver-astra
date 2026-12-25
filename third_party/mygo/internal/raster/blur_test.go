@@ -1,12 +1,59 @@
 package raster
 
 import (
+	"bytes"
 	"image"
 	"math"
 	"testing"
 
 	"github.com/egoist/mygo/internal/scene"
 )
+
+func TestZeroRadiusImageBlur(t *testing.T) {
+	t.Parallel()
+	pix := make([]byte, 4*16*8)
+	for i := range pix {
+		pix[i] = byte(i)
+	}
+	img := scene.NewImageRGBA(16, 8, pix)
+	full := scene.Rect{W: 16, H: 8}
+	op := scene.Op{Kind: scene.OpImage, Image: img, Rect: scene.Rect{W: 71, H: 83}, Src: full, Blur: .1}
+	s := &scene.Scene{Width: 71, Height: 83, Ops: []scene.Op{op}}
+	area := image.Rect(0, 0, s.Width, s.Height)
+	var d drawer
+	if got := d.blurImages(s, area, []image.Rectangle{area}); got != nil || len(d.blurCache) != 0 {
+		t.Error("made a texture for the whole image")
+	}
+	// A flipped fractional crop still samples in the cropped texture's
+	// coordinates. Shifting them back can change bilinear interpolation.
+	src := scene.Rect{X: 12.375, Y: 1.125, W: -9, H: 5}
+	box := scene.ImageArea(src, img.W, img.H)
+	var crop []byte
+	for y := box.Min.Y; y < box.Max.Y; y++ {
+		crop = append(crop, pix[4*(y*img.W+box.Min.X):4*(y*img.W+box.Max.X)]...)
+	}
+	for _, r := range []scene.Rect{full, src} {
+		s.Ops[0] = op
+		s.Ops[0].Src = r
+		got, want := NewImage(s.Width, s.Height), NewImage(s.Width, s.Height)
+		Render(got, s)
+		s.Ops[0].Blur = 0
+		if r == src {
+			s.Ops[0].Image = scene.NewImageRGBA(box.Dx(), box.Dy(), crop)
+			s.Ops[0].Src = scene.ImageBlur(box, op.Blur).ImageSrc(src)
+		}
+		Render(want, s)
+		if !bytes.Equal(got.Pix, want.Pix) {
+			t.Errorf("zero-radius blur changed pixels for %+v", r)
+		}
+	}
+	if b := blurImage(img, src, op.Blur); b == nil || !bytes.Equal(b.img.Pix, crop) {
+		t.Error("did not preserve the cropped texels")
+	}
+	if blurImage(img, full, 1) == nil || blurImage(img, scene.Rect{X: 20, W: 2, H: 2}, op.Blur).img.W != 0 {
+		t.Error("skipped a nonzero kernel or sampled an empty crop")
+	}
+}
 
 // A drawer's blurred images are kept between scenes that blur the same
 // image the same way, and made anew when its pixels change version or

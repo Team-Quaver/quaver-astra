@@ -154,7 +154,7 @@ out vec4 fragColor;
 
 #endif
 
-#if defined(FRAGMENT) || defined(EFFECT) || defined(CLASS_FRAGMENT)
+#if defined(FRAGMENT) || defined(EFFECT) || defined(CLASS_FRAGMENT) || defined(BLIT_CLIP_FRAGMENT) || defined(XF_IMAGE_FRAGMENT)
 
 float sdRoundRect(vec2 p, vec4 rect, vec4 radii) {
 	vec2 h = rect.zw * 0.5;
@@ -263,9 +263,13 @@ float clipCoverage() {
 			   texture(uClipMask, (world - vClipRadii.xy) / vClipRadii.zw).a;
 	return texture(uClipMask, (world - vClip.xy) / vClip.zw).a;
 }
-vec4 sampleLocal(sampler2D t, vec2 uv, vec4 src, float affine) {
+
+// The caller takes the size of t from the uniform, here and for sampleImage:
+// a function that asks for its parameter's gets another texture's, or
+// crashes, in the Android emulator's software OpenGL ES (SwiftShader 4).
+vec4 sampleLocal(sampler2D t, ivec2 size, vec2 uv, vec4 src, float affine) {
 	if (affine > 0.5) {
-		vec2 halfPixel = 0.5 / vec2(textureSize(t, 0));
+		vec2 halfPixel = 0.5 / vec2(size);
 		uv = clamp(uv, src.xy + halfPixel, src.zw - halfPixel);
 	}
 	return texture(t, uv);
@@ -283,8 +287,8 @@ vec4 sampleLocal(sampler2D t, vec2 uv, vec4 src, float affine) {
 // at whole multiples of its size, and texels of even widths with smooth
 // edges at any other. dtex is the fwidth of uv, taken where every
 // fragment of the quad takes it.
-vec4 sampleImage(sampler2D t, vec2 uv, vec4 src, float pixelated, vec2 dtex) {
-	vec2 size = vec2(textureSize(t, 0));
+vec4 sampleImage(sampler2D t, ivec2 texels, vec2 uv, vec4 src, float pixelated, vec2 dtex) {
+	vec2 size = vec2(texels);
 	vec2 lo = min(src.xy, src.zw), hi = max(src.xy, src.zw);
 	if (pixelated > 0.5) {
 		vec2 tc = uv * size - 0.5;
@@ -294,6 +298,10 @@ vec4 sampleImage(sampler2D t, vec2 uv, vec4 src, float pixelated, vec2 dtex) {
 	}
 	return texture(t, clamp(uv, lo + 0.5 / size, hi - 0.5 / size));
 }
+
+#endif
+
+#if defined(FRAGMENT) || defined(EFFECT) || (defined(CLASS_FRAGMENT) && IMAGE) || defined(BLIT_CLIP_FRAGMENT) || defined(XF_IMAGE_FRAGMENT)
 
 // tint multiplies premultiplied c by straight color t.
 vec4 tint(vec4 c, vec4 t) { return c * vec4(t.rgb * t.a, t.a); }
@@ -649,8 +657,8 @@ void main() {
 	if (kind < 2.5) {
 		vec4 c = paint(p, vParam, vRect, vColor, vColor2, vGrad);
 		res = c *
-			  textCoverage(sampleLocal(uMask, tex, vWidths, transformedAA()).r, unpremul(c), vInner.x, vInner.y,
-						   vRadii) *
+			  textCoverage(sampleLocal(uMask, textureSize(uMask, 0), tex, vWidths, transformedAA()).r, unpremul(c),
+						   vInner.x, vInner.y, vRadii) *
 			  glyphCov;
 		fragColor = res * clip * vOpacity;
 #ifdef DUAL
@@ -659,7 +667,7 @@ void main() {
 		return;
 	}
 	if (kind < 3.5) {
-		res = sampleLocal(uColor, tex, vWidths, transformedAA()) * vColor.a * glyphCov;
+		res = sampleLocal(uColor, textureSize(uColor, 0), tex, vWidths, transformedAA()) * vColor.a * glyphCov;
 		fragColor = res * clip * vOpacity;
 #ifdef DUAL
 		fragAlpha = fragColor.aaaa;
@@ -673,16 +681,17 @@ void main() {
 			float gray = code > 7.5 ? 1.0 : 0.0;
 			// The chroma covers twice its size in luma, a column or row
 			// more than an odd size has.
-			vec2 cs = vec2(textureSize(uImage, 0)) / (2.0 * vec2(textureSize(uChroma, 0)));
-			res = vec4(yuvToRGB(sampleImage(uImage, tex, vWidths, vParam, dtex).r,
-								sampleImage(uChroma, tex * cs, vWidths * cs.xyxy, vParam, dtex * cs).rg,
+			ivec2 luma = textureSize(uImage, 0), chroma = textureSize(uChroma, 0);
+			vec2 cs = vec2(luma) / (2.0 * vec2(chroma));
+			res = vec4(yuvToRGB(sampleImage(uImage, luma, tex, vWidths, vParam, dtex).r,
+								sampleImage(uChroma, chroma, tex * cs, vWidths * cs.xyxy, vParam, dtex * cs).rg,
 								code - 8.0 * gray),
 					   1.0);
 			if (gray > 0.5) {
 				res.rgb = vec3(dot(res.rgb, vec3(0.2126, 0.7152, 0.0722)));
 			}
 		} else {
-			res = sampleImage(uImage, tex, vWidths, vParam, dtex);
+			res = sampleImage(uImage, textureSize(uImage, 0), tex, vWidths, vParam, dtex);
 			if (modeOf() > 0.5) {
 				res.rgb = vec3(dot(res.rgb, vec3(0.2126, 0.7152, 0.0722)));
 			}
@@ -698,7 +707,7 @@ void main() {
 		vec4 c = paint(p, vParam, vRect, vColor, vColor2, vGrad);
 		vec3 straight = unpremul(c);
 		if (transformedAA() > 0.5) {
-			vec3 rgb = sampleLocal(uColor, tex, vWidths, 1.0).rgb;
+			vec3 rgb = sampleLocal(uColor, textureSize(uColor, 0), tex, vWidths, 1.0).rgb;
 			res = c * textCoverage((rgb.r + rgb.g + rgb.b) / 3.0, straight, vInner.x, vInner.y, vRadii) *
 				  glyphCov;
 			fragColor = res * clip * vOpacity;
@@ -707,8 +716,8 @@ void main() {
 #endif
 			return;
 		}
-		vec3 a = subpixelCoverage(sampleLocal(uColor, tex, vWidths, transformedAA()).rgb, straight, vInner.x,
-								  vInner.y, vRadii);
+		vec3 a = subpixelCoverage(sampleLocal(uColor, textureSize(uColor, 0), tex, vWidths, transformedAA()).rgb,
+								  straight, vInner.x, vInner.y, vRadii);
 		vec3 w = a * c.a * clip * vOpacity;
 		float wa = (w.r + w.g + w.b) / 3.0;
 #ifdef DUAL

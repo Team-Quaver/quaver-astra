@@ -94,6 +94,11 @@ type TextShape struct {
 	// BreakAll breaks lines between any two graphemes, within words too, as
 	// s.BreakAll does.
 	BreakAll bool
+
+	// trim and edges trim the layout's box, from the style's
+	// s.TextBoxTrim and s.TextBoxEdge.
+	trim  style.TextTrim
+	edges style.TextEdges
 }
 
 // ShapeRichText lays spans out as ShapeText lays a string, wrapping at
@@ -118,6 +123,7 @@ func ShapeRichTextWith(spans []Span, st style.Attr, shape TextShape) *TextLayout
 	if ts.Size == 0 {
 		ts.Size = defaultFontSize()
 	}
+	shape.trim, shape.edges = look.TextBoxTrim, look.TextBoxEdge
 	return shapeRich(text.Shared(), spans, ts, shape)
 }
 
@@ -131,8 +137,8 @@ func shapeRich(sys *text.System, spans []Span, ts text.Style, shape TextShape) *
 		b.WriteString(sp.Text)
 		end += utf8.RuneCountInString(sp.Text)
 		look := resolved(sp.Style)
-		run := sp.run(&look, end)
-		if k := len(runs) - 1; k >= 0 && sameFont(runs[k], run) {
+		run := boxRun(spans, i, sp.run(&look, end))
+		if k := len(runs) - 1; k >= 0 && (!run.Slice || run.OpenStart) && sameFont(runs[k], run) {
 			runs[k].End = end
 		} else {
 			runs = append(runs, run)
@@ -149,6 +155,9 @@ func shapeRich(sys *text.System, spans []Span, ts text.Style, shape TextShape) *
 	}
 	p := text.Params{Text: b.String(), Style: ts, Width: shape.Width, KeepSpaces: true, RTL: shape.RTL,
 		Justify: shape.Justify, Indent: shape.Indent, NoBreakWords: shape.NoBreakWords, Balance: shape.Balance, Pretty: shape.Pretty, BreakAll: shape.BreakAll}
+	if textBoxTrim(&p, shape.trim, shape.edges) {
+		useTextBoxTrim(sys)
+	}
 	if len(runs) > 1 || len(runs) == 1 && !sameFont(runs[0], text.Span{End: runs[0].End}) {
 		p.Spans = text.EncodeSpans(runs)
 	}

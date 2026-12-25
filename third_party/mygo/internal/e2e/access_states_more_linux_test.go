@@ -9,7 +9,6 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/internal/linux"
-	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -25,22 +24,22 @@ func TestAccessControlsPopupSortSelected(t *testing.T) {
 	var frames atomic.Int32
 	view := func() {
 		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20), style.Gap(10)).Draw(countFrames(&frames)).Children(func() {
-			ui.Column().Role(ui.RoleGroup).Label("Highlights").Access(func(n *platform.AccessNode) { n.RoleDescription = "carousel" })
-			toggle := ui.Button("Details").Access(func(n *platform.AccessNode) { n.States |= platform.AccessExpandable | platform.AccessExpanded })
+			ui.Column().Role(ui.RoleGroup).Label("Highlights").RoleDescription("carousel")
+			toggle := ui.Button("Details").Expanded(true)
 			details := ui.Column().Role(ui.RoleRegion).Label("More details").Children(func() {
 				ui.Text("Shipped today")
 			})
 			toggle.Controls(details)
-			ui.Button("Fruit").Access(func(n *platform.AccessNode) { n.HasPopup = platform.PopupListBox })
+			ui.Button("Fruit").HasPopup(ui.PopupListBox)
 			ui.Column().Role(ui.RoleTable).Label("November").Children(func() {
 				ui.Row().Role(ui.RoleRow).Style(style.Gap(8)).Children(func() {
-					ui.Text("Day").Role(ui.RoleColumnHeader).Access(func(n *platform.AccessNode) { n.States |= platform.AccessSortOther })
+					ui.Text("Day").Role(ui.RoleColumnHeader).Sort(ui.SortOther)
 				})
 				ui.Row().Role(ui.RoleRow).Style(style.Gap(8)).Children(func() {
-					ui.Text("1").Role(ui.RoleCell).Access(chosenCell(false))
-					ui.Text("2").Role(ui.RoleCell).Access(chosenCell(true))
-					ui.Text("3").Role(ui.RoleCell).Access(chosenCell(true))
-					ui.Text("4").Role(ui.RoleCell).Access(chosenCell(false))
+					chosenCell(ui.Text("1").Role(ui.RoleCell), false)
+					chosenCell(ui.Text("2").Role(ui.RoleCell), true)
+					chosenCell(ui.Text("3").Role(ui.RoleCell), true)
+					chosenCell(ui.Text("4").Role(ui.RoleCell), false)
 				})
 			})
 		})

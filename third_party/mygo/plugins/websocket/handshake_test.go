@@ -15,6 +15,7 @@ func TestHandshakeRequiresRequestedSubprotocol(t *testing.T) {
 		{"missing", "", []string{"chat"}, false},
 		{"empty", "Sec-WebSocket-Protocol: \r\n", []string{"chat"}, false},
 		{"selected", "Sec-WebSocket-Protocol: chat\r\n", []string{"chat", "v2"}, true},
+		{"duplicate subprotocol headers", "Sec-WebSocket-Protocol: chat\r\nSec-WebSocket-Protocol: v2\r\n", []string{"chat", "v2"}, false},
 		{"not requested", "", nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -38,6 +39,60 @@ func TestHandshakeRequiresRequestedSubprotocol(t *testing.T) {
 				}
 			} else if ev.Type != "close" || ev.Code != 1006 || ev.Clean || ev.Error == "" {
 				t.Fatalf("unacknowledged subprotocol should fail the handshake: %+v", ev)
+			}
+		})
+	}
+}
+
+func TestHandshakeMultiLineHeaders(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		headers  func(accept string) string
+		wantOpen bool
+	}{
+		{
+			name: "multiple Connection headers",
+			headers: func(accept string) string {
+				return "Upgrade: websocket\r\nConnection: keep-alive\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n"
+			},
+			wantOpen: true,
+		},
+		{
+			name: "duplicate Sec-WebSocket-Accept headers",
+			headers: func(accept string) string {
+				return "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\nSec-WebSocket-Accept: " + accept + "\r\n"
+			},
+			wantOpen: false,
+		},
+		{
+			name: "Sec-WebSocket-Extensions on second header line",
+			headers: func(accept string) string {
+				return "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\nSec-WebSocket-Extensions: \r\nSec-WebSocket-Extensions: permessage-deflate\r\n"
+			},
+			wantOpen: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				nc, rw, err := http.NewResponseController(w).Hijack()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer nc.Close()
+				rw.WriteString("HTTP/1.1 101 Switching Protocols\r\n" + tc.headers(acceptKey(r.Header.Get("Sec-WebSocket-Key"))) + "\r\n")
+				rw.Flush()
+			}))
+			defer srv.Close()
+			s := New(Options{}).Service.(*service)
+			events, _ := open(t, s, connectOptions{ID: "test", URL: srv.URL})
+			ev := next(t, events)
+			if tc.wantOpen {
+				if ev.Type != "open" {
+					t.Fatalf("handshake: %+v", ev)
+				}
+			} else if ev.Type != "close" || ev.Code != 1006 || ev.Clean || ev.Error == "" {
+				t.Fatalf("invalid handshake headers should fail: %+v", ev)
 			}
 		})
 	}

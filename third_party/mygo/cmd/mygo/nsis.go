@@ -190,7 +190,7 @@ func installerScript(c *Config, out, exe, files, icon, signing string) (string, 
 	if err != nil {
 		return "", err
 	}
-	languages, err := nsisLanguageMacros(langs)
+	languages, err := nsisLanguageMacros(c.windowsName(), langs)
 	if err != nil {
 		return "", err
 	}
@@ -222,7 +222,7 @@ BrandingText " "
 ` + pages + `!insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 ` + languages + include + `
-` + nsisOwnFolder(c, uninstallKey) + nsisCloseApp(c) + `
+` + nsisOwnFolder(c, uninstallKey) + nsisCloseApp() + `
 Section
   Call OwnFolder
   Push "$INSTDIR"
@@ -470,9 +470,9 @@ exit 0
 // which quit the app running from the folder on the stack before its
 // files are replaced or deleted (closeAppPS1). A silent install or
 // uninstall (/S), as an update runs, quits it without asking; the others
-// ask first and stop when the user cancels. Windows without PowerShell go
-// on as before.
-func nsisCloseApp(c *Config) string {
+// ask first and quit cleanly with exit code 1 when the user cancels.
+// Windows without PowerShell go on as before.
+func nsisCloseApp() string {
 	// NSIS strings hold 1024 characters, too few for the script on the
 	// command line: the installer writes it to a file, line by line, which
 	// PowerShell reads, named by the environment, as quotes would not do
@@ -484,8 +484,6 @@ func nsisCloseApp(c *Config) string {
 		}
 	}
 	command := `'"$1" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create([IO.File]::ReadAllText($$env:MYGO_APP_SCRIPT)))"'`
-	running := nsisString(c.windowsName() + " is running. Close it to continue?")
-	stuck := nsisString(c.windowsName() + " is still running. Quit it, then try again.")
 	var out strings.Builder
 	for _, prefix := range []string{"", "un."} {
 		out.WriteString(`; Quits the app running from the folder on the stack.
@@ -510,13 +508,20 @@ Function ` + prefix + `CloseApp
   Pop $2
   System::Call 'Kernel32::SetEnvironmentVariable(t "MYGO_APP_CHECK", t "")'
   StrCmp $2 "2" 0 done
-  MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION ` + running + ` IDOK close
-  Abort
+  MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "$(MYGO_APP_RUNNING)" IDOK close
+  Pop $2
+  Pop $1
+  Pop $0
+  SetErrorLevel 1
+  Quit
   close:
   nsExec::Exec ` + command + `
   Pop $2
   StrCmp $2 "1" 0 done
-  MessageBox MB_OK|MB_ICONSTOP ` + stuck + ` /SD IDOK
+  MessageBox MB_OK|MB_ICONSTOP "$(MYGO_APP_STILL_RUNNING)" /SD IDOK
+  Pop $2
+  Pop $1
+  Pop $0
   SetErrorLevel 2
   Quit
   done:
@@ -587,6 +592,9 @@ func nsisAssociations(c *Config, exe string) (register, unregister, notify strin
 		return -1
 	}, c.Identifier)
 	for _, fa := range c.FileAssociations {
+		if !fa.appliesTo("windows") {
+			continue
+		}
 		for _, ext := range fa.Ext {
 			progID := prefix + "." + strings.ToLower(ext)
 			class := `Software\Classes\` + progID

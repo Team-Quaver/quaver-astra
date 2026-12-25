@@ -572,3 +572,17 @@ func TestDragInScrollsNearEdges(t *testing.T) {
 		t.Error("a frame is asked for once the drop ended the drag")
 	}
 }
+
+func TestNativeGlassUpdatesPlacement(t *testing.T) {
+	var el Element
+	tt := newTesterWith(func(h *testHost) { h.plat.glass = true }, func() {
+		el = Box().Style(style.Width(80), style.Height(40)).NativeGlass(NativeGlassSpec{})
+	}, 160, 100)
+	defer tt.Close()
+	el.NativeGlass(NativeGlassSpec{Style: 1, Tint: style.RGB(42, 20, 10)})
+	tt.Frame()
+	g := tt.h.plat.glassPlaced
+	if len(g) != 1 || g[0].Style != 1 || g[0].Tint == nil || g[0].Tint.R != 42 {
+		t.Fatalf("glass placements: %+v", g)
+	}
+}

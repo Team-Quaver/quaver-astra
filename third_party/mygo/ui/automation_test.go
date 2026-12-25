@@ -38,7 +38,7 @@ func automationFixture() (view func(), count *Signal[int], name *Signal[string],
 func TestAutomationKeys(t *testing.T) {
 	view, _, _, _, _ := automationFixture()
 	tt := NewTester(view, 400, 300)
-	tree := tt.Access()
+	tree := tt.accessTree()
 	keys := tt.e.automationKeys(tree)
 	byKey := map[any]string{}
 	for _, n := range tree.Nodes {
@@ -70,7 +70,7 @@ func TestAutomationKeysOfPointers(t *testing.T) {
 		})
 		Button("Open").Key(link)
 	}, 400, 300)
-	tree := tt.Access()
+	tree := tt.accessTree()
 	keys := tt.e.automationKeys(tree)
 	got := map[string]any{}
 	for _, n := range tree.Nodes {
@@ -90,7 +90,7 @@ func TestAutomationActions(t *testing.T) {
 	view, count, name, level, dark := automationFixture()
 	tt := NewTester(view, 400, 300)
 	id := func(label string) uint64 {
-		for _, n := range tt.Access().Nodes {
+		for _, n := range tt.accessTree().Nodes {
 			if n.Label == label {
 				return n.ID
 			}

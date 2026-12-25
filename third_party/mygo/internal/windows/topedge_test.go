@@ -151,3 +151,101 @@ func TestSideEdgeLayout(t *testing.T) {
 		}
 	}
 }
+
+type nopEdgeWindowHandler struct {
+	platform.WindowHandler
+}
+
+func (*nopEdgeWindowHandler) Resized()         {}
+func (*nopEdgeWindowHandler) Moved()           {}
+func (*nopEdgeWindowHandler) Focused()         {}
+func (*nopEdgeWindowHandler) Blurred()         {}
+func (*nopEdgeWindowHandler) Minimized()       {}
+func (*nopEdgeWindowHandler) Restored()        {}
+func (*nopEdgeWindowHandler) Maximized()       {}
+func (*nopEdgeWindowHandler) Unmaximized()     {}
+func (*nopEdgeWindowHandler) TitleBarChanged() {}
+func (*nopEdgeWindowHandler) Closed()          {}
+
+func TestResizeEdgesCreatedWhenEnabled(t *testing.T) {
+	if err := registerClasses(); err != nil {
+		t.Fatal(err)
+	}
+	build := windowsBuild
+	prev := theBackend
+	t.Cleanup(func() {
+		windowsBuild = build
+		theBackend = prev
+	})
+
+	for _, tc := range []struct {
+		name      string
+		build     uint32
+		wantCount int
+		sides     bool
+	}{
+		{name: "windows 10", build: 19045, wantCount: 4, sides: true},
+		{name: "windows 11", build: 22621, wantCount: 1, sides: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			windowsBuild = func() uint32 { return tc.build }
+
+			b := New()
+			theBackend = b
+			hwnd := createWindow(0, appClass, "", wsOverlappedWindow&^wsThickFrame, 100, 100, 400, 300, 0)
+			if hwnd == 0 {
+				t.Fatal("cannot create the window")
+			}
+			defer procDestroyWindow.Call(hwnd)
+
+			w := &window{b: b, h: &nopEdgeWindowHandler{}, opts: &platform.WindowOptions{}, frameless: true, hwnd: hwnd}
+			b.windows[hwnd] = w
+			defer delete(b.windows, hwnd)
+			defer w.forgetEdges()
+
+			w.newEdges()
+			if w.topEdge != 0 || w.sideEdges != [3]uintptr{} || len(b.edges) != 0 {
+				t.Fatalf("fixed-size window has resize edges: top=%#x sides=%v count=%d", w.topEdge, w.sideEdges, len(b.edges))
+			}
+
+			w.SetResizable(true)
+			edge, sides, count := w.topEdge, w.sideEdges, len(b.edges)
+			if edge == 0 || count != tc.wantCount {
+				t.Fatalf("after enabling resizing: top=%#x sides=%v count=%d, want %d edges", edge, sides, count, tc.wantCount)
+			}
+			if got := TestHitTest(hwnd, 200, 1); got != htTop {
+				t.Fatalf("after enabling resizing: top hit test = %d, want %d", got, htTop)
+			}
+			if tc.sides {
+				if got := TestHitTest(hwnd, 1, 150); got != htLeft {
+					t.Fatalf("after enabling resizing: left hit test = %d, want %d", got, htLeft)
+				}
+			}
+
+			w.SetResizable(false)
+			if got := TestHitTest(hwnd, 200, 1); got != htClient {
+				t.Fatalf("after disabling resizing: top hit test = %d, want %d", got, htClient)
+			}
+			if tc.sides {
+				if got := TestHitTest(hwnd, 1, 150); got != htClient {
+					t.Fatalf("after disabling resizing: left hit test = %d, want %d", got, htClient)
+				}
+			}
+
+			w.SetResizable(true)
+			if w.topEdge != edge || w.sideEdges != sides || len(b.edges) != count {
+				t.Fatalf("enabling resizing again replaced or duplicated edges: top=%#x (want %#x) sides=%v (want %v) count=%d (want %d)", w.topEdge, edge, w.sideEdges, sides, len(b.edges), count)
+			}
+			if got := TestHitTest(hwnd, 200, 1); got != htTop {
+				t.Fatalf("after re-enabling resizing: top hit test = %d, want %d", got, htTop)
+			}
+			if tc.sides {
+				if got := TestHitTest(hwnd, 1, 150); got != htLeft {
+					t.Fatalf("after re-enabling resizing: left hit test = %d, want %d", got, htLeft)
+				}
+			}
+		})
+	}
+}

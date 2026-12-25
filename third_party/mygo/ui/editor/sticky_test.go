@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"bytes"
 	"slices"
 	"strings"
 	"testing"
@@ -179,6 +180,47 @@ func TestYAMLStickyHeaders(t *testing.T) {
 	ct.tt.Frame()
 	if len(ed.sticky) != 0 {
 		t.Fatalf("turned off, pinned %v", ed.sticky)
+	}
+}
+
+// What changes of a pinned header's text or gutter, as its lines do,
+// shows in the band at once, not once the view scrolls.
+func TestStickyHeadersPaintWhatChanged(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(st *State)
+	}{
+		{"semantic tokens", func(st *State) { st.SemanticTokens = []SemanticToken{{Start: 5, End: 6, Kind: TokenString}} }},
+		{"the diff base", func(st *State) { st.DiffBase = NewBuffer(strings.Replace(stickySource, "f()", "g()", 1)) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ct := newEditorTest(t, "go", stickySource)
+			ct.st.NoScrollbars, ct.st.ChangeColumn = true, true
+			y := float64(ct.st.ed.view.lineHeight) * 2
+			ct.st.SetScrollY(y)
+			ct.st.Refresh()
+			ct.tt.Frame()
+			if !slices.Equal(ct.st.ed.sticky, []int{0, 1}) {
+				t.Fatalf("pinned %v", ct.st.ed.sticky)
+			}
+			before := ct.tt.Image()
+			c.change(ct.st)
+			ct.st.Refresh()
+			ct.tt.Frame()
+			got := ct.tt.Image()
+			// Scrolled away and back, the band paints anew.
+			ct.st.SetScrollY(0)
+			ct.tt.Frame()
+			ct.st.SetScrollY(y)
+			ct.tt.Frame()
+			want := ct.tt.Image()
+			if bytes.Equal(before.Pix, want.Pix) {
+				t.Fatal("the change shows nowhere")
+			}
+			if !bytes.Equal(got.Pix, want.Pix) {
+				t.Fatal("the band kept what it showed before the change")
+			}
+		})
 	}
 }
 

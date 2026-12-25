@@ -1,7 +1,6 @@
 package mygo
 
 import (
-	"errors"
 	"net/url"
 	"strings"
 	"sync"
@@ -121,36 +120,6 @@ func SetOrientations(o Orientation) {
 			d.SetOrientations(uint32(o))
 		}
 	})
-}
-
-// ShareOptions is what Share shares: text, a link and files, any of them.
-type ShareOptions struct {
-	Text string
-	URL  string
-	// Files are paths the app can read.
-	Files []string
-	// X and Y are where in the window in front the sheet comes from, as what
-	// was tapped: an iPad's sheet points at it.
-	X, Y float64
-}
-
-// Share shows the system's share sheet: UIActivityViewController on iOS, and
-// the chooser of ACTION_SEND on Android. It returns once the sheet shows;
-// desktops report errors.ErrUnsupported.
-func Share(o ShareOptions) error {
-	needsApp("Share")
-	ch := make(chan error, 1)
-	if !postMain(func() {
-		d, ok := device()
-		if !ok {
-			deliver(ch, error(errors.ErrUnsupported))
-			return
-		}
-		d.Share(platform.ShareRequest{Text: o.Text, URL: o.URL, Paths: o.Files, X: o.X, Y: o.Y}, func(err error) { deliver(ch, err) })
-	}) {
-		return errLoopStopped
-	}
-	return await(ch)
 }
 
 // IncomingShare is the text or link Android sent to [Application.OnOpenShare].

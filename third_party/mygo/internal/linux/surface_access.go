@@ -72,7 +72,6 @@ var (
 	gtkAccessibleTextBound    func(self ptr)
 	gtkAccessibleTextContents func(self ptr, change int32, start, end uint32)
 	gObjectRunDispose         func(obj ptr)
-	gListAppend               func(list, data ptr) ptr
 	gStrdup                   func(s *byte) ptr
 	gMalloc0                  func(n uintptr) ptr
 	gObjectGetType            func() ptr
@@ -727,7 +726,6 @@ func loadAccess() {
 		{t, &gtkAccessibleTextBound, "gtk_accessible_text_update_selection_bound"},
 		{t, &gtkAccessibleTextContents, "gtk_accessible_text_update_contents"},
 		{o, &gObjectRunDispose, "g_object_run_dispose"},
-		{g, &gListAppend, "g_list_append"},
 		{g, &gStrdup, "g_strdup"},
 		{g, &gMalloc0, "g_malloc0"},
 		{o, &gObjectGetType, "g_object_get_type"},

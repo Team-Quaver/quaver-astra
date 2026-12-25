@@ -31,8 +31,8 @@ func TestLinksNoHTTP(t *testing.T) {
 
 // TestBackendsImportNoHTTP checks that the desktops' backends do not import
 // net/http, of which they would need only http.Header and constants: it
-// costs an app that serves nothing over HTTP about 1 MB. Package mygo and
-// golang.org/x/net/publicsuffix (through internal/contentrules) still do.
+// costs an app that serves nothing over HTTP about 1 MB. Package mygo's
+// TestLinksNoHTTP checks the apps.
 func TestBackendsImportNoHTTP(t *testing.T) {
 	for _, goos := range []string{"darwin", "linux", "windows"} {
 		cmd := exec.Command("go", "list", "-f", `{{join .Imports "\n"}}`, "../internal/"+goos)

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/internal/uihook"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -33,13 +34,60 @@ func TestDiffDividerPressKeepsThePageScroll(t *testing.T) {
 	x := float32(div.Bounds.X + div.Bounds.W/2)
 	tt.Press(x, 200)
 	tt.Frame()
-	if tt.Access().Focus != div.ID {
+	if uihook.AccessTree(tt.Tester).Focus != div.ID {
 		t.Fatal("the press didn't focus the divider")
 	}
 	if got := d.root.Bounds().Y; got != top {
 		t.Errorf("the press scrolled the page: the diff went from %v to %v", top, got)
 	}
 	tt.Release(x, 200)
+}
+
+// A finger dragging the divider of a diff across moves it, not a row
+// around the diff that drags that way, and one going down it scrolls the
+// page.
+func TestDiffDividerFinger(t *testing.T) {
+	d := &DiffState{Old: NewBuffer("a\nb\nc\n"), New: NewBuffer("a\nx\nc\n"), Layout: DiffSplit}
+	off := ui.NewSignal(ui.Point{})
+	tt := newTester(func() {
+		ui.ScrollView().Style(fillStyle).Children(func() {
+			ui.Box().Style(style.Height(100), style.NoShrink(true))
+			// 100 to 360 of a window 300 high.
+			ui.Box().Style(style.Width(style.Fill), style.Height(260), style.NoShrink(true)).
+				Draggable(off, ui.DraggableOptions{Axis: style.Horizontal}).Children(func() {
+				DiffView(d).Style(fillStyle)
+			})
+			ui.Box().Style(style.Height(400), style.NoShrink(true))
+		})
+	}, 900, 300)
+	tt.Frame()
+	tt.Frame()
+	div, ok := accessOf(tt, ui.RoleSplitter, "")
+	if !ok {
+		t.Fatal("the diff has no divider")
+	}
+	x := float32(div.Bounds.X + div.Bounds.W/2)
+	swipe := func(dx, dy float32) {
+		p := ui.Point{X: x, Y: 250}
+		tt.FingerDown(p)
+		for i := float32(1); i <= 20; i++ {
+			tt.FingerMove(ui.Point{X: p.X + dx*i, Y: p.Y + dy*i})
+		}
+		tt.FingerUp(ui.Point{X: p.X + dx*20, Y: p.Y + dy*20})
+		tt.Frame()
+		tt.Frame()
+	}
+	swipe(3, 0)
+	moved, _ := accessOf(tt, ui.RoleSplitter, "")
+	if got := float32(moved.Bounds.X + moved.Bounds.W/2); math.Abs(float64(got-x-60)) > 0.01 || off.Peek() != (ui.Point{}) {
+		t.Errorf("the divider went from %v to %v and the row by %v, want %v and the row still", x, got, off.Peek(), x+60)
+	}
+	top := d.root.Bounds().Y
+	x += 60
+	swipe(0, -3)
+	if got := d.root.Bounds().Y; got >= top {
+		t.Errorf("a finger going up the divider left the page where it was: the diff at %v, was %v", got, top)
+	}
 }
 
 // A side of one empty line, added or deleted, is a line high, as in a
@@ -171,7 +219,7 @@ func TestDiffSplitLineCrossesSeparators(t *testing.T) {
 	waitCompared(t, tt, d)
 	tt.Frame()
 	var sep platform.AccessNode
-	for _, a := range tt.Access().Nodes {
+	for _, a := range uihook.AccessTree(tt.Tester).Nodes {
 		if a.Role == ui.RoleGroup && strings.HasSuffix(a.Label, "unmodified lines") {
 			sep = a
 		}

@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/i18n"
+	"github.com/egoist/mygo/internal/civil"
 	"github.com/egoist/mygo/style"
 )
 
@@ -268,7 +269,7 @@ func rangeCalendarView(c *Context, r *Signal[DateRange], rc *rangeCal) Element {
 						if n == s[1] || col == 6 || dayOf(n+1).Day() == 1 {
 							r1 = 6
 						}
-						readChanges(&e.dirSig)
+						e.readDirection(id)
 						if e.rtlAt(id) {
 							r0, r1 = r1, r0
 						}
@@ -330,7 +331,7 @@ func rangeCalendarView(c *Context, r *Signal[DateRange], rc *rangeCal) Element {
 func rangeEnd(old time.Time, n int64) time.Time {
 	if old.IsZero() {
 		y, m, d := dayOf(n).Date()
-		return time.Date(y, m, d, 0, 0, 0, 0, time.Local)
+		return civil.Time(y, m, d, 0, 0, 0, 0, time.Local)
 	}
 	return withDay(old, dayOf(n))
 }

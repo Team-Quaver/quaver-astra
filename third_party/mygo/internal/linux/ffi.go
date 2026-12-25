@@ -136,6 +136,7 @@ var (
 	gObjectSetStr                  func(obj ptr, name *byte, v *byte, end ptr)
 	gObjectGetPtr                  func(obj ptr, name *byte, out unsafe.Pointer, end ptr)
 	gSlistFree                     func(list ptr)
+	gListAppend                    func(list, data ptr) ptr
 	gListFree                      func(list ptr)
 	gUnixInputStreamNew            func(fd int32, closeFD bool) ptr
 	gInputStreamReadAll            func(stream ptr, buf unsafe.Pointer, count uintptr, read *uintptr, cancellable ptr, err *ptr) bool
@@ -222,6 +223,7 @@ var (
 	gdkToplevelGetState             func(t ptr) uint32
 	gdkToplevelBeginMove            func(t, dev ptr, button int32, x, y float64, timestamp uint32)
 	gdkToplevelBeginResize          func(t ptr, edge int32, dev ptr, button int32, x, y float64, timestamp uint32)
+	gdkToplevelSetIconList          func(t, list ptr)
 	gdkToplevelSetStartupID         func(t ptr, id *byte)
 	gdkCursorNewFromName            func(name *byte, fallback ptr) ptr
 	gdkKeyvalFromName               func(name *byte) uint32
@@ -231,8 +233,6 @@ var (
 	gdkUnicodeToKeyval              func(r uint32) uint32
 	gdkTextureNewForPixbuf          func(pixbuf ptr) ptr
 	gdkTextureNewFromBytes          func(bytes ptr, err *ptr) ptr
-	gdkTextureGetWidth              func(t ptr) int32
-	gdkTextureGetHeight             func(t ptr) int32
 	gdkTextureSaveToPNGBytes        func(t ptr) ptr
 	gdkTextureDownload              func(t ptr, data unsafe.Pointer, stride uintptr)
 	gdkMemoryTextureNew             func(width, height int32, format int32, bytes ptr, stride uintptr) ptr
@@ -267,13 +267,14 @@ var (
 	gdkTouchpadEventGetGesturePhase func(e ptr) int32
 	gdkTouchpadEventGetPinchScale   func(e ptr) float64
 	gdkDeviceToolGetToolType        func(t ptr) int32
+	gdkPixbufScaleSimple            func(src ptr, w, h int32, interp int32) ptr
+	gdkPixbufGetWidth               func(p ptr) int32
+	gdkPixbufGetHeight              func(p ptr) int32
 	gdkPixbufLoaderNew              func() ptr
 	gdkPixbufLoaderWrite            func(l ptr, buf unsafe.Pointer, n uintptr, err *ptr) bool
 	gdkPixbufLoaderClose            func(l ptr, err *ptr) bool
 	gdkPixbufLoaderGetPixbuf        func(l ptr) ptr
 	gdkPixbufSaveToBufferv          func(p ptr, buf *ptr, size *uintptr, typ *byte, keys, values ptr, err *ptr) bool
-	gdkPixbufNewFromData            func(data unsafe.Pointer, colorspace int32, alpha bool, bits, width, height, stride int32, destroy, destroyData ptr) ptr
-	gdkPixbufCopy                   func(p ptr) ptr
 
 	gListModelGetNItems   func(m ptr) uint32
 	gListModelGetItem     func(m ptr, i uint32) ptr
@@ -325,8 +326,6 @@ var (
 	gtkWindowSetModal                       func(w ptr, v bool)
 	gtkWindowSetChild                       func(w, child ptr)
 	gtkWindowSetHideOnClose                 func(w ptr, v bool)
-	gtkWindowSetIconName                    func(w ptr, name *byte)
-	gtkWindowSetDefaultIconName             func(name *byte)
 	gtkWindowSetHandleMenubarAccel          func(w ptr, v bool)
 	gtkWindowPresent                        func(w ptr)
 	gtkWindowPresentWithTime                func(w ptr, timestamp uint32)
@@ -669,6 +668,7 @@ func load() error {
 	mustBind(g, &gMainLoopQuit, "g_main_loop_quit")
 	mustBind(g, &gMainLoopUnref, "g_main_loop_unref")
 	mustBind(g, &gSlistFree, "g_slist_free")
+	mustBind(g, &gListAppend, "g_list_append")
 	mustBind(g, &gListFree, "g_list_free")
 	mustBind(g, &gGetApplicationName, "g_get_application_name")
 	mustBind(g, &gVariantNewString, "g_variant_new_string")
@@ -763,6 +763,7 @@ func load() error {
 	mustBind(t, &gdkToplevelGetState, "gdk_toplevel_get_state")
 	mustBind(t, &gdkToplevelBeginMove, "gdk_toplevel_begin_move")
 	mustBind(t, &gdkToplevelBeginResize, "gdk_toplevel_begin_resize")
+	mustBind(t, &gdkToplevelSetIconList, "gdk_toplevel_set_icon_list")
 	mustBind(t, &gdkToplevelSetStartupID, "gdk_toplevel_set_startup_id")
 	mustBind(t, &gdkCursorNewFromName, "gdk_cursor_new_from_name")
 	mustBind(t, &gdkKeyvalFromName, "gdk_keyval_from_name")
@@ -772,8 +773,6 @@ func load() error {
 	mustBind(t, &gdkUnicodeToKeyval, "gdk_unicode_to_keyval")
 	mustBind(t, &gdkTextureNewForPixbuf, "gdk_texture_new_for_pixbuf")
 	mustBind(t, &gdkTextureNewFromBytes, "gdk_texture_new_from_bytes")
-	mustBind(t, &gdkTextureGetWidth, "gdk_texture_get_width")
-	mustBind(t, &gdkTextureGetHeight, "gdk_texture_get_height")
 	mustBind(t, &gdkTextureSaveToPNGBytes, "gdk_texture_save_to_png_bytes")
 	mustBind(t, &gdkTextureDownload, "gdk_texture_download")
 	mustBind(t, &gdkMemoryTextureNew, "gdk_memory_texture_new")
@@ -808,13 +807,14 @@ func load() error {
 	mustBind(t, &gdkTouchpadEventGetGesturePhase, "gdk_touchpad_event_get_gesture_phase")
 	mustBind(t, &gdkTouchpadEventGetPinchScale, "gdk_touchpad_event_get_pinch_scale")
 	mustBind(t, &gdkDeviceToolGetToolType, "gdk_device_tool_get_tool_type")
+	mustBind(p, &gdkPixbufScaleSimple, "gdk_pixbuf_scale_simple")
+	mustBind(p, &gdkPixbufGetWidth, "gdk_pixbuf_get_width")
+	mustBind(p, &gdkPixbufGetHeight, "gdk_pixbuf_get_height")
 	mustBind(p, &gdkPixbufLoaderNew, "gdk_pixbuf_loader_new")
 	mustBind(p, &gdkPixbufLoaderWrite, "gdk_pixbuf_loader_write")
 	mustBind(p, &gdkPixbufLoaderClose, "gdk_pixbuf_loader_close")
 	mustBind(p, &gdkPixbufLoaderGetPixbuf, "gdk_pixbuf_loader_get_pixbuf")
 	mustBind(p, &gdkPixbufSaveToBufferv, "gdk_pixbuf_save_to_bufferv")
-	mustBind(p, &gdkPixbufNewFromData, "gdk_pixbuf_new_from_data")
-	mustBind(p, &gdkPixbufCopy, "gdk_pixbuf_copy")
 	mustBind(i, &gListModelGetNItems, "g_list_model_get_n_items")
 	mustBind(i, &gListModelGetItem, "g_list_model_get_item")
 	mustBind(g, &gBytesNew, "g_bytes_new")
@@ -839,8 +839,6 @@ func load() error {
 	mustBind(t, &gtkWindowSetModal, "gtk_window_set_modal")
 	mustBind(t, &gtkWindowSetChild, "gtk_window_set_child")
 	mustBind(t, &gtkWindowSetHideOnClose, "gtk_window_set_hide_on_close")
-	mustBind(t, &gtkWindowSetIconName, "gtk_window_set_icon_name")
-	mustBind(t, &gtkWindowSetDefaultIconName, "gtk_window_set_default_icon_name")
 	mustBind(t, &gtkWindowSetHandleMenubarAccel, "gtk_window_set_handle_menubar_accel")
 	mustBind(t, &gtkWindowPresent, "gtk_window_present")
 	mustBind(t, &gtkWindowPresentWithTime, "gtk_window_present_with_time")
@@ -1101,6 +1099,7 @@ func loadWebKit() error {
 	mustBind(w, &webkitNetworkSessionNewEphemeral, "webkit_network_session_new_ephemeral")
 	mustBind(w, &webkitNetworkSessionGetWebsiteDataManager, "webkit_network_session_get_website_data_manager")
 	mustBind(w, &webkitNetworkSessionGetCookieManager, "webkit_network_session_get_cookie_manager")
+	mustBind(w, &webkitCookieManagerGetAcceptPolicy, "webkit_cookie_manager_get_accept_policy")
 	mustBind(w, &webkitNetworkSessionAllowTLSCertificateForHost, "webkit_network_session_allow_tls_certificate_for_host")
 	bind(w, &webkitWebContextSetPreferredLanguages, "webkit_web_context_set_preferred_languages")
 	mustBind(w, &webkitWebsiteDataManagerClear, "webkit_website_data_manager_clear")

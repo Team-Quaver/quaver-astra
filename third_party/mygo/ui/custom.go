@@ -12,14 +12,18 @@ import (
 // lines: Place puts each where it goes, made as they come into view and
 // removed as they leave it, while the elements around it lay out as they
 // do. It is a virtual container (virtual.go): Element.Relayout has it
-// place its children again, without laying anything else out.
+// place its children again, without laying anything else out unless its
+// ContentSize changed the size of an element sized by its content.
 type Placer interface {
 	// ContentSize returns the size of what the element holds, which an
-	// element sized by its content (Auto) takes, without placing it.
+	// element sized by its content (Auto) takes, without placing it. It
+	// is read again after each Place: call Relayout as it changes.
 	ContentSize() (w, h float32)
 	// Place places the element's children in its content box, w×h, with
 	// Element.Place, after its size changed or Relayout asked for it. It
-	// may make children and remove them as it goes.
+	// may make children and remove them as it goes. What a signal it sets
+	// changes lays out in the same frame, inside the element too, which
+	// then places its children again.
 	Place(w, h float32)
 }
 
@@ -28,8 +32,8 @@ type placer struct {
 	e  *engine
 	id nodeID
 	p  Placer
-	// h is the height of the content as last measured.
-	h float32
+	// w and h are the size of the content as last measured.
+	w, h float32
 	// follows says that Place read what shows of the element (Shown),
 	// which it last showed: the engine places again as that changes.
 	follows bool
@@ -38,7 +42,7 @@ type placer struct {
 
 func (pl *placer) contentSize() (float32, float32) {
 	w, h := pl.p.ContentSize()
-	pl.h = h
+	pl.w, pl.h = w, h
 	return w, h
 }
 
@@ -47,9 +51,6 @@ func (pl *placer) layout(full bool) {
 	n := e.n(pl.id)
 	st := e.style(pl.id)
 	l, t, r, b := st.edges()
-	saved := e.windowing
-	e.windowing = pl.id
-	defer func() { e.windowing = saved }()
 	// Cleared first: what Place asks for again (Relayout) is placed in
 	// another round of the frame's layout.
 	n.dirty &^= dirtyWindow
@@ -57,13 +58,32 @@ func (pl *placer) layout(full bool) {
 	if pl.follows {
 		pl.shown = e.shownPart(pl.id)
 	}
-	e.handle(func() { pl.p.Place(w, h) })
-	// An element as high as its content lays out again when placing it
-	// changed its height.
-	if n = e.n(pl.id); n.hpass != 0 {
-		if _, fixed := e.style(pl.id).Height.Resolve(inf); !fixed {
-			if _, ch := pl.p.ContentSize(); ch != pl.h {
+	// It is placing while Place runs, and no longer as the bindings that
+	// what Place set woke run after it: what they change inside the
+	// element, having been placed, has it place again, in another round
+	// of the frame's layout (mark).
+	e.handle(func() {
+		saved := e.windowing
+		e.windowing = pl.id
+		defer func() { e.windowing = saved }()
+		pl.p.Place(w, h)
+	})
+	// An element as wide or as high as its content, measured since it
+	// last laid out, lays out again when placing it (or what Relayout
+	// followed) changed the content's size: Relayout measures it again.
+	// It marks itself as the one placing, so that a virtual container
+	// around it that is placing its rows (a List) places them again
+	// (dirtyWindow) for the new size.
+	if n = e.n(pl.id); n.hpass != 0 || n.ipass != 0 {
+		ps := e.style(pl.id)
+		_, wFixed := ps.Width.Resolve(inf)
+		_, hFixed := ps.Height.Resolve(inf)
+		if wide, high := n.ipass != 0 && !wFixed, n.hpass != 0 && !hFixed; wide || high {
+			if cw, ch := pl.p.ContentSize(); wide && cw != pl.w || high && ch != pl.h {
+				saved := e.windowing
+				e.windowing = pl.id
 				e.mark(pl.id, dirtyLayout)
+				e.windowing = saved
 			}
 		}
 	}
@@ -174,11 +194,24 @@ func (x *nodeExt) virtual() virtualLayout {
 }
 
 // Place puts the element at (x, y) in its parent's content box, w×h, and
-// lays out what is inside it: from a Placer's Place. An element that only
-// moves by whole device pixels replays what it painted, translated.
+// lays out what is inside it: from a Placer's Place. It places the
+// element's children, or elements deeper inside boxes it placed, as the
+// code editor places its lines in a box over all of it. Never a scroll
+// container's child, unless the container is the element placing: a
+// scroll view knows how far it scrolls by laying out what it holds
+// itself, and does not scroll over what was placed from outside; give
+// its child a Placer of its own. An element that only moves by whole
+// device pixels replays what it painted, translated.
 func (el Element) Place(x, y, w, h float32) {
 	if id := el.node(); id != 0 {
 		e := el.c.e
+		if inspectorBuilt && e.windowing != 0 {
+			if p := e.flowParent(id); p != e.windowing && p != 0 {
+				if sx, sy := e.style(p).scrolls(); sx || sy {
+					inspectStrayPlace()
+				}
+			}
+		}
 		pst := e.style(e.n(id).parent)
 		l, t, _, _ := pst.edges()
 		e.place(id, l+x, t+y)
@@ -208,37 +241,15 @@ func (el Element) Remove() {
 	}
 }
 
-// Access has fn tell assistive technology more of the element as it
-// reads the window, after what its role, label and state tell: a code
-// editor's text, its selection and where its lines show (Value,
-// SelStart, LineBoxes). fn runs as the tree is read; mark the element
-// with Relayout or Repaint as what it tells changes.
-func (el Element) Access(fn func(n *platform.AccessNode)) Element {
+// access has fn tell assistive technology more of the element as it
+// reads the window, after what its role, label, state and the app's
+// methods tell: the widgets of package ui and the hooks of the public
+// API (AccessText), on the node the backends get. fn runs as the tree is
+// read; mark the element with Repaint as what it tells changes. The last
+// call says what is told.
+func (el Element) access(fn func(n *platform.AccessNode)) Element {
 	if id := el.node(); id != 0 {
 		el.c.e.x(id).access = fn
-	}
-	return el
-}
-
-// AccessChildren has fn add nodes inside the element for assistive
-// technology beyond its children, as a diff's side the lines in view,
-// each read as what it is: add appends a node under parent, its Parent
-// set. IDs must not be the engine's: mix the parent's ID with the
-// node's own, the same from frame to frame.
-func (el Element) AccessChildren(fn func(parent *platform.AccessNode, add func(platform.AccessNode))) Element {
-	if id := el.node(); id != 0 {
-		el.c.e.x(id).accessIn = func(t *platform.AccessTree, parent int) {
-			if parent < 0 {
-				return
-			}
-			p := t.Nodes[parent]
-			el.c.e.handle(func() {
-				fn(&p, func(n platform.AccessNode) {
-					n.Parent = parent
-					t.Nodes = append(t.Nodes, n)
-				})
-			})
-		}
 	}
 	return el
 }

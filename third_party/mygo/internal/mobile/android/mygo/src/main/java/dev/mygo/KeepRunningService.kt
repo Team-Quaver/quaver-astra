@@ -3,6 +3,7 @@ package dev.mygo
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -28,10 +29,13 @@ class KeepRunningService : Service() {
         if (nm.getNotificationChannel(CHANNEL) == null) {
             nm.createNotificationChannel(NotificationChannel(CHANNEL, name, NotificationManager.IMPORTANCE_LOW))
         }
+        // A tap brings the app back.
+        val open = Intent(this, MyGoActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val n = Notification.Builder(this, CHANNEL)
             .setSmallIcon(applicationInfo.icon)
             .setContentTitle(name)
             .setContentText(intent?.getStringExtra(REASON).orEmpty())
+            .setContentIntent(PendingIntent.getActivity(this, ID, open, PendingIntent.FLAG_IMMUTABLE))
             .setOngoing(true)
             .build()
         try {

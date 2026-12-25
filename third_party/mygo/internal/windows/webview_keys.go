@@ -69,11 +69,14 @@ func (w *window) forwardUnhandledKeys() {
 	w.devtools("Page.enable", "{}", logFailure)
 	w.devtools("Runtime.addBinding", `{"name":"`+keysBinding+`","executionContextName":"`+keysWorld+`"}`, logFailure)
 	w.devtools("Page.addScriptToEvaluateOnNewDocument", string(params), logFailure)
+	if w.opts.ScrollToContainer {
+		w.keepBands(logFailure)
+	}
 }
 
 // bindingCalled handles Runtime.bindingCalled: keys.js telling of a key
 // the page left unhandled, which the content takes as if the web view's
-// element had the focus.
+// element had the focus, or bandScript telling where the page is.
 func (w *window) bindingCalled(_, args uintptr) {
 	var p uintptr
 	if failed(comCall(args, cdpEventArgsGetParameterObjectAsJSON, uintptr(unsafe.Pointer(&p)))) {
@@ -82,8 +85,16 @@ func (w *window) bindingCalled(_, args uintptr) {
 	var call struct {
 		Name    string `json:"name"`
 		Payload string `json:"payload"`
+		World   int    `json:"executionContextId"`
 	}
-	if json.Unmarshal([]byte(takeWstr(p)), &call) != nil || call.Name != keysBinding {
+	if json.Unmarshal([]byte(takeWstr(p)), &call) != nil {
+		return
+	}
+	if call.Name == bandBinding {
+		w.bandTold(call.World, call.Payload)
+		return
+	}
+	if call.Name != keysBinding {
 		return
 	}
 	var key struct {

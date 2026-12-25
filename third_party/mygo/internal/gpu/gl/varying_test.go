@@ -100,4 +100,58 @@ func TestClassShadersFitGLES3Varyings(t *testing.T) {
 		}
 		t.Logf("%s: %d components", c.name, n)
 	}
+
+	// Verify the standalone image fragment shaders (BLIT, BLIT_CLIP, XF_IMAGE)
+	// directly from classes.glsl so their varying counts stay minimal.
+	sizes := map[string]int{"float": 1, "int": 1, "uint": 1, "vec2": 2, "vec3": 3, "vec4": 4}
+	inRe := regexp.MustCompile(`(?m)^\s*(?:flat\s+)?in\s+(?:(?:highp|mediump|lowp)\s+)?(\w+)\s+(\w+)\s*;`)
+	for _, spec := range []struct {
+		tag string
+		max int
+	}{
+		{"OPAQUE_FRAGMENT", 4},
+		{"BLIT_FRAGMENT", 6},
+		{"BLIT_CLIP_FRAGMENT", 22},
+		{"XF_IMAGE_FRAGMENT", 32},
+	} {
+		start := "#ifdef " + spec.tag
+		_, after, ok := strings.Cut(classSource, start)
+		if !ok {
+			t.Fatalf("classes.glsl missing %s", start)
+		}
+		block, _, ok := strings.Cut(after, "\n#endif")
+		if !ok {
+			t.Fatalf("classes.glsl missing #endif for %s", start)
+		}
+		n := 0
+		for _, m := range inRe.FindAllStringSubmatch(block, -1) {
+			n += sizes[m[1]]
+		}
+		if n == 0 || n > spec.max || n > budget {
+			t.Errorf("%s: %d varying components, want 1..%d (budget %d)", spec.tag, n, spec.max, budget)
+		}
+		t.Logf("%s: %d components", spec.tag, n)
+	}
+}
+
+// TestTextureSizesOfUniforms checks that the shaders take the sizes of
+// uniforms alone, never of a sampler a function was passed: SwiftShader 4,
+// which draws the Android emulator's OpenGL ES without a GPU, then reads
+// the size of another texture, so that images show as one color, or
+// crashes (#4470).
+func TestTextureSizesOfUniforms(t *testing.T) {
+	src := EffectSource("") + classSource
+	uniforms := map[string]bool{}
+	for _, m := range regexp.MustCompile(`(?m)^\s*uniform\s+sampler2D\s+(\w+)\s*;`).FindAllStringSubmatch(src, -1) {
+		uniforms[m[1]] = true
+	}
+	calls := regexp.MustCompile(`textureSize\(\s*(\w+)`).FindAllStringSubmatch(src, -1)
+	if len(calls) == 0 {
+		t.Fatal("found no textureSize in the shaders")
+	}
+	for _, m := range calls {
+		if !uniforms[m[1]] {
+			t.Errorf("a shader takes the size of %s, which is not a uniform", m[1])
+		}
+	}
 }

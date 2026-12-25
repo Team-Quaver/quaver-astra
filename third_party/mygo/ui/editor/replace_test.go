@@ -160,6 +160,60 @@ func TestReplacementsMoveWithEdits(t *testing.T) {
 	}
 }
 
+func manyInlineRanges() (string, []Replacement) {
+	var rs []Replacement
+	for i := range 150 {
+		rs = append(rs, hide(i*6, i*6+2), hide(i*6+3, i*6+5))
+	}
+	return strings.Repeat("**a**\n", 150), rs
+}
+
+func TestReplacementsBetweenAdjacentRanges(t *testing.T) {
+	prefix, rs := manyInlineRanges()
+	n, at := len(rs), len(prefix)
+	ct := newEditorTest(t, "", prefix+"**xxend")
+	ct.st.SetReplacements(append(rs, hide(at, at+2), box(at+2, at+4, 12, "box")))
+	ct.tt.Frame()
+	check := func(start int) {
+		t.Helper()
+		ct.tt.Frame()
+		v := &ct.st.ed.view
+		if len(v.repls) != n+2 || v.repls[n].Start != at || v.repls[n].End != at+2 ||
+			v.repls[n+1].Start != start || v.repls[n+1].End != start+2 ||
+			v.repls[n+1].Content == nil || v.contents != 1 {
+			t.Fatalf("got %d ranges and %d elements, want a box at %d", len(v.repls), v.contents, start)
+		}
+	}
+	ct.st.Buffer.Edit(Edit{Start: at + 2, End: at + 2, Text: "中\n"})
+	check(at + 6)
+	ct.st.Buffer.Edit(Edit{Start: at + 2, End: at + 6})
+	check(at + 2)
+	ct.st.Buffer.Edit(Edit{Start: at + 7, End: at + 7, Text: "!"})
+	check(at + 2)
+}
+
+func TestReplacementsAtLineStartAfterEdit(t *testing.T) {
+	prefix, rs := manyInlineRanges()
+	at := len(prefix)
+	ct := newEditorTest(t, "", prefix+"a\nb\nend")
+	ct.st.SetReplacements(append(rs, hide(at, at+4)))
+	v := &ct.st.ed.view
+	check := func(first, last int) {
+		t.Helper()
+		ct.tt.Frame()
+		if got := v.replacedLines(); len(got) != 1 || got[0].from != first || got[0].to != last {
+			t.Fatalf("hidden lines %v, want %d to %d", got, first, last)
+		}
+	}
+	check(150, 151)
+	ct.st.Buffer.Edit(Edit{Start: at, End: at, Text: "x"})
+	check(151, 151)
+	ct.st.Buffer.Edit(Edit{Start: at, End: at + 1, Text: "\n"})
+	check(151, 152)
+	ct.st.Buffer.Edit(Edit{Start: 0, End: 0, Text: "abc"})
+	check(151, 152)
+}
+
 // Ranges are cut to the text, kept sorted, and left out when empty or
 // overlapping one before them.
 func TestReplacementsNormalized(t *testing.T) {

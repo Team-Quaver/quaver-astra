@@ -220,6 +220,7 @@ func (s *snapper) notch(id nodeID, dx, dy float32) bool {
 	if !(dx != 0 && len(sn.x) > 0 || dy != 0 && len(sn.y) > 0) {
 		return false
 	}
+	e.cancelQueuedScroll(id)
 	sn.stopSettling()
 	fx, fy := e.scrollPlace(id)
 	mx, my := e.scrollMax(id)
@@ -287,6 +288,7 @@ func (s *snapper) lifted(id nodeID, vx, vy float32) bool {
 	}
 	e := s.e
 	sn.places(e, id)
+	e.cancelQueuedScroll(id)
 	sn.stopSettling()
 	flick := float32(androidMinFling)
 	if e.touchCfg.MinFling > 0 {

@@ -110,14 +110,10 @@ func TestViewAnchorStreaming(t *testing.T) {
 	}
 }
 
-// TestViewLinksToAnchors checks that links to #a-heading scroll the view
-// to it without OnLink, and that OnLink gets them when set.
 func TestViewLinksToAnchors(t *testing.T) {
-	src := "[Jump](#target) [File](next.md)\n\n" + strings.Repeat("A paragraph before the destination.\n\n", 30) + "# Target\n\nDestination.\n"
+	src := "[Jump](#target) [Pass](#skip)\n\n" + strings.Repeat("Before.\n\n", 30) + "# Target\n\n# Skip\n"
 	tt, _, shows, _ := anchorView(t, src, &Options{})
-	r, _ := tt.Find("Jump File")
-	click := func(prefix string) { tt.ClickAt(ui.Point{X: r.X + textX(prefix), Y: r.Y + r.H/2}) }
-	click("Ju")
+	clickText(t, tt, "Jump Pass", "Jump")
 	tt.Advance(time.Second)
 	if !shows("Target") {
 		t.Error("a link to an anchor did not reveal its heading")
@@ -126,39 +122,65 @@ func TestViewLinksToAnchors(t *testing.T) {
 		t.Errorf("a link to an anchor escaped to the system opener: %q", tt.OpenedURLs())
 	}
 
-	// With OnLink, which sets Anchor.
+	// Two views share the same options and headings. Only the one
+	// clicked should scroll, and only for links OnLink leaves to it.
 	var clicked []string
-	anchor := ui.NewSignal("")
-	o := &Options{Anchor: anchor.Get, OnLink: func(dest string) {
+	o := &Options{OnLink: func(dest string) bool {
 		clicked = append(clicked, dest)
-		if strings.HasPrefix(dest, "#") {
-			anchor.Set(dest)
-		}
+		return dest == "#skip"
 	}}
 	tt, _, shows, _ = anchorView(t, src, o)
-	click("Jump Fi")
-	click("Ju")
+	other, _, otherShows, _ := anchorView(t, src, o)
+	clickText(t, tt, "Jump Pass", "Pass")
 	tt.Advance(time.Second)
-	if !slices.Equal(clicked, []string{"next.md", "#target"}) {
-		t.Fatalf("OnLink got %q, want next.md and #target", clicked)
+	if shows("Skip") {
+		t.Fatal("a link handled by OnLink still scrolled")
 	}
-	if !shows("Target") {
-		t.Fatal("the anchor OnLink set did not reveal its heading")
+	clickText(t, tt, "Jump Pass", "Jump")
+	tt.Advance(time.Second)
+	other.Advance(time.Second)
+	if !slices.Equal(clicked, []string{"#skip", "#target"}) {
+		t.Fatalf("OnLink got %q, want #skip and #target", clicked)
+	}
+	if !shows("Target") || otherShows("Target") {
+		t.Fatalf("target visible in clicked view: %v, other view: %v", shows("Target"), otherShows("Target"))
 	}
 	if len(tt.OpenedURLs()) != 0 {
 		t.Fatalf("links escaped to the system opener: %q", tt.OpenedURLs())
 	}
 }
 
+// footnoteRefX returns the x of the middle of a footnote reference ref
+// (drawn at 0.75× the paragraph's size) after prefix, in the default
+// theme's font.
+func footnoteRefX(prefix, ref string) float32 {
+	var x float32
+	ui.NewTester(func() {
+		c := ui.Current()
+		th := DefaultTheme(c.Theme())
+		base := style.Of(style.Font(th.Font), style.FontSize(th.FontSize))
+		before := c.ShapeRichText([]ui.Span{{Text: prefix}}, base, 0).Width
+		after := c.ShapeRichText([]ui.Span{
+			{Text: prefix},
+			{Text: ref, Style: style.FontSize(th.FontSize * 0.75)},
+		}, base, 0).Width
+		x = (before + after) / 2
+	}, 10, 10)
+	return x
+}
+
 // TestViewFootnoteLinks scrolls to a footnote as its reference is clicked.
 func TestViewFootnoteLinks(t *testing.T) {
 	src := "Claim.[^1]\n\n" + strings.Repeat("Between.\n\n", 30) + "[^1]: The source.\n"
-	tt, _, shows, _ := anchorView(t, src, &Options{})
+	tt, _, shows, _ := anchorView(t, src, &Options{OnLink: func(dest string) bool {
+		t.Errorf("OnLink got a footnote reference %q", dest)
+		return true
+	}})
 	if shows("The source.") {
 		t.Fatal("the note shows at first")
 	}
 	r, _ := tt.Find("Claim.[1]")
-	tt.ClickAt(ui.Point{X: r.X + textX("Claim.[1"), Y: r.Y + r.H/2})
+	tt.ClickAt(ui.Point{X: r.X + footnoteRefX("Claim.", "[1]"), Y: r.Y + r.H/2})
 	tt.Advance(time.Second)
 	if !shows("The source.") {
 		t.Errorf("a click on the reference did not reveal the note: %q", tt.Texts())
@@ -397,7 +419,7 @@ func TestViewLinkMenu(t *testing.T) {
 		}
 		points := map[string]ui.Point{
 			"up":  at("See plan.md, notes and u"),
-			"[1]": at("See plan.md, notes and up.[1"),
+			"[1]": {X: r.X + footnoteRefX("See plan.md, notes and up.", "[1]"), Y: r.Y + r.H/2},
 		}
 		if ir, ok := tt.Find("Intro text."); ok {
 			points["Intro text."] = ui.Point{X: ir.X + 5, Y: ir.Y + ir.H/2}

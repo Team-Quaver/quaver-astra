@@ -14,8 +14,7 @@ import (
 	"unsafe"
 
 	"github.com/egoist/mygo/internal/gpu/d3d11/device"
-	"github.com/egoist/mygo/internal/media"
-	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/ui"
 )
 
 // On Windows, Media Foundation plays the video: an IMFMediaEngine in
@@ -259,11 +258,12 @@ type mfEngine struct {
 
 	mu        sync.Mutex
 	wake      func()
-	state     media.State
+	state     ui.VideoState
 	err       error
 	loop      bool
-	seekTo    time.Duration
-	seekSince time.Time // a seek not landed yet, until eventSeeked
+	seekTo     time.Duration
+	seekSince  time.Time // a seek not landed yet, until eventSeeked
+	seekActive bool      // seekTo is still the target if IsSeeking stays true after an earlier seek's eventSeeked
 	// landed tells a seek landed (eventSeeked) with no picture since
 	// it, for Frame to step to the picture there if the engine has none.
 	landed bool
@@ -276,16 +276,32 @@ type mfEngine struct {
 	closed          bool
 }
 
-// sharedFrame is a texture of the ring, and its surface.
+// sharedFrame is a texture of the ring, and the shared texture of the
+// window's renderer, which the engine keeps valid until it frees the
+// frame.
 type sharedFrame struct {
 	tex, mutex uintptr
-	surface    *scene.Surface
+	handle     uintptr
+	shared     *SharedTexture
 	w, h       int
 }
 
-func newEngine(s source) (media.Engine, error) {
+func newEngine(s source) (ui.VideoEngine, error) {
 	if err := loadMediaFoundation(); err != nil {
 		return nil, err
+	}
+	if s.data != nil {
+		if p, ok := mp4H264ProfileBytes(s.data); ok {
+			if err := errUnsupportedWindowsH264(uint32(p)); err != nil {
+				return nil, err
+			}
+		}
+	} else if s.path != "" {
+		if p, ok := mp4H264Profile(s.path); ok {
+			if err := errUnsupportedWindowsH264(uint32(p)); err != nil {
+				return nil, err
+			}
+		}
 	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -409,19 +425,20 @@ func (e *mfEngine) event(event uint32, param1 uintptr, param2 uint32) {
 	e.mu.Lock()
 	switch event {
 	case eventError:
-		e.state = media.Failed
+		e.state = ui.VideoFailed
 		e.err = fmt.Errorf("video: Media Foundation could not play the video (error %d, %#x)", param1, param2)
 	case eventEnded:
+		e.seekActive = false
 		if !e.loop {
-			e.state = media.Ended
+			e.state = ui.VideoEnded
 		}
 	case eventWaiting:
-		if e.state == media.Ready {
-			e.state = media.Buffering
+		if e.state == ui.VideoReady {
+			e.state = ui.VideoBuffering
 		}
 	case eventPlaying, eventCanPlay:
-		if e.state == media.Buffering {
-			e.state = media.Ready
+		if e.state == ui.VideoBuffering {
+			e.state = ui.VideoReady
 		}
 	case eventSeeked:
 		e.seekSince = time.Time{}
@@ -448,7 +465,7 @@ func (e *mfEngine) SetWake(wake func()) {
 	e.mu.Unlock()
 }
 
-func (e *mfEngine) Frame(time.Time) (media.Picture, bool, bool) {
+func (e *mfEngine) Frame(time.Time) (ui.VideoPicture, bool, bool) {
 	changed := false
 	var pts int64
 	fresh := call(e.engine, engineOnVideoStreamTick, uintptr(unsafe.Pointer(&pts))) == 0 // S_OK: a new picture
@@ -493,8 +510,8 @@ func (e *mfEngine) Frame(time.Time) (media.Picture, bool, bool) {
 				e.shown, changed = i, true
 				e.w, e.h = int(w), int(h)
 				e.mu.Lock()
-				if e.state == media.Loading {
-					e.state = media.Ready
+				if e.state == ui.VideoLoading {
+					e.state = ui.VideoReady
 				}
 				e.mu.Unlock()
 			}
@@ -502,11 +519,11 @@ func (e *mfEngine) Frame(time.Time) (media.Picture, bool, bool) {
 	}
 	if e.shown < 0 {
 		e.pollFirst()
-		return media.Picture{}, false, false
+		return ui.VideoPicture{}, false, false
 	}
 	f := &e.ring[e.shown]
 	i := e.shown
-	return media.Picture{Surface: f.surface, W: f.w, H: f.h, RGBA: func(dst []byte) []byte { return e.readBack(i, dst) }}, changed, true
+	return PictureD3D11(f.shared, f.w, f.h, func(dst []byte) []byte { return e.readBack(i, dst) }), changed, true
 }
 
 // pollFirst wakes the window again soon while the first picture is
@@ -520,7 +537,7 @@ func (e *mfEngine) Frame(time.Time) (media.Picture, bool, bool) {
 // Foundation's samples look at every vsync.
 func (e *mfEngine) pollFirst() {
 	e.mu.Lock()
-	due := !e.polling && e.loaded && e.state == media.Loading && e.wake != nil
+	due := !e.polling && e.loaded && e.state == ui.VideoLoading && e.wake != nil
 	e.mu.Unlock()
 	// A video of sound alone has no picture to wait for.
 	if !due || call(e.engine, engineHasVideo) == 0 {
@@ -596,17 +613,20 @@ func (e *mfEngine) newShared(f *sharedFrame, w, h int) bool {
 		return false
 	}
 	f.w, f.h = w, h
-	f.surface = &scene.Surface{Format: scene.SurfaceBGRA, Native: handle, NativeID: scene.NextNativeID()}
-	// The handle stays open while anything shows the surface: a renderer
-	// opens it as it first draws it.
-	runtime.AddCleanup(f.surface, func(h uintptr) { syscall.CloseHandle(syscall.Handle(h)) }, handle)
+	// The handle stays open until the frame is freed, the engine's Close
+	// or a texture made again at another size: a renderer opens it as it
+	// first draws it.
+	f.handle, f.shared = handle, ShareTexture(handle)
 	return true
 }
 
 func (e *mfEngine) freeFrame(f *sharedFrame) {
 	free(&f.mutex)
 	free(&f.tex)
-	f.surface = nil
+	if f.handle != 0 {
+		syscall.CloseHandle(syscall.Handle(f.handle))
+		f.handle, f.shared = 0, nil
+	}
 }
 
 // readBack copies texture i of the ring into premultiplied RGBA, for the
@@ -659,7 +679,7 @@ func (e *mfEngine) readBack(i int, dst []byte) []byte {
 
 func (e *mfEngine) Interval() time.Duration { return time.Second / 60 }
 
-func (e *mfEngine) State() (media.State, error) {
+func (e *mfEngine) State() (ui.VideoState, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.state, e.err
@@ -677,23 +697,38 @@ func (e *mfEngine) Duration() time.Duration {
 
 func (e *mfEngine) Position() time.Duration {
 	e.mu.Lock()
-	if !e.seekSince.IsZero() {
-		d := e.seekTo
-		e.mu.Unlock()
-		return d
-	}
+	seeking, active, to := !e.seekSince.IsZero(), e.seekActive, e.seekTo
 	e.mu.Unlock()
+	if seeking {
+		return to
+	}
+	if call(e.engine, engineIsSeeking) != 0 {
+		// Two seeks issued back to back fire eventSeeked for the first
+		// while the second is still in flight; GetCurrentTime reports 0
+		// while IsSeeking is true, even after the target frame arrived.
+		if active {
+			return to
+		}
+		return 0
+	}
 	d := callGetDouble(e.engine, engineGetCurrentTime)
 	if math.IsNaN(d) || d < 0 {
 		return 0
+	}
+	if active && call(e.engine, engineIsPaused) == 0 && math.Abs(d-to.Seconds()) < 0.25 {
+		e.mu.Lock()
+		if e.seekSince.IsZero() {
+			e.seekActive = false
+		}
+		e.mu.Unlock()
 	}
 	return time.Duration(d * float64(time.Second))
 }
 
 func (e *mfEngine) Play() {
 	e.mu.Lock()
-	if e.state == media.Ended {
-		e.state = media.Ready
+	if e.state == ui.VideoEnded {
+		e.state = ui.VideoReady
 	}
 	e.mu.Unlock()
 	call(e.engine, enginePlay)
@@ -708,10 +743,10 @@ func (e *mfEngine) Seek(d time.Duration) {
 
 func (e *mfEngine) seek(d time.Duration) {
 	e.mu.Lock()
-	if e.state == media.Ended {
-		e.state = media.Ready
+	if e.state == ui.VideoEnded {
+		e.state = ui.VideoReady
 	}
-	e.seekTo, e.seekSince, e.landed = d, time.Now(), false
+	e.seekTo, e.seekSince, e.seekActive, e.landed = d, time.Now(), true, false
 	e.mu.Unlock()
 	e.pictured = false
 	callSetDouble(e.engine, engineSetCurrentTime, d.Seconds())
@@ -786,5 +821,3 @@ func (e *mfEngine) release() {
 	free(&e.ctx)
 	free(&e.dev)
 }
-
-var _ media.NativePlayer = (*mfEngine)(nil)

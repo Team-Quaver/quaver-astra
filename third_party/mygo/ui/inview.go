@@ -137,16 +137,19 @@ func (e *engine) inViewOf(id nodeID, o InViewOptions) bool {
 	shown := e.shownBox(id)
 	area := shown.W * shown.H
 	vis := shown.Intersect(grow(Rect{0, 0, e.width, e.height}))
-	for p := n.parent; p != 0 && !vis.Empty(); p = e.n(p).parent {
-		pn := e.n(p)
-		if pn.kind == kindGroup {
+	// What flies (lifted) paints out of the clips around it.
+	for p := id; !vis.Empty() && !e.n(p).lifted; {
+		if p = e.n(p).parent; p == 0 {
+			break
+		}
+		if e.n(p).kind == kindGroup {
 			continue
 		}
 		st := e.style(p)
 		if !st.clips() {
 			continue
 		}
-		r := st.clipTo(e.absRect(p))
+		r := e.posedRect(p, st.clipTo(e.absRect(p)))
 		if x := e.ext[p]; x != nil && (x.contentH > 0 || x.contentW > 0 || x.virt != nil) {
 			r = grow(r)
 		}

@@ -78,6 +78,7 @@ export default defineConfig({
 | `name` | 文件是什么：`"Markdown Document"` |
 | `mimeType` | 文件的 MIME 类型，Linux 用它识别文件；应用会定义一个未注册的类型（`x-`），未指定时为 `application/x-<app>-<ext>` |
 | `role` | macOS 上的 `Editor`（默认）或 `Viewer` |
+| `platforms` | 注册该文件关联的构建平台：`darwin`、`windows`、`linux`、`ios` 或 `android`；省略或为空表示所有平台 |
 
 ## i18n
 

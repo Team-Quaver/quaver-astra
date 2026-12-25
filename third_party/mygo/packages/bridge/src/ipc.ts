@@ -43,24 +43,31 @@ export function ipcURL(cfg: IPCConfig, location: { protocol: string; origin: str
  * together in the next one, a line each. When fetch fails, as when the
  * page's Content Security Policy does not allow url, the messages go to
  * fallback, which then takes all of them.
+ *
+ * doFetch is the browser's fetch, taken before any script of the page runs:
+ * one that the page puts in its place may call Go itself, and would wait
+ * for its own message, or never send it.
  */
 export function fetchTransport(
   url: string,
   fallback: (message: string) => void,
-  doFetch: (url: string, init: RequestInit) => Promise<unknown> = (u, i) => fetch(u, i),
+  doFetch: (url: string, init: RequestInit) => Promise<unknown> = fetch.bind(globalThis),
 ): IPCTransport & { /** The page is left: post at once. */ hide(): void; /** The page shows again. */ show(): void } {
   let queue: string[] = [];
   let busy = false;
   let failed = false;
   let hidden = false;
+  // The bytes that a page being left may still post with keepalive.
+  let room = 0;
 
-  const request = (messages: string[]) =>
+  const request = (messages: string[], keepalive = false) =>
     doFetch(url, {
       method: "POST",
       body: messages.join("\n"),
       mode: "no-cors",
       credentials: "omit",
       cache: "no-store",
+      keepalive,
     });
 
   const fail = (messages: string[]) => {
@@ -97,7 +104,15 @@ export function fetchTransport(
 
   // Messages posted at once, out of the queue, fall back on their own.
   const now = (messages: string[]) => {
-    request(messages).catch(() => {
+    // WebKit refuses the requests of a page being left, but for those with
+    // keepalive, of which it takes 64 KB: what is over that would be lost,
+    // and goes to fallback.
+    if (hidden) {
+      const size = new TextEncoder().encode(messages.join("\n")).length;
+      if (size > room) return messages.forEach((m) => fallback(m));
+      room -= size;
+    }
+    request(messages, hidden).catch(() => {
       if (!hidden && !failed) fail(messages);
     });
   };
@@ -117,6 +132,7 @@ export function fetchTransport(
     },
     hide() {
       hidden = true;
+      room = 64 << 10;
       if (queue.length > 0 && !failed) now(queue.splice(0));
     },
     show() {

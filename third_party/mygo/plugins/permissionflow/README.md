@@ -3,10 +3,10 @@
 The permissions the system keeps for the user to give, such as
 Accessibility, Screen Recording and the microphone, for
 [MyGo](https://github.com/egoist/mygo) apps: checked, asked for with the
-system's prompt, and a guide to System Settings, where a panel under its
-window holds the app to drag into the list, as
-[PermissionFlow](https://github.com/jaywcjlove/PermissionFlow) does for
-Swift apps. macOS and Windows; it is all Go.
+system's prompt, and a guide to System Settings. On macOS 27.3 and later
+a panel beside the window shows how to add the app with **+**. On earlier
+versions the user drags the app from the panel into the list.
+The plugin is all Go.
 
 ```go
 import "github.com/egoist/mygo/plugins/permissionflow"
@@ -18,5 +18,6 @@ if err == nil && st != permissionflow.Granted {
 ```
 
 See [the documentation](../../docs/plugins/permissionflow.md), and
-`examples/permissionflow`. It follows PermissionFlow (MIT, © 小弟调调;
-see [NOTICE.md](NOTICE.md)).
+`examples/permissionflow`. It follows
+[PermissionFlow](https://github.com/jaywcjlove/PermissionFlow)
+(MIT, © 小弟调调, see [NOTICE.md](NOTICE.md)).

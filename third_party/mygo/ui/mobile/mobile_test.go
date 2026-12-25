@@ -211,6 +211,47 @@ func TestWheel(t *testing.T) {
 	}
 }
 
+// A screen reader reads a wheel's item and where it is among them, and
+// steps it with a slider's keys, which its swipes up and down send: the
+// one that raises a slider, Right, or Left right to left, to the next
+// item.
+func TestWheelScreenReader(t *testing.T) {
+	for _, d := range []ui.Direction{ui.LeftToRight, ui.RightToLeft} {
+		v := ui.NewSignal(2)
+		tt := ui.NewTester(func() {
+			Wheel(v, []string{"a", "b", "c", "d"}).Label("Size")
+		}, 200, 180)
+		tt.SetDirection(d)
+		tt.Frame()
+		read := func(want string, now float64) {
+			t.Helper()
+			n, ok := tt.AccessNamed("Size")
+			if !ok || n.Value != want || n.Min != 0 || n.Max != 3 || n.Now != now {
+				t.Errorf("%v: the wheel reads %q, %v of %v to %v; want %q, %v of 0 to 3", d, n.Value, n.Now, n.Min, n.Max, want, now)
+			}
+		}
+		read("c", 2)
+		next, prev := ui.KeyRight, ui.KeyLeft
+		if d == ui.RightToLeft {
+			next, prev = prev, next
+		}
+		tt.Key(0, ui.KeyTab)
+		tt.Key(0, next)
+		tt.Frame()
+		if v.Peek() != 3 {
+			t.Errorf("%v: stepped up from c: item %d", d, v.Peek())
+		}
+		read("d", 3)
+		tt.Key(0, prev)
+		tt.Key(0, prev)
+		tt.Frame()
+		if v.Peek() != 1 {
+			t.Errorf("%v: stepped down twice from d: item %d", d, v.Peek())
+		}
+		read("b", 1)
+	}
+}
+
 // The pointer spins a wheel as a finger does, and a click on an item
 // chooses it.
 func TestWheelPointer(t *testing.T) {
@@ -426,6 +467,52 @@ func TestZoomableSmaller(t *testing.T) {
 	}
 }
 
+// Zoomed at an edge, a Zoomable's content still covers its box once the
+// phone turns, at once, and a drag goes on from where it shows.
+func TestZoomableResized(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		zoom func(tt *ui.Tester)
+		want ui.Rect
+	}{
+		{"pinched", func(tt *ui.Tester) { tt.Pinch(ui.Point{X: 0, Y: 200}, 4) }, ui.Rect{X: 0, Y: -1200, W: 1600, H: 3200}},
+		{"double tapped", func(tt *ui.Tester) {
+			tt.PressButton(ui.Point{X: 1, Y: 200}, 0, 2)
+			tt.ReleaseButton(ui.Point{X: 1, Y: 200}, 0)
+			tt.Advance(3 * time.Second)
+		}, ui.Rect{X: 0, Y: -400, W: 800, H: 1600}},
+	} {
+		z := ui.NewSignal(Zoom{})
+		tt := ui.NewTester(func() {
+			Zoomable(z, ZoomOptions{}, func() {
+				ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).Label("photo")
+			}).Style(style.Width(style.Fill), style.Height(style.Fill))
+		}, 800, 400)
+		c.zoom(tt)
+		tt.Resize(400, 800)
+		if r, _ := tt.Find("photo"); r != c.want {
+			t.Errorf("%s, then turned, it shows at %v, want %v", c.name, r, c.want)
+		}
+		swipe(tt, ui.Point{X: 200, Y: 400}, ui.Point{X: 150, Y: 400})
+		if r, _ := tt.Find("photo"); r.X != c.want.X-50 {
+			t.Errorf("%s, turned and dragged by -50, it shows at %v", c.name, r)
+		}
+	}
+}
+
+// A double tap zooms around the finger, also where Max stops it before
+// DoubleTap.
+func TestZoomableDoubleTapMax(t *testing.T) {
+	z := ui.NewSignal(Zoom{})
+	tt := ui.NewTester(func() {
+		Zoomable(z, ZoomOptions{Max: 1.5}, func() {}).Style(style.Width(style.Fill), style.Height(style.Fill))
+	}, 200, 200)
+	tt.PressButton(ui.Point{X: 80, Y: 100}, 0, 2)
+	if v := z.Peek(); v != (Zoom{Scale: 1.5, X: 10}) {
+		t.Errorf("double tapped at 80, 100: %+v, want 1.5 and 10 to the right", v)
+	}
+}
+
 // The months a DatePicker shows are named in the window's language.
 func TestDatePickerMonthNames(t *testing.T) {
 	v := ui.NewSignal(time.Date(2024, time.March, 15, 9, 30, 0, 0, time.UTC))
@@ -589,6 +676,35 @@ func TestDrawer(t *testing.T) {
 	}
 }
 
+// The window turned right to left after the drawer was made, as an app's
+// language is chosen while it runs, the drawer comes in from the right; one
+// open then goes over there.
+func TestDrawerFollowsDirection(t *testing.T) {
+	open := ui.NewSignal(false)
+	tt := ui.NewTester(func() {
+		Drawer(open, DrawerOptions{Width: 200}, func() {
+			ui.Box().Style(style.Width(style.Fill), style.Grow(1)).Label("menu")
+		})
+	}, 400, 600)
+	at := func(when string, want float32) {
+		t.Helper()
+		advance(tt, time.Second)
+		if r, ok := tt.Find("menu"); !ok || abs(r.X-want) > 0.5 {
+			t.Errorf("%s: the drawer shows %v at %v, want %v", when, ok, r.X, want)
+		}
+	}
+	tt.SetDirection(ui.RightToLeft)
+	open.Set(true)
+	at("opened right to left", 200)
+	tt.SetDirection(ui.LeftToRight)
+	at("turned left to right while open", 0)
+	// A finger drags it away to its new side.
+	swipe(tt, ui.Point{X: 180, Y: 300}, ui.Point{X: 20, Y: 300})
+	if open.Peek() {
+		t.Error("dragged to the left, it stays open")
+	}
+}
+
 // A sheet gone while it closes leaves no timer set.
 func TestSheetCancelsTimers(t *testing.T) {
 	open := ui.NewSignal(true)
@@ -747,7 +863,9 @@ func TestSwipeRowRounded(t *testing.T) {
 	}
 	img := tt.Image()
 	k := img.Bounds().Dx() / 300
-	corner, middle := img.RGBAAt(298*k, 1*k), img.RGBAAt(260*k, 30*k)
+	// The tile's color above its label, whose glyphs its middle may show.
+	tile, _ := tt.Find("Delete")
+	corner, middle := img.RGBAAt(298*k, 1*k), img.RGBAAt(int(tile.X+tile.W/2)*k, int(tile.Y+4)*k)
 	if corner == middle {
 		t.Errorf("the row's corner shows the tile's color %v", middle)
 	}
@@ -755,10 +873,145 @@ func TestSwipeRowRounded(t *testing.T) {
 		t.Errorf("the tile's middle is %v, not its Danger color", middle)
 	}
 	// The tile stands apart from the face as from the row's edge.
-	tile, _ := tt.Find("Delete")
 	face := 300 + ui.Untrack(s.offset().Get)
 	if gap, edge := tile.X-face, 300-(tile.X+tile.W); gap < swipeTileInset-0.5 || gap > edge+0.5 || gap < edge-0.5 {
 		t.Errorf("the tile %v: %v from the face, %v from the row's edge", tile, gap, edge)
+	}
+}
+
+// Right to left, the window's direction or an element's own, a row's
+// Trailing actions are on the left and its Leading ones on the right, each
+// from its edge in as left to right: a finger going right shows Trailing.
+// One open as the window turns shows the same actions, on their new side.
+func TestSwipeRowRightToLeft(t *testing.T) {
+	for _, whole := range []bool{true, false} {
+		for _, rounded := range []bool{false, true} {
+			var s SwipeState
+			ran := ""
+			action := func(label string) SwipeAction {
+				return SwipeAction{Label: label, OnTap: func() { ran += label }}
+			}
+			tt := ui.NewTester(func() {
+				el := ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill))
+				if !whole {
+					el.Direction(ui.RightToLeft)
+				}
+				el.Children(func() {
+					SwipeRow(&s, SwipeOptions{Rounded: rounded, Leading: []SwipeAction{action("Pin")}, Trailing: []SwipeAction{action("Archive"), action("Delete")}},
+						func() { ui.Box().Style(style.Height(60), style.Width(style.Fill)).Label("face") })
+				})
+			}, 400, 200)
+			if whole {
+				tt.SetDirection(ui.RightToLeft)
+			}
+			// where returns the middles of the face and of an action.
+			where := func(label string) (face, x float32) {
+				f, _ := tt.Find("face")
+				a, ok := tt.Find(label)
+				if !ok {
+					t.Errorf("whole %v, rounded %v: %s does not show", whole, rounded, label)
+				}
+				return f.X + f.W/2, a.X + a.W/2
+			}
+			room := float32(0)
+			if rounded {
+				room = swipeTileInset
+			}
+			left, right := ui.Point{X: 100, Y: 30}, ui.Point{X: 300, Y: 30}
+			swipe(tt, left, right)
+			face, del := where("Delete")
+			_, archive := where("Archive")
+			if want := 200 + 2*swipeActionWidth + room; abs(face-want) > 1 || del >= archive || archive > 2*swipeActionWidth {
+				t.Errorf("whole %v, rounded %v: swiped right, the face is at %v (want %v), Archive at %v, Delete at %v", whole, rounded, face, want, archive, del)
+			}
+			if whole {
+				tt.SetDirection(ui.LeftToRight)
+				advance(tt, time.Second)
+				if face, del := where("Delete"); face >= 200 || del < 400-swipeActionWidth {
+					t.Errorf("rounded %v: turned left to right while open, the face is at %v, Delete at %v", rounded, face, del)
+				}
+				tt.SetDirection(ui.RightToLeft)
+				advance(tt, time.Second)
+			}
+			tt.Click("Delete")
+			advance(tt, time.Second)
+			if ran != "Delete" || ui.Untrack(s.Open) {
+				t.Errorf("whole %v, rounded %v: tapping Delete ran %q, open %v", whole, rounded, ran, ui.Untrack(s.Open))
+			}
+			swipe(tt, right, left)
+			if face, pin := where("Pin"); abs(face-(200-swipeActionWidth-room)) > 1 || pin < 400-swipeActionWidth {
+				t.Errorf("whole %v, rounded %v: swiped left, the face is at %v, Pin at %v", whole, rounded, face, pin)
+			}
+		}
+	}
+}
+
+// Right to left, a closing row's actions go toward their edge, the left.
+func TestSwipeRowClosesOverActionsRightToLeft(t *testing.T) {
+	var s SwipeState
+	tt := ui.NewTester(func() {
+		SwipeRow(&s, SwipeOptions{Trailing: []SwipeAction{{Label: "Delete", Destructive: true}}},
+			func() { ui.Box().Style(style.Height(60), style.Width(style.Fill)) })
+	}, 300, 200)
+	tt.SetDirection(ui.RightToLeft)
+	at := func() color.RGBA {
+		img := tt.Image()
+		k := img.Bounds().Dx() / 300
+		return img.RGBAAt(5*k, 30*k)
+	}
+	rest := at()
+	swipe(tt, ui.Point{X: 20, Y: 30}, ui.Point{X: 130, Y: 30})
+	action := at()
+	if action == rest {
+		t.Fatal("open, the row's left edge does not show its action")
+	}
+	s.Close()
+	tt.Advance(16 * time.Millisecond)
+	tt.Advance(16 * time.Millisecond)
+	if got := at(); got != action {
+		t.Errorf("two frames into closing, the row's left edge shows %v, not the action's %v", got, action)
+	}
+	advance(tt, time.Second)
+	if got := at(); got != rest {
+		t.Errorf("closed, the row's left edge shows %v, not the face's %v", got, rest)
+	}
+}
+
+// A theme or signal read inside a SwipeRow's content (as Rating reads the
+// theme) does not remake the row; only its own direction does, while
+// bindings inside content still follow their signals.
+func TestSwipeRowContentUntracked(t *testing.T) {
+	builds := 0
+	label := ui.NewSignal("first")
+	rating := ui.NewSignal(3)
+	tt := ui.NewTester(func() {
+		SwipeRow(nil, SwipeOptions{Trailing: []SwipeAction{{Label: "Delete", Destructive: true}}}, func() {
+			builds++
+			ui.Row().Style(style.Height(60), style.Width(style.Fill)).Children(func() {
+				ui.Rating(rating, 5)
+				ui.Text(label)
+			})
+		})
+	}, 400, 200)
+	tt.Frame()
+	if builds != 1 {
+		t.Fatalf("initial builds = %d, want 1", builds)
+	}
+	tt.SetDark(true)
+	label.Set("second")
+	tt.Frame()
+	if builds != 1 {
+		t.Errorf("after dark mode and label update: builds = %d, want 1", builds)
+	}
+	if !tt.HasText("second") {
+		t.Errorf("label binding did not update: %q", tt.Texts())
+	}
+	if u := tt.Untracked(); len(u) != 0 {
+		t.Errorf("untracked reads: %q", u)
+	}
+	tt.SetDirection(ui.RightToLeft)
+	if builds != 2 {
+		t.Errorf("after direction change: builds = %d, want 2", builds)
 	}
 }
 
@@ -950,6 +1203,83 @@ func TestActionSheet(t *testing.T) {
 	}
 }
 
+// A keyboard chooses from an action sheet, as a tablet's or a page's in a
+// browser: opened with it, the sheet has the focus on its first action,
+// Tab goes on to the others, passing over one disabled, and to its Cancel,
+// and Enter and Space choose, the focus going back to what opened it.
+func TestActionSheetKeyboard(t *testing.T) {
+	defer SetLook(Automatic)
+	for _, l := range []Look{Cupertino, Material} {
+		SetLook(l)
+		open, chosen := ui.NewSignal(false), ""
+		tt := ui.NewTester(func() {
+			ui.Button("More").OnClick(func() { open.Set(true) })
+			ActionSheet(open, ActionSheetOptions{Title: "Title", Cancel: "Back"},
+				Action{Label: "Share", OnTap: func() { chosen = "Share" }},
+				Action{Label: "Move", Disabled: true, OnTap: func() { chosen = "Move" }},
+				Action{Label: "Delete", Destructive: true, OnTap: func() { chosen = "Delete" }})
+		}, 400, 800)
+		// choose opens the sheet from the keyboard, goes to want with so
+		// many tabs, and presses key there.
+		choose := func(tabs int, want string, key ui.Key) {
+			t.Helper()
+			chosen = ""
+			if err := tt.Focus("More"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Key(0, ui.KeyEnter)
+			advance(tt, 2*time.Second)
+			for range tabs {
+				tt.Key(0, ui.KeyTab)
+			}
+			if !open.Peek() || !tt.Focused(want) {
+				t.Errorf("look %d: %d tabs into the sheet, %q does not have the focus (open %v)", l, tabs, want, open.Peek())
+			}
+			tt.Key(0, key)
+			advance(tt, 2*time.Second)
+			if open.Peek() || !tt.Focused("More") {
+				t.Errorf("look %d: %q chosen: open %v, the focus back %v", l, want, open.Peek(), tt.Focused("More"))
+			}
+		}
+		if choose(0, "Share", ui.KeyEnter); chosen != "Share" {
+			t.Errorf("look %d: Enter chose %q", l, chosen)
+		}
+		if choose(1, "Delete", ui.KeySpace); chosen != "Delete" {
+			t.Errorf("look %d: Space chose %q", l, chosen)
+		}
+		if l == Cupertino {
+			if choose(2, "Back", ui.KeyEnter); chosen != "" {
+				t.Errorf("Cancel chose %q", chosen)
+			}
+		}
+	}
+}
+
+// A keyboard goes to a BottomBar's destinations as to one stop of Tab, at
+// the one chosen: the arrows go among them, and Enter and Space choose.
+func TestBottomBarKeyboard(t *testing.T) {
+	at := ui.NewSignal(1)
+	tt := ui.NewTester(func() {
+		ui.Button("Before")
+		BottomBar(at, BarButton{Label: "Home"}, BarButton{Label: "Search"}, BarButton{Label: "Settings"})
+		ui.Button("After")
+	}, 400, 800)
+	step := func(key ui.Key, focused string, chosen int) {
+		t.Helper()
+		tt.Key(0, key)
+		if !tt.Focused(focused) || at.Peek() != chosen {
+			t.Errorf("%v: %q has the focus %v, destination %d; want %d", key, focused, tt.Focused(focused), at.Peek(), chosen)
+		}
+	}
+	step(ui.KeyTab, "Before", 1)
+	step(ui.KeyTab, "Search", 1)
+	step(ui.KeyRight, "Settings", 1)
+	step(ui.KeyEnter, "Settings", 2)
+	step(ui.KeyRight, "Home", 2)
+	step(ui.KeySpace, "Home", 0)
+	step(ui.KeyTab, "After", 0)
+}
+
 // Right to left, as the window turns and in an element given the
 // direction, a PageView shows its page, the next on its left, and a
 // finger going right turns to it.
@@ -1016,6 +1346,46 @@ func TestPageViewRightToLeft(t *testing.T) {
 		if x := at(0); page.Peek() != 0 || abs(x) > 0.5 {
 			t.Errorf("whole %v: let go past the first page: page %d at %v", whole, page.Peek(), x)
 		}
+	}
+}
+
+// A PageView whose pages give an element a direction of its own (as media
+// controls kept left to right in a right-to-left window) builds its pages
+// once and lays that element out in its own direction.
+func TestPageViewChildDirection(t *testing.T) {
+	page := ui.NewSignal(0)
+	builds := 0
+	tt := ui.NewTester(func() {
+		PageView(page, 2, func(i int) {
+			builds++
+			if builds > 20 {
+				return
+			}
+			if i == 0 {
+				ui.Row().Direction(ui.LeftToRight).Style(style.Width(200), style.Height(40)).Children(func() {
+					ui.Box().Label("play").Style(style.Width(40), style.Height(20))
+					ui.Box().Label("next").Style(style.Width(40), style.Height(20))
+				})
+			} else {
+				ui.Box().Label("p1").Style(style.Width(style.Fill), style.Height(style.Fill))
+			}
+		})
+	}, 400, 300)
+	tt.Frame()
+	if builds != 2 {
+		t.Fatalf("ltr: built %d pages, want 2", builds)
+	}
+	tt.SetDirection(ui.RightToLeft)
+	if builds != 4 {
+		t.Fatalf("after rtl: built %d pages, want 4", builds)
+	}
+	play, ok1 := tt.Find("play")
+	next, ok2 := tt.Find("next")
+	if !ok1 || !ok2 {
+		t.Fatalf("controls missing: play=%v next=%v", ok1, ok2)
+	}
+	if play.X >= next.X {
+		t.Errorf("ltr controls in rtl PageView: play at %v, next at %v; want play left of next", play.X, next.X)
 	}
 }
 

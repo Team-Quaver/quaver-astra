@@ -170,6 +170,16 @@ type Font struct {
 	// Ascent, Descent and LineGap are the font's vertical metrics in
 	// DIPs.
 	Ascent, Descent, LineGap float32
+	// CapHeight and XHeight are how high a flat capital letter (H) and a
+	// lowercase x reach above the baseline, in DIPs, as the font gives
+	// them; 0 when the engine doesn't know (System.Heights estimates
+	// them then).
+	CapHeight, XHeight float32
+	// ideoTop and ideoBottom are the top and the bottom of the font's
+	// ideographic em box above the baseline, once ideoKnown
+	// (ideographicBox).
+	ideoTop, ideoBottom float32
+	ideoKnown           bool
 
 	native uintptr // the engine's font
 	// data is what an engine keeps of the font in Go, which lives as long

@@ -694,9 +694,10 @@ func (v *view) drawRow(p *ui.Painter, y int, r ui.Rect) {
 		p.Clip(ui.Rect{X: b, Y: r.Y, W: r.X + r.W - b, H: r.H}, 0, func() { text(style.Color{}) })
 	}
 	v.drawImages(p, aboveText, ox, oy, y, band)
-	if h := v.hover; h.on() && y >= h.row && y <= h.last {
-		a, b := h.cells(y, v.cols)
-		v.drawDeco(p, deco{a, b, vt.UnderlineSingle, v.linkColor(line, a, b)}, ox, ry, cw, ch, base)
+	for _, h := range v.hoverSpans {
+		if h.Row == y {
+			v.drawDeco(p, deco{h.Col0, h.Col1, vt.UnderlineSingle, v.linkColor(line, h.Col0, h.Col1)}, ox, ry, cw, ch, base)
+		}
 	}
 	if !curHere {
 		return
@@ -970,6 +971,9 @@ func (v *view) drawScrollbar(p *ui.Painter, r ui.Rect) {
 	}
 	b := bar(v.scrollbar, r)
 	b.Style = v.barStyle
+	if ch := float32(v.cellH) / v.scale; ch > 0 {
+		b.Offset = max(b.Offset-v.pull/ch, 0) // the thumb moves by pixels too
+	}
 	p.Scrollbar(b, ui.ScrollbarState{Hovered: v.barHover, Dragging: v.barHeld, Color: color(v.colors.Foreground)})
 }
 
@@ -1030,4 +1034,58 @@ func (c *lru) front(e *lruEntry) {
 	e.prev, e.next = &c.head, c.head.next
 	c.head.next.prev = e
 	c.head.next = e
+}
+
+// beginAbove copies the row above the viewport into rsAbove, while the
+// content is pulled down to show part of it: the viewport goes a row up
+// for the copy and back. t.mu is held; endAbove finishes without it.
+func (v *view) beginAbove(term *vt.Terminal) bool {
+	if term.AltScreen() || term.Scrollbar().Offset == 0 {
+		return false
+	}
+	if v.rsAbove == nil {
+		rs, err := vt.NewRenderState()
+		if err != nil {
+			return false
+		}
+		v.rsAbove = rs
+	}
+	bottom := term.AtBottom()
+	term.ScrollBy(-1)
+	err := v.rsAbove.BeginUpdate(term)
+	if bottom {
+		term.ScrollToBottom() // following the output again
+	} else {
+		term.ScrollBy(1)
+	}
+	return err == nil
+}
+
+// endAbove builds the row above the viewport from rsAbove, and reports
+// whether it has one, and whether it changed.
+func (v *view) endAbove(cols int) (ok, changed bool) {
+	rs := v.rsAbove
+	rs.EndUpdate()
+	rs.Rows()
+	ok = rs.NextRow()
+	if ok && (!v.aboveOK || rs.RowDirty() || rs.Dirty() == vt.Full) {
+		v.buildRow(&v.above, rs, rs.RowCells(), cols)
+		changed = true
+	}
+	rs.Clean()
+	return ok, changed
+}
+
+// drawAbove paints the row above the viewport, as far as the content is
+// pulled down past the top row.
+func (v *view) drawAbove(p *ui.Painter, r ui.Rect) {
+	if !v.aboveOK || v.pull <= 0 || v.scale == 0 {
+		return
+	}
+	ox, oy, cw, ch, base := v.grid(r)
+	ry := oy - ch
+	for _, b := range v.above.bgs {
+		p.Fill(ui.Rect{X: ox + float32(b.x0)*cw, Y: ry, W: float32(b.x1-b.x0) * cw, H: ch}, b.c, 0)
+	}
+	v.drawText(p, &v.above, ox, ry, cw, ch, base, style.Color{})
 }

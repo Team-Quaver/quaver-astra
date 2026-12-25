@@ -42,8 +42,10 @@ func (ed *editor) offer(ev InputEvent) bool {
 // the text as it is when another goroutine edited the buffer meanwhile,
 // rather than leaving the edit out (apply), as many times as it takes:
 // each run that comes too late found another goroutine's edit in, so the
-// buffer moves on, and a letter typed is never lost.
+// buffer moves on, and a letter typed is never lost. The buffer's OnEdit
+// functions hear of fn's edits once it is done.
 func (ed *editor) retry(fn func() bool) bool {
+	defer ed.tell()
 	for {
 		ed.sync()
 		ed.stale = false
@@ -51,6 +53,15 @@ func (ed *editor) retry(fn func() bool) bool {
 		if !ed.stale {
 			return ok
 		}
+	}
+}
+
+// tell tells the buffer's OnEdit functions of the edits of a command once
+// it is done: told in the middle of one, an edit of theirs would make the
+// rest of the command stale and run it again from the start (retry).
+func (ed *editor) tell() {
+	if b := ed.buf(); b != nil {
+		b.tell()
 	}
 }
 
@@ -152,6 +163,22 @@ func (ed *editor) key(ev InputEvent) bool {
 		return did
 	}
 	return true
+}
+
+// takesInnerKey reports whether the editor takes a key that a control
+// inside it let go, as a button of the find bar or an input of a block:
+// those that search, copy what was found and take back what was replaced.
+// The others are not the text's.
+func (ed *editor) takesInnerKey(k ui.KeyEvent) bool {
+	b, _ := keymap{app: ed.o.bindings, def: defaultCodeBindings()}.lookup(nil, k.Mods, k.Key)
+	if b == nil {
+		return false
+	}
+	switch b.Command {
+	case Find, FindReplace, FindNext, FindPrevious, GoToLine, Copy, Undo, Redo:
+		return true
+	}
+	return false
 }
 
 // commandEdits reports whether a command edits the text.
@@ -454,6 +481,9 @@ func (ed *editor) pointerMove(ev InputEvent) bool {
 		ed.link = l
 		changed = true
 	}
+	if ed.hoverGutterMark() {
+		changed = true
+	}
 	h := &ed.hover
 	off := ed.textAt(ev.X, ev.Y)
 	// Trailing inlays are the exception: their caret deliberately stays
@@ -651,6 +681,10 @@ func (ed *editor) gutterPress(ev InputEvent) bool {
 			return true
 		}
 	}
+	if mw := ed.markWidth(); ed.o.onMarkClick != nil && mw > 0 && ev.X >= 0 && ev.X < 3+mw {
+		ed.o.onMarkClick(line)
+		return true
+	}
 	if ed.o.onGutterClick != nil {
 		ed.o.onGutterClick(line)
 		return true
@@ -808,7 +842,7 @@ func (ed *editor) replaceText(r *ui.TextInputRange, s string) {
 	s = lf(s)
 	ed.replaceRanges(ts, s, editCompose, -1, -1)
 	if b := ed.buf(); b != nil {
-		b.endGroup()
+		b.EndGroup()
 	}
 	ed.complete.close()
 	ed.afterTyping(s)
@@ -904,15 +938,19 @@ func (ed *editor) replaceRanges(ts []ui.TextInputRange, s string, kind editKind,
 func (ed *editor) UnmarkText() {
 	ed.markedActive, ed.marked = false, nil
 	if b := ed.buf(); b != nil {
-		b.endGroup()
+		b.EndGroup()
 	}
 }
 
 // SetTextSelection moves the selection, as an on-screen keyboard's cursor
 // does (ui.TextInputSelectionSetter): to one selection, leaving what was
-// composed in as it is.
+// composed in as it is. The selection it has already keeps the composition,
+// as Android's setSelection keeps the composing span.
 func (ed *editor) SetTextSelection(r ui.TextInputRange) {
 	ed.sync()
+	if ed.markedActive && len(ed.sels) == 1 && (ui.TextInputRange{Start: min(r.Start, r.End), End: max(r.Start, r.End)}) == ed.Selection().Range {
+		return
+	}
 	ed.UnmarkText()
 	t := &ed.view.text
 	ed.setSels([]sel{ed.newSel(t.FromUTF16(r.Start), t.FromUTF16(r.End))}, revealFit)

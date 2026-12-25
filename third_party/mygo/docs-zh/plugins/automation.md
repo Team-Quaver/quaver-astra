@@ -8,29 +8,38 @@
 
 ## 开启
 
-应用要启用它，只需导入这个包。用一个构建标签把它排除在应用的发布版本之外，单独放在一个文件里：
+应用要启用它，只需导入这个包。`mygo build` 的发布版本构建（以及 `go build -tags mygo_noinspector`）会自动排除这个插件，因此导入本身不需要额外加构建标签：
 
 ```go
-//go:build e2e
-
-package main
-
 import _ "github.com/egoist/mygo/plugins/automation"
 ```
 
 ```sh
-go build -tags e2e -o app .
+go build -o app .
 MYGO_AUTOMATION=/tmp/app.sock ./app
 ```
 
-只有当 `MYGO_AUTOMATION` 指定了套接字路径时，它才会监听；否则什么都不做。它在应用就绪后（`App.WhenReady`）才开始监听，因此从不运行应用的进程、或 `main` 在 `App.Run` 之前做的检查，都不会留下套接字；在此之前打开的窗口仍然可以被操作。不含原生 UI 检查器的构建会把它排除在外，正如这些构建也排除检查器：`go build -tags mygo_noinspector` 和 `mygo build` 的发布版本构建都是如此，除非 `-debug` 或 `MYGO_INSPECTOR=1` 保留检查器。这样的构建即使导入了它，也会忽略 `MYGO_AUTOMATION`，并在标准错误上说明这一点。
+在桌面上，留空 `MYGO_AUTOMATION`，以后就能找到这个应用，即使你是双击启动的。像上面那样显式指定地址的应用不会出现在列表里。
+
+```sh
+./app &
+mygo-automation list
+mygo-automation open --pid 1234 --session work # use the PID from list
+mygo-automation windows --session work
+```
+
+`list` 显示每个运行实例的 PID、应用名称、工作目录、可执行文件和启动时间。`list --json` 输出数组，字段为 `pid`、`name`、`cwd`、`executable` 和 `started`（UTC）。用 `open --pid` 选择实例，或用 `open --socket` 指定地址。两个选项都省略时，`open` 读取 `MYGO_AUTOMATION`。即使后来其他进程复用了这个 PID，会话仍保留原来实例的套接字。
+
+它在应用就绪后（`App.WhenReady`）才开始监听，因此从不运行应用的进程、或 `main` 在 `App.Run` 之前做的检查，都不会留下套接字；在此之前打开的窗口仍然可以被操作。不含原生 UI 检查器的构建会把它排除在外，正如这些构建也排除检查器：`go build -tags mygo_noinspector` 和 `mygo build` 的发布版本构建都是如此，除非 `-debug` 或 `MYGO_INSPECTOR=1` 保留检查器。这样的构建即使导入了它，也会忽略 `MYGO_AUTOMATION`，并在标准错误上说明这一点。
 
 应用退出时没有关闭套接字，留在该路径上的套接字会被替换；但另一个应用正在监听的套接字不会被替换，不是套接字的文件也不会。应用退出时会删除自己的套接字。
+
+如果需要在没有显示服务器的 CI 中运行构建好的二进制文件，可以在一个带构建标签的文件中、在 `App.Run` 之前调用 `apptest.Install`（见[测试](../native.md#测试)）：`App.Run` 会在假桌面上运行，泵送事件并按 60 Hz 绘制请求的帧，直到应用退出。
 
 
 ## 在手机上
 
-同一套协议也能驱动模拟器或设备上的应用，因此一个测试写一次就能在所有这些环境中运行。发布版本构建会排除这个插件，所以导入时不需要构建标签。
+同一套协议也能驱动模拟器或设备上的应用，因此一个测试写一次就能在所有这些环境中运行。
 
 iOS 模拟器与 Mac 共享文件，通过 `simctl` 接收环境变量：
 
@@ -68,16 +77,23 @@ adb forward tcp:9000 localabstract:app
 | `invalid_request` | 没有 `method`，或 `params` 不是该方法接受的，或其中的值无法使用。 |
 | `unknown_method` | 没有这个方法。 |
 | `no_window` | 没有窗口拥有该 ID，或应用没有窗口。 |
+| `no_tray` | 没有活动托盘图标匹配选择器。 |
+| `no_tray_menu` | 选中的托盘图标没有菜单。 |
+| `no_tray_item` | 没有菜单项匹配托盘菜单路径。 |
 | `no_element` | 窗口最后一帧中没有元素拥有该 ID 或 `key`。 |
 | `unsupported` | 窗口无法执行该操作，例如读取页面的元素。 |
 | `timeout` | `idle` 等待超过 `timeout`，已超时。 |
 | `failed` | 应用无法完成，例如脚本抛出异常。 |
 
-除 `windows` 外，每个方法都接受一个 `window`，即 `windows` 列出的 ID；省略时取获得焦点的窗口，没有则取第一个窗口。坐标和尺寸以 DIP 为单位，相对于窗口的内容，元素的边界也是如此。
+除 `instance`、`windows` 和托盘方法外，每个方法都接受一个 `window`，即 `windows` 列出的 ID；省略时取获得焦点的窗口，没有则取第一个窗口。托盘方法（`trays`、`trayMenu`、`tray`）接受托盘选择器；只有一个托盘图标时可以省略。坐标和尺寸以 DIP 为单位，相对于窗口的内容，元素的边界也是如此。
 
 | 方法 | 参数 | 结果 |
 | --- | --- | --- |
+| `instance` | | `{pid, started}` （仅可发现的实例） |
 | `windows` | | `{windows: [{id, title, kind, url?, bounds, contentBounds, focused, visible}]}` |
+| `trays` | | `{trays: [{index, id?, title?, tooltip?, hasMenu, hasClick}]}` |
+| `trayMenu` | `tray?`、`index?`、`id?`、`title?`、`tooltip?` | `{tray, items}` |
+| `tray` | `tray?`、`index?`、`id?`、`title?`、`tooltip?`、`path?`、`action?` | `{}` |
 | `tree` | `window` | `{window, focus?, nodes: [...], announcements?}` |
 | `act` | `window`, `id` 或 `key`, `action`, `text?`, `from?`, `to?` | `{}` |
 | `input` | `window`, `events` | `{}` |
@@ -167,6 +183,18 @@ ui.Button("Add").Key("add")
 
 内容会在绘制下一帧之前依次处理同一个请求中的事件，就像处理同时到达的事件一样。当某个事件依赖前一个事件显示的结果时（例如向点击聚焦的文本框输入），在两者之间用 `idle` 等待。输入发送到原生 UI 的窗口；页面回答 `unsupported`，客户端用 `eval` 驱动它们。
 
+### trayMenu 和 tray
+
+`trays` 按创建顺序列出活动托盘图标。`trayMenu` 返回选中托盘图标的嵌套菜单项，包括标签、角色、启用状态、选中状态、分隔线和子菜单。只有一个托盘图标时可以省略选择器；有多个托盘图标时，使用 `index`、`id`、`title` 或 `tooltip` 选择。
+
+省略 `path` 时，`tray` 调用托盘图标的点击处理函数；提供 `path` 时，调用路径上启用的菜单项。禁用项、分隔线、子菜单或不存在的菜单项会返回错误，不会调用处理函数。
+
+```json
+{"id": 8, "method": "trays"}
+{"id": 9, "method": "trayMenu", "params": {"id": "player"}}
+{"id": 10, "method": "tray", "params": {"id": "player", "path": ["Playback", "Next"]}}
+```
+
 ### menu
 
 像菜单栏那样，按路径上的标签选择应用菜单中的菜单项，并在该项的 `Click` 返回后作出回答：
@@ -175,7 +203,7 @@ ui.Button("Add").Key("add")
 {"id": 6, "method": "menu", "params": {"path": ["File", "New Window"]}}
 ```
 
-在 Linux 和 Windows 上，它从窗口的菜单栏中选择，菜单栏显示的就是应用菜单。Dock 和托盘图标的菜单，以及打开的上下文菜单，都不在范围内：系统在自己的事件循环中显示上下文菜单，插件并非在每个平台上都能从中选择，所以不要用 `input` 右键打开上下文菜单。用 [ui.Tester](../ui/testing.md) 测试它们，其 `RightClick` 和 `ChooseMenuItem` 会打开视图的上下文菜单并从中选择。
+在 Linux 和 Windows 上，它从窗口的菜单栏中选择，菜单栏显示的就是应用菜单。Dock 菜单和打开的上下文菜单不在范围内：系统在自己的事件循环中显示上下文菜单，插件并非在每个平台上都能从中选择，所以不要用 `input` 右键打开上下文菜单。用 [ui.Tester](../ui/testing.md) 测试它们，其 `RightClick` 和 `ChooseMenuItem` 会打开视图的上下文菜单并从中选择。
 
 ### capture
 
@@ -298,7 +326,9 @@ Do not probe first with --help or --version. Only if the command is missing, ins
 
 ## 安全
 
-任何打开套接字的人都能像应用的用户一样驱动应用，并在其页面中运行脚本：不要把插件放进对外发布的构建版本中。`mygo-automation` 与其他客户端一样只是套接字的客户端：它不添加监听器，只连接正在监听的应用。它需要两层主动启用：应用只在导入它时才链接它（构建标签让这仅限于测试构建），并且只在设置了 `MYGO_AUTOMATION` 时才监听。不含检查器的构建无论导入了什么都会把它排除。
+任何打开套接字的人都能像应用的用户一样驱动应用，并在其页面中运行脚本：不要把插件放进对外发布的构建版本中。`mygo-automation` 与其他客户端一样只是套接字的客户端：它不添加监听器，只连接正在监听的应用。在带有检查器的桌面构建中，导入插件就会启用自动化；`mygo build` 的发布版本构建（以及 `go build -tags mygo_noinspector`）无论导入了什么都会把它排除。如果你发布的构建保留了检查器，可以用构建标签限制导入范围。
+
+发现记录位于 `mygo-automation` 目录中，其上级目录在 Linux 上为 `$XDG_RUNTIME_DIR`（未设置时使用用户缓存目录），在 macOS 上为 `~/Library/Caches`，在 Windows 上为 `%LOCALAPPDATA%`。套接字通常与记录放在一起。如果 macOS 或 Linux 上的路径过长，只有套接字会改用 `/tmp/mygo-automation-<uid>`。在 Unix 上，所用目录必须属于当前用户，权限为 `0700`，记录文件的权限为 `0600`。在 Windows 上，如果目录向当前用户、LocalSystem 和 Administrators 以外的账户或组授予访问权限，发现功能会拒绝使用该目录。只有应用会创建目录。应用退出时会删除自己的记录。`list` 和 `open --pid` 都会向监听器核对 PID 和启动时间，并清理过期记录。
 
 套接字只属于该用户：在 macOS 和 Linux 上以 `0600` 模式创建；在 Windows 上，套接字的文件没有模式，因此沿用其所在目录的访问控制列表，在用户的配置目录和临时目录中，该目录只有用户自己能访问。把它放在只有该用户可写的目录中，不要放在与他人共享的目录里。
 

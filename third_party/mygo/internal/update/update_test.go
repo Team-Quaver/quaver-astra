@@ -180,6 +180,13 @@ func TestExtractArchiveLinkChain(t *testing.T) {
 	if err := ExtractArchive(ok, t.TempDir()); err != nil {
 		t.Fatalf("links inside the app: %v", err)
 	}
+	// Backslash traversal and Windows drive-letter symlink targets are refused.
+	for _, target := range []string{`..\..\outside`, `\\server\share\file`, `C:/Windows/System32`, `c:evil`} {
+		bad := writeTestArchive(t, [3]string{"link", "lib/escape", target})
+		if err := ExtractArchive(bad, t.TempDir()); err == nil {
+			t.Errorf("ExtractArchive accepted escaping link target %q", target)
+		}
+	}
 }
 
 // An archive that unpacks to more than MaxUnpackedSize is refused.

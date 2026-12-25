@@ -98,85 +98,103 @@ func TestNSISLanguage(t *testing.T) {
 			t.Errorf("nsisLanguage(%q) = %q, %v, want %q, %v", tc.tag, name, ok, tc.name, tc.ok)
 		}
 	}
-	if got, err := nsisLanguageMacros(nil); err != nil || got != "!insertmacro MUI_LANGUAGE \"English\"\nLangString MYGO_DESKTOP_SHORTCUT ${LANG_ENGLISH} \"Create a desktop shortcut\"\n" {
-		t.Errorf("an app without languages: %q, %v", got, err)
+	wantEn := "!insertmacro MUI_LANGUAGE \"English\"\n" +
+		"LangString MYGO_DESKTOP_SHORTCUT ${LANG_ENGLISH} \"Create a desktop shortcut\"\n" +
+		"LangString MYGO_APP_RUNNING ${LANG_ENGLISH} \"Notes is running. Close it to continue?\"\n" +
+		"LangString MYGO_APP_STILL_RUNNING ${LANG_ENGLISH} \"Notes is still running. Quit it, then try again.\"\n"
+	if got, err := nsisLanguageMacros("Notes", nil); err != nil || got != wantEn {
+		t.Errorf("an app without languages:\n%swant:\n%s(%v)", got, wantEn, err)
 	}
 	want := "!insertmacro MUI_LANGUAGE \"English\"\n!insertmacro MUI_LANGUAGE \"SimpChinese\"\n!insertmacro MUI_LANGUAGE \"TradChinese\"\n" +
 		"LangString MYGO_DESKTOP_SHORTCUT ${LANG_ENGLISH} \"Create a desktop shortcut\"\n" +
+		"LangString MYGO_APP_RUNNING ${LANG_ENGLISH} \"Notes is running. Close it to continue?\"\n" +
+		"LangString MYGO_APP_STILL_RUNNING ${LANG_ENGLISH} \"Notes is still running. Quit it, then try again.\"\n" +
 		"LangString MYGO_DESKTOP_SHORTCUT ${LANG_SIMPCHINESE} \"创建桌面快捷方式\"\n" +
-		"LangString MYGO_DESKTOP_SHORTCUT ${LANG_TRADCHINESE} \"建立桌面捷徑\"\n"
-	if got, err := nsisLanguageMacros([]appLanguage{{Tag: "en"}, {Tag: "zh-Hans"}, {Tag: "zh-CN"}, {Tag: "zh-Hant"}}); err != nil || got != want {
+		"LangString MYGO_APP_RUNNING ${LANG_SIMPCHINESE} \"Notes正在运行。是否关闭它以继续？\"\n" +
+		"LangString MYGO_APP_STILL_RUNNING ${LANG_SIMPCHINESE} \"Notes仍在运行。请先退出，然后重试。\"\n" +
+		"LangString MYGO_DESKTOP_SHORTCUT ${LANG_TRADCHINESE} \"建立桌面捷徑\"\n" +
+		"LangString MYGO_APP_RUNNING ${LANG_TRADCHINESE} \"Notes正在執行。是否關閉它以繼續？\"\n" +
+		"LangString MYGO_APP_STILL_RUNNING ${LANG_TRADCHINESE} \"Notes仍在執行。請先結束，然後重試。\"\n"
+	if got, err := nsisLanguageMacros("Notes", []appLanguage{{Tag: "en"}, {Tag: "zh-Hans"}, {Tag: "zh-CN"}, {Tag: "zh-Hant"}}); err != nil || got != want {
 		t.Errorf("the installer's languages are\n%swant\n%s(%v)", got, want, err)
 	}
-	if _, err := nsisLanguageMacros([]appLanguage{{Tag: "en"}, {Tag: "sw"}}); err == nil || !strings.Contains(err.Error(), "sw") || !strings.Contains(err.Error(), "zh-hans") {
+	if _, err := nsisLanguageMacros("Notes", []appLanguage{{Tag: "en"}, {Tag: "sw"}}); err == nil || !strings.Contains(err.Error(), "sw") || !strings.Contains(err.Error(), "zh-hans") {
 		t.Errorf("a language NSIS has no file of: %v", err)
 	}
 }
 
-// TestNSISDesktopShortcut checks the finish page's label from the app's
-// catalogs, MyGo's translations and the English source, in that order.
+// TestNSISDesktopShortcut checks the installer's localized strings from the
+// app's catalogs, MyGo's translations and the English source, in that order.
 func TestNSISDesktopShortcut(t *testing.T) {
 	for _, tc := range []struct {
-		name, source, english string
+		name, source, english, running string
 	}{
-		{"translations", `{}`, `"Create a desktop shortcut"`},
-		{"source override", `{"mygo.desktopShortcut": "Put it on my desktop"}`, `"Put it on my desktop"`},
+		{"translations", `{}`, `"Create a desktop shortcut"`, `"Notes is running. Close it to continue?"`},
+		{"source override", `{"mygo.desktopShortcut": "Put it on my desktop", "mygo.installerAppRunning": "{app} is open. Close now?"}`, `"Put it on my desktop"`, `"Notes is open. Close now?"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := project(t, `{"name": "Notes", "i18n": {"source": "en"}}`, map[string]string{
 				"en.json":         tc.source,
-				"zh-Hans.json":    `{}`,
+				"zh-Hans.json":    `{"mygo.appName": "笔记"}`,
 				"zh-Hant-HK.json": `{}`,
-				"de.json":         `{"mygo.desktopShortcut": "Desktop-Verknüpfung \"Notizen\" für $USER erstellen"}`,
+				"de.json":         `{"mygo.desktopShortcut": "Desktop-Verknüpfung \"Notizen\" für $USER erstellen", "mygo.installerAppRunning": "{app} läuft. Schließen?", "mygo.installerAppStillRunning": "{app} läuft noch."}`,
 				"fr.json":         `{}`,
 			})
 			langs, err := c.languages()
 			if err != nil {
 				t.Fatal(err)
 			}
-			script, err := nsisLanguageMacros(langs)
+			script, err := nsisLanguageMacros(c.windowsName(), langs)
 			if err != nil {
 				t.Fatal(err)
 			}
 			for _, want := range []string{
 				`LangString MYGO_DESKTOP_SHORTCUT ${LANG_ENGLISH} ` + tc.english,
+				`LangString MYGO_APP_RUNNING ${LANG_ENGLISH} ` + tc.running,
+				`LangString MYGO_APP_STILL_RUNNING ${LANG_ENGLISH} "Notes is still running. Quit it, then try again."`,
 				`LangString MYGO_DESKTOP_SHORTCUT ${LANG_SIMPCHINESE} "创建桌面快捷方式"`,
+				`LangString MYGO_APP_RUNNING ${LANG_SIMPCHINESE} "笔记正在运行。是否关闭它以继续？"`,
+				`LangString MYGO_APP_STILL_RUNNING ${LANG_SIMPCHINESE} "笔记仍在运行。请先退出，然后重试。"`,
 				`LangString MYGO_DESKTOP_SHORTCUT ${LANG_TRADCHINESE} "建立桌面捷徑"`,
+				`LangString MYGO_APP_RUNNING ${LANG_TRADCHINESE} "Notes正在執行。是否關閉它以繼續？"`,
 				`LangString MYGO_DESKTOP_SHORTCUT ${LANG_GERMAN} "Desktop-Verknüpfung $\"Notizen$\" für $$USER erstellen"`,
+				`LangString MYGO_APP_RUNNING ${LANG_GERMAN} "Notes läuft. Schließen?"`,
+				`LangString MYGO_APP_STILL_RUNNING ${LANG_GERMAN} "Notes läuft noch."`,
 				`LangString MYGO_DESKTOP_SHORTCUT ${LANG_FRENCH} "Create a desktop shortcut"`,
+				`LangString MYGO_APP_RUNNING ${LANG_FRENCH} "Notes is running. Close it to continue?"`,
 			} {
 				if n := strings.Count(script, want+"\n"); n != 1 {
-					t.Errorf("the installer's languages have %d of %q, want one", n, want)
+					t.Errorf("the installer's languages have %d of %q, want one\n%s", n, want, script)
 				}
 			}
-			if strings.Count(script, "LangString MYGO_DESKTOP_SHORTCUT ") != 5 {
+			if strings.Count(script, "LangString MYGO_DESKTOP_SHORTCUT ") != 5 || strings.Count(script, "LangString MYGO_APP_RUNNING ") != 5 || strings.Count(script, "LangString MYGO_APP_STILL_RUNNING ") != 5 {
 				t.Errorf("the installer's labels:\n%s", script)
 			}
 			// Regional catalogs sharing one NSIS language get one label,
 			// from the first catalog, just as they get one MUI_LANGUAGE.
-			script, err = nsisLanguageMacros(append(append(langs, langs...), appLanguage{Tag: "zh-Hans-CN"}))
-			if err != nil || strings.Count(script, "LangString MYGO_DESKTOP_SHORTCUT ") != 5 || strings.Count(script, "!insertmacro MUI_LANGUAGE ") != 5 {
+			script, err = nsisLanguageMacros(c.windowsName(), append(append(langs, langs...), appLanguage{Tag: "zh-Hans-CN"}))
+			if err != nil || strings.Count(script, "LangString MYGO_DESKTOP_SHORTCUT ") != 5 || strings.Count(script, "LangString MYGO_APP_RUNNING ") != 5 || strings.Count(script, "!insertmacro MUI_LANGUAGE ") != 5 {
 				t.Errorf("duplicate languages: %v\n%s", err, script)
 			}
 		})
 	}
-	script, err := nsisLanguageMacros(nil)
-	if err != nil || !strings.Contains(script, `LangString MYGO_DESKTOP_SHORTCUT ${LANG_ENGLISH} "Create a desktop shortcut"`) {
+	script, err := nsisLanguageMacros("Notes", nil)
+	if err != nil || !strings.Contains(script, `LangString MYGO_DESKTOP_SHORTCUT ${LANG_ENGLISH} "Create a desktop shortcut"`) || !strings.Contains(script, `LangString MYGO_APP_RUNNING ${LANG_ENGLISH} "Notes is running. Close it to continue?"`) {
 		t.Errorf("an app without catalogs: %v\n%s", err, script)
 	}
 }
 
-// TestDesktopShortcutCatalog checks that mygo generate takes
-// mygo.desktopShortcut in an app's catalogs, as a key of MyGo's strings.
+// TestDesktopShortcutCatalog checks that mygo generate takes the installer
+// keys in an app's catalogs, as keys of MyGo's strings.
 func TestDesktopShortcutCatalog(t *testing.T) {
 	dir := testModule(t, map[string]string{
 		"main.go":         "package main\nimport _ \"example.com/app/locales\"\nfunc main() {}\n",
 		"mygo.json":       `{"i18n": {}}`,
-		"locales/en.json": `{"mygo.desktopShortcut": "Put it on my desktop"}`,
-		"locales/de.json": `{"mygo.desktopShortcut": "Desktop-Verknüpfung erstellen"}`,
+		"locales/en.json": `{"mygo.desktopShortcut": "Put it on my desktop", "mygo.installerAppRunning": "{app} is running.", "mygo.installerAppStillRunning": "{app} is still running."}`,
+		"locales/de.json": `{"mygo.desktopShortcut": "Desktop-Verknüpfung erstellen", "mygo.installerAppRunning": "{app} läuft.", "mygo.installerAppStillRunning": "{app} läuft noch."}`,
 	})
 	if err := runGenerate([]string{dir}); err != nil {
-		t.Fatalf("mygo generate must accept mygo.desktopShortcut: %v", err)
+		t.Fatalf("mygo generate must accept installer catalog keys: %v", err)
 	}
 }
 
@@ -335,7 +353,7 @@ func TestLanguagePackaging(t *testing.T) {
 		t.Error("the Windows resources have no strings of zh-Hans")
 	}
 	// The installer is in each language NSIS has.
-	if got, err := nsisLanguageMacros(langs); err != nil || !strings.HasPrefix(got, "!insertmacro MUI_LANGUAGE \"English\"\n") || !strings.Contains(got, "SerbianLatin") {
+	if got, err := nsisLanguageMacros(c.windowsName(), langs); err != nil || !strings.HasPrefix(got, "!insertmacro MUI_LANGUAGE \"English\"\n") || !strings.Contains(got, "SerbianLatin") {
 		t.Errorf("the installer's languages: %q, %v", got, err)
 	}
 }

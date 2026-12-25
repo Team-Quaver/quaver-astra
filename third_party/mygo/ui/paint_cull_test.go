@@ -162,3 +162,97 @@ func TestMovedRowsOnHalfPixels(t *testing.T) {
 		t.Errorf("the row moved back is not where painting it anew puts it")
 	}
 }
+
+// A card that came to show something past its box while in view, as a
+// menu, still shows it once the card is scrolled out of view itself.
+func TestInkGrownInView(t *testing.T) {
+	green := style.RGB(0, 200, 0)
+	for _, group := range []bool{false, true} {
+		open := NewSignal(false)
+		var view Element
+		menu := func() {
+			Box().Style(style.Position(style.Absolute), style.Top(40), style.Width(80), style.Height(60), style.Background(green),
+				style.Dynamic(func() style.Attr { return style.Invisible(!open.Get()) }))
+		}
+		tt := NewTester(func() {
+			view = ScrollView().Style(style.Height(100))
+			view.Children(func() {
+				Box().Style(style.Height(150), style.NoShrink(true))
+				Box().Style(style.Height(40), style.NoShrink(true)).Children(func() {
+					if group {
+						Show(true, menu)
+					} else {
+						menu()
+					}
+				})
+				Box().Style(style.Height(400), style.NoShrink(true))
+			})
+		}, 200, 100)
+		tt.Frame()
+		view.ScrollTo(0, 150)
+		tt.Frame()
+		open.Set(true)
+		tt.Frame()
+		if c := tt.Image().RGBAAt(20, 60); c.G != 200 {
+			t.Fatalf("in a group %v: the menu is not under its card: %v", group, c)
+		}
+		view.ScrollTo(0, 195)
+		tt.Frame()
+		if c := tt.Image().RGBAAt(20, 30); c.G != 200 {
+			t.Errorf("in a group %v: its card out of view, the menu went too: %v", group, c)
+		}
+		tt.Close()
+	}
+}
+
+// What comes to show in a group while a sibling has a place of its own in
+// the order they paint in (ZIndex) still shows once the sibling is gone.
+func TestInkInZOrder(t *testing.T) {
+	bar, on := NewSignal(true), NewSignal(false)
+	tt := NewTester(func() {
+		Column().Children(func() {
+			Show(true, func() {
+				Box().Style(style.Size(30), style.Background(style.RGB(0, 200, 0)),
+					style.Dynamic(func() style.Attr { return style.Invisible(!on.Get()) }))
+			})
+			Show(bar, func() { Box().Style(style.Size(30), style.Position(style.Relative), style.ZIndex(1)) })
+		})
+	}, 200, 100)
+	defer tt.Close()
+	on.Set(true)
+	tt.Frame()
+	if c := tt.Image().RGBAAt(10, 10); c.G != 200 {
+		t.Fatalf("the box does not show: %v", c)
+	}
+	bar.Set(false)
+	tt.Frame()
+	if c := tt.Image().RGBAAt(10, 10); c.G != 200 {
+		t.Errorf("its sibling gone, the box went too: %v", c)
+	}
+}
+
+// A row of a long list that comes to show in the frame that scrolls it
+// away shows once it is scrolled back.
+func TestInkScrolledAway(t *testing.T) {
+	on := NewSignal(false)
+	var view Element
+	tt := NewTester(func() {
+		view = ScrollView().Style(style.Height(100))
+		view.Children(func() {
+			For(func() []int { return ints(2 * flowIndexMin) }, self, func(i int) {
+				Box().Style(style.Height(20), style.NoShrink(true), style.Background(style.RGB(0, 200, 0)),
+					style.Dynamic(func() style.Attr { return style.Invisible(i == 2 && !on.Get()) }))
+			})
+		})
+	}, 200, 100)
+	defer tt.Close()
+	tt.Frame()
+	on.Set(true)
+	view.ScrollTo(0, 400)
+	tt.Frame()
+	view.ScrollTo(0, 0)
+	tt.Frame()
+	if c := tt.Image().RGBAAt(20, 50); c.G != 200 {
+		t.Errorf("the row does not show: %v", c)
+	}
+}

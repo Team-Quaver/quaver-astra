@@ -4,13 +4,14 @@ import (
 	"bytes"
 	"encoding/base64"
 	"fmt"
-	"html"
 	"image"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
+	"github.com/egoist/mygo/internal/rope"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	xhtml "golang.org/x/net/html"
@@ -22,55 +23,213 @@ import (
 // styles of their attributes, as browsers, mail and word processors paste
 // it.
 func (t Text) HTML() string {
-	return paragraphsHTML(t.collectParagraphs())
+	return string(t.htmlBytes())
+}
+
+// simpleHTMLEncoder streams HTML for documents without quotations or code blocks,
+// avoiding an intermediate []Paragraph/[]Run allocation.
+type simpleHTMLEncoder struct {
+	buf     []byte
+	openBuf [8]string
+	open    []string
+}
+
+func (e *simpleHTMLEncoder) init(capHint int) {
+	e.buf = make([]byte, 0, capHint)
+	e.buf = append(e.buf, `<meta charset="utf-8">`...)
+	e.open = e.openBuf[:0]
+}
+
+func (e *simpleHTMLEncoder) closeLists(depth int) {
+	for len(e.open) > depth {
+		e.buf = append(e.buf, "</li></"...)
+		e.buf = append(e.buf, e.open[len(e.open)-1]...)
+		e.buf = append(e.buf, '>')
+		e.open = e.open[:len(e.open)-1]
+	}
+}
+
+func (e *simpleHTMLEncoder) writePara(st ParagraphStyle, runs []Run) {
+	if st.List == NoList {
+		e.closeLists(min(st.Indent, len(e.open)))
+	}
+	align := ""
+	switch st.Align {
+	case AlignCenter:
+		align = ` style="text-align:center"`
+	case AlignEnd:
+		align = ` style="text-align:right"`
+	}
+	if st.List != NoList {
+		tag := "ul"
+		if st.List == Numbers {
+			tag = "ol"
+		}
+		depth := st.Indent + 1
+		if len(e.open) >= depth && e.open[depth-1] != tag {
+			e.closeLists(depth - 1)
+		}
+		if len(e.open) >= depth {
+			e.closeLists(depth)
+			e.buf = append(e.buf, "</li>"...)
+		} else {
+			for len(e.open) < depth {
+				e.buf = append(e.buf, '<')
+				e.buf = append(e.buf, tag...)
+				e.buf = append(e.buf, '>')
+				e.open = append(e.open, tag)
+				if len(e.open) < depth {
+					e.buf = append(e.buf, "<li>"...)
+				}
+			}
+		}
+		e.buf = append(e.buf, "<li"...)
+		e.buf = append(e.buf, align...)
+		e.buf = append(e.buf, '>')
+		if st.List == Tasks {
+			if st.Checked {
+				e.buf = append(e.buf, `<input type="checkbox" checked disabled> `...)
+			} else {
+				e.buf = append(e.buf, `<input type="checkbox" disabled> `...)
+			}
+		}
+		if len(runs) == 0 {
+			e.buf = append(e.buf, "<br>"...)
+		}
+		e.buf = appendHTMLRuns(e.buf, runs, false)
+		return
+	}
+	tag := blockTag(st)
+	e.buf = append(e.buf, '<')
+	e.buf = append(e.buf, tag...)
+	e.buf = append(e.buf, align...)
+	e.buf = append(e.buf, '>')
+	if len(runs) == 0 {
+		e.buf = append(e.buf, "<br>"...)
+	}
+	// A header row goes as bold text where runs have no weight of their own,
+	// without mutating the caller's slice.
+	e.buf = appendHTMLRuns(e.buf, runs, st.Row == HeaderRow)
+	e.buf = append(e.buf, "</"...)
+	e.buf = append(e.buf, tag...)
+	e.buf = append(e.buf, '>')
+}
+
+func (e *simpleHTMLEncoder) finish() []byte {
+	e.closeLists(0)
+	return e.buf
+}
+
+func (t Text) htmlBytes() []byte {
+	_, est, complex := estimateClipSizes("", t)
+	if complex {
+		return paragraphsHTMLBytesSized(t.collectParagraphs(), est)
+	}
+	var enc simpleHTMLEncoder
+	enc.init(est)
+	var cur seqCursor[richPara]
+	cur.init(t.seq(), 0)
+	var runsBuf [16]Run
+	rope.TextOf(t.text).EachLine(0, t.ParagraphCount(), func(_ int, _ int, line string) bool {
+		p := cur.next()
+		if p == nil {
+			return false
+		}
+		var runs []Run
+		if p.n > 0 && len(line) > 0 {
+			runs = appendParaRuns(runsBuf[:0], p, line)
+		}
+		enc.writePara(p.style, runs)
+		return true
+	})
+	return enc.finish()
 }
 
 func (t Text) collectParagraphs() []Paragraph {
-	paras := make([]Paragraph, 0, t.ParagraphCount())
-	for _, p := range t.Paragraphs() {
-		paras = append(paras, p)
-	}
+	n := t.ParagraphCount()
+	totalRuns := 0
+	seqEach(t.seq(), 0, func(_ int, p *richPara) bool {
+		totalRuns += paraContentRuns(p)
+		return true
+	})
+	paras := make([]Paragraph, 0, n)
+	allRuns := make([]Run, 0, totalRuns)
+	var cur seqCursor[richPara]
+	cur.init(t.seq(), 0)
+	rope.TextOf(t.text).EachLine(0, n, func(_ int, _ int, line string) bool {
+		p := cur.next()
+		if p == nil {
+			return false
+		}
+		par := Paragraph{Style: p.style}
+		if p.n > 0 {
+			from := len(allRuns)
+			allRuns = appendParaRuns(allRuns, p, line)
+			par.Runs = allRuns[from:len(allRuns):len(allRuns)]
+		}
+		paras = append(paras, par)
+		return true
+	})
 	return paras
 }
 
-func paragraphsHTML(paras []Paragraph) string {
-	var b strings.Builder
-	b.WriteString(`<meta charset="utf-8">`)
-	writeBlocks(&b, paras)
-	return b.String()
+func paragraphsHTMLBytesSized(paras []Paragraph, capHint int) []byte {
+	buf := make([]byte, 0, capHint)
+	buf = append(buf, `<meta charset="utf-8">`...)
+	return appendHTMLBlocks(buf, paras)
 }
 
-// writeBlocks writes paragraphs as HTML blocks; those of a quotation in a
-// blockquote, whatever they are.
-func writeBlocks(b *strings.Builder, paras []Paragraph) {
-	// open is the stack of lists open: their tags.
-	var open []string
-	closeLists := func(depth int) {
-		for len(open) > depth {
-			b.WriteString("</li></" + open[len(open)-1] + ">")
-			open = open[:len(open)-1]
+var htmlSpecial = [256]bool{
+	'&':  true,
+	'\'': true,
+	'<':  true,
+	'>':  true,
+	'"':  true,
+}
+
+func appendHTMLEscaped(buf []byte, s string) []byte {
+	start := 0
+	for i := range len(s) {
+		if !htmlSpecial[s[i]] {
+			continue
 		}
+		var esc string
+		switch s[i] {
+		case '&':
+			esc = "&amp;"
+		case '\'':
+			esc = "&#39;"
+		case '<':
+			esc = "&lt;"
+		case '>':
+			esc = "&gt;"
+		case '"':
+			esc = "&#34;"
+		}
+		buf = append(buf, s[start:i]...)
+		buf = append(buf, esc...)
+		start = i + 1
 	}
+	return append(buf, s[start:]...)
+}
+
+// appendHTMLBlocks writes paragraphs as HTML blocks; those of a quotation in a
+// blockquote, whatever they are.
+func appendHTMLBlocks(buf []byte, paras []Paragraph) []byte {
+	e := simpleHTMLEncoder{buf: buf}
+	e.open = e.openBuf[:0]
+	var quotedBuf [8]Paragraph
 	for i := 0; i < len(paras); i++ {
 		p := paras[i]
 		st := p.Style
-		if st.List == NoList || st.Quote {
-			// What is under an item goes in it, a quotation too, the lists
-			// to its depth open.
-			closeLists(min(st.Indent, len(open)))
-		}
-		align := ""
-		switch st.Align {
-		case AlignCenter:
-			align = ` style="text-align:center"`
-		case AlignEnd:
-			align = ` style="text-align:right"`
-		}
 		switch {
 		case st.Quote:
+			// What is under an item goes in it, a quotation too, the lists
+			// to its depth open.
+			e.closeLists(min(st.Indent, len(e.open)))
 			j := i
-			var quoted []Paragraph
-			under := len(open)
+			quoted := quotedBuf[:0]
+			under := len(e.open)
 			for ; j < len(paras) && paras[j].Style.Quote && paras[j].Style.Indent >= under; j++ {
 				q := paras[j]
 				q.Style.Indent -= under
@@ -78,91 +237,45 @@ func writeBlocks(b *strings.Builder, paras []Paragraph) {
 				q.Style.Quote = q.Style.QuoteDepth > 0
 				quoted = append(quoted, q)
 			}
-			b.WriteString("<blockquote>")
-			writeBlocks(b, quoted)
-			b.WriteString("</blockquote>")
+			e.buf = append(e.buf, "<blockquote>"...)
+			e.buf = appendHTMLBlocks(e.buf, quoted)
+			e.buf = append(e.buf, "</blockquote>"...)
 			i = j - 1
-		case st.List != NoList:
-			tag := "ul"
-			if st.List == Numbers {
-				tag = "ol"
-			}
-			depth := st.Indent + 1
-			if len(open) >= depth && open[depth-1] != tag {
-				closeLists(depth - 1)
-			}
-			switch {
-			case len(open) >= depth:
-				closeLists(depth)
-				b.WriteString("</li>")
-			default:
-				for len(open) < depth {
-					b.WriteString("<" + tag + ">")
-					open = append(open, tag)
-					if len(open) < depth {
-						b.WriteString("<li>")
-					}
-				}
-			}
-			b.WriteString("<li" + align + ">")
-			if st.List == Tasks {
-				if st.Checked {
-					b.WriteString(`<input type="checkbox" checked disabled> `)
-				} else {
-					b.WriteString(`<input type="checkbox" disabled> `)
-				}
-			}
-			if len(p.Runs) == 0 {
-				// An empty item has a line of its own, before a list or
-				// a block under it too.
-				b.WriteString("<br>")
-			}
-			writeRuns(b, p.Runs)
-		case st.CodeBlock:
-			b.WriteString("<pre><code")
+		case st.List == NoList && st.CodeBlock:
+			e.closeLists(min(st.Indent, len(e.open)))
+			e.buf = append(e.buf, "<pre><code"...)
 			if f := strings.Fields(st.CodeInfo); len(f) > 0 {
 				// As CommonMark writes a block's language.
-				b.WriteString(` class="language-` + html.EscapeString(f[0]) + `"`)
+				e.buf = append(e.buf, ` class="language-`...)
+				e.buf = appendHTMLEscaped(e.buf, f[0])
+				e.buf = append(e.buf, '"')
 			}
-			b.WriteString(">")
+			e.buf = append(e.buf, '>')
 			empty := false
 			// One block per depth and language: a code paragraph dedented out
 			// of a list item is not a line of the block under it.
-			for ; i < len(paras) && paras[i].Style.Indent == st.Indent && sameCodeBlock(st, paras[i].Style); i++ {
+			for ; i < len(paras) && sameCodeBlock(st, paras[i].Style); i++ {
 				empty = true
 				for _, r := range paras[i].Runs {
-					b.WriteString(html.EscapeString(r.Text))
+					e.buf = appendHTMLEscaped(e.buf, r.Text)
 					empty = empty && r.Text == ""
 				}
-				if i+1 < len(paras) && paras[i+1].Style.Indent == st.Indent && sameCodeBlock(st, paras[i+1].Style) {
-					b.WriteByte('\n')
+				if i+1 < len(paras) && sameCodeBlock(st, paras[i+1].Style) {
+					e.buf = append(e.buf, '\n')
 				}
 			}
 			i--
 			// A last line that is empty shows only with a line break
 			// after it.
 			if empty {
-				b.WriteByte('\n')
+				e.buf = append(e.buf, '\n')
 			}
-			b.WriteString("</code></pre>")
+			e.buf = append(e.buf, "</code></pre>"...)
 		default:
-			tag := blockTag(st)
-			b.WriteString("<" + tag + align + ">")
-			if len(p.Runs) == 0 {
-				b.WriteString("<br>")
-			}
-			runs := p.Runs
-			if st.Row == HeaderRow {
-				// A header row goes as bold text, as the editor read it
-				// before it had rows, so what's pasted elsewhere looks
-				// as it did.
-				runs = boldRuns(runs)
-			}
-			writeRuns(b, runs)
-			b.WriteString("</" + tag + ">")
+			e.writePara(st, p.Runs)
 		}
 	}
-	closeLists(0)
+	return e.finish()
 }
 
 // preLanguage returns the language of a <pre>, as its class or its
@@ -221,109 +334,270 @@ func smallImage(data []byte) bool {
 // browser opens it: javascript:, vbscript: and data:, written as browsers
 // read them, with spaces before and tabs or newlines within.
 func safeLink(s string) string {
-	s = strings.TrimFunc(s, func(r rune) bool { return r <= ' ' })
-	scheme := strings.Map(func(r rune) rune {
-		if r == '\t' || r == '\n' || r == '\r' {
-			return -1
-		}
-		return unicode.ToLower(r)
-	}, s)
-	for _, bad := range []string{"javascript:", "vbscript:", "data:"} {
-		if strings.HasPrefix(scheme, bad) {
-			return ""
-		}
+	lo, hi := 0, len(s)
+	for lo < hi && s[lo] <= ' ' {
+		lo++
+	}
+	for hi > lo && s[hi-1] <= ' ' {
+		hi--
+	}
+	s = s[lo:hi]
+	if s == "" {
+		return ""
+	}
+	if hasUnsafeScheme(s, "javascript:") || hasUnsafeScheme(s, "vbscript:") || hasUnsafeScheme(s, "data:") {
+		return ""
 	}
 	return s
 }
 
-// blockTag returns the tag of a paragraph of style st: p, or h1 to h6.
-func blockTag(st ParagraphStyle) string {
-	if st.Heading > 0 {
-		return "h" + strconv.Itoa(min(st.Heading, 6))
+func hasUnsafeScheme(s, prefix string) bool {
+	j := 0
+	for i := 0; i < len(s) && j < len(prefix); {
+		c := s[i]
+		if c < utf8.RuneSelf {
+			i++
+			if c == '\t' || c == '\n' || c == '\r' {
+				continue
+			}
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != prefix[j] {
+				return false
+			}
+			j++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+		if unicode.ToLower(r) != rune(prefix[j]) {
+			return false
+		}
+		j++
 	}
-	return "p"
+	return j == len(prefix)
 }
 
-// writeRuns writes runs as HTML: a link around the tags of the formats,
-// and a span with the styles of fonts and colors.
-func writeRuns(b *strings.Builder, runs []Run) {
+// blockTag returns the tag of a paragraph of style st: p, or h1 to h6.
+func blockTag(st ParagraphStyle) string {
+	switch st.Heading {
+	case 1:
+		return "h1"
+	case 2:
+		return "h2"
+	case 3:
+		return "h3"
+	case 4:
+		return "h4"
+	case 5:
+		return "h5"
+	default:
+		if st.Heading > 0 {
+			return "h6"
+		}
+		return "p"
+	}
+}
+
+// appendHTMLRuns writes runs as HTML: a link around the tags of the formats,
+// and a span with the styles of fonts and colors. When forceBold is true,
+// runs with zero weight render bold.
+func appendHTMLRuns(buf []byte, runs []Run, forceBold bool) []byte {
+	runs = shownSpaces(runs)
 	for i := 0; i < len(runs); i++ {
 		r := runs[i]
 		a := r.Attributes
-		if link := safeLink(a.Link); link != "" {
-			b.WriteString(`<a href="` + html.EscapeString(link) + `">`)
-			for ; i < len(runs) && runs[i].Attributes.Link == a.Link; i++ {
-				writeRun(b, runs[i])
+		if a.Link != "" {
+			if link := safeLink(a.Link); link != "" {
+				buf = append(buf, `<a href="`...)
+				buf = appendHTMLEscaped(buf, link)
+				buf = append(buf, `">`...)
+				for ; i < len(runs) && runs[i].Attributes.Link == a.Link; i++ {
+					buf = appendHTMLRun(buf, runs[i], forceBold)
+				}
+				i--
+				buf = append(buf, "</a>"...)
+				continue
 			}
-			i--
-			b.WriteString("</a>")
-			continue
 		}
-		writeRun(b, r)
+		buf = appendHTMLRun(buf, r, forceBold)
 	}
+	return buf
 }
 
-func writeRun(b *strings.Builder, r Run) {
+func appendHTMLRun(buf []byte, r Run, forceBold bool) []byte {
 	a := r.Attributes
+	if forceBold && a.Weight == 0 {
+		a.Weight = 700
+	}
 	if at := a.Attachment; at != nil {
-		src := at.URL
 		w, h := at.size()
-		fmt.Fprintf(b, `<img src="%s" alt="%s" width="%d" height="%d">`, html.EscapeString(src), html.EscapeString(at.Name), int(w+0.5), int(h+0.5))
-		return
+		buf = append(buf, `<img src="`...)
+		buf = appendHTMLEscaped(buf, at.URL)
+		buf = append(buf, `" alt="`...)
+		buf = appendHTMLEscaped(buf, at.Name)
+		buf = append(buf, `" width="`...)
+		buf = strconv.AppendInt(buf, int64(int(w+0.5)), 10)
+		buf = append(buf, `" height="`...)
+		buf = strconv.AppendInt(buf, int64(int(h+0.5)), 10)
+		return append(buf, `">`...)
 	}
-	var style []string
-	if a.Font != "" {
-		style = append(style, "font-family:"+cssFamily(a.Font))
+	hasStyle := a.Font != "" || a.Size > 0 || a.Color.A > 0 || a.Background.A > 0 || (a.Weight > 0 && a.Weight != 400 && a.Weight != 700)
+	if hasStyle {
+		buf = append(buf, `<span style="`...)
+		sep := false
+		if a.Font != "" {
+			buf = append(buf, "font-family:"...)
+			buf = appendHTMLEscaped(buf, cssFamily(a.Font))
+			sep = true
+		}
+		if a.Size > 0 {
+			if sep {
+				buf = append(buf, ';')
+			}
+			buf = append(buf, "font-size:"...)
+			buf = strconv.AppendFloat(buf, float64(a.Size), 'g', 4, 32)
+			buf = append(buf, "px"...)
+			sep = true
+		}
+		if a.Color.A > 0 {
+			if sep {
+				buf = append(buf, ';')
+			}
+			buf = append(buf, "color:"...)
+			buf = appendCSSColor(buf, a.Color)
+			sep = true
+		}
+		if a.Background.A > 0 {
+			if sep {
+				buf = append(buf, ';')
+			}
+			buf = append(buf, "background-color:"...)
+			buf = appendCSSColor(buf, a.Background)
+			sep = true
+		}
+		if a.Weight > 0 && a.Weight != 400 && a.Weight != 700 {
+			if sep {
+				buf = append(buf, ';')
+			}
+			buf = append(buf, "font-weight:"...)
+			buf = strconv.AppendInt(buf, int64(a.Weight), 10)
+		}
+		buf = append(buf, `">`...)
 	}
-	if a.Size > 0 {
-		style = append(style, "font-size:"+strconv.FormatFloat(float64(a.Size), 'g', 4, 32)+"px")
-	}
-	if a.Color.A > 0 {
-		style = append(style, "color:"+cssColor(a.Color))
-	}
-	if a.Background.A > 0 {
-		style = append(style, "background-color:"+cssColor(a.Background))
-	}
-	if a.Weight > 0 && a.Weight != 400 && a.Weight != 700 {
-		style = append(style, "font-weight:"+strconv.Itoa(a.Weight))
-	}
-	var tags []string
+	var tags [5]string
+	ntags := 0
 	if a.Weight == 700 {
-		tags = append(tags, "b")
+		tags[ntags] = "b"
+		ntags++
+		buf = append(buf, "<b>"...)
 	}
 	if a.Italic {
-		tags = append(tags, "i")
+		tags[ntags] = "i"
+		ntags++
+		buf = append(buf, "<i>"...)
 	}
 	if a.Underline {
-		tags = append(tags, "u")
+		tags[ntags] = "u"
+		ntags++
+		buf = append(buf, "<u>"...)
 	}
 	if a.Strikethrough {
-		tags = append(tags, "s")
+		tags[ntags] = "s"
+		ntags++
+		buf = append(buf, "<s>"...)
 	}
 	if a.Code {
-		tags = append(tags, "code")
-	}
-	if len(style) > 0 {
-		b.WriteString(`<span style="` + html.EscapeString(strings.Join(style, ";")) + `">`)
-	}
-	for _, t := range tags {
-		b.WriteString("<" + t + ">")
+		tags[ntags] = "code"
+		ntags++
+		buf = append(buf, "<code>"...)
 	}
 	for rest := r.Text; ; {
 		part, after, more := strings.Cut(rest, string(LineSeparator))
-		b.WriteString(html.EscapeString(part))
+		buf = appendHTMLEscaped(buf, part)
 		if !more {
 			break
 		}
-		b.WriteString("<br>")
+		buf = append(buf, "<br>"...)
 		rest = after
 	}
-	for k := len(tags) - 1; k >= 0; k-- {
-		b.WriteString("</" + tags[k] + ">")
+	for k := ntags - 1; k >= 0; k-- {
+		buf = append(buf, "</"...)
+		buf = append(buf, tags[k]...)
+		buf = append(buf, '>')
 	}
-	if len(style) > 0 {
-		b.WriteString("</span>")
+	if hasStyle {
+		buf = append(buf, "</span>"...)
 	}
+	return buf
+}
+
+func appendCSSColor(buf []byte, c style.Color) []byte {
+	const hex = "0123456789abcdef"
+	if c.A == 255 {
+		return append(buf, '#', hex[c.R>>4], hex[c.R&0xf], hex[c.G>>4], hex[c.G&0xf], hex[c.B>>4], hex[c.B&0xf])
+	}
+	return fmt.Appendf(buf, "rgba(%d,%d,%d,%.3g)", c.R, c.G, c.B, float32(c.A)/255)
+}
+
+// shownSpaces returns runs with the spaces that HTML leaves out, at the ends
+// of a line and before another one, as no-break ones, as browsers copy them.
+func shownSpaces(runs []Run) []Run {
+	if !hidesSpaces(runs) {
+		return runs
+	}
+	const sep = string(LineSeparator)
+	var line strings.Builder
+	line.WriteString(sep)
+	for _, r := range runs {
+		line.WriteString(r.Text)
+	}
+	line.WriteString(sep)
+	text := line.String()
+	out := slices.Clone(runs)
+	at := len(sep)
+	for i, r := range runs {
+		var b strings.Builder
+		for _, c := range []byte(r.Text) {
+			before, after := text[:at], text[at+1:]
+			if c == ' ' && (strings.HasSuffix(before, sep) || strings.HasPrefix(after, sep) || strings.HasPrefix(after, " ")) {
+				b.WriteString("\u00a0")
+			} else {
+				b.WriteByte(c)
+			}
+			at++
+		}
+		out[i].Text = b.String()
+	}
+	return out
+}
+
+// hidesSpaces reports whether HTML leaves out a space of runs.
+func hidesSpaces(runs []Run) bool {
+	const sep = string(LineSeparator)
+	// What is before the next byte: a space, or a line's start.
+	space, start := false, true
+	for _, r := range runs {
+		for i := 0; i < len(r.Text); i++ {
+			switch c := r.Text[i]; {
+			case c == ' ':
+				if space || start {
+					return true
+				}
+				space = true
+			case c == sep[0] && strings.HasPrefix(r.Text[i:], sep):
+				if space {
+					return true
+				}
+				start = true
+				i += len(sep) - 1
+			default:
+				space, start = false, false
+			}
+		}
+	}
+	return space
 }
 
 // cssColor returns c as CSS.
@@ -465,8 +739,11 @@ func (b *htmlBuilder) flush() {
 	// it, and trailing whitespace of a paragraph is not shown.
 	if n := len(p.Runs); n > 0 && b.pre == 0 {
 		p.Runs[n-1].Text = strings.TrimSuffix(p.Runs[n-1].Text, string(LineSeparator))
-		p.Runs[n-1].Text = strings.TrimRight(p.Runs[n-1].Text, " ")
-		if p.Runs[n-1].Text == "" {
+		for ; n > 0; n-- {
+			p.Runs[n-1].Text = strings.TrimRight(p.Runs[n-1].Text, " ")
+			if p.Runs[n-1].Text != "" {
+				break
+			}
 			p.Runs = p.Runs[:n-1]
 		}
 	}
@@ -543,14 +820,7 @@ func (b *htmlBuilder) text(s string, a Attributes) {
 		return
 	}
 	b.begin()
-	t := out.String()
-	if len(b.cur.Runs) == 0 {
-		t = strings.TrimLeft(t, " ")
-		if t == "" {
-			return
-		}
-	}
-	b.cur.Runs = append(b.cur.Runs, Run{Text: t, Attributes: a})
+	b.cur.Runs = append(b.cur.Runs, Run{Text: out.String(), Attributes: a})
 }
 
 // node adds n and what it holds, in attributes a.
@@ -769,15 +1039,4 @@ func hasAttr(n *xhtml.Node, key string) (string, bool) {
 		}
 	}
 	return "", false
-}
-
-// boldRuns returns runs bold where they have no weight of their own.
-func boldRuns(runs []Run) []Run {
-	out := slices.Clone(runs)
-	for k := range out {
-		if out[k].Attributes.Weight == 0 {
-			out[k].Attributes.Weight = 700
-		}
-	}
-	return out
 }

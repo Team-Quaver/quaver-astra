@@ -60,6 +60,46 @@ func TestFoldTranslations(t *testing.T) {
 // Package ui calls FoldTranslations wherever it makes a translation, on
 // any goroutine, while renderers fold on theirs: with -race, this checks
 // that they share what FoldTranslations sets safely.
+// With Snap, as the window's CPU renderer folds, images and glyphs moved by
+// a fraction of a pixel are folded too, at the nearest whole pixel; fills
+// and clips keep their places between pixels.
+func TestFoldSnapsImagesAndGlyphs(t *testing.T) {
+	between := Translation(13.6, -0.4)
+	s := &Scene{Width: 100, Height: 100, Glyphs: []Glyph{{X: 3.4, Y: 5.6}}, Ops: []Op{
+		{Kind: OpImage, Rect: Rect{X: -4, Y: -4, W: 20, H: 20}, Transform: between},
+		{Kind: OpImage, Rect: Rect{X: 0.25, W: 20, H: 20}, Transform: between},
+		{Kind: OpGlyphs, Start: 0, End: 1, Transform: between},
+		{Kind: OpFill, Rect: Rect{W: 3, H: 4}, Transform: between},
+		{Kind: OpImage, Rect: Rect{W: 2, H: 2}, Transform: between.Mul(Rotation(10))},
+	}}
+	FoldTranslations()
+	f := TranslationFolder{Snap: true}
+	got := f.Fold(s)
+	want := []Op{
+		{Kind: OpImage, Rect: Rect{X: 10, Y: -4, W: 20, H: 20}},
+		{Kind: OpImage, Rect: Rect{X: 14, W: 20, H: 20}}, // its edges on whole pixels
+		{Kind: OpGlyphs, Rect: Rect{X: 14}, Start: 0, End: 1},
+		{Kind: OpFill, Rect: Rect{X: 13.6, Y: -0.4, W: 3, H: 4}},
+		s.Ops[4],
+	}
+	for i := range want {
+		if got.Ops[i] != want[i] {
+			t.Errorf("op %d: got %+v, want %+v", i, got.Ops[i], want[i])
+		}
+	}
+	if g := got.Glyphs[0]; g.X != 17 || g.Y != 6 {
+		t.Errorf("glyph at %v,%v, want 17,6", g.X, g.Y)
+	}
+	// Without Snap, as the GPU's renderers fold, they keep their transforms.
+	var plain TranslationFolder
+	got = plain.Fold(s)
+	for _, i := range []int{0, 1, 2} {
+		if got.Ops[i] != s.Ops[i] {
+			t.Errorf("without Snap, op %d folded: %+v", i, got.Ops[i])
+		}
+	}
+}
+
 func TestFoldTranslationsConcurrently(t *testing.T) {
 	s := &Scene{Width: 10, Height: 10, Ops: []Op{{Kind: OpFill, Rect: Rect{W: 1, H: 1}, Transform: Translation(1, 0)}}}
 	var wg sync.WaitGroup

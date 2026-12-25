@@ -5,18 +5,14 @@
 // scripts in pages, capture windows as PNG images, and wait for them to
 // settle.
 //
-// An app opts in by importing the package, as a file built for tests
-// does:
-//
-//	//go:build e2e
-//
-//	package main
+// An app opts in by importing the package:
 //
 //	import _ "github.com/egoist/mygo/plugins/automation"
 //
-// Then it listens only when the environment variable MYGO_AUTOMATION names
-// the path of a Unix domain socket, which only the user can open, and
-// answers JSON requests on it, one per line:
+// Once ready, a desktop app listens on its own private Unix domain
+// socket. Run mygo-automation list, then mygo-automation open --pid <pid>.
+// To listen on an explicit socket and stay out of discovery, set
+// MYGO_AUTOMATION before launch:
 //
 //	MYGO_AUTOMATION=/tmp/app.sock ./app
 //

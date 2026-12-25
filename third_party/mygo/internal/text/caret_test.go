@@ -408,3 +408,203 @@ func TestBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestSelectionVisualFlatEdgeCases(t *testing.T) {
+	// 1. Disjoint gap (> 0.01 DIP, as from an inline span margin) must stay two rects.
+	gapped := &Layout{
+		Runes: []rune("abcd"),
+		Lines: []Line{{
+			Start: 0, End: 4, Width: 50, Height: 20,
+			Glyphs: []Glyph{
+				{X: 0, Advance: 10, Cluster: 0, Runes: 1},
+				{X: 10, Advance: 10, Cluster: 1, Runes: 1},
+				{X: 30, Advance: 10, Cluster: 2, Runes: 1}, // 10 DIP gap
+				{X: 40, Advance: 10, Cluster: 3, Runes: 1},
+			},
+		}},
+	}
+	// 2. Kerning overlap (glyph 1 starts before glyph 0 ends) must match full scan.
+	kerned := &Layout{
+		Runes: []rune("AVTo"),
+		Lines: []Line{{
+			Start: 0, End: 4, Width: 38, Height: 20,
+			Glyphs: []Glyph{
+				{X: 0, Advance: 10, Cluster: 0, Runes: 1},
+				{X: 9.5, Advance: 10, Cluster: 1, Runes: 1},
+				{X: 19.5, Advance: 9.25, Cluster: 2, Runes: 1},
+				{X: 28.75, Advance: 9.25, Cluster: 3, Runes: 1},
+			},
+		}},
+	}
+	// 3. Pure RTL contiguous line with a 2-rune ligature and trimmed trailing space.
+	rtlContig := &Layout{
+		Runes: []rune("אבגדה "),
+		Lines: []Line{{
+			Start: 0, End: 6, Width: 50, Height: 20, RTL: true,
+			Glyphs: []Glyph{
+				{X: 0, Advance: 10, Cluster: 4, Runes: 1, RTL: true},
+				{X: 10, Advance: 20, Cluster: 2, Runes: 2, RTL: true},
+				{X: 30, Advance: 10, Cluster: 1, Runes: 1, RTL: true},
+				{X: 40, Advance: 10, Cluster: 0, Runes: 1, RTL: true},
+			},
+		}},
+	}
+	// 4. Fractional advances (7.3333335 DIP) across 12 lines (> 8 to exercise LineAt & firstLine binary search).
+	frac := &Layout{Runes: make([]rune, 12*6)}
+	for i := range frac.Runes {
+		frac.Runes[i] = 'a'
+	}
+	for li := range 12 {
+		start := li * 6
+		line := Line{Start: start, End: start + 6, Y: float32(li * 20), Height: 20}
+		var x float32
+		for j := range 6 {
+			adv := float32(7.3333335)
+			line.Glyphs = append(line.Glyphs, Glyph{X: x, Advance: adv, Cluster: start + j, Runes: 1})
+			x += adv
+		}
+		line.Width = x
+		frac.Lines = append(frac.Lines, line)
+	}
+	// 5. Real shaped paragraphs (proportional English, Chinese, monospace, RTL).
+	sys := newSystem()
+	realEn := sys.Layout(Params{
+		Text:  "AV To Wa fi fl — window button layout render scroll update shadow cursor memory thread signal.",
+		Width: 180, Style: Style{Size: 13.5},
+	})
+	realZh := sys.Layout(Params{
+		Text:  "窗口按钮布局渲染滚动更新阴影光标内存线程信号位图笔画栏目编辑器内核",
+		Width: 140, Style: Style{Size: 13, Lang: "zh-Hans"},
+	})
+	realRTL := sys.Layout(Params{
+		Text:  "שלום עולם בדיקה של בחירה בטקסט עברי",
+		Width: 140, Style: Style{Size: 13},
+	})
+
+	for _, tc := range []struct {
+		name      string
+		layout    *Layout
+		expectMin int // minimum lines expected to use flat fast path (0 = don't require)
+	}{
+		{"gapped", gapped, 0},
+		{"kerned", kerned, 0},
+		{"rtl_contig", rtlContig, 1},
+		{"frac_12lines", frac, 12},
+		{"real_en", realEn, 0},
+		{"real_zh", realZh, 0},
+		{"real_rtl", realRTL, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := len(tc.layout.Runes)
+			// Verify LineAt binary search matches linear scan.
+			for idx := -1; idx <= n+1; idx++ {
+				wantLine := len(tc.layout.Lines) - 1
+				for i := range tc.layout.Lines {
+					ln := &tc.layout.Lines[i]
+					if idx < ln.End || (idx == ln.End && (i == len(tc.layout.Lines)-1 || tc.layout.Lines[i+1].Start > idx)) {
+						wantLine = i
+						break
+					}
+				}
+				if got := tc.layout.LineAt(idx); got != wantLine {
+					t.Fatalf("LineAt(%d) = %d, want %d", idx, got, wantLine)
+				}
+			}
+			// Sample ranges exhaustively for short layouts, strided for longer ones.
+			step := 1
+			if n > 40 {
+				step = 3
+			}
+			for start := 0; start <= n; start += step {
+				for end := start; end <= n; end += step {
+					for _, on := range []bool{false, true} {
+						got := tc.layout.SelectionVisual(start, end, on)
+						want := selectionVisualFullScan(tc.layout, start, end, on)
+						if !slices.Equal(got, want) {
+							t.Fatalf("range %d..%d on=%v: got %v, full scan %v", start, end, on, got, want)
+						}
+					}
+				}
+			}
+			flatCount := 0
+			for i := range tc.layout.Lines {
+				if tc.layout.Lines[i].caret != nil && tc.layout.Lines[i].caret.flat {
+					flatCount++
+				}
+			}
+			t.Logf("%s: %d/%d lines used flat fast path", tc.name, flatCount, len(tc.layout.Lines))
+			if flatCount < tc.expectMin {
+				t.Fatalf("flat lines = %d, want >= %d", flatCount, tc.expectMin)
+			}
+		})
+	}
+}
+
+// TestSelectionFlatMatchesGlyphScan compares the flat-line fast path with
+// the glyph scan on the same shaped layouts, including what the full-scan
+// oracle does not model: span padding, letter spacing, ellipses and
+// aligned lines. Mixed-direction lines take the scan in both.
+func TestSelectionFlatMatchesGlyphScan(t *testing.T) {
+	sys := newSystem()
+	texts := []string{
+		"Select AV To fi — office affine Wave, then 窗口按钮布局 and 1.5 x 2.75 kerning.",
+		"שלום עולם בדיקה של בחירה בטקסט עברי ארוך",
+		"Select AV To fi — שלום עולם and مرحبا بالعالم, then office.",
+	}
+	for _, tc := range []struct {
+		name     string
+		params   Params
+		padded   bool
+		wantFlat bool // whether some line takes the fast path
+	}{
+		{"wrapped", Params{Width: 120, Style: Style{Size: 13}}, false, true},
+		// Letter spacing leaves gaps between clusters, and an ellipsis has
+		// no runes: those lines take the scan.
+		{"letter_spacing", Params{Width: 150, Style: Style{Size: 13.5, LetterSpacing: 0.75}}, false, false},
+		{"tight", Params{Width: 150, Style: Style{Size: 13.5, LetterSpacing: -0.3}}, false, false},
+		{"ellipsis", Params{Width: 140, MaxLines: 2, Style: Style{Size: 13}}, false, true},
+		{"ellipsis_middle", Params{Width: 140, MaxLines: 1, TruncateMiddle: true, Style: Style{Size: 13}}, false, false},
+		{"centered", Params{Width: 90, Align: Center, Style: Style{Size: 17.3}}, false, true},
+		{"padded", Params{Width: 130, Style: Style{Size: 14}}, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			flat := 0
+			for _, text := range texts {
+				p := tc.params
+				p.Text = text
+				if tc.padded {
+					p.Spans = EncodeSpans([]Span{{End: 4}, {End: 9, PaddingX: 6, Slice: true}, {End: 13, PaddingX: 3}, {End: len([]rune(text))}})
+				}
+				// Shape, not Layout: each layout is its own, with its own
+				// caret caches.
+				shape := func() *Layout {
+					l := sys.Shape(p)
+					l.EnablePaddedCarets()
+					return l
+				}
+				fast, scan := shape(), shape()
+				for i := range scan.Lines {
+					scan.lineCarets(&scan.Lines[i])
+					if scan.Lines[i].caret.flat {
+						flat++
+					}
+					scan.Lines[i].caret.flat = false
+				}
+				n := len(fast.Runes)
+				for start := -1; start <= n+1; start++ {
+					for end := start; end <= n+1; end++ {
+						for _, on := range []bool{false, true} {
+							got, want := fast.SelectionVisual(start, end, on), scan.SelectionVisual(start, end, on)
+							if !slices.Equal(got, want) {
+								t.Fatalf("%q range %d..%d on=%v: fast path %v, glyph scan %v", text, start, end, on, got, want)
+							}
+						}
+					}
+				}
+			}
+			if tc.wantFlat && flat == 0 {
+				t.Fatal("no line took the fast path")
+			}
+		})
+	}
+}

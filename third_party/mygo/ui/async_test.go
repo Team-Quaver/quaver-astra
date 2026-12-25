@@ -145,6 +145,10 @@ func TestAsyncSourceRetry(t *testing.T) {
 	if tries != 2 || IsPending(func() { name.Get() }) {
 		t.Error("Refresh should ask again quietly")
 	}
+	RefreshCoalesced(name)
+	if tries != 3 {
+		t.Errorf("RefreshCoalesced asked %d times in all, want 3: it is Refresh for a source", tries)
+	}
 }
 
 func TestAsyncSourceRetryFlush(t *testing.T) {
@@ -189,6 +193,75 @@ func TestAsyncSourceDisposed(t *testing.T) {
 	source.SetPending()
 	if name.Peek() != "Ada" || IsPending(func() { name.Get() }) {
 		t.Error("a late update changed a disposed Async")
+	}
+}
+
+// errBanner shows a's error, read with Err, which never fails it.
+func errBanner[T any](a *Async[T]) {
+	Text(func() string {
+		if err := a.Err(); err != nil {
+			return "error " + err.Error()
+		}
+		return "no error"
+	})
+}
+
+// Stale reports a failure beside the value: what reads the value keeps
+// it, no Errored shows, nothing is pending, and Err reports the failure
+// until a value lands. Before a first value there is nothing to keep,
+// and Stale is Reject.
+func TestAsyncSourceStale(t *testing.T) {
+	var source *AsyncSource[string]
+	view := func() {
+		var name *Async[string]
+		name, source = NewAsyncSource[string]()
+		errBanner(name)
+		Errored(func(err error, _ func()) { Text("failed " + err.Error()) }, func() {
+			Loading(func() { Text("loading") }, func() {
+				Text(name)
+				Text("updating").Hidden(func() bool { return !IsPending(func() { name.Get() }) })
+			})
+		})
+	}
+	tt := NewTester(view, 200, 200)
+	defer tt.Close()
+	source.Resolve("Ada")
+	source.SetPending()
+	tt.Frame()
+	wantTexts(t, tt, "no error", "Ada", "updating")
+	source.Stale(errors.New("offline"))
+	tt.Frame()
+	wantTexts(t, tt, "error offline", "Ada")
+	source.Resolve("Grace")
+	tt.Frame()
+	wantTexts(t, tt, "no error", "Grace")
+
+	first := NewTester(view, 200, 200)
+	defer first.Close()
+	source.Stale(errors.New("offline"))
+	first.Frame()
+	wantTexts(t, first, "error offline", "failed offline")
+}
+
+// Err reads a failed fetch's error without failing what reads it, and
+// is nil again once a value lands.
+func TestAsyncErr(t *testing.T) {
+	f := newFetcher()
+	key := NewSignal("a")
+	tt := NewTester(func() {
+		a := NewAsync(key.Get, f.fetch)
+		errBanner(a)
+		Errored(func(err error, _ func()) { Text("failed " + err.Error()) }, func() { Text(a) })
+	}, 200, 200)
+	defer tt.Close()
+	land(t, tt, f.next(t), fetchReply{err: errors.New("boom")})
+	wantTexts(t, tt, "error boom", "failed boom")
+	key.Set("b")
+	tt.Frame()
+	land(t, tt, f.next(t), fetchReply{v: "b"})
+	wantTexts(t, tt, "no error", "b")
+	if err := (*Async[string])(nil).Err(); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -290,6 +363,44 @@ func TestAsyncRefreshQuiet(t *testing.T) {
 	}
 	if len(tt.OwnedWrites()) != 0 {
 		t.Errorf("Refresh in a handler reported: %q", tt.OwnedWrites())
+	}
+}
+
+// RefreshCoalesced fetches at once with no fetch in flight; with one, it
+// lets it land, however many requests come meanwhile, and then fetches
+// once more, where Refresh would cancel it on each request and no value
+// would land while they keep coming.
+func TestAsyncRefreshCoalesced(t *testing.T) {
+	f := newFetcher()
+	f.deaf = true
+	var a *Async[string]
+	tt := NewTester(func() {
+		a = NewAsync(func() string { return "k" }, f.fetch)
+		Text(func() string { return "v " + a.Get() })
+		Button("reload").OnClick(func() { RefreshCoalesced(a) })
+	}, 200, 200)
+	defer tt.Close()
+	land(t, tt, f.next(t), fetchReply{v: "1"})
+	tt.Click("reload")
+	tt.Frame()
+	slow := f.next(t)
+	for range 3 {
+		tt.Click("reload")
+		tt.Frame()
+	}
+	f.none(t)
+	land(t, tt, slow, fetchReply{v: "2"})
+	if !tt.HasText("v 2") {
+		t.Fatalf("texts %q, want the fetch in flight landed", tt.Texts())
+	}
+	again := f.next(t)
+	land(t, tt, again, fetchReply{v: "3"})
+	if !tt.HasText("v 3") {
+		t.Fatalf("texts %q, want the fetch after it landed", tt.Texts())
+	}
+	f.none(t)
+	if len(tt.OwnedWrites()) != 0 {
+		t.Errorf("RefreshCoalesced in a handler reported: %q", tt.OwnedWrites())
 	}
 }
 

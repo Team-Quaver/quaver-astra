@@ -358,3 +358,136 @@ func TestCellSelectRightClickAfterRowsChanged(t *testing.T) {
 		t.Errorf("right-click on row 1 with rows added above: chose %v, cells %+v, menu of %d", got, cells.Peek(), menuOf)
 	}
 }
+
+// Pressing a cell inside a chosen block waits for release with both rows
+// and columns intact (no multi-row x 1-col tear); pressing an unchosen
+// cell on a chosen row chooses it at once; dragging from a held cell
+// starts a fresh block from that cell.
+func TestCellSelectHeldPressMatchesRowsAndColumns(t *testing.T) {
+	s := cellTable(6, 3, 0, nil)
+	tt := s.tt
+	selectBlock := func() {
+		tt.Click("r1c1")
+		clickWith(tt, "r2c2", Shift)
+		s.want(t, "2x2 block", []int{1, 2}, ColumnRange{Cursor: "B", Anchor: "A"}, []string{"A", "B"})
+	}
+
+	// Press inside 2x2 block keeps both rows and columns until release.
+	selectBlock()
+	p11 := textBox(tt, "r1c1").Center()
+	tt.Press(p11, 0)
+	s.want(t, "press r1c1 inside 2x2 block", []int{1, 2}, ColumnRange{Cursor: "B", Anchor: "A"}, []string{"A", "B"})
+	tt.Release(p11)
+	s.want(t, "release r1c1 inside 2x2 block", []int{1}, ColumnRange{Cursor: "A", Anchor: "A"}, []string{"A"})
+
+	// Dragging horizontally from a held cell collapses rows and drags from it.
+	selectBlock()
+	p13 := textBox(tt, "r1c3").Center()
+	tt.Press(p11, 0)
+	tt.MoveTo(Point{p11.X + 8, p11.Y})
+	tt.MoveTo(p13)
+	tt.Release(p13)
+	s.want(t, "drag r1c1 to r1c3 from 2x2 block", []int{1}, ColumnRange{Cursor: "C", Anchor: "A"}, []string{"A", "B", "C"})
+
+	// Press on an unchosen column of a chosen row selects that cell on press.
+	selectBlock()
+	tt.Press(p13, 0)
+	s.want(t, "press unchosen r1c3 on chosen row", []int{1}, ColumnRange{Cursor: "C", Anchor: "C"}, []string{"C"})
+	tt.Release(p13)
+	s.want(t, "release r1c3", []int{1}, ColumnRange{Cursor: "C", Anchor: "C"}, []string{"C"})
+
+	// Press inside a 1x2 single-row block also waits for release.
+	tt.Click("r1c1")
+	clickWith(tt, "r1c2", Shift)
+	tt.Press(p11, 0)
+	s.want(t, "press r1c1 inside 1x2 block", []int{1}, ColumnRange{Cursor: "B", Anchor: "A"}, []string{"A", "B"})
+	tt.Release(p11)
+	s.want(t, "release r1c1 inside 1x2 block", []int{1}, ColumnRange{Cursor: "A", Anchor: "A"}, []string{"A"})
+}
+
+// Keys unhandled by a focused text input inside a Table or List row do
+// not move the collection's selection, while window shortcuts still run.
+func TestListAndTableIgnoreBubbledKeysFromTextInput(t *testing.T) {
+	rows, cells := NewSet[int](), NewSignal(ColumnRange{})
+	value := NewSignal("edit")
+	saved := 0
+	cols := []TableColumn{{Title: "#", RowHeader: true, Width: 40, Fixed: true}, {Title: "A"}, {Title: "B"}}
+	tt := NewTester(func() {
+		Shortcut(Cmd, KeyS, func() { saved++ })
+		Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			Table(ints(4), self, cols, func(row, col int) {
+				if row == 1 && col == 1 {
+					TextInputBase(value).Label("editor").Style(style.Width(style.Fill))
+					return
+				}
+				Textf("r%dc%d", row, col)
+			}).SelectMany(rows).CellSelect(cells)
+		})
+	}, 400, 300)
+	tt.Click("r1c2")
+	tt.Key(Shift, KeyLeft)
+	tt.ClickAt(tt.e.absRect(cellNode(tt, "editor")).Center())
+	if !tt.Focused("editor") {
+		t.Fatal("editor did not take focus")
+	}
+	tt.Key(Shift, KeyDown)
+	tt.Key(0, KeyDown)
+	tt.Key(Cmd, KeyS)
+	if got := chosenKeys(rows); !slices.Equal(got, []int{1}) || cells.Peek() != (ColumnRange{Cursor: "A", Anchor: "B"}) {
+		t.Errorf("bubbled keys from table cell editor mutated selection: rows %v, cells %+v", got, cells.Peek())
+	}
+	if saved != 1 {
+		t.Errorf("window shortcut Cmd+S ran %d times while cell editor focused, want 1", saved)
+	}
+
+	// EditableText inside a List row: Down / Shift+Down do not shift selection.
+	names := []*Signal[string]{NewSignal("a.txt"), NewSignal("b.txt"), NewSignal("c.txt")}
+	lsel, lset := NewSignal(-1), NewSet[int]()
+	lt := NewTester(func() {
+		List(ints(len(names)), self, func(i int, r ListRow) {
+			EditableText(names[i])
+		}).RowHeight(28).Select(lsel).SelectMany(lset)
+	}, 300, 200)
+	lt.Click("a.txt")
+	lt.Key(0, KeyF2)
+	if editOfFocus(lt) == nil {
+		t.Fatal("F2 did not open EditableText")
+	}
+	lt.Key(Shift, KeyDown)
+	lt.Key(0, KeyDown)
+	if lsel.Peek() != 0 || !slices.Equal(chosenKeys(lset), []int{0}) {
+		t.Errorf("bubbled keys from EditableText mutated list selection: sel %d, set %v", lsel.Peek(), chosenKeys(lset))
+	}
+}
+
+// In a table whose rows reorder, a press on a cell out of the block, on
+// one of several rows chosen, keeps the rows for the drag, as without
+// CellSelect, and the release chooses the cell alone.
+func TestCellSelectReorderHoldsRowsOutOfBlock(t *testing.T) {
+	var moved []int
+	s := cellTable(6, 3, 0, func(tb *TableElement[int, int]) {
+		tb.Reorder(func(rows []int, to int) { moved = slices.Clone(rows) })
+	})
+	tt := s.tt
+	tt.Click("r1c1")
+	clickWith(tt, "r2c2", Shift)
+	s.want(t, "2x2 block", []int{1, 2}, ColumnRange{Cursor: "B", Anchor: "A"}, []string{"A", "B"})
+
+	p13 := textBox(tt, "r1c3").Center()
+	tt.Press(p13, 0)
+	s.want(t, "press r1c3 out of the block", []int{1, 2}, ColumnRange{Cursor: "B", Anchor: "A"}, []string{"A", "B"})
+	tt.Release(p13)
+	s.want(t, "release r1c3", []int{1}, ColumnRange{Cursor: "C", Anchor: "C"}, []string{"C"})
+
+	// The drag carries both rows chosen.
+	tt.Click("r1c1")
+	clickWith(tt, "r2c2", Shift)
+	p43 := textBox(tt, "r4c3").Center()
+	tt.Press(p13, 0)
+	tt.MoveTo(Point{p13.X, p13.Y + 8})
+	tt.MoveTo(p43)
+	tt.Release(p43)
+	if !slices.Equal(moved, []int{1, 2}) {
+		t.Errorf("drag from r1c3 moved rows %v, want [1 2]", moved)
+	}
+}

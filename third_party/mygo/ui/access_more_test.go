@@ -160,7 +160,7 @@ func TestOrientation(t *testing.T) {
 			Row().Role(RoleGroup).Label("Plain")
 		})
 	}, 400, 500)
-	tree := tt.Access()
+	tree := tt.accessTree()
 	ways := platform.AccessVertical | platform.AccessHorizontal
 	for _, c := range []struct {
 		role  AccessRole
@@ -198,7 +198,7 @@ func TestDeletionInsertion(t *testing.T) {
 			Column().Role(RoleInsertion).Children(func() { Text("+ new line") })
 		})
 	}, 400, 400)
-	tree := tt.Access()
+	tree := tt.accessTree()
 	accessNode(t, tree, RoleDeletion, "$40")
 	accessNode(t, tree, RoleInsertion, "$30")
 	for role, line := range map[AccessRole]string{RoleDeletion: "- old line", RoleInsertion: "+ new line"} {
@@ -216,15 +216,12 @@ func TestDeletionInsertion(t *testing.T) {
 func TestAccessChildren(t *testing.T) {
 	calls := 0
 	tt := NewTester(func() {
-		Box().Style(style.Width(200), style.Height(100)).Role(RoleTextField).Label("Diff").Access(func(n *platform.AccessNode) {
-			n.Value = "a\nb"
-		}).AccessChildren(func(parent *platform.AccessNode, add func(platform.AccessNode)) {
+		Box().Style(style.Width(200), style.Height(100)).Role(RoleTextField).Label("Diff").AccessText(func(t *AccessText) {
+			t.Value = "a\nb"
+		}).AccessChildren(func(add func(AccessChild)) {
 			calls++
-			if parent.Label != "Diff" || parent.Value != "a\nb" {
-				t.Errorf("the hook reads %q, %q, not the element's node", parent.Label, parent.Value)
-			}
-			add(platform.AccessNode{ID: parent.ID ^ 1, Role: RoleDeletion, Label: "a", Description: "Line 1"})
-			add(platform.AccessNode{ID: parent.ID ^ 2, Role: RoleInsertion, Label: "b", Description: "Line 1"})
+			add(AccessChild{Key: 1, Role: RoleDeletion, Label: "a", Description: "Line 1"})
+			add(AccessChild{Key: 2, Role: RoleInsertion, Label: "b", Description: "Line 1"})
 		}).Children(func() { Text("find bar") })
 	}, 400, 400)
 	if calls != 0 {
@@ -434,7 +431,7 @@ func TestRoleDescriptionControlsPopupSort(t *testing.T) {
 			})
 		})
 	}, 400, 400)
-	tree := tt.Access()
+	tree := tt.accessTree()
 	if n := accessNode(t, tree, RoleGroup, "Highlights"); n.RoleDescription != "carousel" {
 		t.Errorf("the carousel's role description %q", n.RoleDescription)
 	}
@@ -457,7 +454,7 @@ func TestRoleDescriptionControlsPopupSort(t *testing.T) {
 	// Closed, the button controls nothing.
 	open.Set(false)
 	tt.Frame()
-	if n := accessNode(t, tt.Access(), RoleButton, "Details"); len(n.Controls) != 0 {
+	if n := accessNode(t, tt.accessTree(), RoleButton, "Details"); len(n.Controls) != 0 {
 		t.Errorf("the closed button controls %v", n.Controls)
 	}
 }
@@ -503,7 +500,7 @@ func TestAccessHiddenInline(t *testing.T) {
 			})
 		})
 	}, 300, 300)
-	tree := tt.Access()
+	tree := tt.accessTree()
 	for _, name := range []string{"Total  42", "See  below", "A b d"} {
 		if _, ok := tt.AccessByRole(RoleText, name); !ok {
 			t.Errorf("no text named %q among %q", name, accessLabels(tree))
@@ -543,7 +540,7 @@ func TestAccessHiddenInert(t *testing.T) {
 			})
 		})
 	}, 300, 200)
-	for _, n := range tt.Access().Nodes {
+	for _, n := range tt.accessTree().Nodes {
 		if n.Label == "Leaving" || n.Label == "Back" {
 			t.Errorf("%q, inert, is in the tree", n.Label)
 		}

@@ -92,11 +92,15 @@ func (el Element) reparent(parent Element, before nodeID) bool {
 
 	oldText, oldRTL := e.textStyleOf(id), e.rtlAt(id)
 
+	if old != pid {
+		e.n(id).painted = false
+	}
 	e.unlink(id)
 	e.insert(pid, id, before)
 	e.moved++
 	e.restyleMoved(id)
-	if e.rtlAt(id) != oldRTL || e.textStyleOf(id) != oldText {
+	rtlChanged := e.rtlAt(id) != oldRTL
+	if rtlChanged || e.textStyleOf(id) != oldText {
 		// It inherits another font, size, color or direction: its texts
 		// shape and break again where they are.
 		e.bumpTextStyle()
@@ -125,6 +129,9 @@ func (el Element) reparent(parent Element, before nodeID) bool {
 	if old != pid {
 		e.syncLayers()
 		e.movedInput(id)
+	}
+	if rtlChanged {
+		e.notifyDir(e.redirectLayers(id, e.collectDirSigs(id, nil)))
 	}
 	return true
 }

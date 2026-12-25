@@ -11,6 +11,11 @@ func (e *dwrite) shapeASCII(text []rune, style Style, spans []Span, width float3
 	if !mayBeASCII(text, style, spans, rtl) {
 		return nil
 	}
+	// DirectWrite draws a space ending a text as a run of its own, which
+	// the characters put together are not.
+	if text[len(text)-1] == ' ' {
+		return nil
+	}
 	// The text format's key is what DirectWrite shapes with: the family
 	// list, whose others its fallback tries, the family, weight, style,
 	// size and language.
@@ -18,7 +23,7 @@ func (e *dwrite) shapeASCII(text []rune, style Style, spans []Span, width float3
 	key := formatKey{style.Family, family, custom, style.weight(), style.Italic, style.FontSize(), style.Lang}
 	f := e.ascii[key]
 	if f == nil {
-		f = &asciiFont{}
+		f = &asciiFont{spaceApart: true}
 		e.ascii[key] = f
 	}
 	one, ok := f.measure(text, style, width, e.shapeOne)

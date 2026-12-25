@@ -133,3 +133,32 @@ func TestFocusVisibleStyle(t *testing.T) {
 		t.Errorf("tabbed to: background %v, border %v; want Focused's red and FocusVisible's blue", s.Background, s.BorderColor)
 	}
 }
+
+// A binding's changes show also where the one after it set nothing as the
+// element was made, or what the first had set.
+func TestLayerAfterThatChangesNothing(t *testing.T) {
+	for name, after := range map[string]style.Attr{
+		"a false When":          style.When(func() bool { return false }, style.Opacity(0.5)),
+		"an empty Dynamic":      style.Dynamic(func() style.Attr { return style.Attr{} }),
+		"a Dynamic of the same": style.Dynamic(func() style.Attr { return style.Width(10) }),
+	} {
+		t.Run(name, func(t *testing.T) {
+			height := NewSignal(float32(20))
+			var box Element
+			tt := NewTester(func() {
+				box = Box().Style(
+					style.Dynamic(func() style.Attr { return style.Of(style.Width(10), style.Height(height.Get())) }),
+					after,
+				)
+			}, 300, 200)
+			tt.Frame()
+			for _, want := range []float32{40, 30, 20} {
+				height.Set(want)
+				tt.Frame()
+				if got := box.Bounds(); got.W != 10 || got.H != want {
+					t.Fatalf("the box is %v by %v, want 10 by %v", got.W, got.H, want)
+				}
+			}
+		})
+	}
+}

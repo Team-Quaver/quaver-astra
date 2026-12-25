@@ -203,7 +203,7 @@ func fullScreenHidesToolbar(w *mygo.Window) (hides bool, supported bool) {
 }
 
 func trafficLights(w *mygo.Window) (x, y float64, supported bool) {
-	mygo.RunOnMain(func() { x, y = darwin.TestTrafficLights(w.NativeHandle()) })
+	mygo.RunOnMain(func() { x, y = darwin.TestWindowButtonPosition(w.NativeHandle(), 0) })
 	return x, y, true
 }
 
@@ -416,6 +416,13 @@ func panelStyles(*mygo.Window) (bool, bool, bool, bool) { return false, false, f
 func throttlingOff(w *mygo.Window, webView bool) (off bool, settings int) {
 	mygo.RunOnMain(func() { off, settings = darwin.TestBackgroundThrottlingOff(w.NativeHandle(), webView) })
 	return off, settings
+}
+
+// highRefreshRate reports whether the page of w, or with webView 0 or more
+// of its web view of that index, has WebKit's 60 FPS preference disabled.
+func highRefreshRate(w *mygo.Window, webView int) (enabled, supported bool) {
+	mygo.RunOnMain(func() { enabled, supported = darwin.TestHighRefreshRate(w.NativeHandle(), webView) })
+	return enabled, supported
 }
 
 // mockCapture gives a window's page WebKit's mock camera and microphone.

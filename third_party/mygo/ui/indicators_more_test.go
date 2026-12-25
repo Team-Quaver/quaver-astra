@@ -100,7 +100,7 @@ func TestMeter(t *testing.T) {
 		name  string
 		color style.Color
 	}{{"Fine", style.Palette.Success}, {"Warning", style.Palette.Warning}, {"Critical", style.Palette.Danger}, {"Battery", style.Palette.Warning}} {
-		n := accessNode(t, tt.Access(), platform.RoleMeter, want.name)
+		n := accessNode(t, tt.accessTree(), platform.RoleMeter, want.name)
 		if n.Min != 0 || n.Max != 100 {
 			t.Errorf("%s: %+v", want.name, n)
 		}
@@ -185,7 +185,7 @@ func TestProgressColor(t *testing.T) {
 	if _, last := fillSpan(t, tt, "Storage", track); last != 199 {
 		t.Errorf("the track ends at %d", last)
 	}
-	if n := accessNode(t, tt.Access(), platform.RoleProgress, "Storage"); n.Now != 0.25 {
+	if n := accessNode(t, tt.accessTree(), platform.RoleProgress, "Storage"); n.Now != 0.25 {
 		t.Errorf("it reads %+v", n)
 	}
 	// Of unknown length, a segment 0.3 of the bar long slides in its
@@ -236,7 +236,7 @@ func TestRating(t *testing.T) {
 		t.Fatalf("Right twice: %d", stars.Peek())
 	}
 	tt.Key(0, KeyEnd)
-	if n := accessNode(t, tt.Access(), platform.RoleSlider, "Rating"); stars.Peek() != 5 || n.Now != 5 || n.Max != 5 || n.Actions&platform.ActionIncrement == 0 {
+	if n := accessNode(t, tt.accessTree(), platform.RoleSlider, "Rating"); stars.Peek() != 5 || n.Now != 5 || n.Max != 5 || n.Actions&platform.ActionIncrement == 0 {
 		t.Errorf("End: %d, %+v", stars.Peek(), n)
 	}
 }

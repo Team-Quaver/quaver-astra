@@ -37,7 +37,7 @@ func TestStepSlider(t *testing.T) {
 	if d := diff(tt.Stats(), before); d.Measured != 0 || d.Bindings > 1 || d.Painted > 3 {
 		t.Errorf("a step: %+v", d)
 	}
-	if n := accessNode(t, tt.Access(), platform.RoleSlider, "Quality"); n.Now != 75 || n.Step != 25 || n.Max != 100 {
+	if n := accessNode(t, tt.accessTree(), platform.RoleSlider, "Quality"); n.Now != 75 || n.Step != 25 || n.Max != 100 {
 		t.Errorf("assistive technology reads %+v", n)
 	}
 	if tickCount(0, 100, 25) != 5 || tickCount(0, 1, 0.01) != 0 || snap(0.30000000000000004, 0, 1, 0.1) != 0.3 {
@@ -83,7 +83,7 @@ func TestRangeSlider(t *testing.T) {
 	tt := NewTester(func() {
 		RangeSlider(low, high, 0, 100, 10).Label("Price").Style(style.Width(220))
 	}, 300, 100)
-	acc := tt.Access()
+	acc := tt.accessTree()
 	minimum := accessNode(t, acc, platform.RoleSlider, "Price minimum")
 	maximum := accessNode(t, acc, platform.RoleSlider, "Price maximum")
 	if minimum.Now != 20 || maximum.Now != 80 || minimum.Step != 10 {
@@ -164,7 +164,7 @@ func TestSpinner(t *testing.T) {
 			Spinner().Label("Red").Style(style.TextColor(red))
 		})
 	}, 200, 100)
-	if n := accessNode(t, tt.Access(), platform.RoleProgress, "Loading"); n.Now >= n.Min {
+	if n := accessNode(t, tt.accessTree(), platform.RoleProgress, "Loading"); n.Now >= n.Min {
 		t.Errorf("the spinner is not of unknown length: %+v", n)
 	}
 	img := tt.Image()
@@ -257,7 +257,7 @@ func TestProgressBarIndeterminate(t *testing.T) {
 			})
 		})
 	}, 220, 30)
-	if n := accessNode(t, tt.Access(), platform.RoleProgress, "Connecting"); n.Now >= n.Min {
+	if n := accessNode(t, tt.accessTree(), platform.RoleProgress, "Connecting"); n.Now >= n.Min {
 		t.Errorf("the bar is not of unknown length: %+v", n)
 	}
 	// segment returns the first and last columns the accent covers, along
@@ -308,7 +308,7 @@ func TestProgressBarIndeterminate(t *testing.T) {
 	if tt.FrameRequested() {
 		t.Error("a bar of known value asks for frames")
 	}
-	if n := accessNode(t, tt.Access(), platform.RoleProgress, "Connecting"); n.Now != 0.5 {
+	if n := accessNode(t, tt.accessTree(), platform.RoleProgress, "Connecting"); n.Now != 0.5 {
 		t.Errorf("value %v, want 0.5", n.Now)
 	}
 }

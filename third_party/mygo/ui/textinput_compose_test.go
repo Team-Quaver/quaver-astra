@@ -3,6 +3,7 @@ package ui
 import (
 	"testing"
 
+	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/style"
 )
 
@@ -157,6 +158,124 @@ func TestComposingFollowed(t *testing.T) {
 		tt.Type("你")
 		if !tt.HasExactText("idle") || composing() || v.Peek() != "你" {
 			t.Fatalf("area %v: once committed, composing %v, value %q", area, composing(), v.Peek())
+		}
+	}
+}
+
+// A composition is committed as the focus leaves, as the system's text
+// fields keep it: tapping Send straight after a word an on-screen
+// keyboard composes sends the word, and the input, its OnChange and its
+// OnFocus(false) see it before Send's OnClick runs. Committed, it is the
+// composition's step of undo (#4090).
+func TestComposingCommittedOnBlur(t *testing.T) {
+	for _, area := range []bool{false, true} {
+		v := NewSignal("")
+		var sent, blurred string
+		changes := 0
+		tt := NewTester(func() {
+			if area {
+				TextArea(v).OnChange(func() { changes++ }).Label("Message").OnFocus(func(in bool) {
+					if !in {
+						blurred = v.Peek()
+					}
+				}).Style(style.Width(200), style.Height(60))
+			} else {
+				TextInput(v).OnChange(func() { changes++ }).Label("Message").OnFocus(func(in bool) {
+					if !in {
+						blurred = v.Peek()
+					}
+				}).Style(style.Width(200))
+			}
+			Button("Send").OnClick(func() { sent = v.Peek() })
+		}, 300, 200)
+		tt.Click("Message")
+		tt.Type("hello ")
+		tt.Compose("world", 5)
+		was := changes
+		tt.Click("Send")
+		tt.Frame()
+		ed := editOf(t, tt, "Message")
+		if sent != "hello world" || v.Peek() != "hello world" || blurred != "hello world" || ed.composing != "" {
+			t.Fatalf("area %v: sent %q, field %q, seen on blur %q, composing %q; want %q and nothing composed",
+				area, sent, v.Peek(), blurred, ed.composing, "hello world")
+		}
+		if changes != was+1 {
+			t.Fatalf("area %v: OnChange ran %d times as the composition was committed, want 1", area, changes-was)
+		}
+		tt.Focus("Message")
+		tt.Command("undo")
+		if v.Peek() != "hello " {
+			t.Fatalf("area %v: one undo after the commit left %q, want %q", area, v.Peek(), "hello ")
+		}
+		// What is typed after it is a step of its own.
+		tt.Command("redo")
+		tt.Type("!")
+		tt.Command("undo")
+		if v.Peek() != "hello world" {
+			t.Fatalf("area %v: undo of what was typed after left %q", area, v.Peek())
+		}
+	}
+}
+
+// The focus leaving commits what an input method composes through the
+// client (macOS, Windows' TSF, GTK, phones' keyboards), in each kind of
+// input, as one step of undo.
+func TestClientCompositionCommittedOnBlur(t *testing.T) {
+	for _, f := range imeFields(t, "ab") {
+		tt := f.tt
+		c := tt.TextInputState().Client
+		c.SetMarkedText(nil, "中", TextInputRange{Start: 1, End: 1})
+		tt.Frame()
+		tt.e.setFocus(0, false)
+		tt.Frame()
+		if f.value() != "ab中" || tt.TextInputState().Active {
+			t.Fatalf("%s: after the focus went the value is %q, input active %v", f.name, f.value(), tt.TextInputState().Active)
+		}
+		tt.Focus("field")
+		tt.Key(Cmd, KeyZ)
+		if f.value() != "ab" {
+			t.Fatalf("%s: one undo after the commit left %q", f.name, f.value())
+		}
+	}
+}
+
+// An input method asks where it composes as soon as it marked text,
+// before the frame that lays the marked text out. A text area as wide as
+// what it shows answers from the box the marked text gives it, the caret
+// inside: not from the narrower box it had, which the caret is out of,
+// and where the input method put its candidates at the screen's corner.
+// The caret the edit tells the platform at once is the one the frame
+// tells too.
+func TestComposingBoundsBeforeTheFrame(t *testing.T) {
+	v := NewSignal("")
+	composing := NewSignal("")
+	tt := NewTester(func() {
+		c := Current()
+		TextAreaBase(v).Label("note").AutoFocus().
+			ObserveInput(func(ev InputEvent) {
+				if ev.Kind == InputCompose {
+					composing.Set(ev.Text)
+				}
+			}).
+			Style(style.Width(func() float32 {
+				// The text's width, and the caret's.
+				return c.ShapeText(v.Get()+composing.Get(), style.Of(), 1000).Width + 1
+			}))
+	}, 600, 200)
+	tt.Frame()
+	c := tt.TextInputState().Client
+	for _, s := range []string{"n", "ni", "nih", "niha", "nihao"} {
+		caret := platform.TextRange{Start: len(s), End: len(s)}
+		c.SetMarkedText(nil, s, caret)
+		b, _, ok := c.BoundsForRange(caret)
+		told := tt.TextInputState().Caret
+		tt.Frame()
+		want, _, wantOK := c.BoundsForRange(caret)
+		if !wantOK || !ok || b != want {
+			t.Fatalf("composing %q: the caret's bounds before the frame %+v (%v), want %+v (%v) as after it", s, b, ok, want, wantOK)
+		}
+		if after := tt.TextInputState().Caret; told != after {
+			t.Fatalf("composing %q: the caret told before the frame %+v, want %+v as after it", s, told, after)
 		}
 	}
 }

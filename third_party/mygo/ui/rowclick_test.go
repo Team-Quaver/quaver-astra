@@ -214,13 +214,13 @@ func TestRowClickedTableAndAccess(t *testing.T) {
 		t.Fatalf("clicked r2c1: heard %v, chose %d", hits, sel.Peek())
 	}
 	hits = nil
-	row := accessNode(t, tt.Access(), platform.RoleRow, "Line 3")
+	row := accessNode(t, tt.accessTree(), platform.RoleRow, "Line 3")
 	tt.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: row.ID, Action: platform.AccessFocus})
 	tt.Frame()
 	if len(hits) != 0 || sel.Peek() != 3 {
 		t.Fatalf("focused Line 3 from assistive technology: heard %v, chose %d", hits, sel.Peek())
 	}
-	row = accessNode(t, tt.Access(), platform.RoleRow, "Line 1")
+	row = accessNode(t, tt.accessTree(), platform.RoleRow, "Line 1")
 	tt.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: row.ID, Action: platform.AccessPress})
 	tt.Frame()
 	if sel.Peek() != 1 {

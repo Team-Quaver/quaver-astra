@@ -133,14 +133,16 @@ func TestLinkHoverSolidUnderline(t *testing.T) {
 
 // A run's Opacity, a transparent TextColor and Invisible fade or hide its
 // words in the paragraph, as CSS's opacity, color: transparent and
-// visibility: hidden do, and leave the line's layout as it is.
+// visibility: hidden do, and leave the line's layout as it is. The faded
+// word is one glyph: the edges of glyphs that meet between pixels are
+// blended twice, as GSK blends glyphs.
 func TestInlineFade(t *testing.T) {
 	black := style.RGB(0, 0, 0)
 	look := NewSignal(style.Attr{})
 	tt := NewTester(func() {
 		Column().Style(style.Background(style.RGB(255, 255, 255)), style.Padding(10), style.Align(style.Start)).Children(func() {
 			RichText(func() {
-				Text("█████").Style(style.Dynamic(look))
+				Text("█").Style(style.Dynamic(look))
 				Text(" █")
 			}).Label("para").Style(style.FontSize(40), style.TextColor(black))
 		})

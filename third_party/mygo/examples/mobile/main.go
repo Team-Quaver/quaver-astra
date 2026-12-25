@@ -112,7 +112,7 @@ var (
 func row(o mobile.RowOptions, fn func()) ui.Element {
 	r := mobile.ListRow(o)
 	if fn != nil {
-		r.OnClick(fn)
+		r.OnClick(fn).Focusable()
 	}
 	return r
 }
@@ -383,7 +383,7 @@ func (a *app) system() {
 							s := fn(context.Background())
 							c.Post(func() { a.result(title, s) })
 						}()
-					})
+					}).Focusable()
 				}
 				run("Where am I", func(ctx context.Context) string {
 					f, err := location.Current(ctx)

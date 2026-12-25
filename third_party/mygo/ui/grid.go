@@ -25,7 +25,10 @@ type gridState struct {
 	// w and h are the size of the content box of the grid laid out next,
 	// which its children mirror across right to left (w), and of which
 	// their insets' percentages are.
-	w, h       float32
+	w, h float32
+	// commit says whether it gives its children their boxes, rather than
+	// only measures them.
+	commit     bool
 	lastHasOOF bool
 	lastOver   bool
 }
@@ -41,6 +44,7 @@ type gridFrame struct {
 	// and rtl says its children are laid out from its right.
 	w, h, nw, nh     float32
 	rtl              bool
+	commit           bool
 	hasOOF           bool
 	over             bool
 	parentPaintDirty bool
@@ -53,7 +57,7 @@ func (e *engine) layoutGrid(id nodeID, cw, ch float32, commit bool) (float32, fl
 	if e.grid == nil {
 		e.grid = &gridState{e: e}
 	}
-	e.grid.w, e.grid.h = cw, ch
+	e.grid.w, e.grid.h, e.grid.commit = cw, ch, commit
 	return gridlayout.Layout(e.grid, uint32(id), cw, ch, commit)
 }
 
@@ -86,7 +90,7 @@ func (g *gridState) GridBegin(gid uint32) (*gridlayout.Grid, []gridlayout.Item, 
 	f := gridFrame{
 		id: id, tracks: len(g.tracks), kids: len(g.kids),
 		w: g.w, h: g.h, nw: n.w, nh: n.h,
-		rtl: g.w < inf && e.rtlAt(id),
+		rtl: g.w < inf && e.rtlAt(id), commit: g.commit,
 	}
 	defJustify := gridlayout.Align(s.JustifyItems)
 	defAlign := gridlayout.Align(s.Align)
@@ -472,6 +476,11 @@ func (g *gridState) GridBaseline(k int, w, h float32) float32 {
 	mx, my, _, top := gridMargins(e.style(c))
 	w, h = max(w-mx, 0), max(h-my, 0)
 	// Laid out to find it: a child without text lines up its bottom.
+	if n, f := e.n(c), &g.grids[len(g.grids)-1]; !f.commit && n.laid && (n.w != w || n.h != h) {
+		// At another size than its grid gives it: the grid lays out again
+		// to give it back, as a row does.
+		e.relaid(f.id)
+	}
 	e.arrange(c, w, h)
 	b, ok := e.baselineOf(c)
 	if !ok {

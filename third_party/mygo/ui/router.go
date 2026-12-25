@@ -140,6 +140,8 @@ type Router struct {
 	stacked, stackMoves bool
 	// popChanged wakes the stack when a page adds or removes a PreventPop binding.
 	popChanged *reactive.Signal[struct{}]
+	// moving tracks Transitioning lazily once read.
+	moving *reactive.Signal[bool]
 	// step is the way the latest page change went in the history, which
 	// PageSlide slides by. Push, Forward, ReplaceForward and Reset go
 	// forward (above 0), Back goes back (below 0) and Replace stays at 0.
@@ -243,6 +245,9 @@ type routeEntry struct {
 	title      string
 	// inTab says the browser's history has the entry (tabHistory).
 	inTab bool
+	// restoring is set on entries unmarshaled from JSON until their pages
+	// are first built and their shared layouts rediscovered.
+	restoring bool
 }
 
 // keptPages is how many pages of the history besides the one shown keep
@@ -319,6 +324,9 @@ func (r *Router) pageAt(e *routeEntry, level int) uint64 {
 	for len(e.pages) <= level {
 		r.pages++
 		e.pages = append(e.pages, r.pages)
+		if e.restoring {
+			r.restoreSharing(e, len(e.pages)-1, -1)
+		}
 	}
 	return e.pages[level]
 }
@@ -393,7 +401,7 @@ func (r *Router) Push(target string) {
 	if !ok || loc == cur.loc || !r.allow(loc, NavigatePush) {
 		return
 	}
-	e := &routeEntry{loc: loc}
+	e := &routeEntry{loc: loc, restoring: cur.restoring}
 	e.pages, _ = r.shared(cur, p)
 	r.add(e)
 }
@@ -433,6 +441,7 @@ func (r *Router) replace(target string, step int) {
 	if len(r.entries) == 0 {
 		r.entries = []*routeEntry{e}
 	} else {
+		e.restoring = r.entries[r.at].restoring
 		var samePath bool
 		e.pages, samePath = r.shared(r.entries[r.at], p)
 		if samePath {
@@ -565,6 +574,45 @@ func (r *Router) Go(n int) {
 	}
 }
 
+// History returns a copy of the locations up to and including the current
+// entry, oldest first. Forward entries are excluded. To persist complete
+// navigation, including its current index, marshal the Router itself as JSON.
+func (r *Router) History() []string {
+	r.track()
+	r.current()
+	h := make([]string, r.at+1)
+	for i := range h {
+		h[i] = r.entries[i].loc
+	}
+	return h
+}
+
+// Transitioning reports whether any view of the router has a page
+// transition or back gesture in progress. It is read as a signal is:
+// a binding reading it follows transitions and gestures as they start
+// and end.
+func (r *Router) Transitioning() bool {
+	if r.moving == nil {
+		r.moving = reactive.NewSignal(r.isTransitioning()).OwnedWrite()
+	}
+	return r.moving.Get()
+}
+
+func (r *Router) isTransitioning() bool {
+	for _, v := range r.views {
+		if v.moving != [2]*routePage{} || v.peek != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Router) syncTransitioning() {
+	if r.moving != nil {
+		r.moving.Set(r.isTransitioning())
+	}
+}
+
 // browserHistoryStore is the browser tab's history, which the first router
 // of a page in a browser follows (router_js.go), nil elsewhere.
 type browserHistoryStore interface {
@@ -686,6 +734,7 @@ type Route struct {
 	router *Router
 	page   *routePage
 	view   *routeView
+	entry  *routeEntry
 	level  int
 	// segments are the parts of the path, unescaped, from part offset of
 	// the whole path for the pages of a Route.View. params are what the
@@ -998,6 +1047,9 @@ func (r *Route) View(fn func(r *Route)) Element {
 		rt.layouts = map[uint64]int{}
 	}
 	rt.layouts[r.page.id] = r.offset + r.rest
+	if r.entry != nil && r.entry.restoring {
+		rt.restoreSharing(r.entry, r.level, r.offset+r.rest)
+	}
 	box := Column().baseStyle(pageStyle())
 	newRouteView(c, rt, box, r, fn)
 	return box
@@ -1053,6 +1105,9 @@ func (v *routeView) showPage(parentActive bool) {
 	if pg := v.pages[id]; pg != nil && id == v.shown {
 		pg.active.Set(true)
 		pg.loc.Set(cur.loc)
+		if _, isLayout := r.layouts[id]; !isLayout {
+			cur.restoring = false
+		}
 		if v.unpeek != nil && (v.peek == nil || r.at == 0 || v.peek.entry != r.entries[r.at-1]) {
 			v.unpeek(true)
 		}
@@ -1078,7 +1133,7 @@ func (v *routeView) showPage(parentActive bool) {
 		}
 		v.unpeek(swiped < 0)
 	}
-	v.done()
+	v.clearTransition()
 	from := ""
 	if old != nil {
 		from = old.loc.Peek()
@@ -1087,6 +1142,9 @@ func (v *routeView) showPage(parentActive bool) {
 		v.deactivate(old)
 	}
 	pg := v.show(id, cur, true)
+	if _, isLayout := r.layouts[id]; !isLayout {
+		cur.restoring = false
+	}
 	if old != nil && !v.transition(old, pg, from, cur.loc, swiped) {
 		old.hide()
 		if swiped >= 0 {
@@ -1098,6 +1156,7 @@ func (v *routeView) showPage(parentActive bool) {
 			v.stage.baseStyle(pageStyle())
 		}
 	}
+	r.syncTransitioning()
 	v.shown = id
 	v.keep()
 	if old == nil {
@@ -1158,7 +1217,7 @@ func (v *routeView) make(id uint64, cur *routeEntry, active bool) *routePage {
 		loc:    reactive.NewSignal(cur.loc).OwnedWrite(),
 		title:  reactive.NewSignal("").OwnedWrite(),
 		active: reactive.NewSignal(active).OwnedWrite()}
-	route := &Route{router: r, page: pg, view: v, level: v.level, rest: -1}
+	route := &Route{router: r, page: pg, view: v, entry: cur, level: v.level, rest: -1}
 	if p := v.parent; p != nil {
 		route.offset = p.offset + p.rest
 		route.base = append(slices.Clip(p.base), p.params...)
@@ -1361,6 +1420,11 @@ func (v *routeView) slide() (upper, lower cstyle, at func(cstyle, float32) cstyl
 // done ends the transition going on, if any: the page going away hides,
 // and the one shown stands in the stage as it did before.
 func (v *routeView) done() {
+	v.clearTransition()
+	v.r.syncTransitioning()
+}
+
+func (v *routeView) clearTransition() {
 	if v.watch != nil {
 		v.watch.Stop()
 		v.watch = nil
@@ -1535,23 +1599,31 @@ func (v *routeView) drop(pg *routePage) {
 // keys goes back and forward with the keys that do, anywhere in the
 // window but in an element that takes them.
 func (r *Router) keys(c *Context) {
-	back, forward := [2]Key{KeyBack, KeyLeft}, [2]Key{KeyForward, KeyRight}
-	mods := Alt
-	if c.Direction() == RightToLeft {
-		// Alt and the arrow pointing back, as the Back button's: Right
-		// right to left, as in browsers.
-		back[1], forward[1] = KeyRight, KeyLeft
-	}
-	if platform.MacKeys {
-		back[1], forward[1], mods = KeyBracketLeft, KeyBracketRight, Super
-	}
 	goBack := func() { r.userBack(1) }
 	// Back only while there is a page to go back to: on Android, a back
 	// nothing takes leaves the app.
-	shortcutWhen(c, 0, back[0], func() bool { return r.at > 0 }, goBack).router = r
-	Shortcut(mods, back[1], goBack)
-	Shortcut(0, forward[0], r.Forward)
-	Shortcut(mods, forward[1], r.Forward)
+	shortcutWhen(c, 0, KeyBack, func() bool { return r.at > 0 }, goBack).router = r
+	Shortcut(0, KeyForward, r.Forward)
+	if platform.MacKeys {
+		Shortcut(Super, KeyBracketLeft, goBack)
+		Shortcut(Super, KeyBracketRight, r.Forward)
+		return
+	}
+	// Alt and the arrow pointing back, as the Back button's: Right
+	// right to left, as in browsers. Asked as the key is pressed: the
+	// app's language can turn the window under the router.
+	at := c.e.kept(c.parent)
+	arrow := func(key Key, backRTL bool) {
+		Shortcut(Alt, key, func() {
+			if c.e.rtlAt(at) == backRTL {
+				goBack()
+			} else {
+				r.Forward()
+			}
+		})
+	}
+	arrow(KeyLeft, false)
+	arrow(KeyRight, true)
 }
 
 // linkNavigate goes to url in the router whose page holds the link id, and

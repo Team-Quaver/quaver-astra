@@ -507,3 +507,39 @@ func TestWheelReversedAtEnd(t *testing.T) {
 		t.Errorf("nested reversal: inner=%v outer=%v, want 50 and 40", inner.Y(), outer.Y())
 	}
 }
+
+// Notches going past an end of the content slow down into it, as
+// browsers scroll them, rather than stopping dead there at full speed:
+// the ease ends at the end (#4050).
+func TestWheelGlidesIntoTheEnd(t *testing.T) {
+	s := NewScrollState()
+	tt := wheelView(s)
+	p := Point{100, 100}
+	tt.MoveTo(p)
+	s.ScrollTo(0, 600)
+	tt.Frame()
+	for range 3 {
+		wheelNotch(tt, p, 100)
+	}
+	tt.Advance(wheelDuration * 2 / 3)
+	if y := s.Y(); y <= 600 || y >= 800 {
+		t.Errorf("two thirds through the ease into the end: at %v, want still on the way to 800", y)
+	}
+	tt.Advance(wheelDuration)
+	if s.Y() != 800 || tt.FrameRequested() {
+		t.Errorf("after the ease: at %v, frames asked for %v; want 800 and none", s.Y(), tt.FrameRequested())
+	}
+	s.ScrollTo(0, 200)
+	tt.Frame()
+	for range 3 {
+		wheelNotch(tt, p, -100)
+	}
+	tt.Advance(wheelDuration * 2 / 3)
+	if y := s.Y(); y <= 0 || y >= 200 {
+		t.Errorf("two thirds through the ease into the top: at %v, want still on the way to 0", y)
+	}
+	tt.Advance(wheelDuration)
+	if s.Y() != 0 {
+		t.Errorf("after the ease up: at %v, want 0", s.Y())
+	}
+}

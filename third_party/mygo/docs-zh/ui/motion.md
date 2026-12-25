@@ -253,7 +253,7 @@ pulse := ui.Keyframes([]ui.Keyframe{
 })
 ```
 
-`ui.Loop(period, ease)` 在其组件存续期间反复从 0 走到 1。旋转指示器用 `spin := ui.Loop(time.Second, ui.Linear)`，转动 `360 * spin.Get()` 度。
+`ui.Loop(period, ease)` 在其组件存续期间反复从 0 走到 1。旋转指示器用 `spin := ui.Loop(time.Second, ui.Linear)`，转动 `360 * spin.Get()` 度。`c.DisableAnimations()` 不会让循环或任何永远重复的序列停下：它们没有可以立即到达的目标。永远重复的动画（循环、关键帧或时间线）在创建它的元素隐藏时会停住，例如在路由器保留的页面里，窗口也不会为它请求新的帧；元素再次显示时，它从时间推算出的位置继续。
 
 ### 时间线
 
@@ -288,7 +288,7 @@ ui.Button("Alert").OnClick(func() { ink.Set(s.Palette.Danger) })
 
 `Get`、`Peek`、`Target`、`Settled`、`Animate`、`Jump` 和 `Stop` 与动画数值的相同。改变颜色不会移动任何东西，因此在“减少动效”下它仍平滑地变化。静止时它就是给定的颜色，因此主题的颜色会跟随主题。
 
-在“减少动效”下，动画值立即到达目标，关键帧和时间线结束在最后的值，循环停在 1。对于不会在屏幕上移动任何东西的值，例如不透明度，设置 `Animation.NonMotion`、`KeyframeOptions.NonMotion` 或 `TimelineOptions.NonMotion` 让它们继续动画。
+在“减少动效”下，动画值立即到达目标，关键帧和时间线结束在最后的值，循环停在 1。永远重复的那些（包括循环）会在“减少动效”结束后再次播放。对于不会在屏幕上移动任何东西的值，例如不透明度，设置 `Animation.NonMotion`、`KeyframeOptions.NonMotion` 或 `TimelineOptions.NonMotion` 让它们继续动画。
 
 ## 帧循环
 

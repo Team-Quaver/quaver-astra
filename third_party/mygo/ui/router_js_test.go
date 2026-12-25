@@ -390,6 +390,35 @@ func inStep(t *testing.T, fb *fakeBrowser, r *Router, h *tabHistory) {
 	}
 }
 
+func TestRouterJSResetAndRestore(t *testing.T) {
+	fb, r, h := routerInBrowserMode(t, HistoryPath, "/app", "/a", "/b", "/c")
+	r.Back()
+	r.Reset("/new")
+	fb.settle(h)
+	inStep(t, fb, r, h)
+	if r.CanGoBack() || r.CanGoForward() {
+		t.Fatal("reset kept old history")
+	}
+	if err := r.UnmarshalJSON([]byte(`{"version":1,"entries":["/a","/b","/c"],"index":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	fb.settle(h)
+	inStep(t, fb, r, h)
+	if r.Path() != "/b" || !r.CanGoBack() || !r.CanGoForward() {
+		t.Fatal("restored history lost its current entry")
+	}
+	// Restore while a browser history.go is still in flight, shrinking the stack.
+	r.Back()
+	if err := r.UnmarshalJSON([]byte(`{"version":1,"entries":["/x","/y"],"index":0}`)); err != nil {
+		t.Fatal(err)
+	}
+	fb.settle(h)
+	inStep(t, fb, r, h)
+	if r.Path() != "/x" || r.CanGoBack() || !r.CanGoForward() {
+		t.Fatal("restore during pending browser navigation lost its stack")
+	}
+}
+
 func TestRouterJSFollows(t *testing.T) {
 	fb, r, h := routerInBrowser(t, "/a", "/b", "/c")
 	inStep(t, fb, r, h)

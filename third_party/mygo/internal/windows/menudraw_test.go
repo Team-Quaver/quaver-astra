@@ -489,3 +489,50 @@ func TestMenuCJKLabelFont(t *testing.T) {
 		t.Error("a Japanese app's Han label did not use Yu Gothic UI")
 	}
 }
+
+// Short popup menu items meet WinUI's FlyoutThemeMinWidth so menus of brief
+// labels (such as CJK edit commands) do not collapse into narrow strips, while
+// wider items and separators keep their measured widths.
+func TestMenuItemMinWidth(t *testing.T) {
+	for _, dpi := range []int{96, 144, 192} {
+		b := &Backend{menuFonts: map[int]menuFonts{}, popupDPI: dpi}
+		defer b.dropMenuFonts()
+		wantMin := toPx(menuMinWidth, dpi)
+
+		short := &menuLook{label: "撤销"}
+		if natural := b.itemWidth(short, dpi); natural >= wantMin {
+			t.Fatalf("%d DPI: short label %q measured %d, already >= min %d", dpi, short.label, natural, wantMin)
+		}
+		var mis measureItemStruct
+		b.measureItem(0, short, &mis)
+		if int32(mis.ItemWidth) != wantMin {
+			t.Errorf("%d DPI: short item measured %d wide, want min %d", dpi, mis.ItemWidth, wantMin)
+		}
+
+		// With learned menuExtra, the requested width plus extra still reaches the minimum.
+		extra := toPx(13, dpi)
+		b.menuExtra = map[int]int32{dpi: extra}
+		b.measureItem(0, short, &mis)
+		if got := int32(mis.ItemWidth) + extra; got != wantMin {
+			t.Errorf("%d DPI: short item with extra %d totals %d wide, want min %d", dpi, extra, got, wantMin)
+		}
+
+		// Wider labels are unaffected by the minimum width.
+		long := &menuLook{label: "Save As a Copy With a Long Label"}
+		longNatural := b.itemWidth(long, dpi)
+		if longNatural <= wantMin {
+			t.Fatalf("%d DPI: long label measured %d, expected > %d", dpi, longNatural, wantMin)
+		}
+		b.measureItem(0, long, &mis)
+		if got := int32(mis.ItemWidth) + extra; got != longNatural {
+			t.Errorf("%d DPI: long item with extra %d totals %d wide, want %d", dpi, extra, got, longNatural)
+		}
+
+		// Separators still measure zero width.
+		sep := &menuLook{separator: true}
+		b.measureItem(0, sep, &mis)
+		if mis.ItemWidth != 0 {
+			t.Errorf("%d DPI: separator measured %d wide, want 0", dpi, mis.ItemWidth)
+		}
+	}
+}

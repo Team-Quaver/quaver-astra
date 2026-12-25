@@ -210,7 +210,7 @@ func (d targetDep) decl() string {
 }
 
 func dumpPackage(dir string) (*swiftManifest, error) {
-	out, err := exec.Command("swift", "package", "dump-package", "--package-path", dir).Output()
+	out, err := exec.Command("swift", append(append([]string{"package", "--package-path", dir}, swiftFlags()...), "dump-package")...).Output()
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
 			return nil, fmt.Errorf("swift package dump-package %s: %v\n%s", dir, err, ee.Stderr)

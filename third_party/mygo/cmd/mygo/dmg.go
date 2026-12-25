@@ -294,10 +294,12 @@ func hdiutilBusy(err error) bool {
 	return strings.Contains(err.Error(), "Resource busy")
 }
 
+// Timeout (-1001), host not found (-1003), connection failed or lost
+// (-1004, -1005), DNS lookup failed (-1006) or offline (-1009).
 // Require the domain and code in the same error record, with a complete code.
-var stapleNetworkLost = regexp.MustCompile(`\bError Domain=NSURLErrorDomain[ \t]+Code=-1005(?:[^0-9A-Za-z_.+-]|$)`)
+var stapleNetworkError = regexp.MustCompile(`\bError Domain=NSURLErrorDomain[ \t]+Code=-100[134569](?:[^0-9A-Za-z_.+-]|$)`)
 
-// stapleRetrying retries only a lost connection while retrieving Apple's ticket.
+// stapleRetrying retries network failures while retrieving Apple's ticket.
 func stapleRetrying(path string) error {
 	return stapleRetryingWith(path, command, time.Sleep)
 }
@@ -309,7 +311,7 @@ func stapleRetryingWith(path string, run func(string, ...string) error, sleep fu
 		if err == nil {
 			return nil
 		}
-		if i == 4 || !stapleNetworkLost.MatchString(err.Error()) {
+		if i == 4 || !stapleNetworkError.MatchString(err.Error()) {
 			return err
 		}
 		sleep(time.Duration(2<<i) * time.Second)

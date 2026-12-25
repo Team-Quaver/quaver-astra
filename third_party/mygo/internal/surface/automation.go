@@ -22,10 +22,10 @@ type Automated interface {
 	Settle()
 }
 
-// Automate is set by plugins/automation, in an app that links it and
-// whose MYGO_AUTOMATION asks for it, before any window opens. Package ui
-// then calls it on the main thread with the connection and the content of
-// each window of native UI as the content attaches. Apps that don't link
+// Automate is set by plugins/automation before any window opens in an
+// app that enables automation. As each native UI window attaches its
+// content, package ui calls it on the main thread with the connection
+// and the content. Apps that don't link
 // the plugin leave it nil and link none of Automated's methods, which
 // only the plugin calls.
 var Automate func(conn *Conn, content Automated)

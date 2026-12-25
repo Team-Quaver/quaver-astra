@@ -237,7 +237,8 @@ func TestKeyframeTimingRestartAndAlternate(t *testing.T) {
 
 // Less motion, as it is asked for, takes what moves to its target at
 // once, a sequence repeating for ever to its end, and asks for no frames;
-// asked for no more, it replays nothing until Play.
+// asked for no more, the sequence repeating for ever plays again, from
+// its first frame, and what came to rest stays.
 func TestAnimatedReducedMidFlightAndInfiniteSequences(t *testing.T) {
 	var spring, eased, keyed *Animated
 	tt := NewTester(func() {
@@ -263,15 +264,60 @@ func TestAnimatedReducedMidFlightAndInfiniteSequences(t *testing.T) {
 	if spring.Peek() != 0 || tt.Animating() {
 		t.Fatal("with less motion, a value moved")
 	}
+	tt.SetPreferences(Preferences{})  // and a frame
+	advance(tt, 234*time.Millisecond) // 250 ms since
+	closeFloat(t, keyed.Peek(), 5)
+	if !tt.Animating() || untrackedSettled(keyed) {
+		t.Fatal("with motion again, the sequence repeating for ever does not play")
+	}
+	closeFloat(t, spring.Peek(), 0)
+	closeFloat(t, eased.Peek(), 100)
+	// Asked for less motion again, it rests again; Animate takes it over,
+	// and motion asked for again replays nothing.
+	tt.SetPreferences(Preferences{ReduceMotion: true})
+	tt.Frame()
+	closeFloat(t, keyed.Peek(), 20)
+	keyed.Animate(10, Smooth)
 	tt.SetPreferences(Preferences{})
 	tt.Frame()
-	if keyed.Peek() != 20 || tt.Animating() {
-		t.Fatal("a preference change replayed a sequence played out")
-	}
-	keyed.Play([]Keyframe{{Value: 0}, {At: time.Second, Value: 20}})
+	closeFloat(t, keyed.Peek(), 10)
+	resting(t, tt)
+}
+
+// A loop that less motion holds does not play again once motion is asked
+// for if its branch went or Stop stopped it meanwhile, and the window
+// closes with loops still held, one made in a handler, which belongs to
+// no component, among them.
+func TestHeldLoopsThatWentOrStopped(t *testing.T) {
+	shown := NewSignal(true)
+	var gone, stopped *Animated
+	tt := NewTester(func() {
+		Show(shown.Get, func() { gone = Loop(400*time.Millisecond, Linear) })
+		stopped = Loop(400*time.Millisecond, Linear)
+	}, 100, 100)
+	advance(tt, 84*time.Millisecond)
+	tt.SetReduceMotion(true)
 	tt.Frame()
-	if !tt.Animating() {
-		t.Fatal("Play did not play the sequence again")
+	closeFloat(t, gone.Peek(), 1)
+	shown.Set(false)
+	tt.Frame()
+	stopped.Stop()
+	tt.SetReduceMotion(false)
+	advance(tt, 100*time.Millisecond)
+	if gone.Peek() != 1 || !untrackedSettled(gone) || stopped.Peek() != 1 || !untrackedSettled(stopped) {
+		t.Fatalf("with motion again, the loop whose branch went is at %v (settled %v), the stopped one at %v (settled %v)",
+			gone.Peek(), untrackedSettled(gone), stopped.Peek(), untrackedSettled(stopped))
+	}
+	resting(t, tt)
+
+	var held *Animated
+	tt.e.handle(func() { held = Loop(400*time.Millisecond, Linear) })
+	tt.SetReduceMotion(true)
+	tt.Frame()
+	closeFloat(t, held.Peek(), 1)
+	tt.Close()
+	if !held.loop.gone {
+		t.Fatal("the window closed and left the held loop")
 	}
 }
 
@@ -354,6 +400,103 @@ func TestLoop(t *testing.T) {
 	tt.Frame()
 	if tt.Animating() || tt.FrameRequested() || x.Peek() != 0.25 {
 		t.Fatalf("stopped, the loop is at %v, animating %v", x.Peek(), tt.Animating())
+	}
+}
+
+// DisableAnimations has no hold on a sequence repeating for ever, which
+// has no target to go to: a loop made in its frame plays, and one playing
+// plays on, while a sequence that ends goes to its end at once.
+func TestLoopWithoutAnimations(t *testing.T) {
+	var made, ends *Animated
+	tt := NewTester(func() {
+		Current().DisableAnimations()
+		made = Loop(400*time.Millisecond, Linear)
+		ends = Keyframes([]Keyframe{{Value: 0}, {At: 400 * time.Millisecond, Value: 1}})
+	}, 100, 100)
+	closeFloat(t, ends.Peek(), 1)
+	advance(tt, 84*time.Millisecond) // 100 ms in
+	closeFloat(t, made.Peek(), 0.25)
+	if !tt.Animating() {
+		t.Fatal("a loop made without animations does not play")
+	}
+
+	var c *Context
+	var running *Animated
+	tt = NewTester(func() {
+		c = Current()
+		running = Loop(400*time.Millisecond, Linear)
+	}, 100, 100)
+	advance(tt, 84*time.Millisecond) // 100 ms in
+	c.Post(c.DisableAnimations)
+	tt.Frame()
+	advance(tt, 84*time.Millisecond) // 200 ms in
+	closeFloat(t, running.Peek(), 0.5)
+	if !tt.Animating() {
+		t.Fatal("DisableAnimations stopped a loop")
+	}
+}
+
+// What repeats for ever rests while the page it was made in is hidden, as
+// a Router keeps the pages left: the window asks for no more frames. It
+// goes on once the page shows, at where the time puts it. What ends plays
+// to its end, hidden or not.
+func TestRepeatsRestWhileHidden(t *testing.T) {
+	r := NewRouter("/turning")
+	var x, once *Animated
+	var tl *Timeline
+	tt := NewTester(func() {
+		r.View(func(p *Route) {
+			if !p.Match("/turning") {
+				Text("Still")
+				return
+			}
+			Box().Children(func() {
+				x = Loop(400*time.Millisecond, Linear)
+				tl = NewTimeline(TimelineOptions{Repeat: RepeatForever})
+				tl.Tween(Tween{To: 1, Duration: 400 * time.Millisecond, Ease: Linear})
+				once = NewAnimated(0, Animation{Duration: 2 * time.Second, Ease: Linear})
+			})
+		})
+	}, 100, 100)
+	advance(tt, 84*time.Millisecond) // 100 ms in
+	closeFloat(t, x.Peek(), 0.25)
+	from, at := tt.Now(), tl.Time()
+	once.Set(1)
+	r.Push("/still")
+	tt.Advance(time.Second)
+	if !tt.Animating() || once.Settled() {
+		t.Fatal("an animation that ends did not go on in a hidden page")
+	}
+	tt.Advance(2 * time.Second)
+	if !once.Settled() {
+		t.Fatal("an animation that ends did not get there in a hidden page")
+	}
+	resting(t, tt)
+	r.Back()
+	tt.Advance(time.Second)
+	if !tt.Animating() || !tt.FrameRequested() {
+		t.Fatal("what repeats rests in the page shown again")
+	}
+	since := tt.Now().Sub(from)
+	turns := func(d time.Duration) float32 {
+		return float32((d % (400 * time.Millisecond)).Seconds() / 0.4)
+	}
+	closeFloat(t, x.Peek(), turns(100*time.Millisecond+since))
+	closeFloat(t, float32(tl.Time().Seconds()/0.4), turns(at+since))
+
+	// What Reduce Motion held plays again as it ends: in a hidden page it
+	// rests still.
+	tt.SetReduceMotion(true)
+	tt.Advance(100 * time.Millisecond)
+	r.Push("/still")
+	tt.Advance(time.Second)
+	tt.SetReduceMotion(false)
+	tt.Advance(time.Second)
+	resting(t, tt)
+	r.Back()
+	tt.Advance(100 * time.Millisecond)
+	if !tt.Animating() || x.Settled() || tl.Settled() {
+		t.Fatal("what Reduce Motion held does not play in the page shown again")
 	}
 }
 

@@ -26,7 +26,7 @@ func TestSplitLimitsFunc(t *testing.T) {
 	if size.Peek() != 300 {
 		t.Errorf("the limits changed the size to %v", size.Peek())
 	}
-	if n := accessNode(t, tt.Access(), RoleSplitter, "Divider"); n.Now != 200 || n.Max != 200 {
+	if n := accessNode(t, tt.accessTree(), RoleSplitter, "Divider"); n.Now != 200 || n.Max != 200 {
 		t.Errorf("the divider is told at %v of at most %v, want 200 of 200", n.Now, n.Max)
 	}
 	tt.Drag(Point{200.5, 150}, Point{600, 150})

@@ -22,6 +22,8 @@ export interface BridgeConfig {
   version: string;
   /** Prefixes every message, so Go can tell ours from other frames'. */
   secret: string;
+  /** Property of window for the public runtime. Defaults to "mygo". */
+  runtimeName?: string;
   /** The language the app shows, e.g. "zh-Hans", and its direction. */
   locale: string;
   dir: Direction;
@@ -32,6 +34,11 @@ export interface BridgeConfig {
    * with WebKit before 622; absent where it posts them to the script message
    * handler. */
   ipc?: IPCConfig;
+  /**
+   * Where the app serves a browser tab of `mygo dev`, such as "/__mygo/":
+   * the page runs in a regular browser rather than in a window.
+   */
+  endpoint?: string;
 }
 
 /** Posting with fetch to the web view's handler of MyGo's schemes. */

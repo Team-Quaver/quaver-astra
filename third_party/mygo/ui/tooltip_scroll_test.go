@@ -63,6 +63,44 @@ func TestTooltipGoesAsTheWheelScrolls(t *testing.T) {
 	}
 }
 
+// The row an app's own scroll brings under a pointer at rest shows its
+// tip, though the row whose tip showed went with the scroll: at once
+// after that one, or once its delay is over with no TooltipWarm.
+func TestTooltipOfTheRowAnAppScrollsTo(t *testing.T) {
+	rows := make([]int, 200)
+	for i := range rows {
+		rows[i] = i
+	}
+	for _, warm := range []time.Duration{0, -1} {
+		var l *ListElement[int, int]
+		tt := NewTester(func() {
+			c := cur()
+			Themed(func() *Theme {
+				th := *c.Theme()
+				th.TooltipWarm = warm
+				return &th
+			}).Children(func() {
+				l = List(rows, func(i int) int { return i }, func(i int, _ ListRow) {
+					Button(fmt.Sprint("row ", i)).Style(style.Height(20)).Tooltip(fmt.Sprint("tip ", i))
+				})
+				l.Style(style.Width(200), style.Height(200))
+			})
+		}, 400, 300)
+		tt.Frame()
+		tt.MoveTo(Point{50, 50})
+		tt.Advance(time.Second)
+		if !tt.HasText("tip 2") {
+			t.Fatalf("warm %v: no tip on row 2", warm)
+		}
+		l.ScrollTo(50, style.Start)
+		tt.Frame()
+		tt.Advance(time.Second)
+		if !tt.HasText("tip 52") || tt.HasText("tip 2") {
+			t.Errorf("warm %v: texts %q, want the tip of row 52", warm, tt.Texts())
+		}
+	}
+}
+
 // The tips of the rows scrolling by under the pointer do not flash, and
 // the one it stops on shows once the scrolling is over.
 func TestTooltipsDoNotFlashAsRowsScrollBy(t *testing.T) {

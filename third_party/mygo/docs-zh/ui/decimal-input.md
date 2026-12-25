@@ -14,7 +14,7 @@ ui.DecimalInput(discount, "0", "100", "0.25").Label("Discount")
 
 `step` 不是正的小数，或者非空的界限不是小数位数不超过 `step` 的小数时，`ui.DecimalInput` 会 panic。
 
-键入的内容只要是范围内的数字，就会立即生效：小数前用 `.`，每三位数字之间用 `,`，前面可以带 `+` 或 `-`。键入 `"1,234.5"` 会设置 `"1234.50"`，输入框失去焦点后也这样显示。字符串形式的金额可以干净地转换为应用使用的任何小数类型（`shopspring/decimal`、`apd`、`big.Rat`），也适合数据库的 `TEXT` 列。要对变化作出反应，在绑定、`ui.Watch` 或 `ui.Effect` 中读取该信号。
+键入的内容只要是范围内的数字，就会立即生效：小数前用 `.`，每三位数字之间用 `,`，前面可以带 `+` 或 `-`。键入 `"1,234.5"` 会设置 `"1234.50"`，输入框失去焦点后也这样显示。字符串形式的金额可以干净地转换为应用使用的任何小数类型（`shopspring/decimal`、`apd`、`big.Rat`），也适合数据库的 `TEXT` 列。要对变化作出反应，在绑定、`ui.Watch` 或 `ui.Effect` 中读取该信号。与 `ui.NumberInput` 一样，它返回 `*ui.NumberInputElement`，提供 `Input()`、`Decrease()`、`Increase()`、`Focus` 和 `AutoFocus`。
 
 ## 什么都不舍入
 

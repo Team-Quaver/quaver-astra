@@ -568,7 +568,7 @@ type callerKey struct{}
 
 // CallerWindow returns the window whose page called a bound method, given
 // the context.Context passed to that method, or whose page made a request
-// to a custom scheme (Protocol), given the request's Context: for the page
+// to a custom scheme (package protocol), given the request's Context: for the page
 // of a web view (WebView), the window it is in. It returns nil for other
 // contexts.
 func CallerWindow(ctx context.Context) *Window {
@@ -581,7 +581,7 @@ type pageKey struct{}
 
 // CallerPage returns the page that called a bound method, given the
 // context.Context passed to that method, or that made a request to a
-// custom scheme (Protocol), given the request's Context: the page of the
+// custom scheme (package protocol), given the request's Context: the page of the
 // calling window, or of a web view in it (WebView), whose window
 // CallerWindow returns. It returns nil for other contexts.
 func CallerPage(ctx context.Context) *Page {
@@ -651,8 +651,19 @@ func (e *Event[T]) Emit(w *Window, payload T) error {
 		return nil
 	}
 	w.enqueue(msg, true)
+	if devTabs != nil {
+		// The browser tabs of `mygo dev` stand in for the window.
+		for _, t := range devTabs(w) {
+			t.enqueue(msg, true)
+		}
+	}
 	return nil
 }
+
+// devTabs returns the browser tabs of `mygo dev` (devbrowser.go) that
+// stand in for w, or every tab for nil. Builds that serve no tabs, every
+// build but `mygo dev`'s, leave it nil.
+var devTabs func(w *Window) []*Window
 
 // EmitPage sends the event to a page: of a window, or of a web view
 // (WebView.Page).
@@ -678,6 +689,11 @@ func (e *Event[T]) Broadcast(payload T) error {
 	for _, w := range pageWindows() {
 		if !w.untrusted {
 			w.enqueue(msg, true)
+		}
+	}
+	if devTabs != nil {
+		for _, t := range devTabs(nil) {
+			t.enqueue(msg, true)
 		}
 	}
 	return nil

@@ -482,3 +482,25 @@ func TestPageBackgroundThrottling(t *testing.T) {
 		t.Errorf("web views %d: BackgroundThrottling not applied", len(views))
 	}
 }
+
+// TestPageHighRefreshRate passes HighRefreshRate to the platform for both a
+// window's page and an embedded web view, defaulting to false.
+func TestPageHighRefreshRate(t *testing.T) {
+	for _, high := range []bool{false, true} {
+		w := NewWindow(WindowOptions{Hidden: true, Page: PageOptions{HighRefreshRate: high}})
+		fw := fakeWindow(w)
+		if got := fw.Opts.HighRefreshRate; got != high {
+			t.Errorf("window with HighRefreshRate %v: got %v", high, got)
+		}
+		w.Destroy()
+	}
+	w, _, s := contentWindow(t, func() {})
+	for _, high := range []bool{true, false} {
+		if _, err := w.NewWebView(WebViewOptions{Page: PageOptions{HighRefreshRate: high}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if views := s.WebViews(); len(views) != 2 || !views[0].Opts.HighRefreshRate || views[1].Opts.HighRefreshRate {
+		t.Errorf("web views %d: HighRefreshRate not applied", len(views))
+	}
+}

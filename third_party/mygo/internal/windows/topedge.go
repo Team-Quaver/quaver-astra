@@ -37,13 +37,14 @@ const (
 )
 
 // newEdges creates the edges of a window without a caption: the top edge,
-// and the side edges on Windows 10. Flyouts, which never resize, have none.
+// and the side edges on Windows 10. Create them only once the window can
+// be resized. Flyouts never have them.
 func (w *window) newEdges() {
-	if !w.captionless() || w.opts.Flyout != nil {
+	if w.topEdge != 0 || !w.captionless() || w.opts.Flyout != nil || !w.IsResizable() {
 		return
 	}
 	w.topEdge = w.newEdge()
-	if windows11() {
+	if w.topEdge == 0 || windows11() {
 		return
 	}
 	for i := range w.sideEdges {

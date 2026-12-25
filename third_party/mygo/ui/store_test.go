@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"testing"
 )
@@ -327,4 +328,263 @@ func TestStoreUpdatesBeforeRowsPlaced(t *testing.T) {
 	if v.made != 3 || len(tt.StoreWrites()) != 0 {
 		t.Errorf("made %d rows, reported %v", v.made, tt.StoreWrites())
 	}
+}
+
+// everyIndex picks every item, in the order of the store.
+func everyIndex[T any](l []T) []int {
+	ix := make([]int, len(l))
+	for i := range ix {
+		ix[i] = i
+	}
+	return ix
+}
+
+// A row may take its own item out of the store as it is made, as one of
+// an upload that is done already: it goes, no row is made of what its
+// going leaves past the end of the slice, and the others stay.
+func TestStoreRowGoesAsItIsMade(t *testing.T) {
+	for _, pick := range []bool{false, true} {
+		st := NewStore([]*storeTodo{{1, "a", false}, {2, "b", false}})
+		id := func(t *storeTodo) int { return t.ID }
+		made := map[int]int{}
+		row := func(it *Store[*storeTodo]) {
+			made[it.Peek().ID]++
+			Text(it.Select(func(t **storeTodo) string { return (*t).Title }))
+			Watch(it.Select(func(t **storeTodo) bool { return (*t).Done }).Get, func(done, _ bool) {
+				if done {
+					gone := it.Peek().ID
+					st.Update(func(l *[]*storeTodo) {
+						*l = slices.DeleteFunc(*l, func(t *storeTodo) bool { return t.ID == gone })
+					})
+				}
+			})
+		}
+		tt := NewTester(func() {
+			Column().Children(func() {
+				if !pick {
+					ForStore(st, id, row)
+					return
+				}
+				ForStore(Pick(st, everyIndex[*storeTodo]), id, row)
+			})
+		}, 300, 200)
+		for i, at := range []int{0, 1, 2} {
+			st.Update(func(l *[]*storeTodo) { *l = slices.Insert(*l, at, &storeTodo{3 + i, "done", true}) })
+			tt.Frame()
+			if got := tt.Texts(); !slices.Equal(got, []string{"a", "b"}) || len(st.Peek()) != 2 {
+				t.Errorf("pick %v, inserted at %d: texts %q, %d items", pick, at, got, len(st.Peek()))
+			}
+		}
+		if made[1] != 1 || made[2] != 1 {
+			t.Errorf("pick %v: the rows that stay were made %v times", pick, made)
+		}
+	}
+}
+
+// What a row does to another as it is made reaches the other's item, not
+// the one now where that was.
+func TestStoreRowWritesAnotherAsItIsMade(t *testing.T) {
+	st := NewStore([]storeTodo{{1, "a", false}, {2, "b", false}})
+	var newest *Store[storeTodo]
+	tt := NewTester(func() {
+		Column().Children(func() {
+			ForStore(st, todoID, func(it *Store[storeTodo]) {
+				Text(it.Select(func(t *storeTodo) string { return t.Title }))
+				if it.Peek().ID < 3 {
+					newest = it
+					return
+				}
+				Watch(func() int { return st.Get()[0].ID }, func(int, int) {
+					newest.Update(func(t *storeTodo) { t.Title = "older" })
+				})
+			})
+		})
+	}, 300, 200)
+	st.Update(func(l *[]storeTodo) { *l = slices.Insert(*l, 0, storeTodo{3, "c", false}) })
+	tt.Frame()
+	if got := tt.Texts(); !slices.Equal(got, []string{"c", "a", "older"}) {
+		t.Errorf("texts %q", got)
+	}
+}
+
+// Of items of one key the first has the row. Once another of them goes,
+// the rows after it still read and write their own items.
+func TestStoreRowsAfterDuplicateGoes(t *testing.T) {
+	st := NewStore([]storeTodo{{1, "a", false}, {1, "again", false}, {2, "b", false}, {3, "c", false}})
+	rows := map[int]*Store[storeTodo]{}
+	tt := NewTester(func() {
+		Column().Children(func() {
+			ForStore(st, todoID, func(it *Store[storeTodo]) {
+				rows[it.Peek().ID] = it
+				Text(it.Select(func(t *storeTodo) string { return t.Title }))
+			})
+		})
+	}, 300, 200)
+	st.Update(func(l *[]storeTodo) { *l = slices.Delete(*l, 1, 2) })
+	rows[2].Update(func(t *storeTodo) { t.Title = "B" })
+	tt.Frame()
+	if got := tt.Texts(); !slices.Equal(got, []string{"a", "B", "c"}) || st.Peek()[1].Title != "B" {
+		t.Errorf("texts %q, the store holds %v", got, st.Peek())
+	}
+}
+
+// An Update that moves the rows leaves them to be placed again, and one of
+// a row's store, or of a part of it, after it in the same handler that puts
+// back what the first changed still tells the item's other readers, which
+// had been told of it: the next Update making that change again wakes them.
+// Nothing is reported.
+func TestStoreRowPutsBackBeforePlaced(t *testing.T) {
+	type group struct {
+		ID    int
+		Todos []storeTodo
+	}
+	for _, how := range []string{"row", "field", "nested"} {
+		st := NewStore([]group{{1, []storeTodo{{1, "a", false}}}, {2, []storeTodo{{2, "b", false}}}})
+		todo := func(l *[]group) *storeTodo {
+			return &(*l)[slices.IndexFunc(*l, func(g group) bool { return g.ID == 1 })].Todos[0]
+		}
+		var undo func()
+		tt := NewTester(func() {
+			done := st.Field(todo).Field(func(t *storeTodo) *bool { return &t.Done })
+			Column().Children(func() {
+				Text(func() string { return fmt.Sprint(done.Get()) })
+				ForStore(st, func(g group) int { return g.ID }, func(g *Store[group]) {
+					todos := g.Field(func(g *group) *[]storeTodo { return &g.Todos })
+					ForStore(todos, todoID, func(it *Store[storeTodo]) {
+						Text(it.Select(func(t *storeTodo) string { return t.Title }))
+						if it.Peek().ID != 1 {
+							return
+						}
+						done := it.Field(func(t *storeTodo) *bool { return &t.Done })
+						undo = map[string]func(){
+							"row":    func() { g.Update(func(g *group) { g.Todos[0].Done = false }) },
+							"field":  func() { done.Set(false) },
+							"nested": func() { it.Update(func(t *storeTodo) { t.Done = false }) },
+						}[how]
+					})
+				})
+				Button("Move").OnClick(func() {
+					st.Update(func(l *[]group) { todo(l).Done = true; slices.Reverse(*l) })
+					undo()
+				})
+			})
+		}, 300, 200)
+		if err := tt.Click("Move"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if got := tt.Texts(); !slices.Equal(got, []string{"false", "b", "a", "Move"}) {
+			t.Errorf("%s: put back: texts %q", how, got)
+		}
+		st.Update(func(l *[]group) { todo(l).Done = true })
+		tt.Frame()
+		if got := tt.Texts(); !slices.Equal(got, []string{"true", "b", "a", "Move"}) {
+			t.Errorf("%s: done again: texts %q", how, got)
+		}
+		if n := len(tt.StoreWrites()); n != 0 {
+			t.Errorf("%s: reported %v", how, tt.StoreWrites())
+		}
+	}
+}
+
+// Rows of keys not equal to themselves, one of which adds an item as it is
+// made, are made once each.
+func TestStoreRowOfNaNAddsAsItIsMade(t *testing.T) {
+	st := NewStore([]int{1})
+	var made []int
+	tt := NewTester(func() {
+		Column().Children(func() {
+			ForStore(st, func(int) float64 { return math.NaN() }, func(it *Store[int]) {
+				made = append(made, it.Peek())
+				Text(it.Select(func(n *int) string { return fmt.Sprint(*n) }))
+				Watch(it.Get, func(n, _ int) {
+					if n < 3 {
+						st.Update(func(l *[]int) { *l = append(*l, n+1) })
+					}
+				})
+			})
+		})
+	}, 300, 200)
+	if got := tt.Texts(); !slices.Equal(got, []string{"1", "2", "3"}) || !slices.Equal(made, []int{1, 2, 3}) {
+		t.Errorf("texts %q, made %v, the store holds %v", got, made, st.Peek())
+	}
+}
+
+// While rows are being placed, rows not yet kept in that pass still hold
+// what they were told before the outer Update: a new row putting one back
+// still wakes its other readers, and neither that nor an Update of the list
+// itself reports an outside write.
+func TestStoreRowUpdatesWhilePlacing(t *testing.T) {
+	t.Run("row puts another back", func(t *testing.T) {
+		st := NewStore([]storeTodo{{1, "a", false}, {2, "b", false}})
+		var row2 *Store[storeTodo]
+		find2 := func(l *[]storeTodo) *storeTodo {
+			return &(*l)[slices.IndexFunc(*l, func(t storeTodo) bool { return t.ID == 2 })]
+		}
+		tt := NewTester(func() {
+			done2 := st.Field(find2).Field(func(t *storeTodo) *bool { return &t.Done })
+			Column().Children(func() {
+				Text(func() string { return fmt.Sprint(done2.Get()) })
+				ForStore(st, todoID, func(it *Store[storeTodo]) {
+					Text(it.Select(func(t *storeTodo) string { return t.Title }))
+					switch it.Peek().ID {
+					case 2:
+						row2 = it
+					case 3:
+						Watch(func() int { return st.Get()[0].ID }, func(int, int) {
+							row2.Update(func(t *storeTodo) { t.Done = false })
+						})
+					}
+				})
+			})
+		}, 300, 200)
+		st.Update(func(l *[]storeTodo) {
+			(*l)[1].Done = true
+			*l = slices.Insert(*l, 0, storeTodo{3, "c", false})
+		})
+		tt.Frame()
+		if got := tt.Texts(); !slices.Equal(got, []string{"false", "c", "a", "b"}) {
+			t.Errorf("put back: texts %q", got)
+		}
+		st.Update(func(l *[]storeTodo) { find2(l).Done = true })
+		tt.Frame()
+		if got := tt.Texts(); !slices.Equal(got, []string{"true", "c", "a", "b"}) {
+			t.Errorf("done again: texts %q", got)
+		}
+		if n := len(tt.StoreWrites()); n != 0 {
+			t.Errorf("reported %v", tt.StoreWrites())
+		}
+	})
+
+	t.Run("row updates list", func(t *testing.T) {
+		st := NewStore([]storeTodo{{1, "a", false}, {2, "b", false}})
+		tt := NewTester(func() {
+			Column().Children(func() {
+				ForStore(st, todoID, func(it *Store[storeTodo]) {
+					Text(it.Select(func(t *storeTodo) string { return t.Title }))
+					if it.Peek().ID != 3 {
+						return
+					}
+					Watch(it.Select(func(t *storeTodo) bool { return t.Done }).Get, func(done, _ bool) {
+						if done {
+							st.Update(func(l *[]storeTodo) {
+								*l = slices.DeleteFunc(*l, func(t storeTodo) bool { return t.ID == 3 })
+							})
+						}
+					})
+				})
+			})
+		}, 300, 200)
+		st.Update(func(l *[]storeTodo) {
+			(*l)[1].Title = "B"
+			*l = slices.Insert(*l, 0, storeTodo{3, "done", true})
+		})
+		tt.Frame()
+		if got := tt.Texts(); !slices.Equal(got, []string{"a", "B"}) {
+			t.Errorf("texts %q", got)
+		}
+		if n := len(tt.StoreWrites()); n != 0 {
+			t.Errorf("reported %v", tt.StoreWrites())
+		}
+	})
 }

@@ -149,3 +149,37 @@ func TestFramePoolReuse(t *testing.T) {
 		t.Errorf("%d buffers once closed, want the one GTK holds", len(p.mem))
 	}
 }
+
+// TestFramePoolStaleSpare checks that a spare left over as GTK held one
+// more frame once, as when two frames come before it draws, is freed while
+// the window keeps drawing, which takes the newest spare each frame and
+// never that one, without waiting for Idle (#4211).
+func TestFramePoolStaleSpare(t *testing.T) {
+	const width, height = 64, 48
+	p := newTestPool()
+	pix := make([]byte, width*4*height)
+	damage := []image.Rectangle{image.Rect(0, 0, 1, 1)}
+	shown := p.present(pix, width*4, width, height, nil)
+	// Two frames before GTK draws: it holds three, then lets go of two.
+	a := p.present(pix, width*4, width, height, damage)
+	b := p.present(pix, width*4, width, height, damage)
+	releaseFrame(shown.key)
+	releaseFrame(a.key)
+	shown = b
+	if len(p.mem) != 3 {
+		t.Fatalf("%d buffers, want 3: the frame shown and two spares", len(p.mem))
+	}
+	for frame := range spareAge + 2 {
+		b := p.present(pix, width*4, width, height, damage)
+		releaseFrame(shown.key)
+		shown = b
+		if frame < spareAge-2 && len(p.mem) != 3 {
+			t.Fatalf("frame %d: %d buffers, want the spare kept for a while", frame, len(p.mem))
+		}
+	}
+	if len(p.mem) != 2 {
+		t.Errorf("%d buffers after %d frames, want 2: the frame shown and one spare", len(p.mem), spareAge+2)
+	}
+	releaseFrame(shown.key)
+	p.close()
+}

@@ -68,10 +68,11 @@ type Differ struct {
 	// (diffKept), which needs none of them. raw and rawNext are where the
 	// ops of the last scene and of the one Diff was given draw, before
 	// the clips around them.
-	frame        uint64
-	count        int
-	stored       bool
-	raw, rawNext []image.Rectangle
+	frame                  uint64
+	count                  int
+	stored                 bool
+	raw, rawNext           []image.Rectangle
+	reshaped, reshapedNext []bool
 	// keptMode tells that Diff compared the scene by its Kept runs: from
 	// holds, for each of its ops, the op of the last scene it is a copy
 	// of, -1 for none, unchanged whether Diff found it as it was, and used
@@ -123,7 +124,7 @@ func (d *Differ) Diff(s *Scene) ([]image.Rectangle, bool) {
 	// the last scene itself, given again (a frame held, as a video's), op
 	// for op in place: the Frame of a scene changes with what it holds.
 	again := s.Frame != 0 && s.Frame == d.frame && len(s.Ops) == d.count
-	d.keptMode = d.valid && s.Frame != 0 && (s.KeptFrom != 0 && s.KeptFrom == d.frame || again) && len(d.raw) == d.count
+	d.keptMode = d.valid && s.Frame != 0 && (s.KeptFrom != 0 && s.KeptFrom == d.frame || again) && len(d.raw) == d.count && len(d.reshaped) == d.count
 	if d.keptMode {
 		d.mapKept(s, again)
 	}
@@ -457,7 +458,12 @@ func (d *Differ) sameGlyphs(ga []Glyph, s *Scene, gb []Glyph, maskRects, colorRe
 	if len(maskRects) == 0 && len(colorRects) == 0 && !d.Wide {
 		_ = ga[len(gb)-1]
 		for k := range gb {
-			if !sameGlyph(&ga[k], &gb[k]) {
+			a, b := &ga[k], &gb[k]
+			if a.X != b.X || a.Y != b.Y || a.W != b.W || a.H != b.H ||
+				a.U != b.U || a.V != b.V || a.UW != b.UW || a.VH != b.VH ||
+				a.Color != b.Color ||
+				a.Colored != b.Colored || a.Subpixel != b.Subpixel || a.Thin != b.Thin || a.Shape != b.Shape ||
+				a.Transform.Set != b.Transform.Set || (a.Transform.Set && a.Transform != b.Transform) {
 				return false
 			}
 		}
@@ -522,8 +528,11 @@ func (d *Differ) opBounds(s *Scene, out []image.Rectangle) []image.Rectangle {
 	nOps := len(s.Ops)
 	d.encloses2 = slices.Grow(d.encloses2[:0], nOps)[:nOps]
 	clear(d.encloses2)
-	d.rawNext = slices.Grow(d.rawNext[:0], nOps)
-	out = slices.Grow(out, nOps)
+	rawNext := slices.Grow(d.rawNext[:0], nOps)[:nOps]
+	reshapedNext := slices.Grow(d.reshapedNext[:0], nOps)[:nOps]
+	out = slices.Grow(out[:0], nOps)[:nOps]
+	keptMode := d.keptMode
+	from, rawPrev, reshapedPrev := d.from, d.raw, d.reshaped
 	dReach := d.Reach
 	reach := func(m Affine) float32 {
 		if m.Set {
@@ -533,103 +542,128 @@ func (d *Differ) opBounds(s *Scene, out []image.Rectangle) []image.Rectangle {
 	}
 	for i := range s.Ops {
 		op := &s.Ops[i]
-		var b image.Rectangle
-		corners := false
-		switch op.Kind {
-		case OpFill, OpImage, OpEffect, OpHole:
-			if !op.Transform.Set {
-				b = outset(op.Rect, dReach)
-			} else {
-				b = outset(op.Transform.Bounds(op.Rect), dReach+3)
-			}
-		case OpShadow:
-			if op.Inset {
-				if !op.Transform.Set {
-					b = outset(op.Cast, dReach)
-				} else {
-					b = outset(op.Transform.Bounds(op.Cast), dReach+3)
-				}
-			} else {
-				e := 1.5*op.Blur + 1
-				box := Rect{X: op.Rect.X - e, Y: op.Rect.Y - e, W: op.Rect.W + 2*e, H: op.Rect.H + 2*e}
-				if !op.Transform.Set {
-					b = outset(box, dReach)
-				} else {
-					b = outset(op.Transform.Bounds(box), dReach+3)
-				}
-			}
-		case OpGlyphs:
-			if d.keptMode && d.from[i] >= 0 {
-				// A copy of an op of the last scene, glyphs and all: its
-				// box is that one's.
-				b = d.raw[d.from[i]]
-				break
-			}
-			// The glyphs without transforms of their own as one box, which
-			// the op's transform maps, the others each.
-			gs := s.Glyphs[op.Start:op.End]
-			if len(gs) > 0 {
-				x0, y0, x1, y1 := float32(math.MaxFloat32), float32(math.MaxFloat32), float32(-math.MaxFloat32), float32(-math.MaxFloat32)
-				hasTransformed := false
-				for gi := range gs {
-					g := &gs[gi]
-					// The GPU's renderers draw the bitmap's own size, at a
-					// whole pixel.
-					w, h := max(g.W, float32(g.UW)), max(g.H, float32(g.VH))
-					if !g.Transform.Set {
-						if g.X < x0 {
-							x0 = g.X
-						}
-						if g.Y < y0 {
-							y0 = g.Y
-						}
-						if gx1 := g.X + w; gx1 > x1 {
-							x1 = gx1
-						}
-						if gy1 := g.Y + h; gy1 > y1 {
-							y1 = gy1
-						}
-						continue
-					}
-					hasTransformed = true
-					m := op.Transform.Mul(g.Transform)
-					b = b.Union(outset(m.Bounds(Rect{X: g.X, Y: g.Y, W: w, H: h}), reach(m)))
-				}
-				if x0 <= x1 {
-					var gb image.Rectangle
-					if op.Transform.Set {
-						gb = outset(op.Transform.Bounds(Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}), dReach+3)
-					} else {
-						gb = outsetEdges(x0, y0, x1, y1, dReach)
-					}
-					if hasTransformed {
-						b = b.Union(gb)
-					} else {
-						b = gb
-					}
-				}
-			}
-		case OpPushClip:
-			// A clip that changes changes everything it cuts.
-			if !op.Transform.Set {
-				b = outset(op.Rect, dReach)
-			} else {
-				b = outset(op.Transform.Bounds(op.Rect), dReach+3)
-			}
-			d.clips = append(d.clips, clip)
-			d.pushes = append(d.pushes, i)
-			clip = clip.Intersect(b)
-			corners = d.corners.Push(op) >= 0
-		case OpPopClip:
+		if op.Kind == OpPopClip {
 			if len(d.clips) > 0 {
 				clip = d.clips[len(d.clips)-1]
 				d.clips = d.clips[:len(d.clips)-1]
 				d.pushes = d.pushes[:len(d.pushes)-1]
 				d.corners.Pop()
 			}
-			d.rawNext = append(d.rawNext, image.Rectangle{})
-			out = append(out, image.Rectangle{})
+			rawNext[i] = image.Rectangle{}
+			reshapedNext[i] = false
+			out[i] = image.Rectangle{}
 			continue
+		}
+		var b image.Rectangle
+		corners := false
+		reshaped := false
+		if keptMode && op.Kind != OpPushClip && from[i] >= 0 {
+			fi := from[i]
+			b = rawPrev[fi]
+			reshaped = reshapedPrev[fi]
+		} else {
+			switch op.Kind {
+			case OpFill, OpImage, OpHole:
+				if !op.Transform.Set {
+					b = outset(op.Rect, dReach)
+				} else {
+					b = outset(op.Transform.Bounds(op.Rect), dReach+3)
+					reshaped = !op.Transform.moves()
+				}
+			case OpEffect:
+				if !op.Transform.Set {
+					b = outset(op.Rect, dReach)
+				} else {
+					b = outset(op.Transform.Bounds(op.Rect), dReach+3)
+				}
+				reshaped = Reshaped(s, op)
+			case OpShadow:
+				if op.Inset {
+					if !op.Transform.Set {
+						b = outset(op.Cast, dReach)
+					} else {
+						b = outset(op.Transform.Bounds(op.Cast), dReach+3)
+						reshaped = !op.Transform.moves()
+					}
+				} else {
+					e := 1.5*op.Blur + 1
+					box := Rect{X: op.Rect.X - e, Y: op.Rect.Y - e, W: op.Rect.W + 2*e, H: op.Rect.H + 2*e}
+					if !op.Transform.Set {
+						b = outset(box, dReach)
+					} else {
+						b = outset(op.Transform.Bounds(box), dReach+3)
+						reshaped = !op.Transform.moves()
+					}
+				}
+			case OpGlyphs:
+				// The glyphs without transforms of their own as one box, which
+				// the op's transform maps, the others each.
+				reshaped = op.Transform.Set && !op.Transform.moves()
+				gs := s.Glyphs[op.Start:op.End]
+				if len(gs) > 0 {
+					x0, y0, x1, y1 := float32(math.MaxFloat32), float32(math.MaxFloat32), float32(-math.MaxFloat32), float32(-math.MaxFloat32)
+					hasTransformed := false
+					for gi := range gs {
+						g := &gs[gi]
+						// The GPU's renderers draw the bitmap's own size, at a
+						// whole pixel.
+						w := g.W
+						if uw := float32(g.UW); uw > w {
+							w = uw
+						}
+						h := g.H
+						if vh := float32(g.VH); vh > h {
+							h = vh
+						}
+						if !g.Transform.Set {
+							if g.X < x0 {
+								x0 = g.X
+							}
+							if g.Y < y0 {
+								y0 = g.Y
+							}
+							if gx1 := g.X + w; gx1 > x1 {
+								x1 = gx1
+							}
+							if gy1 := g.Y + h; gy1 > y1 {
+								y1 = gy1
+							}
+							continue
+						}
+						hasTransformed = true
+						if !reshaped && !g.Transform.moves() {
+							reshaped = true
+						}
+						m := op.Transform.Mul(g.Transform)
+						b = b.Union(outset(m.Bounds(Rect{X: g.X, Y: g.Y, W: w, H: h}), reach(m)))
+					}
+					if x0 <= x1 {
+						var gb image.Rectangle
+						if op.Transform.Set {
+							gb = outset(op.Transform.Bounds(Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}), dReach+3)
+						} else {
+							gb = outsetEdges(x0, y0, x1, y1, dReach)
+						}
+						if hasTransformed {
+							b = b.Union(gb)
+						} else {
+							b = gb
+						}
+					}
+				}
+			case OpPushClip:
+				// A clip that changes changes everything it cuts.
+				if !op.Transform.Set {
+					b = outset(op.Rect, dReach)
+				} else {
+					b = outset(op.Transform.Bounds(op.Rect), dReach+3)
+					reshaped = Reshaped(s, op)
+				}
+				d.clips = append(d.clips, clip)
+				d.pushes = append(d.pushes, i)
+				clip = clip.Intersect(b)
+				corners = d.corners.Push(op) >= 0
+			}
 		}
 		// The GPU's renderers cut what a clip holds with a mask once an op
 		// in it is drawn under a transform that does more than move it
@@ -646,15 +680,18 @@ func (d *Differ) opBounds(s *Scene, out []image.Rectangle) []image.Rectangle {
 			if op.Kind == OpPushClip {
 				j--
 			}
-			if j >= 0 && !d.encloses2[d.pushes[j]] && (corners || Reshaped(s, op)) {
+			if j >= 0 && !d.encloses2[d.pushes[j]] && (corners || reshaped) {
 				for ; j >= 0 && !d.encloses2[d.pushes[j]]; j-- {
 					d.encloses2[d.pushes[j]] = true
 				}
 			}
 		}
-		d.rawNext = append(d.rawNext, b)
-		out = append(out, b.Intersect(clip))
+		rawNext[i] = b
+		reshapedNext[i] = reshaped
+		out[i] = b.Intersect(clip)
 	}
+	d.rawNext = rawNext
+	d.reshapedNext = reshapedNext
 	return out
 }
 
@@ -708,20 +745,62 @@ func (d *Differ) diffKept(s *Scene, maskRects, colorRects []image.Rectangle) []i
 	clear(d.used)
 	d.damage = d.damage[:0]
 	identity := m == d.count
-	for j := range s.Ops {
-		i := d.from[j]
-		ok := i >= 0 && d.next[j] == d.bounds[i] && d.keptSame(s, j, int(i), maskRects, colorRects)
-		d.unchanged[j] = ok
-		if ok {
-			d.used[i] = true
+	usedCount := 0
+	if m > 0 {
+		from, next, bounds, unchanged, used := d.from, d.next, d.bounds, d.unchanged, d.used
+		_ = from[m-1]
+		_ = next[m-1]
+		_ = unchanged[m-1]
+		if len(maskRects) == 0 && len(colorRects) == 0 {
+			ops := s.Ops
+			for j := range ops {
+				i := from[j]
+				ok := i >= 0 && next[j] == bounds[i]
+				if ok {
+					k := ops[j].Kind
+					if k == OpPushClip {
+						if d.encloses[i] != d.encloses2[j] || (ops[j].Image != nil && ops[j].Image.Version() != d.versions[i]) {
+							ok = false
+						}
+					} else if k == OpImage {
+						if ops[j].Image != nil && ops[j].Image.Version() != d.versions[i] {
+							ok = false
+						}
+					}
+				}
+				unchanged[j] = ok
+				if ok {
+					if !used[i] {
+						used[i] = true
+						usedCount++
+					}
+				} else {
+					d.damage = addRect(d.damage, next[j])
+				}
+				identity = identity && ok && int(i) == j
+			}
 		} else {
-			d.damage = addRect(d.damage, d.next[j])
+			for j := range s.Ops {
+				i := from[j]
+				ok := i >= 0 && next[j] == bounds[i] && d.keptSame(s, j, int(i), maskRects, colorRects)
+				unchanged[j] = ok
+				if ok {
+					if !used[i] {
+						used[i] = true
+						usedCount++
+					}
+				} else {
+					d.damage = addRect(d.damage, next[j])
+				}
+				identity = identity && ok && int(i) == j
+			}
 		}
-		identity = identity && ok && int(i) == j
 	}
-	for i, u := range d.used {
-		if !u {
-			d.damage = addRect(d.damage, d.bounds[i])
+	if usedCount < d.count {
+		for i, u := range d.used {
+			if !u {
+				d.damage = addRect(d.damage, d.bounds[i])
+			}
 		}
 	}
 	if identity {
@@ -800,6 +879,7 @@ func (d *Differ) Remember(s *Scene) {
 	d.clear, d.text = s.Clear, s.Text
 	d.frame, d.count = s.Frame, len(s.Ops)
 	d.raw, d.rawNext = d.rawNext, d.raw
+	d.reshaped, d.reshapedNext = d.reshapedNext, d.reshaped
 	// A scene painted from the last one (KeptFrom) is followed by one
 	// painted from it, as a window paints, which is compared by its Kept
 	// runs: no op of it needs keeping, but where they draw (bounds, raw),
@@ -864,13 +944,18 @@ func (d *Differ) Remember(s *Scene) {
 
 // rememberVersions keeps the versions of the images of the ops of s.
 func (d *Differ) rememberVersions(s *Scene) {
-	d.versions = d.versions[:0]
+	n := len(s.Ops)
+	if cap(d.versions) < n {
+		d.versions = make([]uint64, n)
+	}
+	v := d.versions[:n]
+	d.versions = v
 	for i := range s.Ops {
-		v := uint64(0)
 		if img := s.Ops[i].Image; img != nil {
-			v = img.Version()
+			v[i] = img.Version()
+		} else {
+			v[i] = 0
 		}
-		d.versions = append(d.versions, v)
 	}
 }
 

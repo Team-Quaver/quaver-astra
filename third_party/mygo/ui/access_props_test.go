@@ -255,7 +255,7 @@ func TestRoleNone(t *testing.T) {
 	if _, ok := tt.AccessNamed("Layout"); ok {
 		t.Error("the element of RoleNone is read")
 	}
-	tree := tt.Access()
+	tree := tt.accessTree()
 	var list, apple int = -1, -1
 	for i, n := range tree.Nodes {
 		switch n.Label {

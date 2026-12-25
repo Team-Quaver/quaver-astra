@@ -35,8 +35,8 @@
 package netproxy
 
 import (
-	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -131,6 +131,7 @@ type cacheEntry struct {
 // cached returns the system's proxy for scheme and host (with its port),
 // asking the system when the last answer is older than ttl.
 func cached(scheme, host string) *url.URL {
+	scheme = strings.ToLower(scheme)
 	key := scheme + "://" + host
 	t := now()
 	cache.Lock()
@@ -153,10 +154,10 @@ func cached(scheme, host string) *url.URL {
 }
 
 func isLoopback(host string) bool {
-	host = strings.ToLower(host)
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
 		return true
 	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.WithZone("").Unmap().IsLoopback()
 }

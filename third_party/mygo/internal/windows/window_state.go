@@ -34,7 +34,7 @@ func pixelRect(r rect) platform.Rect {
 
 // restoreStateBounds places a window of size, in DIPs, at saved, in
 // pixels, if enough of it shows on a display to reach it, as displayOf
-// decides in the core. Its size is in the scale of the display with the
+// decides in the core, fitted to that display's work area. Its size is in the scale of the display with the
 // most of saved, whose scale Windows gives a window across displays.
 func restoreStateBounds(saved platform.Rect, size platform.Size, displays []screenDisplay) (platform.Rect, bool) {
 	if saved.Width <= 0 || saved.Height <= 0 || size.Width <= 0 || size.Height <= 0 {
@@ -52,13 +52,26 @@ func restoreStateBounds(saved platform.Rect, size platform.Size, displays []scre
 	}
 	dpi := displays[target].dpi
 	r := platform.Rect{X: saved.X, Y: saved.Y, Width: int(toPx(size.Width, dpi)), Height: int(toPx(size.Height, dpi))}
-	for _, d := range displays {
+	// The state's pixels are where the window was: the display may have
+	// shrunk, or its taskbar grown, since it was saved, so its top edge
+	// may be above the work area now, where the title bar is out of
+	// reach. Fit it to the work area of the display with the most of it,
+	// among those it reaches, as the core fits DIPs (displayOf).
+	fit, largest := -1, int64(-1)
+	for i, d := range displays {
 		w, h := stateOverlap(r, d.work)
-		if w >= int(toPx(min(100, size.Width), d.dpi)) && h >= int(toPx(min(50, size.Height), d.dpi)) {
-			return r, true
+		if w < int(toPx(min(100, size.Width), d.dpi)) || h < int(toPx(min(50, size.Height), d.dpi)) {
+			continue
+		}
+		if area := int64(w) * int64(h); area > largest {
+			fit, largest = i, area
 		}
 	}
-	return platform.Rect{}, false
+	if fit < 0 {
+		return platform.Rect{}, false
+	}
+	d := displays[fit]
+	return platform.FitWindow(r, d.work, int(toPx(min(100, size.Width), d.dpi)), int(toPx(min(50, size.Height), d.dpi))), true
 }
 
 func stateOverlap(a, b platform.Rect) (int, int) {

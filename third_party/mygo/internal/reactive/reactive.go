@@ -271,6 +271,21 @@ func CheckWrite() {
 	}
 }
 
+// UsedOffMain, when set, is called as a signal, memo, async, set or store
+// is written, or read with Get outside any memo or effect, or a memo read
+// with Peek, which may compute it. It reports whether that is on another
+// goroutine than the main one, and tells of it then: the graph is the main
+// one's, unguarded, and what another does to it breaks it, to panic later
+// in a use that did nothing wrong. A read while a memo or effect runs, the
+// hot path, is not asked about: a goroutine that keeps reading meets the
+// other sooner or later. ui sets it in development builds.
+var UsedOffMain func(write bool) bool
+
+// offMain asks UsedOffMain about a use of the graph.
+func offMain(write bool) bool {
+	return DisposedMemoDiagnostics && UsedOffMain != nil && UsedOffMain(write)
+}
+
 // Tracking reports whether a memo or effect is running whose reads it
 // follows: a getter that reads a signal for them alone, and is read as a
 // snapshot elsewhere, reads it only then, which reports no untracked read.
@@ -280,6 +295,9 @@ func Tracking() bool { return rt.observer != nil }
 func track(src *node) {
 	obs := rt.observer
 	if obs == nil {
+		if offMain(false) {
+			return
+		}
 		if (rt.owner != nil || rt.ownerNode != nil) && !rt.untracked && UntrackedRead != nil {
 			UntrackedRead()
 		}
@@ -566,6 +584,7 @@ func refreshCaught(m *node) {
 
 // changed is called after a signal's value changed.
 func changed(src *node) {
+	offMain(true)
 	src.version++
 	rt.epoch++
 	for l := src.subs; l != nil; l = l.nextSub {

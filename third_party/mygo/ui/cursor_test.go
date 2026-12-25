@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/egoist/mygo/style"
@@ -90,6 +91,65 @@ func TestCursorOwnInsideTextInputClient(t *testing.T) {
 	} {
 		if tt.MoveTo(want.at); tt.Cursor() != want.cursor {
 			t.Errorf("over %s: %v, want %v", want.name, tt.Cursor(), want.cursor)
+		}
+	}
+}
+
+// Disabled text inputs show the default arrow cursor rather than an
+// I-beam, both when disabled directly and through a disabled ancestor,
+// and update immediately if Disabled toggles while the pointer rests
+// over them.
+func TestDisabledTextInputCursor(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		build func() Element
+	}{
+		{"TextInput", func() Element { return TextInput(NewSignal("hi")).Style(style.Width(120), style.Height(30)) }},
+		{"TextArea", func() Element { return TextArea(NewSignal("hi")).Style(style.Width(120), style.Height(40)) }},
+		{"TextInputBase", func() Element { return TextInputBase(NewSignal("hi")).Style(style.Width(120), style.Height(30)) }},
+		{"TextAreaBase", func() Element { return TextAreaBase(NewSignal("hi")).Style(style.Width(120), style.Height(40)) }},
+		{"OneTimeCodeInput", func() Element { return OneTimeCodeInput(NewSignal("")).Element }},
+		{"TokenField", func() Element {
+			return TokenField(NewSignalFunc([]string{"a"}, slices.Equal[[]string]), []string(nil)).Style(style.Width(160))
+		}},
+	} {
+		for _, onParent := range []bool{false, true} {
+			mode := "direct"
+			if onParent {
+				mode = "ancestor"
+			}
+			t.Run(tc.name+"/"+mode, func(t *testing.T) {
+				dis := NewSignal(false)
+				var target Element
+				tt := NewTester(func() {
+					row := Column().Style(style.Padding(10), style.Align(style.Start))
+					if onParent {
+						row.Disabled(dis)
+					}
+					row.Children(func() {
+						target = tc.build()
+						if !onParent {
+							target.Disabled(dis)
+						}
+					})
+				}, 300, 120)
+				r := target.Bounds()
+				center := Point{X: r.X + r.W/2, Y: r.Y + r.H/2}
+				tt.MoveTo(center)
+				if got := tt.Cursor(); got != style.CursorText {
+					t.Fatalf("enabled cursor = %v, want CursorText", got)
+				}
+				dis.Set(true)
+				tt.Frame()
+				if got := tt.Cursor(); got != style.CursorDefault {
+					t.Fatalf("disabled cursor while resting = %v, want CursorDefault", got)
+				}
+				dis.Set(false)
+				tt.Frame()
+				if got := tt.Cursor(); got != style.CursorText {
+					t.Fatalf("re-enabled cursor = %v, want CursorText", got)
+				}
+			})
 		}
 	}
 }

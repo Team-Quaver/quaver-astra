@@ -149,6 +149,32 @@ func TestFillRadialGradient(t *testing.T) {
 	}
 }
 
+// FillRadialGradientRadii clips a radial gradient to each corner's own
+// radius, from the top-left clockwise.
+func TestFillRadialGradientRadii(t *testing.T) {
+	tt := NewTester(func() {
+		Box().Style(style.Width(100), style.Height(100), style.Background(gWhite)).Draw(func(p *Painter, r Rect) {
+			p.FillRadialGradientRadii(Rect{X: 10, Y: 10, W: 80, H: 80}, RadialGradient{
+				Stops: []GradientStop{{gRed, 0}, {gRed, 1}},
+			}, [4]float32{40, 0, 40, 0})
+		})
+	}, 100, 100)
+	img := tt.Image()
+	for _, c := range []struct {
+		x, y int
+		want [4]uint8
+	}{
+		{12, 12, [4]uint8{255, 255, 255, 255}},
+		{88, 12, [4]uint8{255, 0, 0, 255}},
+		{88, 88, [4]uint8{255, 255, 255, 255}},
+		{12, 88, [4]uint8{255, 0, 0, 255}},
+	} {
+		if got := rgba(img, c.x, c.y); got != c.want {
+			t.Errorf("at (%d, %d) = %v, want %v", c.x, c.y, got, c.want)
+		}
+	}
+}
+
 // A linear gradient with stops shows each where it lies along the line,
 // as an element's background and as the painter's.
 func TestLinearGradientStops(t *testing.T) {

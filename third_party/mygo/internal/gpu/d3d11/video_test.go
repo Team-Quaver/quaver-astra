@@ -265,3 +265,36 @@ func newSharedTexture(t *testing.T, dev, ctx uintptr, w, h int, pix []byte) uint
 	}
 	return handle
 }
+
+func TestNV12TextureLimit(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	r, err := New(hiddenWindow(t, 64, 48))
+	if err != nil {
+		t.Skip(err)
+	}
+	defer r.Release()
+	r.maxTexture = 32
+	for _, tc := range []struct {
+		w, h         int
+		wantW, wantH int
+		wantPlanes   bool
+	}{
+		{16, 12, 16, 12, true},
+		{32, 32, 32, 32, true},
+		{64, 24, 32, 12, false},
+		{24, 64, 12, 32, false},
+	} {
+		img := gputest.NV12Frame(tc.w, tc.h, scene.BT709)
+		if r.imageView(img) == 0 {
+			t.Errorf("no view for %dx%d", tc.w, tc.h)
+			continue
+		}
+		got := r.images[img.ID()]
+		planes := r.chromaView(img) != 0
+		if got.w != tc.wantW || got.h != tc.wantH || planes != tc.wantPlanes {
+			t.Errorf("%dx%d: got %dx%d, NV12 planes %v, want %dx%d, NV12 planes %v",
+				tc.w, tc.h, got.w, got.h, planes, tc.wantW, tc.wantH, tc.wantPlanes)
+		}
+	}
+}

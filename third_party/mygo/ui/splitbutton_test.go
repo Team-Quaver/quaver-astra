@@ -124,7 +124,7 @@ func TestSplitButtonKeys(t *testing.T) {
 func TestSplitButtonAccess(t *testing.T) {
 	a := newSplitApp(true)
 	tt := NewTester(a.view, 400, 300)
-	acc := tt.Access()
+	acc := tt.accessTree()
 	g := accessNode(t, acc, platform.RoleGroup, "Saving")
 	b := accessNode(t, acc, platform.RoleButton, "Save")
 	m := accessNode(t, acc, platform.RoleMenuButton, "More options")
@@ -135,7 +135,7 @@ func TestSplitButtonAccess(t *testing.T) {
 		t.Error("expanded before its menu shows")
 	}
 	tt.Click("More options")
-	if m := accessNode(t, tt.Access(), platform.RoleMenuButton, "More options"); m.States&platform.AccessExpanded == 0 {
+	if m := accessNode(t, tt.accessTree(), platform.RoleMenuButton, "More options"); m.States&platform.AccessExpanded == 0 {
 		t.Errorf("not expanded while its menu shows: %+v", m)
 	}
 	// The drawn menu opens from Alt+Down on Save, and Escape gives the
@@ -170,7 +170,7 @@ func TestSplitButtonDisabled(t *testing.T) {
 	if a.saved != 0 || len(tt.Menu()) != 0 {
 		t.Fatalf("disabled: saved %d, menu %q", a.saved, tt.Menu())
 	}
-	acc := tt.Access()
+	acc := tt.accessTree()
 	for _, name := range []string{"Save", "More options"} {
 		for _, n := range acc.Nodes {
 			if n.Label == name && n.States&platform.AccessDisabled == 0 {
@@ -246,7 +246,7 @@ func TestSplitButtonMenuBase(t *testing.T) {
 			Button("After")
 		})
 	}, 400, 300)
-	n := accessNode(t, tt.Access(), platform.RoleMenuButton, "More options")
+	n := accessNode(t, tt.accessTree(), platform.RoleMenuButton, "More options")
 	if n.States&platform.AccessExpanded != 0 {
 		t.Fatal("the arrow is expanded before its menu shows")
 	}
@@ -260,7 +260,7 @@ func TestSplitButtonMenuBase(t *testing.T) {
 	if r := tt.e.style(menu.p.panel).Radius; r != 10 {
 		t.Errorf("the app's panel style is %v", r)
 	}
-	n = accessNode(t, tt.Access(), platform.RoleMenuButton, "More options")
+	n = accessNode(t, tt.accessTree(), platform.RoleMenuButton, "More options")
 	if n.States&platform.AccessExpanded == 0 {
 		t.Error("the arrow is not expanded while its menu shows")
 	}

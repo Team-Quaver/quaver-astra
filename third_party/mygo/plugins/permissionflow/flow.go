@@ -1,6 +1,7 @@
 package permissionflow
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 
@@ -10,8 +11,9 @@ import (
 // The parts of the systems' implementations that are plain computation,
 // here so that every platform tests them.
 
-// macAnchors are the anchors of System Settings' Privacy & Security pages,
-// which open with x-apple.systempreferences:com.apple.preference.security?anchor.
+const privacySettingsID = "com.apple.settings.PrivacySecurity.extension"
+
+// macAnchors are the anchors in Privacy & Security in System Settings.
 var macAnchors = map[Permission]string{
 	Accessibility:   "Privacy_Accessibility",
 	ScreenRecording: "Privacy_ScreenCapture",
@@ -27,19 +29,35 @@ var macAnchors = map[Permission]string{
 	MediaAppleMusic: "Privacy_Media",
 }
 
-func macSettingsURL(p Permission) string {
-	return "x-apple.systempreferences:com.apple.preference.security?" + macAnchors[p]
+func openMacSettings(p Permission, major, minor int, open func(string) bool) error {
+	const scheme = "x-apple.systempreferences:"
+	var url string
+	if p == FullDiskAccess && macOS273OrLater(major, minor) {
+		// Since 27.3 the old deep link no longer opens Full Disk Access.
+		// The Privacy & Security extension can still scroll to its row.
+		// If it rejects the hint, open the pane without it.
+		url = scheme + privacySettingsID
+		if open(url + "?" + macAnchors[p]) {
+			return nil
+		}
+	} else {
+		url = scheme + "com.apple.preference.security?" + macAnchors[p]
+	}
+	if !open(url) {
+		return fmt.Errorf("permissionflow: System Settings didn't open %s", url)
+	}
+	return nil
 }
 
-// macDraggable reports whether the list of p's page in System Settings
-// takes apps dragged into it. The others list the apps that asked, with
-// the system's prompt (see Request).
-func macDraggable(p Permission) bool {
+// macCanAdd reports whether p's page lets the user add apps, by
+// dragging or with +. The others only list the apps that asked.
+func macCanAdd(p Permission) bool {
 	switch p {
-	case Microphone, Camera, Calendars, Reminders:
-		return false
+	case Accessibility, ScreenRecording, InputMonitoring, FullDiskAccess,
+		AppManagement, DeveloperTools, Bluetooth, MediaAppleMusic:
+		return true
 	}
-	return true
+	return false
 }
 
 // windowsCapabilities are the capabilities of Windows' consent store
@@ -185,27 +203,46 @@ func screenOf(r rect, screens []rect) rect {
 	return best
 }
 
-// A settingsWindow is what the window server says of a window of System
-// Settings: its bounds in its coordinates, its layer and its alpha.
+// A settingsWindow holds only window server metadata, never a title or
+// the contents of a window. A sheet may belong to a system helper.
 type settingsWindow struct {
+	id     int
 	bounds rect
 	layer  int
 	alpha  float64
+	owner  settingsOwner
 }
 
-// mainSettingsWindow picks System Settings' window among its windows: the
-// largest one of the normal layer that shows, as PermissionFlow does,
-// leaving out its small helper windows.
-func mainSettingsWindow(windows []settingsWindow) (rect, bool) {
-	var best rect
-	found := false
-	for _, w := range windows {
-		if w.layer != 0 || w.alpha <= 0 || w.bounds.W <= 320 || w.bounds.H <= 240 {
+type settingsOwner int
+
+const (
+	settingsApp settingsOwner = iota
+	privacyExtension
+	filePanel
+	authPanel
+	otherApp
+)
+
+// A system helper can take over an open guide but can't open one.
+// Keep the drag source visible until AppKit reports the result.
+func (front settingsOwner) track(steps, shown, dragging bool) bool {
+	return front == settingsApp || dragging || steps && shown && front != otherApp
+}
+
+// Keep following the same window once found. A sheet can be larger
+// than its parent, even on the same layer.
+func mainSettingsWindow(windows []settingsWindow, previous int) int {
+	best := -1
+	for i, w := range windows {
+		if w.owner != settingsApp || w.layer != 0 || w.alpha <= 0 || w.bounds.W <= 320 || w.bounds.H <= 240 {
 			continue
 		}
-		if !found || w.bounds.W*w.bounds.H > best.W*best.H {
-			best, found = w.bounds, true
+		if previous != 0 && w.id == previous {
+			return i
+		}
+		if best == -1 || w.bounds.W*w.bounds.H > windows[best].bounds.W*windows[best].bounds.H {
+			best = i
 		}
 	}
-	return best, found
+	return best
 }

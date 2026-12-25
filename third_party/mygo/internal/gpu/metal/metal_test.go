@@ -631,12 +631,12 @@ func TestRingSplitDrawsTheSamePixels(t *testing.T) {
 		for _, c := range gputest.RingCases() {
 			r.b.NoRingSplit = false
 			split := renderRaw(t, r, c.Scene, wide)
-			instances := len(r.b.Instances)
+			shaded := ringShaded(&r.b)
 			r.b.NoRingSplit = true
 			whole := renderRaw(t, r, c.Scene, wide)
-			// Split, a ring is more pieces, or none where it shows nothing.
-			if c.Split && instances == len(r.b.Instances) {
-				t.Errorf("%s wide=%v: the split drew %d instances, as whole", c.Name, wide, instances)
+			// Split, a ring leaves fewer pixels to shade.
+			if c.Split && shaded >= ringShaded(&r.b) {
+				t.Errorf("%s wide=%v: the split shades %d px, whole %d", c.Name, wide, shaded, ringShaded(&r.b))
 			}
 			if d := differing(split, whole); d != 0 {
 				t.Errorf("%s wide=%v: %d bytes differ between split and whole", c.Name, wide, d)
@@ -647,6 +647,20 @@ func TestRingSplitDrawsTheSamePixels(t *testing.T) {
 		}
 	}
 	r.b.NoRingSplit = false
+}
+
+// ringShaded returns the area, in pixels, of the scissor rectangles of the
+// border-only fills with a solid color that b built, once for each.
+func ringShaded(b *gpu.Builder) (area int64) {
+	for _, bt := range b.Batches {
+		sc := bt.Scissor
+		for _, in := range b.Instances[bt.Start : bt.Start+bt.Count] {
+			if in.Params[0] == 0 && in.Params[2] == 0 && in.Color[3] == 0 && scene.HasBorder(in.UV) && !sc.Empty() {
+				area += int64(sc.Right-sc.Left) * int64(sc.Bottom-sc.Top)
+			}
+		}
+	}
+	return area
 }
 
 // TestOpaqueCoreDrawsTheSamePixels draws fills as opaque cores, drawn without

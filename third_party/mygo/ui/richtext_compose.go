@@ -241,6 +241,54 @@ func (ic inlineCode) runRect(id nodeID) Rect {
 	return linkBox(lay, box, l, top, start, end, false)
 }
 
+func (ic inlineCode) focusRun(id nodeID, options []FocusOptions) {
+	e := ic.e
+	p := e.paraOf(e.n(id).parent)
+	if p == 0 || !e.runShown(id) || e.disabledIn(id, 0) || !e.shown(p) || e.inert(p) {
+		return
+	}
+	if e.heldIn(p) {
+		e.focusAfter = &heldFocus{Element{c: e.ctx, id: id, gen: e.n(id).gen}, e.n(id).gen, options}
+		return
+	}
+	tn := e.textNode(p)
+	if tn.stale {
+		tn.compose()
+	}
+	k := -1
+	for i, r := range tn.runs {
+		if r == id && tn.isLink(i) {
+			k = i
+			break
+		}
+	}
+	if k < 0 {
+		return
+	}
+	moved := e.focused != p || tn.fl != k
+	e.setFocus(p, e.focusVisible || len(options) > 0 && options[0].FocusVisible)
+	if e.focused != p {
+		return
+	}
+	tn.focusLink(k)
+	if moved && e.pressed == 0 && (len(options) == 0 || !options[0].PreventScroll) {
+		e.revealFocus = true
+		e.wake()
+	}
+}
+
+func (ic inlineCode) focusedRun(p nodeID) nodeID {
+	x := ic.e.ext[p]
+	if x == nil {
+		return 0
+	}
+	tn, ok := x.widget.(*textNode)
+	if !ok || !tn.links || tn.fl < 0 || tn.fl >= len(tn.runs) {
+		return 0
+	}
+	return tn.runs[tn.fl]
+}
+
 // runShown reports whether id is a run of a RichText that shows: in its
 // paragraph's words, not hidden by the app.
 func (e *engine) runShown(id nodeID) bool {

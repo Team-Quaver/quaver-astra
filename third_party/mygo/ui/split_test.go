@@ -3,7 +3,11 @@ package ui
 import (
 	"fmt"
 	"testing"
+	"testing/fstest"
 
+	"github.com/egoist/mygo/i18n"
+	"github.com/egoist/mygo/internal/i18nlink"
+	"github.com/egoist/mygo/internal/l10n"
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/style"
 )
@@ -80,7 +84,7 @@ func TestSplit(t *testing.T) {
 	if a, _ := splitPanes(t, tt); a.W != 200 {
 		t.Errorf("wide again: %v", a)
 	}
-	n := accessNode(t, tt.Access(), platform.RoleSplitter, "Divider")
+	n := accessNode(t, tt.accessTree(), platform.RoleSplitter, "Divider")
 	if n.Now != 200 || n.Min != 40 || n.Max != 459 {
 		t.Errorf("the divider for assistive technology: %+v", n)
 	}
@@ -155,13 +159,13 @@ func TestSplitAccessRangeFollowsRoom(t *testing.T) {
 	}, 500, 300)
 	tt.UseScreenReader()
 	tt.Frame()
-	n := accessNode(t, tt.Access(), platform.RoleSplitter, "Divider")
+	n := accessNode(t, tt.accessTree(), platform.RoleSplitter, "Divider")
 	if n.Now != 200 || n.Min != 40 || n.Max != 459 {
 		t.Errorf("first frame: %+v", n)
 	}
 	tt.Resize(150, 300)
 	tt.Frame()
-	n = accessNode(t, tt.Access(), platform.RoleSplitter, "Divider")
+	n = accessNode(t, tt.accessTree(), platform.RoleSplitter, "Divider")
 	if n.Now != 109 || n.Min != 40 || n.Max != 109 {
 		t.Errorf("narrow: %+v", n)
 	}
@@ -229,5 +233,162 @@ func TestSplitTouchInDraggable(t *testing.T) {
 		if size.Peek() != 100 || off.Peek().Y <= 0 {
 			t.Errorf("divider %v, draggable %v, want divider 100 and draggable moved down", size.Peek(), off.Peek())
 		}
+	})
+}
+
+// The divider defaults to the localized word "Divider" in the window's
+// language, updating in place as the language changes and honoring a
+// registered catalog's "mygo.divider" override.
+func TestSplitDividerLabelLocalized(t *testing.T) {
+	made := 0
+	tt := NewTester(func() {
+		made++
+		pane := func() { Box().Style(style.Width(style.Fill), style.Height(style.Fill)) }
+		Split(NewSignal[float32](120), pane, pane).Style(style.Width(style.Fill), style.Height(style.Fill))
+	}, 400, 200)
+	t.Cleanup(func() { tt.SetLocale("") })
+
+	accessNode(t, accessOn(tt), RoleSplitter, "Divider")
+	for _, lang := range []string{"ja", "zh-Hans", "zh-Hant"} {
+		tt.SetLocale(lang)
+		want := l10n.In(lang).Divider()
+		if want == "Divider" {
+			t.Fatalf("expected localized divider for %s", lang)
+		}
+		tree := accessOn(tt)
+		accessNode(t, tree, RoleSplitter, want)
+		if _, ok := tt.AccessByRole(RoleSplitter, "Divider"); ok {
+			t.Errorf("in %s, divider still named Divider", lang)
+		}
+	}
+	tt.SetLocale("")
+	accessNode(t, accessOn(tt), RoleSplitter, "Divider")
+	if made != 1 {
+		t.Errorf("view remade %d times on locale switches, want 1", made)
+	}
+
+	cat, err := i18n.NewCatalog(fstest.MapFS{
+		"en.json": {Data: []byte(`{"mygo.divider": "Pane divider"}`)},
+	}, "en")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wasTranslated := i18nlink.Translated.Load()
+	i18n.Register(cat)
+	t.Cleanup(func() {
+		i18n.Unregister(cat)
+		i18nlink.Translated.Store(wasTranslated)
+	})
+	tt.SetLocale("en")
+	accessNode(t, accessOn(tt), RoleSplitter, "Pane divider")
+}
+
+// SplitElement.Label names the split's divider (static or reactive),
+// keeps its name across locale switches, and works with all split
+// constructors.
+func TestSplitDividerLabelCustom(t *testing.T) {
+	t.Run("static and chaining", func(t *testing.T) {
+		size := NewSignal[float32](120)
+		tt := NewTester(func() {
+			pane := func() { Box().Style(style.Width(style.Fill), style.Height(style.Fill)) }
+			Split(size, pane, pane).
+				Label("Sidebar width").
+				Limits(SplitLimits{FirstMin: 80, FirstMax: 300}).
+				Style(style.Width(style.Fill), style.Height(style.Fill))
+		}, 400, 200)
+		t.Cleanup(func() { tt.SetLocale("") })
+
+		tree := accessOn(tt)
+		accessNode(t, tree, RoleSplitter, "Sidebar width")
+		var named int
+		for _, n := range tree.Nodes {
+			if n.Label == "Sidebar width" {
+				named++
+			}
+		}
+		if named != 1 {
+			t.Errorf("got %d nodes named Sidebar width, want 1 (the splitter alone)", named)
+		}
+		if _, ok := tt.AccessByRole(RoleSplitter, "Divider"); ok {
+			t.Error("default Divider label still present")
+		}
+		if err := tt.Focus("Sidebar width"); err != nil {
+			t.Fatalf("focus divider by custom label: %v", err)
+		}
+		tt.Key(0, KeyRight)
+		if size.Peek() != 130 {
+			t.Errorf("after Right: size = %v, want 130", size.Peek())
+		}
+		// Switching locale must not overwrite the app's label.
+		tt.SetLocale("zh-Hans")
+		accessNode(t, accessOn(tt), RoleSplitter, "Sidebar width")
+		if _, ok := tt.AccessByRole(RoleSplitter, l10n.In("zh-Hans").Divider()); ok {
+			t.Error("locale switch overwrote custom divider label")
+		}
+	})
+
+	t.Run("reactive and last call wins", func(t *testing.T) {
+		name := NewSignal("Editor split")
+		tt := NewTester(func() {
+			pane := func() { Box().Style(style.Width(style.Fill), style.Height(style.Fill)) }
+			SplitVertical(NewSignal[float32](100), pane, pane).
+				Label("Ignored").
+				Label(name).
+				Style(style.Width(style.Fill), style.Height(style.Fill))
+		}, 400, 300)
+		accessNode(t, accessOn(tt), RoleSplitter, "Editor split")
+		name.Set("Console split")
+		tt.Frame()
+		accessNode(t, accessOn(tt), RoleSplitter, "Console split")
+		if _, ok := tt.AccessByRole(RoleSplitter, "Editor split"); ok {
+			t.Error("old divider label still present")
+		}
+	})
+
+	t.Run("all constructors", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			make  func(*Signal[float32], func(), func()) *SplitElement
+			label string
+		}{
+			{"Split", Split, "Left and right"},
+			{"SplitVertical", SplitVertical, "Top and bottom"},
+			{"SplitPercent", SplitPercent, "Percent horizontal"},
+			{"SplitVerticalPercent", SplitVerticalPercent, "Percent vertical"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				tt := NewTester(func() {
+					pane := func() { Box().Style(style.Width(style.Fill), style.Height(style.Fill)) }
+					tc.make(NewSignal[float32](50), pane, pane).
+						Label(tc.label).
+						Style(style.Width(style.Fill), style.Height(style.Fill))
+				}, 400, 300)
+				accessNode(t, accessOn(tt), RoleSplitter, tc.label)
+			})
+		}
+	})
+
+	t.Run("translated message updates in place", func(t *testing.T) {
+		say, _, setLang := translatedApp(t)
+		made := 0
+		tt := NewTester(func() {
+			made++
+			pane := func() { Box().Style(style.Width(style.Fill), style.Height(style.Fill)) }
+			Split(NewSignal[float32](120), pane, pane).
+				Label(say("file")).
+				Style(style.Width(style.Fill), style.Height(style.Fill))
+		}, 400, 200)
+		accessNode(t, accessOn(tt), RoleSplitter, "File")
+		setLang(tt, "de")
+		tt.Frame()
+		accessNode(t, accessOn(tt), RoleSplitter, "Datei")
+		if made != 1 {
+			t.Errorf("view remade %d times, want 1", made)
+		}
+	})
+
+	t.Run("zero value safe", func(t *testing.T) {
+		var sp SplitElement
+		sp.Label("Nothing")
 	})
 }

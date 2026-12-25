@@ -12,10 +12,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/ebitengine/purego"
 
-	"github.com/egoist/mygo/internal/media"
+	"github.com/egoist/mygo/internal/scene"
 	"github.com/egoist/mygo/internal/wait"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -118,7 +119,7 @@ func TestStaleDownloadBuffering(t *testing.T) {
 		buffering := e.buffering
 		e.mu.Unlock()
 		busy, ok := downloadBufferingOf(dl)
-		return st == media.Ready && !buffering && ok && !busy
+		return st == ui.VideoReady && !buffering && ok && !busy
 	})
 	var newBuffering func(src uintptr, percent int32) uintptr
 	var setStats func(msg uintptr, mode, avgIn, avgOut int32, left int64)
@@ -136,8 +137,47 @@ func TestStaleDownloadBuffering(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return st == media.Ended
+		return st == ui.VideoEnded
 	})
+}
+
+// TestEndBeforeSeekPassedOver checks that an end the pipeline said before
+// a seek, which its bus still held as the seek started, does not end the
+// video as it plays on from where it was sought.
+func TestEndBeforeSeekPassedOver(t *testing.T) {
+	eng, err := newEngine(source{data: rgbWebM})
+	if err != nil {
+		t.Skip(err)
+	}
+	defer eng.Close()
+	e := eng.(*gstEngine)
+	wait.Until(t, "the first picture", func() bool {
+		st, err := e.State()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st == ui.VideoReady
+	})
+	var newEOS func(src uintptr) uintptr
+	var post func(el, msg uintptr) bool
+	lib := gstLib(t)
+	purego.RegisterLibFunc(&newEOS, lib, "gst_message_new_eos")
+	purego.RegisterLibFunc(&post, lib, "gst_element_post_message")
+	// Under mu, which the bus's reader takes for each message: it reads
+	// the end after the seek started.
+	e.mu.Lock()
+	post(e.pipe, newEOS(e.pipe))
+	e.seekLocked(0)
+	e.applyState()
+	e.mu.Unlock()
+	wait.Until(t, "the seek done", func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return !e.seeking && !e.seekSet
+	})
+	if st, _ := e.State(); st == ui.VideoEnded {
+		t.Fatal("an end said before the seek ended it")
+	}
 }
 
 // downloadBufferingOf asks a download buffer whether it buffers.
@@ -244,4 +284,87 @@ func TestEndsWithoutPicture(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestDMABUFFrames checks that where the device the windows draw with
+// imports NV12 in DMA-BUFs, and a decoder on the GPU (VA-API's) decodes
+// the video, its frames come in DMA-BUFs, which the GPU draws as the
+// same frames in memory show, and that the renderer lets go of each frame
+// it held once it drew it.
+func TestDMABUFFrames(t *testing.T) {
+	if len(nv12Modifiers()) == 0 {
+		t.Skip("the GPU imports no NV12 in DMA-BUFs")
+	}
+	first := func(t *testing.T) (*gstEngine, shownFrame) {
+		t.Helper()
+		eng, err := newEngine(source{data: rgbWebM})
+		if err != nil {
+			t.Skip(err)
+		}
+		t.Cleanup(func() { eng.Close() })
+		e := eng.(*gstEngine)
+		wait.Until(t, "the first picture", func() bool {
+			if _, err := e.State(); err != nil {
+				t.Fatal(err)
+			}
+			_, _, ok := e.Frame(time.Now())
+			return ok
+		})
+		return e, e.shownFrame()
+	}
+	e, pic := first(t)
+	if pic.Surface.DMABUF == nil {
+		t.Skip("no decoder hands its frames over in DMA-BUFs")
+	}
+	got := pic.RGBA(nil)
+	if got == nil {
+		t.Fatal("the frame in DMA-BUFs read back no pixels")
+	}
+	// The frame read back, and so drawn, was held while the GPU read it,
+	// and is held by the engine alone now.
+	e.mu.Lock()
+	sample := e.ring[e.shown].sample
+	e.mu.Unlock()
+	if refs := *(*int32)(unsafe.Add(cptr(sample), 8)); refs != 1 {
+		t.Errorf("the sample shown has %d references once drawn, want the engine's alone", refs)
+	}
+
+	defer func(f func() []uint64) { nv12Modifiers = f }(nv12Modifiers)
+	nv12Modifiers = func() []uint64 { return nil }
+	_, mem := first(t)
+	if mem.Surface.DMABUF != nil || mem.W != pic.W || mem.H != pic.H {
+		t.Fatalf("the frame in memory is %d×%d, in DMA-BUFs %v", mem.W, mem.H, mem.Surface.DMABUF != nil)
+	}
+	want := mem.RGBA(nil)
+	worst := 0
+	for i := range want {
+		worst = max(worst, abs(int(got[i])-int(want[i])))
+	}
+	// The shader and the CPU round the conversion differently, and filter
+	// the chroma a little differently.
+	if worst > 6 {
+		t.Errorf("the frame in DMA-BUFs differs from it in memory by up to %d", worst)
+	}
+}
+
+func abs(v int) int { return max(v, -v) }
+
+// shownFrame is the frame the engine's Frame last returned a picture of,
+// with the conversion that picture reads its pixels with.
+type shownFrame struct {
+	Surface *scene.Surface
+	W, H    int
+	RGBA    func(dst []byte) []byte
+}
+
+func (e *gstEngine) shownFrame() shownFrame {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	f := &e.ring[e.shown]
+	s, w, h := &f.surface, f.w, f.h
+	rgba := func(dst []byte) []byte { return s.RGBA(dst, w, h) }
+	if s.DMABUF != nil {
+		rgba = func(dst []byte) []byte { return e.readBack(s, w, h, dst) }
+	}
+	return shownFrame{s, w, h, rgba}
 }

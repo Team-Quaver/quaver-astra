@@ -40,8 +40,8 @@ JavaScript package whose functions call them. The app uses the Go half with
   builds; `mygo-automation` is its command line client for agents.
 - [PermissionFlow](plugins/permissionflow.md): the permissions the system
   keeps for the user to give, such as Accessibility, Screen Recording and
-  the microphone: checked, asked for, and a guide to System Settings with
-  the app to drag into its list, after PermissionFlow. It is all Go.
+  the microphone: checked, asked for, and a guide to adding the app in
+  System Settings, after PermissionFlow. It is all Go.
 - [Render](plugins/render.md): videos of native UI, as Remotion makes
   them of pages: a view follows the number of each frame, drawn on the
   GPU and encoded with the system's encoders, with sound. It is all Go.
@@ -53,6 +53,16 @@ JavaScript package whose functions call them. The app uses the Go half with
   its runs, as UserDefaults and SharedPreferences do, in a JSON file in
   the app's data directory. A `Set` or `Delete` that can't write the file
   returns its error and changes nothing. It is all Go.
+- Camera (`plugins/camera`): on phones a camera's live preview in native
+  UI, its photos and the QR codes it sees ([Phones](mobile/plugins.md)).
+  `camera.ReadCodes` reads the QR codes in an image's bytes, a screenshot
+  or a pasted or picked image, on macOS as on iOS (Vision) and Android
+  (ZXing); on Windows, Linux and in browsers it reports
+  `errors.ErrUnsupported` for now. It waits for the system's reader: call
+  it off the main goroutine.
+- [Screen capture](plugins/screencapture.md): screenshots of displays and
+  windows, and recordings of them as frames, with ScreenCaptureKit,
+  Windows.Graphics.Capture and PipeWire. It is all Go.
 
 ## Using plugins
 

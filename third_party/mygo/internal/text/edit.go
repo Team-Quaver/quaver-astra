@@ -2,7 +2,6 @@ package text
 
 import (
 	"slices"
-	"sort"
 	"strings"
 	"unicode"
 
@@ -109,8 +108,18 @@ func (l *Layout) lineCarets(line *Line) []float32 {
 	}
 	n := line.End - line.Start + 1
 	carets := make([]float32, n)
-	set := make([]bool, n)
+	var setBuf [256]bool
+	var set []bool
+	if n <= len(setBuf) {
+		set = setBuf[:n]
+	} else {
+		set = make([]bool, n)
+	}
 	up, down, first, prev := true, true, true, 0
+	flat := len(line.Glyphs) > 0
+	var flatRTL bool
+	var flatStart, flatEnd int
+	var prevRight float32
 	// A cluster's start takes precedence over the end of the cluster
 	// before it, which differ in bidirectional text.
 	for g := 0; g < len(line.Glyphs); {
@@ -122,6 +131,39 @@ func (l *Layout) lineCarets(line *Line) []float32 {
 			}
 			if c.start > prev {
 				down = false
+			}
+		}
+		if flat {
+			if c.runes <= 0 || c.start < line.Start || c.start+c.runes > line.End || !(c.right >= c.left) || c.padLeft < 0 || c.padRight < 0 {
+				flat = false
+			} else {
+				cLeft, cRight := c.edge(0), c.edge(c.runes)
+				if c.rtl {
+					cLeft, cRight = cRight, cLeft
+				}
+				if !(cRight >= cLeft) {
+					flat = false
+				} else if first {
+					flatRTL = c.rtl
+					flatStart, flatEnd = c.start, c.start+c.runes
+					prevRight = cRight
+				} else if c.rtl != flatRTL || cLeft != prevRight {
+					flat = false
+				} else if !flatRTL {
+					if c.start != flatEnd {
+						flat = false
+					} else {
+						flatEnd = c.start + c.runes
+						prevRight = cRight
+					}
+				} else {
+					if c.start+c.runes != flatStart {
+						flat = false
+					} else {
+						flatStart = c.start
+						prevRight = cRight
+					}
+				}
 			}
 		}
 		first, prev = false, c.start
@@ -156,19 +198,35 @@ func (l *Layout) lineCarets(line *Line) []float32 {
 	}
 	line.caret.carets = carets
 	line.caret.up, line.caret.down = up, down
+	line.caret.flat = flat
+	line.caret.glyphStart, line.caret.glyphEnd = flatStart, flatEnd
 	return carets
 }
 
 // LineAt returns the index of the line holding rune index, the start of
 // the next line at a soft line break.
 func (l *Layout) LineAt(index int) int {
-	for i := range l.Lines {
-		line := &l.Lines[i]
-		if index < line.End || (index == line.End && (i == len(l.Lines)-1 || l.Lines[i+1].Start > index)) {
-			return i
+	n := len(l.Lines)
+	if n <= 8 {
+		for i := range l.Lines {
+			line := &l.Lines[i]
+			if index < line.End || (index == line.End && (i == n-1 || l.Lines[i+1].Start > index)) {
+				return i
+			}
+		}
+		return n - 1
+	}
+	lo, hi := 0, n-1
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		line := &l.Lines[mid]
+		if index < line.End || (index == line.End && l.Lines[mid+1].Start > index) {
+			hi = mid
+		} else {
+			lo = mid + 1
 		}
 	}
-	return len(l.Lines) - 1
+	return lo
 }
 
 // Caret returns the position of the caret before rune index: its x, the
@@ -218,11 +276,39 @@ func (l *Layout) AppendSelection(dst []Rect, start, end int, on bool) []Rect {
 	if on {
 		end = len(l.Runes) + 1
 	}
+	if start >= end {
+		return dst
+	}
 	out := dst
 	var buf [16]Rect
 	firstLine := 0
 	if len(l.Lines) > 8 {
-		firstLine = sort.Search(len(l.Lines), func(i int) bool { return l.Lines[i].End >= start })
+		lo, hi := 0, len(l.Lines)
+		for lo < hi {
+			mid := int(uint(lo+hi) >> 1)
+			if l.Lines[mid].End >= start {
+				hi = mid
+			} else {
+				lo = mid + 1
+			}
+		}
+		firstLine = lo
+	} else {
+		for firstLine < len(l.Lines) && l.Lines[firstLine].End < start {
+			firstLine++
+		}
+	}
+	if out == nil && firstLine+1 < len(l.Lines) && l.Lines[firstLine].Start < end && l.Lines[firstLine+1].Start < end {
+		lo, hi := firstLine+1, len(l.Lines)
+		for lo < hi {
+			mid := int(uint(lo+hi) >> 1)
+			if l.Lines[mid].Start >= end {
+				hi = mid
+			} else {
+				lo = mid + 1
+			}
+		}
+		out = make([]Rect, 0, lo-firstLine)
 	}
 	for li := firstLine; li < len(l.Lines); li++ {
 		line := &l.Lines[li]
@@ -234,53 +320,101 @@ func (l *Layout) AppendSelection(dst []Rect, start, end int, on bool) []Rect {
 		if line.End < start {
 			continue
 		}
-		pieces := buf[:0]
-		// Seek to the range's first glyph where the line's clusters run
-		// one way, so the scan covers only the range's glyphs. Skipped
-		// glyphs cannot overlap the range: before it ascending (their
-		// clusters end at or before start), past it descending (theirs
-		// begin at or after end). This rests on line() partitioning a
-		// line's runes into sequential cluster intervals (each ends at
-		// or before the next begins; an ellipsis glyph's zero runes sit
-		// at its cut), as it does for every shaped line.
-		l.lineCarets(line)
-		i := 0
-		if line.caret.up {
-			if start > line.Start {
-				i = sort.Search(len(line.Glyphs), func(i int) bool {
-					g := line.Glyphs[i]
-					return g.Cluster+g.Runes > start
-				})
+		carets := l.lineCarets(line)
+		lc := line.caret
+		hasNewline := start <= line.End && end > line.End && (li < len(l.Lines)-1 && l.Lines[li+1].Start > line.End || li == len(l.Lines)-1 && on)
+		if lc.flat && !hasNewline {
+			a, z := max(start, lc.glyphStart), min(end, lc.glyphEnd)
+			if a < z {
+				x0, x1 := carets[a-line.Start], carets[z-line.Start]
+				if x0 > x1 {
+					x0, x1 = x1, x0
+				}
+				if w := x1 - x0; w > 0 {
+					if n := len(out); n > len(dst) && out[n-1].Y == line.Y && out[n-1].X+out[n-1].W >= x0-0.01 {
+						out[n-1].W = max(out[n-1].X+out[n-1].W, x1) - out[n-1].X
+					} else {
+						out = append(out, Rect{x0, line.Y, w, line.Height})
+					}
+				}
 			}
-		} else if line.caret.down && end < line.End {
-			i = sort.Search(len(line.Glyphs), func(i int) bool { return line.Glyphs[i].Cluster < end })
+			continue
 		}
-		for i < len(line.Glyphs) {
-			c, next := l.clusterAt(line, i)
-			i = next
-			// Past the range in cluster order, no later glyph overlaps
-			// it: ascending clusters only grow, descending only shrink.
-			if line.caret.up {
-				if c.start >= end {
+		pieces := buf[:0]
+		if lc.flat {
+			a, z := max(start, lc.glyphStart), min(end, lc.glyphEnd)
+			if a < z {
+				x0, x1 := carets[a-line.Start], carets[z-line.Start]
+				if x0 > x1 {
+					x0, x1 = x1, x0
+				}
+				if w := x1 - x0; w > 0 {
+					pieces = append(pieces, Rect{x0, line.Y, w, line.Height})
+				}
+			}
+		} else {
+			// Seek to the range's first glyph where the line's clusters run
+			// one way, so the scan covers only the range's glyphs. Skipped
+			// glyphs cannot overlap the range: before it ascending (their
+			// clusters end at or before start), past it descending (theirs
+			// begin at or after end). This rests on line() partitioning a
+			// line's runes into sequential cluster intervals (each ends at
+			// or before the next begins; an ellipsis glyph's zero runes sit
+			// at its cut), as it does for every shaped line.
+			i := 0
+			if lc.up {
+				if start > line.Start {
+					lo, hi := 0, len(line.Glyphs)
+					for lo < hi {
+						mid := int(uint(lo+hi) >> 1)
+						g := line.Glyphs[mid]
+						if g.Cluster+g.Runes > start {
+							hi = mid
+						} else {
+							lo = mid + 1
+						}
+					}
+					i = lo
+				}
+			} else if lc.down && end < line.End {
+				lo, hi := 0, len(line.Glyphs)
+				for lo < hi {
+					mid := int(uint(lo+hi) >> 1)
+					if line.Glyphs[mid].Cluster < end {
+						hi = mid
+					} else {
+						lo = mid + 1
+					}
+				}
+				i = lo
+			}
+			for i < len(line.Glyphs) {
+				c, next := l.clusterAt(line, i)
+				i = next
+				// Past the range in cluster order, no later glyph overlaps
+				// it: ascending clusters only grow, descending only shrink.
+				if lc.up {
+					if c.start >= end {
+						break
+					}
+				} else if lc.down && c.runes > 0 && c.start+c.runes <= start {
 					break
 				}
-			} else if line.caret.down && c.runes > 0 && c.start+c.runes <= start {
-				break
+				a, z := max(start, c.start), min(end, c.start+c.runes)
+				if a >= z {
+					continue
+				}
+				x0, x1 := c.edge(a-c.start), c.edge(z-c.start)
+				r := Rect{min(x0, x1), line.Y, abs(x1 - x0), line.Height}
+				// Clusters following each other join as they come, as most do.
+				if n := len(pieces); n > 0 && pieces[n-1].X+pieces[n-1].W >= r.X-0.01 && pieces[n-1].X <= r.X+0.01 {
+					pieces[n-1].W = max(pieces[n-1].X+pieces[n-1].W, r.X+r.W) - pieces[n-1].X
+					continue
+				}
+				pieces = append(pieces, r)
 			}
-			a, z := max(start, c.start), min(end, c.start+c.runes)
-			if a >= z {
-				continue
-			}
-			x0, x1 := c.edge(a-c.start), c.edge(z-c.start)
-			r := Rect{min(x0, x1), line.Y, abs(x1 - x0), line.Height}
-			// Clusters following each other join as they come, as most do.
-			if n := len(pieces); n > 0 && pieces[n-1].X+pieces[n-1].W >= r.X-0.01 && pieces[n-1].X <= r.X+0.01 {
-				pieces[n-1].W = max(pieces[n-1].X+pieces[n-1].W, r.X+r.W) - pieces[n-1].X
-				continue
-			}
-			pieces = append(pieces, r)
 		}
-		if start <= line.End && end > line.End && (li < len(l.Lines)-1 && l.Lines[li+1].Start > line.End || li == len(l.Lines)-1 && on) {
+		if hasNewline {
 			x, width := line.X+line.Width, l.Params.Style.FontSize()/3
 			if line.RTL {
 				x = line.X - width
@@ -303,6 +437,9 @@ func (l *Layout) AppendSelection(dst []Rect, start, end int, on bool) []Rect {
 				out = append(out, r)
 			}
 		}
+	}
+	if dst == nil && len(out) == 0 {
+		return nil
 	}
 	return out
 }

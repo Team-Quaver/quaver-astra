@@ -2,6 +2,7 @@ package dev.mygo
 
 import android.Manifest
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.os.SystemClock
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -14,10 +15,12 @@ import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import com.google.zxing.BinaryBitmap
+import com.google.zxing.DecodeHintType
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.ReaderException
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.multi.qrcode.QRCodeMultiReader
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.ExecutorService
@@ -37,6 +40,18 @@ class CameraPlugin : MyGoPlugin {
     }
 
     private val cams = HashMap<Long, Cam>()
+
+    /**
+     * The bounds of an image, as Go's (codes.go): read at most codeSide a side; refused past sideMax or pixelsMax,
+     * or past wholeMax in a format decoded whole before it is sampled (as macOS and iOS decode it).
+     */
+    private val codeSide = 4096
+    private val sideMax = 8 * codeSide
+    private val pixelsMax = 256L shl 20
+    private val wholeMax = 16L shl 20
+
+    /** The thread ReadCodes's images are read on, one at a time: each holds its pixels while ZXing reads it. */
+    private val codeReaders: ExecutorService by lazy { Executors.newSingleThreadExecutor { r -> Thread(r, "mygo-camera-codes") } }
 
     init {
         PluginHost.registerView("camera") { context, id, args ->
@@ -123,7 +138,101 @@ class CameraPlugin : MyGoPlugin {
         return analysis
     }
 
+    /** Reads the QR codes in an image's file, one image at a time off the UI thread. */
+    private fun readCodes(args: JSONObject, reply: PluginReply) {
+        val path = args.optString("path")
+        codeReaders.execute {
+            try {
+                reply.success(JSONObject().put("codes", codesIn(path)))
+            } catch (e: BadImage) {
+                reply.failure(PluginFailure("BadImage", e.message ?: ""))
+            } catch (e: Throwable) {
+                // An answer for any failure, OutOfMemoryError too: Go waits for one.
+                reply.failure(PluginFailure("Failed", e.toString()))
+            }
+        }
+    }
+
+    private class BadImage(message: String) : Exception(message)
+
+    /** The texts of the QR codes in an image's file, dark on light, else light on dark. */
+    private fun codesIn(path: String): JSONArray {
+        val source = luminance(path)
+        // With no character set hint, ZXing guesses a code that names none (ECI) as Vision does: UTF-8 where its
+        // bytes are, else Shift_JIS or ISO-8859-1; a hint would force one (UTF-8 makes Latin-1 bytes U+FFFD).
+        val hints = mapOf(DecodeHintType.TRY_HARDER to true)
+        val reader = QRCodeMultiReader()
+        var results = emptyArray<com.google.zxing.Result>()
+        for (s in arrayOf(source, source.invert())) {
+            results = try {
+                reader.decodeMultiple(BinaryBitmap(HybridBinarizer(s)), hints)
+            } catch (e: ReaderException) {
+                emptyArray()
+            } finally {
+                reader.reset()
+            }
+            if (results.isNotEmpty()) break
+        }
+        val codes = JSONArray()
+        // A text with U+FFFD is of bytes the guessed character set doesn't read: left out, as Vision leaves it.
+        for (r in results) r.text?.takeIf { '\uFFFD' !in it }?.let { codes.put(it) }
+        return codes
+    }
+
+    /**
+     * The luminance of an image's file, decoded at most codeSide pixels a side, halved as BitmapFactory
+     * samples, as Go's codeSide has it: a photo's 48 megapixels, or a small file that claims 20,000 pixels a
+     * side, is never decoded whole; one past sideMax or pixelsMax is refused. Read a strip of rows at a time,
+     * it costs a byte a pixel beside the bitmap.
+     */
+    /**
+     * Whether a format is decoded smaller, as ImageIO does on macOS and iOS: JPEG, HEIF and a PNG but an
+     * interlaced one (its IHDR's last byte, the file's 29th, says so). Another is refused past wholeMax on every
+     * platform alike.
+     */
+    private fun decodedSmaller(path: String, mime: String?): Boolean = when (mime) {
+        "image/jpeg", "image/heif", "image/heic" -> true
+        "image/png" -> File(path).inputStream().use { val b = ByteArray(29); it.read(b) == 29 && b[28].toInt() == 0 }
+        else -> false
+    }
+
+    private fun luminance(path: String): PlanarYUVLuminanceSource {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw BadImage("not an image Android reads")
+        // Past the bounds every row would still be inflated: refused, as on macOS and iOS.
+        val pixels = bounds.outWidth.toLong() * bounds.outHeight
+        if (maxOf(bounds.outWidth, bounds.outHeight) > sideMax || pixels > pixelsMax ||
+            pixels > wholeMax && !decodedSmaller(path, bounds.outMimeType)) {
+            throw BadImage("too large to read")
+        }
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > codeSide) sample *= 2
+        val bitmap = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+            ?: throw BadImage("not an image Android reads")
+        val w = bitmap.width
+        val h = bitmap.height
+        val lum = ByteArray(w * h)
+        val rows = 64
+        val strip = IntArray(w * rows)
+        for (y in 0 until h step rows) {
+            val n = minOf(rows, h - y)
+            bitmap.getPixels(strip, 0, w, 0, y, w, n)
+            for (i in 0 until w * n) {
+                val p = strip[i]
+                // ZXing's RGBLuminanceSource: (r + 2g + b) / 4.
+                lum[y * w + i] = (((p shr 16 and 0xff) + (p shr 7 and 0x1fe) + (p and 0xff)) shr 2).toByte()
+            }
+        }
+        bitmap.recycle()
+        return PlanarYUVLuminanceSource(lum, w, h, 0, 0, w, h, false)
+    }
+
     override fun call(method: String, args: JSONObject, reply: PluginReply) {
+        if (method == "readCodes") {
+            readCodes(args, reply)
+            return
+        }
         val id = args.optLong("id")
         val c = cams[id]
         if (c == null) {

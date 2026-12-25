@@ -567,7 +567,7 @@ func TestMenuAimsAtSubmenuOnTheLeft(t *testing.T) {
 	}), 600, 400)
 	highlighted := func() []string {
 		var out []string
-		for _, n := range tt.Access().Nodes {
+		for _, n := range tt.accessTree().Nodes {
 			if n.Role == platform.RoleMenuItem && tt.e.ext[nodeID(n.ID)] != nil && tt.e.style(nodeID(n.ID)).Background.IsSet() {
 				out = append(out, n.Label)
 			}
@@ -798,7 +798,7 @@ func TestMenuButtonAccessibility(t *testing.T) {
 	tt := NewTester(func() {
 		MenuButton("Sort by", func(m *Menu) { m.Item("Name") })
 	}, 400, 300)
-	n := accessNode(t, tt.Access(), platform.RoleMenuButton, "Sort by")
+	n := accessNode(t, tt.accessTree(), platform.RoleMenuButton, "Sort by")
 	if n.Actions&platform.ActionPress == 0 || n.States&platform.AccessFocusable == 0 {
 		t.Errorf("the menu button: %+v", n)
 	}

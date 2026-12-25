@@ -4,6 +4,8 @@ package mygo
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -185,5 +187,31 @@ func TestDockHideShow(t *testing.T) {
 	App.Dock.Show()
 	if got := App.ActivationPolicy(); got != ActivationPolicyRegular {
 		t.Errorf("showing the Dock icon left the policy %q", got)
+	}
+}
+
+func TestAppOpenFilesBatch(t *testing.T) {
+	var got []string
+	offFirst := App.OnOpenFiles(func(paths []string) {
+		got = append(got, "batch "+strings.Join(paths, ","))
+		paths[0] = "/changed"
+	})
+	defer offFirst()
+	offSecond := App.OnOpenFiles(func(paths []string) {
+		got = append(got, "copy "+strings.Join(paths, ","))
+	})
+	defer offSecond()
+	offFile := App.OnOpenFile(func(path string) { got = append(got, "file "+path) })
+	defer offFile()
+
+	onMain(func() {
+		appHandler{}.OpenFiles(nil)
+		appHandler{}.OpenFiles([]string{"/one", "/two"})
+		offFirst()
+		appHandler{}.OpenFiles([]string{"/three"})
+	})
+	want := []string{"batch /one,/two", "copy /one,/two", "file /one", "file /two", "copy /three", "file /three"}
+	if !slices.Equal(got, want) {
+		t.Errorf("open callbacks = %q, want %q", got, want)
 	}
 }

@@ -35,8 +35,18 @@ type FrameLoop struct {
 	fn      func(Frame) bool
 	running bool
 	gone    bool
+	// in is the element the loop was made in, 0 outside a view, and
+	// repeats says that what it moves repeats for ever: it rests while in
+	// is hidden (resting).
+	in      nodeID
+	gen     uint32
+	repeats bool
 	// last is when the loop last ran, or started.
 	last time.Time
+	// held runs once the desktop asks for less motion no more, for what
+	// rests in the meantime that would play on for ever (hold): nil when
+	// nothing waits for it.
+	held func()
 }
 
 // OnFrame runs fn in every frame of the window from the next on, before
@@ -74,6 +84,33 @@ func newFrameLoop(e *engine, fn func(Frame) bool) *FrameLoop {
 	return &FrameLoop{e: e, fn: fn}
 }
 
+// newRepeatLoop is newFrameLoop for what may repeat for ever (repeats),
+// made in c.
+func newRepeatLoop(c *Context, fn func(Frame) bool) *FrameLoop {
+	l := newFrameLoop(c.e, fn)
+	if c.parent != 0 {
+		l.in, l.gen = c.parent, c.e.n(c.parent).gen
+	}
+	return l
+}
+
+// resting reports whether the loop waits for the element it was made in
+// to show, as in a page a Router keeps hidden: what repeats for ever
+// would ask for frames that show nothing for as long. What ends goes on,
+// as the app may wait for its end. Showing the element makes a frame,
+// from which the loop goes on, its Delta counting the time it rested.
+func (l *FrameLoop) resting() bool {
+	if !l.repeats || !l.e.alive(l.in, l.gen) {
+		return false
+	}
+	for id := l.in; id != 0; id = l.e.n(id).parent {
+		if l.e.n(id).flags&flagHidden != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // Start runs the loop again from the next frame, unless it runs, the
 // first frame's Delta counting from now. A loop whose component went
 // does not start.
@@ -82,14 +119,36 @@ func (l *FrameLoop) Start() {
 		return
 	}
 	e := l.e
+	ls := loopsOf(e)
+	l.running, l.last = true, e.time()
+	ls.list = append(ls.list, l)
+	e.wake()
+}
+
+// loopsOf returns the frame loops of e, which the first loop to start or
+// hold sets.
+func loopsOf(e *engine) *frameLoops {
 	ls, _ := e.loops.(*frameLoops)
 	if ls == nil {
 		ls = &frameLoops{e: e}
 		e.loops = ls
 	}
-	l.running, l.last = true, e.time()
-	ls.list = append(ls.list, l)
-	e.wake()
+	return ls
+}
+
+// hold has fn run once the desktop asks for less motion no more, for what
+// rests while it does and would play on for ever, as a sequence repeating
+// for ever: there is no end to rest at, so it plays again. A later hold
+// replaces fn; a loop that goes runs none.
+func (l *FrameLoop) hold(fn func()) {
+	if l.gone {
+		return
+	}
+	ls := loopsOf(l.e)
+	if l.held == nil {
+		ls.held = append(ls.held, l)
+	}
+	l.held = fn
 }
 
 // Stop stops the loop, which runs no more until it starts again.
@@ -112,6 +171,12 @@ func (l *FrameLoop) Running() bool { return l.running }
 // the loop, if the app keeps it, holds the window no more.
 func (l *FrameLoop) dispose() {
 	l.Stop()
+	if l.held != nil {
+		if ls, _ := l.e.loops.(*frameLoops); ls != nil {
+			ls.held = slices.DeleteFunc(ls.held, func(h *FrameLoop) bool { return h == l })
+		}
+		l.held = nil
+	}
 	l.gone = true
 	l.e = nil
 }
@@ -124,6 +189,9 @@ type frameRunner interface {
 	running() bool
 	// dispose stops the loops that run for good, as the window closes.
 	dispose()
+	// moveAgain runs what waited for the desktop to ask for less motion no
+	// more (FrameLoop.hold).
+	moveAgain()
 }
 
 // frameLoops are the loops of a window that run, in the order they
@@ -132,15 +200,36 @@ type frameLoops struct {
 	e       *engine
 	list    []*FrameLoop
 	scratch []*FrameLoop
+	// held are the loops waiting for less motion to end (FrameLoop.hold).
+	held []*FrameLoop
 }
 
-func (ls *frameLoops) running() bool { return len(ls.list) > 0 }
+func (ls *frameLoops) running() bool {
+	return slices.ContainsFunc(ls.list, func(l *FrameLoop) bool { return !l.resting() })
+}
 
 func (ls *frameLoops) dispose() {
 	for len(ls.list) > 0 {
 		ls.list[len(ls.list)-1].dispose()
 	}
+	for len(ls.held) > 0 {
+		ls.held[len(ls.held)-1].dispose()
+	}
 	ls.scratch = nil
+}
+
+func (ls *frameLoops) moveAgain() {
+	held := ls.held
+	ls.held = nil
+	ls.e.handle(func() {
+		for _, l := range held {
+			fn := l.held
+			l.held = nil
+			if fn != nil && !l.gone {
+				fn()
+			}
+		}
+	})
 }
 
 // run runs the loops in one batch: what they set wakes its readers once,
@@ -153,7 +242,7 @@ func (ls *frameLoops) run(now time.Time) {
 	ls.scratch = append(ls.scratch[:0], ls.list...)
 	ls.e.handle(func() {
 		for _, l := range ls.scratch {
-			if !l.running {
+			if !l.running || l.resting() {
 				continue
 			}
 			d := max(now.Sub(l.last), 0)

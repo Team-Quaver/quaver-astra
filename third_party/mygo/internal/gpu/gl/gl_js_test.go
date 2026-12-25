@@ -86,6 +86,47 @@ func TestWebGLDrawsAsTheCPURenderer(t *testing.T) {
 	}
 }
 
+// A video with non-square pixels can upload a picture narrower or wider
+// than its display size. Use a canvas as the source to choose the exact
+// pixels WebGL gets, without depending on a video decoder.
+func TestWebGLAnamorphicVideo(t *testing.T) {
+	_, read := canvas(t, 8, 4)
+	r, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Release()
+	el := js.Global().Get("document").Call("createElement", "canvas")
+	el.Set("readyState", 2)
+	el.Set("height", 4)
+	native := scene.AddElement(el)
+	defer scene.RemoveElement(native)
+	img := gputest.SurfaceImage(&scene.Surface{Format: scene.SurfaceBGRA, Native: native}, 8, 4)
+	rect := scene.Rect{W: 8, H: 4}
+	s := &scene.Scene{Width: 8, Height: 4, Ops: []scene.Op{{Kind: scene.OpImage, Image: img, Rect: rect, Src: rect}}}
+	// Keep the display size and the texture while the picture changes.
+	for _, frame := range []struct {
+		width int
+		color string
+		bgra  []byte
+	}{
+		{4, "red", []byte{0, 0, 255, 255}},
+		{16, "blue", []byte{255, 0, 0, 255}},
+	} {
+		el.Set("width", frame.width)
+		ctx := el.Call("getContext", "2d")
+		ctx.Set("fillStyle", frame.color)
+		ctx.Call("fillRect", 0, 0, frame.width, 4)
+		img.Changed()
+		if err := r.Render(s); err != nil {
+			t.Fatal(err)
+		}
+		if got := read(); !bytes.Equal(got, bytes.Repeat(frame.bgra, 8*4)) {
+			t.Errorf("a %d×4 picture did not fill its 8×4 box with %s: first row %v", frame.width, frame.color, got[:8*4])
+		}
+	}
+}
+
 func TestWebGLPresentsFramesDrawnInMemory(t *testing.T) {
 	s := gputest.Scene()
 	_, read := canvas(t, s.Width, s.Height)

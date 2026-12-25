@@ -216,6 +216,12 @@ ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 })
 ```
 
+On Windows, WebView2 draws no more than about 16k pixels of a view, so a
+page taller than 8192 physical pixels lays out that tall and scrolls to
+the part on screen. Measure the page's height with
+`document.documentElement.scrollHeight`, or add `scrollY` to an
+element's `getBoundingClientRect()`.
+
 ## Its page and typed client
 
 The page of a web view works like a window's page (see

@@ -175,6 +175,18 @@ func newClipMasking(c *scene.ClipShape) clipMasking {
 	return m
 }
 
+// opaqueRow tells whether a vertical gradient lets the whole row
+// through. A scroll view faded at its edges usually has hundreds of
+// such rows, for which clipSolid can keep the rectangular spans.
+func (m *clipMasking) opaqueRow(y int) bool {
+	p := &m.paint
+	switch p.paint {
+	case scene.PaintLinear, scene.PaintOklab, scene.PaintLinearStops, scene.PaintLinearStopsOklab:
+		return m.img == nil && p.g[0] == p.g[2] && p.at(0, float32(y)+.5)[3] == 1
+	}
+	return false
+}
+
 // at returns how much the gradient and the image let through at (x, y),
 // in the clip's coordinates: the alpha of each, the gradient's at the
 // point, the image's sampled there, nothing outside its rectangle.

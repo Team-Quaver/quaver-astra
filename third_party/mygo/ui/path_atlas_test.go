@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"image"
 	"log"
 	"math"
 	"os"
@@ -579,5 +580,109 @@ func TestPathsNotDrawnAreLogged(t *testing.T) {
 	tt.Frame()
 	if n := strings.Count(out.String(), "a path was not drawn"); n != 1 {
 		t.Errorf("a path not drawn was told %d times: %q", n, out.String())
+	}
+}
+
+// TestTallThinStaticRulesStayOnGPU checks that static tall thin paths (such as
+// dashed 1-DIP vertical rules) pack compactly in the mask atlas and never
+// spill to CPU rendering, whether drawn tallest-first, shortest-first, many
+// heights at once, or alongside text (#4393).
+func TestTallThinStaticRulesStayOnGPU(t *testing.T) {
+	run := func(view func()) (spilled bool, atlasW, atlasH int, img *image.RGBA) {
+		var out bytes.Buffer
+		log.SetOutput(&out)
+		defer log.SetOutput(os.Stderr)
+		tt := NewTester(view, 1400, 3000)
+		defer tt.Close()
+		tt.SetScale(2)
+		for range 5 {
+			tt.Advance(16 * time.Millisecond)
+		}
+		a := tt.e.text.MaskAtlas
+		hasLayers := tt.e.paths != nil && len(tt.e.paths.spill.layers) > 0
+		return strings.Contains(out.String(), "drawing paths on the CPU") || hasLayers, a.W, a.H, tt.Image()
+	}
+	rules := func(h float32, ascending bool) {
+		Box().Style(style.Width(200), style.Height(h)).Draw(func(pt *Painter, r Rect) {
+			for k := range 3 {
+				i := k
+				if ascending {
+					i = 2 - k
+				}
+				x := r.X + 20 + float32(i)*40
+				p := (&Path{}).MoveTo(x, r.Y).LineTo(x, r.Y+h-float32(i)*h/4).Cap(ButtCap).Dash(0, 3, 3)
+				pt.StrokePath(p, 1, style.RGB(80, 80, 80))
+			}
+		})
+	}
+
+	for _, asc := range []bool{false, true} {
+		spilled, w, h, img := run(func() { rules(250, asc) })
+		if spilled {
+			t.Errorf("ascending=%v: three static dashed rules spilled to CPU (atlas %dx%d)", asc, w, h)
+		}
+		if w > 512 || h > 512 {
+			t.Errorf("ascending=%v: mask atlas grew to %dx%d for three thin rules, want <= 512×512", asc, w, h)
+		}
+		// Verify all three rules drew pixels.
+		for i := range 3 {
+			x := int((20 + float32(i)*40) * 2)
+			ink := false
+			for y := 0; y < 40 && !ink; y++ {
+				if c := img.RGBAAt(x, y); c.R < 150 && c.G < 150 && c.B < 150 {
+					ink = true
+				}
+			}
+			if !ink {
+				t.Errorf("ascending=%v: rule %d drew no ink near x=%d", asc, i, x)
+			}
+		}
+	}
+
+	// Fifteen distinct-height thin rules (<= pathTile): without shelf sharing
+	// their shelves exceed even MaxAtlasSize (4096) and spill forever.
+	spilled, w, h, _ := run(func() {
+		Box().Style(style.Width(600), style.Height(260)).Draw(func(pt *Painter, r Rect) {
+			for i := range 15 {
+				x := r.X + 20 + float32(i)*30
+				rh := float32(250 - i*15)
+				p := (&Path{}).MoveTo(x, r.Y).LineTo(x, r.Y+rh).Cap(ButtCap).Dash(0, 3, 3)
+				pt.StrokePath(p, 1, style.RGB(80, 80, 80))
+			}
+		})
+	})
+	if spilled {
+		t.Errorf("15 static thin rules spilled to CPU (atlas %dx%d)", w, h)
+	}
+	if w > 512 || h > 512 {
+		t.Errorf("15 static thin rules grew atlas to %dx%d, want <= 512×512", w, h)
+	}
+
+	// Text at multiple sizes together with tall rules (both orders, with
+	// non-opaque text so glyphs share the coverage mask atlas on every OS).
+	const pangrams = "The quick brown fox jumps over the lazy dog. Pack my box with five dozen liquor jugs. 0123456789 Sphinx of black quartz, judge my vow."
+	for _, n := range []int{5, 15} {
+		spilled, w, h, _ := run(func() {
+			Column().Style(style.Align(style.Start), style.Opacity(0.95)).Children(func() {
+				for i := range n {
+					Text(pangrams).Style(style.FontSize(11.25 + float32(i)*0.5))
+				}
+				rules(400, false)
+			})
+		})
+		if spilled {
+			t.Errorf("text(%d)+rules(400) spilled to CPU (atlas %dx%d)", n, w, h)
+		}
+	}
+	spilled, w, h, _ = run(func() {
+		Column().Style(style.Align(style.Start), style.Opacity(0.95)).Children(func() {
+			rules(400, false)
+			for i := range 10 {
+				Text(pangrams).Style(style.FontSize(11.25 + float32(i)*0.5))
+			}
+		})
+	})
+	if spilled {
+		t.Errorf("rules(400)+text(10) spilled to CPU (atlas %dx%d)", w, h)
 	}
 }

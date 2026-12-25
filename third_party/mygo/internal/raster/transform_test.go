@@ -163,6 +163,64 @@ func TestTransformedFastPathsDrawTheGeneralPixels(t *testing.T) {
 	}
 }
 
+// TestLinearImageBlendRowBranches exercises the opaque short-circuit and
+// all-zero-alpha skip in linearImage.blendRow for both ty == 0 and ty != 0,
+// checking every pixel matches the general transformed path byte for byte.
+func TestLinearImageBlendRowBranches(t *testing.T) {
+	const w, h = 24, 20
+	pix := make([]byte, 4*w*h)
+	for y := range h {
+		for x := range w {
+			i := 4 * (y*w + x)
+			switch {
+			case y < 6:
+				// Zero alpha (with non-zero RGB to verify alpha-skip matches blend).
+				pix[i], pix[i+1], pix[i+2], pix[i+3] = byte(x*10), byte(y*20), 99, 0
+			case y < 13:
+				// Fully opaque band (hits c[3]*opacity == 1 at opacity == 1).
+				pix[i], pix[i+1], pix[i+2], pix[i+3] = byte((x*17+y*31)%256), byte((x*29+y*13)%256), byte((x*7+y*41)%256), 255
+			default:
+				a := byte(128)
+				if (x+y)%5 == 0 {
+					a = 255
+				}
+				pix[i], pix[i+1], pix[i+2], pix[i+3] = byte(x*5%int(a)), byte(y*7%int(a)), byte((x+y)*3%int(a)), a
+			}
+		}
+	}
+	img := scene.NewImageRGBA(w, h, pix)
+	maps := []scene.Affine{
+		scene.Translation(0.37, 0),
+		scene.Translation(0.37, 0.25),
+		scene.Scaling(2, 1).Mul(scene.Translation(0.25, 0)),
+		scene.Translation(30, 5).Mul(scene.Scaling(-1, 1)),
+	}
+	render := func(general bool, s *scene.Scene) []byte {
+		generalTransforms = general
+		defer func() { generalTransforms = false }()
+		m := NewImage(s.Width, s.Height)
+		Render(m, s)
+		return m.Pix
+	}
+	for mi, m := range maps {
+		for _, op := range []float32{0, 0.45, 1, 1.25} {
+			s := &scene.Scene{
+				Width:  80,
+				Height: 60,
+				Clear:  scene.Color{R: 40, G: 80, B: 120, A: 200},
+				Ops: []scene.Op{
+					{Kind: scene.OpPushClip, Rect: scene.Rect{X: 2.5, Y: 1.5, W: 70, H: 52}, Radii: scene.Uniform(8)},
+					{Kind: scene.OpImage, Rect: scene.Rect{X: 4, Y: 4, W: float32(w), H: float32(h)}, Src: scene.Rect{W: float32(w), H: float32(h)}, Image: img, Opacity: op, Transform: m},
+					{Kind: scene.OpPopClip},
+				},
+			}
+			if got, want := render(false, s), render(true, s); !bytes.Equal(got, want) {
+				t.Fatalf("map=%d opacity=%g: pixels differ from the general path", mi, op)
+			}
+		}
+	}
+}
+
 // BenchmarkTransformed measures the transformed path on what transitions
 // make of a window: a translucent layer moved by a fraction of a pixel,
 // and a shadowed popover scaling in.

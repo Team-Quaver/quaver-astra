@@ -46,8 +46,15 @@ func (r reply) free() {
 	}
 }
 
-// pending holds the calls and streams waiting for the platform.
-var pending sync.Map // uint64 → chan reply
+// pending holds the calls and streams waiting for the platform: a
+// call's *waiter, a stream's chan reply.
+var pending sync.Map // uint64 → *waiter or chan reply
+
+// load returns what waits for id, or nil.
+func load(id uint64) any {
+	v, _ := pending.Load(id)
+	return v
+}
 
 var errNotMain = errors.New("native: the method runs on the main thread, which is not running the app's event loop: call it once the app runs (App.Run), or from the main goroutine")
 
@@ -133,30 +140,105 @@ func (m *Module) result(ctx context.Context, sym string, r reply) (*Decoder, err
 // callAsync calls an asynchronous function of the implementation: it
 // starts a task, which ctx cancels, and reports through the callback.
 // Main-thread methods start their task from any thread: it runs on the
-// main actor.
-func (m *Module) callAsync(ctx context.Context, h uint64, sym string, args *Encoder) (*Decoder, error) {
+// main actor. A result that comes once ctx is done goes to late, when
+// given, which reads what the result holds to close it.
+func (m *Module) callAsync(ctx context.Context, h uint64, sym string, args *Encoder, late func(*Decoder)) (*Decoder, error) {
 	lib, err := m.load()
 	if err != nil {
 		args.release()
 		return nil, err
 	}
 	id := nextID.Add(1)
-	ch := make(chan reply, 1)
-	pending.Store(id, ch)
-	defer pending.Delete(id)
+	w := newWaiter()
+	pending.Store(id, w)
 	r := lib.invoke(m, sym, h, args.bytes(), id)
 	args.release()
 	if r.status != statusPending {
+		pending.Delete(id)
 		return m.result(ctx, sym, r)
 	}
 	r.free()
-	select {
-	case r = <-ch:
-	case <-ctx.Done():
-		lib.cancel(m, id)
-		return nil, ctx.Err()
+	r, err = await(ctx, id, w, func() { lib.cancel(m, id) }, func(r reply) { lateResult(r, late) })
+	if err != nil {
+		return nil, err
 	}
 	return m.result(ctx, sym, r)
+}
+
+// lateResult takes the result of a call whose caller stopped waiting: late,
+// when given, reads it, to close what it holds.
+func lateResult(r reply, late func(*Decoder)) {
+	if r.status != statusOK || late == nil {
+		r.free()
+		return
+	}
+	d := newDecoder(r.data, r.block)
+	late(d)
+	d.Close()
+}
+
+// A waiter holds an asynchronous call's result until its caller takes it.
+// The platform answers every call once, its task canceled or not: a result
+// that comes once the caller stopped waiting goes to late, as a canceled
+// call may still have made an object of the platform's, which must close.
+type waiter struct {
+	ch   chan reply
+	mu   sync.Mutex
+	late func(reply) // set once the caller stopped waiting
+}
+
+func newWaiter() *waiter { return &waiter{ch: make(chan reply, 1)} }
+
+// put gives the waiter the result of call id.
+func (w *waiter) put(id uint64, r reply) {
+	w.mu.Lock()
+	late := w.late
+	if late == nil {
+		select {
+		case w.ch <- r:
+		default:
+		}
+	}
+	w.mu.Unlock()
+	if late != nil {
+		pending.Delete(id)
+		// Off the platform's thread, which waits for the callback: late
+		// may call the platform, to close an object.
+		go late(r)
+	}
+}
+
+// abandon tells the waiter of call id that its caller stopped waiting: its
+// result goes to late, whether it came already or comes later.
+func (w *waiter) abandon(id uint64, late func(reply)) {
+	w.mu.Lock()
+	w.late = late
+	var r reply
+	come := false
+	select {
+	case r = <-w.ch:
+		come = true
+	default:
+	}
+	w.mu.Unlock()
+	if come {
+		pending.Delete(id)
+		go late(r)
+	}
+}
+
+// await waits for the result of the asynchronous call id until ctx is
+// done, when it cancels the call, whose result then goes to late.
+func await(ctx context.Context, id uint64, w *waiter, cancel func(), late func(reply)) (reply, error) {
+	select {
+	case r := <-w.ch:
+		pending.Delete(id)
+		return r, nil
+	case <-ctx.Done():
+		cancel()
+		w.abandon(id, late)
+		return reply{}, ctx.Err()
+	}
 }
 
 type stream struct {
@@ -283,9 +365,12 @@ func moduleOf(cont uint64) *Module {
 func handle(kind, id uint64, status int64, data []byte) (int64, *Encoder, bool) {
 	switch kind {
 	case kindResult, kindItem:
-		if ch, ok := pending.Load(id); ok {
+		switch w := load(id).(type) {
+		case *waiter:
+			w.put(id, reply{status: status, data: data})
+		case chan reply:
 			select {
-			case ch.(chan reply) <- reply{status: status, data: data}:
+			case w <- reply{status: status, data: data}:
 			default:
 			}
 		}

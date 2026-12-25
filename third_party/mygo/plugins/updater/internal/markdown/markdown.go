@@ -222,11 +222,15 @@ func markerWidth(line string) int {
 // startsList reports whether line starts a list item that may interrupt a
 // paragraph: a bullet, or an ordered item numbered 1.
 func startsList(line string) bool {
-	_, ordered, ok := listMarker(line)
+	indent, ordered, ok := listMarker(line)
 	if !ok {
 		return false
 	}
-	return !ordered || strings.HasPrefix(strings.TrimSpace(line), "1")
+	if !ordered {
+		return true
+	}
+	rest := line[indent:]
+	return strings.HasPrefix(rest, "1. ") || strings.HasPrefix(rest, "1) ")
 }
 
 func isBlockStart(line string) bool {

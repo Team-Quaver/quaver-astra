@@ -337,3 +337,93 @@ func TestTextAfterSpilledPathsDrawsFromTheAtlas(t *testing.T) {
 		}
 	}
 }
+
+// TestPathsDoNotYieldBeforeAtlasReachesMaxSize checks that glyphs missing
+// while the mask atlas is still smaller than scene.MaxAtlasSize does not
+// lock large paths into CPU spilling once MakeRoom grows the atlas enough
+// to hold both the paths and the text.
+func TestPathsDoNotYieldBeforeAtlasReachesMaxSize(t *testing.T) {
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+
+	strokeBox := func(p *Painter, w, h float32) {
+		var box Path
+		box.MoveTo(10, 10).LineTo(10+w, 10).LineTo(10+w, 10+h).LineTo(10, 10+h).Close()
+		p.StrokePath(&box, 2, style.RGBA(20, 60, 230, 0.5))
+	}
+
+	stage := 0
+	tt, el := drawing(1000, 600, func(p *Painter, r Rect) {
+		switch stage {
+		case 0:
+			// Grow empty atlas from 256×256 to 1024×1024.
+			strokeBox(p, 520, 2)
+		case 1:
+			// Stage p0 as transient in 1024×1024.
+			strokeBox(p, 950, 400)
+		case 2:
+			// Promote p0 to lasting (y=0..405), stage p1 as transient.
+			strokeBox(p, 950, 400)
+			strokeBox(p, 950, 290)
+		case 3:
+			// Promote p1 to lasting (y=405..700), stage p2 as transient.
+			strokeBox(p, 950, 290)
+			strokeBox(p, 950, 210)
+		case 4:
+			// Promote p2 to lasting (y=700..915).
+			strokeBox(p, 950, 210)
+		case 5:
+			// On try 0 (1024×1024): p0, p1, p2 hit lasting masks (y=0..915);
+			// p3 (520×130) misses, sets crowded, and unkeeps p0..p2 so MakeRoom
+			// sees only p3 and keeps the atlas at 1024×1024.
+			// On try 1 (still 1024×1024): p0..p2 tile into 3 shelves (y=0..915,
+			// width 956), leaving no room for the 160px text glyphs before
+			// MakeRoom grows the atlas to 2048×2048.
+			strokeBox(p, 950, 400)
+			strokeBox(p, 950, 290)
+			strokeBox(p, 950, 210)
+			strokeBox(p, 520, 130)
+			p.Text(p.ShapeText("WWWW", style.FontSize(160), 0), 20, 420, style.RGB(0, 0, 0))
+		}
+	})
+	for s := 1; s <= 4; s++ {
+		stage = s
+		el.Repaint()
+		tt.Frame()
+	}
+	if a := tt.e.text.MaskAtlas; a.W >= scene.MaxAtlasSize || a.H >= scene.MaxAtlasSize {
+		t.Fatalf("warmup already reached max atlas size: %dx%d", a.W, a.H)
+	}
+	stage = 5
+	el.Repaint()
+	tt.Frame()
+	if tt.e.paths.spill.yield >= tt.e.paints {
+		t.Errorf("paths yielded to CPU while atlas had not yet grown to max before lastRoom: atlas=%dx%d yield=%d paints=%d",
+			tt.e.text.MaskAtlas.W, tt.e.text.MaskAtlas.H, tt.e.paths.spill.yield, tt.e.paints)
+	}
+	if tt.e.paths.spill.drawn > 0 {
+		t.Errorf("paths spilled to CPU (%d drawn) even though atlas (%dx%d) had room after MakeRoom: log=%q",
+			tt.e.paths.spill.drawn, tt.e.text.MaskAtlas.W, tt.e.text.MaskAtlas.H, out.String())
+	}
+	// Verify both the paths and the text rendered cleanly from the atlas.
+	img := tt.Image()
+	dark := 0
+	for y := 420; y < 580; y++ {
+		for x := 20; x < 700; x++ {
+			if c := img.RGBAAt(x, y); c.R < 50 && c.G < 50 && c.B < 50 {
+				dark++
+			}
+		}
+	}
+	if dark == 0 {
+		t.Errorf("text after paths rendered no dark pixels on stage 5")
+	}
+	// Next frame must also paint without spilling.
+	el.Repaint()
+	tt.Frame()
+	if tt.e.paths.spill.drawn > 0 {
+		t.Errorf("following frame spilled paths to CPU (%d drawn) with atlas %dx%d",
+			tt.e.paths.spill.drawn, tt.e.text.MaskAtlas.W, tt.e.text.MaskAtlas.H)
+	}
+}

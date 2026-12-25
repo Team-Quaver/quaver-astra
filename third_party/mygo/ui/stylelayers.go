@@ -235,7 +235,10 @@ func (e *engine) mergeLayers(id nodeID) uint32 {
 	if sa.HasStates(m.p()) {
 		t.canonStates(m)
 	}
-	if n.app != 0 && t.valid(n.app) && t.get(n.app).equal(m) {
+	// n.app is still the first layer's own as the second is added
+	// (addLayer): kept, a binding changing that layer in place would change
+	// the merge too, which would then equal itself, never restyled.
+	if n.app != 0 && n.app != first && t.valid(n.app) && t.get(n.app).equal(m) {
 		if !reused {
 			t.unreserve(slot)
 		}
@@ -367,6 +370,16 @@ func (e *engine) compose(base, app uint32, f, d float32) uint32 {
 		if s.Height == 0 && s.Top != 0 && s.Bottom != 0 {
 			m.Height = 0
 		}
+	}
+	// The widget's own maximum gives way to a size the app sets, as a
+	// Dialog's panel's 560 DIPs to the app's Width(960); a maximum the
+	// app sets still holds, as merged over it. A size of the content
+	// (Auto, MinContent, MaxContent, Fit) keeps the maximum, as in CSS.
+	if m.MaxWidth != 0 && s.has(sa.UWidth) && s.Width != style.Auto && !s.Width.IsIntrinsic() {
+		sa.Unset(m.p(), sa.UMaxWidth)
+	}
+	if m.MaxHeight != 0 && s.has(sa.UHeight) && s.Height != style.Auto && !s.Height.IsIntrinsic() {
+		sa.Unset(m.p(), sa.UMaxHeight)
 	}
 	if m.NoShrink && (s.has(sa.UMinWidth) || s.has(sa.UShrink)) {
 		// And its NoShrink to a least width the app sets, as a

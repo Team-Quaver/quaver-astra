@@ -336,7 +336,7 @@ func TestWebViewAccess(t *testing.T) {
 	tt := NewTester(func() {
 		WebView(page).Style(style.Grow(1)).Label("Docs")
 	}, 300, 200)
-	tree := tt.Access()
+	tree := tt.accessTree()
 	found := false
 	for _, n := range tree.Nodes {
 		if n.WebView == page.n {
@@ -431,5 +431,49 @@ func TestWebViewScaled(t *testing.T) {
 	p, ok = webPlaced(tt, page)
 	if !ok || p.Frame != (platform.RectF{X: 60, Y: 50, W: 140, H: 100}) || p.Width != 280 || p.Height != 200 || p.Clip.W != 140 {
 		t.Errorf("scaled by half, placed %+v", p)
+	}
+}
+
+type testSizedNative struct {
+	testNative
+	w, h int32
+}
+
+func (n *testSizedNative) ContentSize() (int32, int32) { return n.w, n.h }
+
+// When a foreign native view's backing swap chain resizes asynchronously
+// after layout, a repaint frame refreshes its placement even when its box
+// did not move again.
+func TestNativeViewContentSizeChange(t *testing.T) {
+	v := &fakeView{h: 0x5678}
+	native := &testSizedNative{w: 400, h: 300}
+	var el Element
+	tt := NewTester(func() {
+		el = Box().Style(fill).Children(func() {
+			NativeView(v).Style(fill)
+		})
+	}, 200, 300)
+	tt.h.plat.embed = func(h uintptr, _ func()) platform.WebView {
+		return native
+	}
+	tt.e.webs().dirty = true
+	tt.e.mark(tt.e.root, dirtyPaint)
+	tt.Frame()
+	if len(tt.h.plat.placed) != 1 {
+		t.Fatalf("initial placed = %d, want 1", len(tt.h.plat.placed))
+	}
+	tt.h.plat.placed = nil
+	// Unchanged ContentSize on repaint does not re-place.
+	el.Repaint()
+	tt.Frame()
+	if tt.h.plat.placed != nil {
+		t.Fatalf("unchanged content size re-placed: %+v", tt.h.plat.placed)
+	}
+	// Resized ContentSize on repaint triggers re-placement.
+	native.w, native.h = 200, 300
+	el.Repaint()
+	tt.Frame()
+	if len(tt.h.plat.placed) != 1 || tt.h.plat.placed[0].WebView != native {
+		t.Fatalf("after content resize placed = %+v, want 1 placement", tt.h.plat.placed)
 	}
 }

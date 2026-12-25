@@ -32,11 +32,15 @@ type Glass struct {
 	Style Style
 	// Tint colors the glass, by its alpha, as for a prominent button: an
 	// opaque tint lets a little of the glass show, as AppKit's does.
+	// Updating Tint on an interactive pane keeps its press and hover
+	// animations in progress while Native and Interactive stay the same.
 	Tint style.Color
 	// Interactive makes the glass grow a little while the element, or
 	// what is inside it, is pressed, and light its rim while the pointer
-	// is over it, as AppKit's interactive glass does. A press reaches an
-	// element that takes it, as one with OnClick.
+	// is over it, as AppKit's interactive glass does. A finger or pen
+	// press also lights the glass at the press point, as UIKit's
+	// interactive glass does. A press reaches an element that takes it,
+	// as one with OnClick.
 	Interactive bool
 	// Native asks for the system's glass where the window has it (macOS
 	// 26 and later), drawn under the content (Element.NativeGlass, which
@@ -60,6 +64,14 @@ type Glass struct {
 // el, and asks for the system's glass for a Native one: Element.Material
 // calls it.
 func (g Glass) AttachMaterial(el ui.Element) ui.Material {
+	g.attachNative(el)
+	if !g.Interactive {
+		return g
+	}
+	return &interactive{Glass: g}
+}
+
+func (g Glass) attachNative(el ui.Element) {
 	if g.Native {
 		style := 0
 		if g.Style == Clear {
@@ -67,10 +79,6 @@ func (g Glass) AttachMaterial(el ui.Element) ui.Material {
 		}
 		el.NativeGlass(ui.NativeGlassSpec{Style: style, Tint: g.Tint})
 	}
-	if !g.Interactive {
-		return g
-	}
-	return &interactive{Glass: g}
 }
 
 // Style is the material of Glass.
@@ -99,16 +107,49 @@ func (g Glass) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]float32) {
 // interactive is an interactive glass on its element: how far it has
 // grown, from 0 to 1, and how far the pointer hovers it, each going to
 // where the element's states put it within 150 and 120 ms, as AppKit's
-// does.
+// does. A finger or pen press lights the glass at the press point, as
+// UIKit's _UIFlexInteraction does, and fades and spreads after release.
 type interactive struct {
 	Glass
 	grow, hover tween
+	glow        spring
+	spread      spring
+	// pressAt is the pointer's location in the element's layout box when the
+	// press began, in DIPs. It stays there while the pointer moves.
+	pressAt ui.Point
+	// touchDown is whether a finger or pen is pressing the glass.
+	touchDown bool
+}
+
+// UpdateMaterial keeps this element's press and hover tweens while
+// updating its appearance. A change of renderer starts a new attachment.
+func (g *interactive) UpdateMaterial(el ui.Element, next ui.Material) bool {
+	var glass Glass
+	switch v := next.(type) {
+	case Glass:
+		glass = v
+	case *Glass:
+		if v == nil {
+			return false
+		}
+		glass = *v
+	default:
+		return false
+	}
+	if !glass.Interactive || glass.Native != g.Native {
+		return false
+	}
+	glass.attachNative(el)
+	g.Glass = glass
+	return true
 }
 
 // PaintMaterial paints the glass grown by how far it is pressed: as
 // macOS 27's, measured from NSGlassEffectView, by about 1.1 DIPs left and
 // right and 0.45 DIPs above and below, whatever its size. AppKit stretches
-// the content too, a pixel or so, which the children here are not.
+// the content too, a pixel or so, which the children here are not. Finger
+// and pen presses also light the glass at the press point, as UIKit's
+// interactive glass does; mouse presses grow the glass without a light.
 func (g *interactive) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]float32) {
 	press, hover := float32(0), float32(0)
 	if p.Pressed() {
@@ -117,12 +158,39 @@ func (g *interactive) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]float32
 	if p.Hovered() {
 		hover = 1
 	}
+	at, hasAt := p.PressedAt()
+	by := p.PressedBy()
+	touch := hasAt && (by == ui.PointerTouch || by == ui.PointerPen)
 	now, jump := p.Now(), p.Preferences().ReduceMotion
+	if touch && !g.touchDown {
+		// Each press lights its own point, unspread, as UIKit places a
+		// new glow under the finger; the glow fades in from where it is.
+		g.pressAt = at
+		if !g.glow.set {
+			g.glow.init(0, now)
+		}
+		g.spread.init(0, now)
+	}
+	g.touchDown = touch
 	grow := g.grow.at(press, 150*time.Millisecond, now, jump)
 	lit := g.hover.at(hover, 120*time.Millisecond, now, jump)
-	if g.grow.moving() || g.hover.moving() {
+
+	glow := float32(0)
+	switch {
+	case p.Preferences().ReduceTransparency:
+		g.glow, g.spread = spring{}, spring{}
+	case g.touchDown:
+		glow = g.glow.at(1, 0.1, now, jump)
+		g.spread.at(0, 0.1, now, jump)
+	case g.glow.set:
+		glow = g.glow.at(0, 0.5, now, jump)
+		g.spread.at(1, 0.5, now, jump)
+	}
+	if g.grow.moving() || g.hover.moving() || g.glow.moving || g.spread.moving {
 		p.RepaintNext()
 	}
+
+	short := min(box.W, box.H)
 	dx, dy := 1.1*grow, 0.45*grow
 	box = ui.Rect{X: box.X - dx, Y: box.Y - dy, W: box.W + 2*dx, H: box.H + 2*dy}
 	for i := range radii {
@@ -133,6 +201,125 @@ func (g *interactive) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]float32
 	gl := g.Glass
 	gl.hover = lit
 	paint(p, box, radii, gl)
+	if glow > .002 {
+		// UIKit's big glow lifts the whole of a small glass a little.
+		if big := bigGlowOpacity(short); big > 0 {
+			p.FillRadii(box, radii, style.RGBA(255, 255, 255, 0.05*big*glow))
+		}
+		alpha := pressLightAlpha(short, p.Theme().Dark) * glow
+		// The press point was measured in the element's layout box; the
+		// interactive material paints the slightly grown box around it.
+		cx := min(max((g.pressAt.X+dx)/max(box.W, 1), .0001), .9999)
+		cy := min(max((g.pressAt.Y+dy)/max(box.H, 1), .0001), .9999)
+		r := pressLightRadius(short, g.spread.x)
+		p.FillRadialGradientRadii(box, ui.RadialGradient{
+			Center: ui.Point{X: cx, Y: cy},
+			Radius: r,
+			Stops: []ui.GradientStop{
+				{Color: style.RGBA(255, 255, 255, alpha), At: 0},
+				{Color: style.RGBA(255, 255, 255, alpha*.80), At: .25},
+				{Color: style.RGBA(255, 255, 255, alpha*.50), At: .5},
+				{Color: style.RGBA(255, 255, 255, alpha*.20), At: .75},
+				{Color: style.Transparent, At: 1},
+			},
+		}, radii)
+	}
+}
+
+// pressLightAlpha is the peak opacity of UIKit's touch press light: its
+// white dodge is 0.75 in dark mode and 0.40 in light, scaled by the same
+// size rule as the glow: 0.3 at a 44-point short side, falling linearly to
+// 0.2 at 160 points. It returns 0 for an empty box.
+func pressLightAlpha(short float32, dark bool) float32 {
+	if short <= 0 {
+		return 0
+	}
+	t := min(max((short-44)/116, 0), 1)
+	opacity := 0.3 - 0.1*t
+	if dark {
+		return 0.75 * opacity
+	}
+	return 0.40 * opacity
+}
+
+// bigGlowOpacity is the opacity of UIKit's big glow, which lifts the
+// whole glass by 0.05 while a finger presses it: 1 at a 44-point short
+// side, falling linearly to 0 at 160 points, so large glass has none.
+func bigGlowOpacity(short float32) float32 {
+	if short <= 0 {
+		return 0
+	}
+	return 1 - min(max((short-44)/116, 0), 1)
+}
+
+// pressLightRadius is the reach of UIKit's touch press light in DIPs.
+// UIKit draws a disc min(1.5 × the short side, 160) across, centered on
+// the press and blurred by half that (a shadow radius), so it reaches
+// about its diameter from the press point, half lit at its edge; the
+// gradient's stops follow that blurred disc. It spreads to four times
+// that while fading after release.
+func pressLightRadius(short, spread float32) float32 {
+	if short <= 0 {
+		return 0
+	}
+	r := min(1.5*short, 160)
+	return r * (1 + 3*spread)
+}
+
+// spring is a unit-mass critically damped spring moving a value to its
+// target. response is the period of the corresponding undamped spring, so
+// a shorter response rises or falls faster.
+type spring struct {
+	x, v, target, omega float32
+	last                time.Time
+	set, moving         bool
+}
+
+func abs32(v float32) float32 { return max(v, -v) }
+
+func (s *spring) init(x float32, now time.Time) {
+	s.x, s.v, s.target, s.omega = x, 0, x, 0
+	s.last, s.set, s.moving = now, true, false
+}
+
+// at advances s to now, retargeting it to target with the given response
+// and returning its value. jump moves it straight to the target.
+func (s *spring) at(target, response float32, now time.Time, jump bool) float32 {
+	w := float32(2 * math.Pi / response)
+	if !s.set || jump {
+		s.x, s.v, s.target, s.omega = target, 0, target, w
+		s.last, s.set, s.moving = now, true, false
+		return target
+	}
+	dt := max(float32(now.Sub(s.last).Seconds()), 0)
+	s.last = now
+	if target != s.target {
+		// Advance under the old target first, so an idle gap does not
+		// become time spent moving toward the new one.
+		s.advance(dt)
+		s.target, s.omega = target, w
+		dt = 0
+	} else {
+		s.omega = w
+	}
+	s.advance(dt)
+	if abs32(s.x-target) < .002 && abs32(s.v) < .02 {
+		s.x, s.v, s.moving = target, 0, false
+	} else {
+		s.moving = true
+	}
+	return s.x
+}
+
+func (s *spring) advance(dt float32) {
+	if dt <= 0 {
+		return
+	}
+	y := s.x - s.target
+	b := s.v + s.omega*y
+	e := float32(math.Exp(-float64(s.omega * dt)))
+	s.x = s.target + (y+b*dt)*e
+	s.v = (b - s.omega*(y+b*dt)) * e
 }
 
 // tween is a value going to its target along ui.EaseOut, from where it

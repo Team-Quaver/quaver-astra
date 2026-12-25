@@ -28,9 +28,11 @@ type wheelGlide struct {
 type wheeler interface {
 	// notch returns how far a notch of dx, dy scrolls the rows, 0, 0
 	// where they cannot move; wheelAt returns where they are scrolled,
-	// and wheelBy scrolls them, reporting whether they moved.
+	// wheelEnd how far down they go, and wheelBy scrolls them, reporting
+	// whether they moved.
 	notch(dx, dy float32) (float32, float32)
 	wheelAt() (x, y float32)
+	wheelEnd() float32
 	wheelBy(dx, dy float32) bool
 }
 
@@ -41,6 +43,18 @@ func (e *engine) wheelAt(id nodeID) (float32, float32) {
 		return w.wheelAt()
 	}
 	return x.scrollX, x.scrollY
+}
+
+// wheelIn returns the offset x, y within where container id scrolls, so
+// that notches past an end glide into it rather than stop dead there at
+// full speed. A list's rows go sideways as far as they are asked.
+func (e *engine) wheelIn(id nodeID, x, y float32) (float32, float32) {
+	ex := e.x(id)
+	if w, ok := ex.virt.(wheeler); ok {
+		return x, max(min(y, w.wheelEnd()), 0)
+	}
+	n := e.n(id)
+	return max(min(x, ex.contentW-n.w), 0), max(min(y, ex.contentH-n.h), 0)
 }
 
 // wheelScroll scrolls container id by a notch of dx, dy smoothly, on top
@@ -71,7 +85,7 @@ func (e *engine) wheelScroll(id nodeID, dx, dy float32) {
 			fy, g.toY = ay, ay
 		}
 		g.start = now
-		g.toX, g.toY = g.toX+dx, g.toY+dy
+		g.toX, g.toY = e.wheelIn(id, g.toX+dx, g.toY+dy)
 		g.dx, g.dy = g.toX-fx, g.toY-fy
 		e.wake()
 		return
@@ -103,8 +117,9 @@ func (e *engine) wheelTurning(id nodeID, dx, dy float32) (tx, ty float32) {
 // is scrolled.
 func (e *engine) newWheelGlide(id nodeID, now time.Time, dx, dy float32) wheelGlide {
 	x, y := e.wheelAt(id)
-	return wheelGlide{id: id, gen: e.n(id).gen, start: now, dx: dx, dy: dy,
-		toX: x + dx, toY: y + dy, lastX: x, lastY: y}
+	toX, toY := e.wheelIn(id, x+dx, y+dy)
+	return wheelGlide{id: id, gen: e.n(id).gen, start: now, dx: toX - x, dy: toY - y,
+		toX: toX, toY: toY, lastX: x, lastY: y}
 }
 
 // shifted moves where the glide goes by what moved the content since

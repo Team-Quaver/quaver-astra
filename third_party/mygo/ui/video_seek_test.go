@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/internal/media"
 	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/internal/videobridge"
 	"github.com/egoist/mygo/internal/wait"
 	"github.com/egoist/mygo/style"
 )
@@ -316,7 +316,8 @@ type pictureEngine struct {
 	started time.Time
 	base    time.Duration
 	shown   int
-	state   media.State
+	state   VideoState
+	err     error
 	loop    bool
 	muted   bool
 	closed  bool
@@ -340,13 +341,13 @@ func (e *pictureEngine) pos(t time.Time) time.Duration {
 	return p
 }
 
-func (e *pictureEngine) Frame(time.Time) (media.Picture, bool, bool) {
+func (e *pictureEngine) Frame(time.Time) (VideoPicture, bool, bool) {
 	t := e.clock()
-	if e.state == media.Loading {
+	if e.state == VideoLoading {
 		if !e.readyOnFrame {
-			return media.Picture{}, false, false
+			return VideoPicture{}, false, false
 		}
-		e.state = media.Ready
+		e.state = VideoReady
 	}
 	if e.playing && e.started.IsZero() {
 		e.started = t
@@ -354,19 +355,18 @@ func (e *pictureEngine) Frame(time.Time) (media.Picture, bool, bool) {
 	i := int(e.pos(t) / (100 * time.Millisecond))
 	if i >= len(e.colors) {
 		i = len(e.colors) - 1
-		e.state = media.Ended
+		e.state = VideoEnded
 	}
 	changed := i != e.shown || e.shown < 0
 	e.shown = i
 	c := e.colors[i]
-	pic := media.Picture{Surface: &scene.Surface{Format: scene.SurfaceBGRA, Planes: [2]scene.Plane{{Pix: bytes.Repeat([]byte{c.B, c.G, c.R, c.A}, 16), Stride: 16}}}, W: 4, H: 4}
-	pic.RGBA = func(dst []byte) []byte { return pic.Surface.RGBA(dst, 4, 4) }
-	return pic, changed, true
+	s := &scene.Surface{Format: scene.SurfaceBGRA, Planes: [2]scene.Plane{{Pix: bytes.Repeat([]byte{c.B, c.G, c.R, c.A}, 16), Stride: 16}}}
+	return VideoPicture{&videobridge.Picture{Surface: s, W: 4, H: 4, RGBA: func(dst []byte) []byte { return s.RGBA(dst, 4, 4) }}}, changed, true
 }
 
-func (e *pictureEngine) Interval() time.Duration     { e.intervals++; return 100 * time.Millisecond }
-func (e *pictureEngine) State() (media.State, error) { return e.state, nil }
-func (e *pictureEngine) Size() (int, int)            { return 4, 4 }
+func (e *pictureEngine) Interval() time.Duration    { e.intervals++; return 100 * time.Millisecond }
+func (e *pictureEngine) State() (VideoState, error) { return e.state, e.err }
+func (e *pictureEngine) Size() (int, int)           { return 4, 4 }
 func (e *pictureEngine) Duration() time.Duration {
 	return time.Duration(len(e.colors)) * 100 * time.Millisecond
 }
@@ -389,15 +389,18 @@ func (e *pictureEngine) Seek(d time.Duration) {
 	e.seeks = append(e.seeks, d)
 	e.base = d
 	e.started = time.Time{}
-	e.state = media.Ready
+	e.state = VideoReady
 }
-func (e *pictureEngine) SetLoop(l bool)         { e.loop = l }
-func (e *pictureEngine) SetRate(float64)        {}
-func (e *pictureEngine) SetVolume(float64)      {}
-func (e *pictureEngine) SetMuted(m bool)        { e.muted = m }
-func (e *pictureEngine) Close() error           { e.closed = true; return nil }
-func (e *pictureEngine) wakeNow()               { e.mu.Lock(); w := e.wake; e.mu.Unlock(); w() }
-func (e *pictureEngine) setState(s media.State) { e.state = s }
+func (e *pictureEngine) SetLoop(l bool)        { e.loop = l }
+func (e *pictureEngine) SetRate(float64)       {}
+func (e *pictureEngine) SetVolume(float64)     {}
+func (e *pictureEngine) SetMuted(m bool)       { e.muted = m }
+func (e *pictureEngine) Close() error          { e.closed = true; return nil }
+func (e *pictureEngine) wakeNow()              { e.mu.Lock(); w := e.wake; e.mu.Unlock(); w() }
+func (e *pictureEngine) setState(s VideoState) { e.state = s }
+
+// fail makes the engine fail with err.
+func (e *pictureEngine) fail(err error) { e.state, e.err = VideoFailed, err }
 
 // engineTester shows a player of e, which follows the Tester's clock.
 func engineTester(e *pictureEngine, muted bool, visible *Signal[bool]) (*VideoPlayer, *Tester, func() color.RGBA) {
@@ -419,11 +422,11 @@ func engineTester(e *pictureEngine, muted bool, visible *Signal[bool]) (*VideoPl
 // goes out of the view and lets one with sound play on, and closes the
 // engine.
 func TestEngineVideo(t *testing.T) {
-	e := &pictureEngine{colors: []color.RGBA{videoRed, videoGreen, videoBlue}, shown: -1, state: media.Loading}
+	e := &pictureEngine{colors: []color.RGBA{videoRed, videoGreen, videoBlue}, shown: -1, state: VideoLoading}
 	if p := NewEngineVideoPlayer(e).SetMuted(true); e.plays != 0 || p.Ready() {
 		t.Fatal("played or ready before a Video showed it")
 	}
-	e = &pictureEngine{colors: e.colors, shown: -1, state: media.Loading}
+	e = &pictureEngine{colors: e.colors, shown: -1, state: VideoLoading}
 	visible := NewSignal(true)
 	p, tt, shows := engineTester(e, true, visible)
 	if e.plays != 1 || p.Ready() {
@@ -435,7 +438,7 @@ func TestEngineVideo(t *testing.T) {
 	if e.intervals != 0 {
 		t.Fatalf("Interval asked %d times while loading", e.intervals)
 	}
-	e.setState(media.Ready)
+	e.setState(VideoReady)
 	if tt.FrameRequested() {
 		t.Fatal("loading: a frame asked for")
 	}
@@ -505,7 +508,7 @@ func TestEngineVideo(t *testing.T) {
 // TestEngineVideoReadyByFrame checks that a video whose engine became
 // ready by the picture the frame took, with no wake, asks for the next.
 func TestEngineVideoReadyByFrame(t *testing.T) {
-	e := &pictureEngine{colors: []color.RGBA{videoRed, videoGreen}, shown: -1, state: media.Loading, readyOnFrame: true}
+	e := &pictureEngine{colors: []color.RGBA{videoRed, videoGreen}, shown: -1, state: VideoLoading, readyOnFrame: true}
 	p, tt, shows := engineTester(e, true, NewSignal(true))
 	t.Cleanup(p.Close)
 	tt.Frame()
@@ -528,7 +531,7 @@ func TestEngineVideoReadyByFrame(t *testing.T) {
 // goes on rather than stand still for good while its sound plays on.
 func TestEngineVideoBuiltOutOfSight(t *testing.T) {
 	for _, muted := range []bool{false, true} {
-		e := &pictureEngine{colors: []color.RGBA{videoRed, videoGreen, videoBlue}, shown: -1, state: media.Loading, readyOnFrame: true}
+		e := &pictureEngine{colors: []color.RGBA{videoRed, videoGreen, videoBlue}, shown: -1, state: VideoLoading, readyOnFrame: true}
 		p, tt, shows := engineTester(e, muted, NewSignal(true))
 		tt.Frame()
 		if got := shows(); got != videoRed || !p.Ready() {

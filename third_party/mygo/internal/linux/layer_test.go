@@ -72,3 +72,40 @@ func TestLayerMode(t *testing.T) {
 		}
 	}
 }
+
+// TestLayerResize stops the edges of a layer surface that the pointer
+// resizes at the work area's, as window managers stop a toplevel's, keeps
+// the opposite edges where they were, shrinks no edge that was past the
+// work area's already, and lets the window's minimum size win.
+func TestLayerResize(t *testing.T) {
+	area := platform.Rect{X: 0, Y: 0, Width: 1920, Height: 1036}
+	free := func(width, height int32) (int32, int32) { return width, height }
+	least := func(width, height int32) (int32, int32) { return max(width, 100), max(height, 100) }
+	start := platform.Rect{X: 200, Y: 200, Width: 400, Height: 300}
+	const (
+		northWest, north, east, south, southEast = 0, 1, 4, 6, 7
+	)
+	for _, c := range []struct {
+		name      string
+		start     platform.Rect
+		edge      int32
+		dx, dy    int
+		area      platform.Rect
+		constrain func(int32, int32) (int32, int32)
+		want      platform.Rect
+	}{
+		{"inside", start, southEast, 50, 60, area, free, platform.Rect{X: 200, Y: 200, Width: 450, Height: 360}},
+		{"bottom edge past the work area", start, south, 0, 879, area, free, platform.Rect{X: 200, Y: 200, Width: 400, Height: 836}},
+		{"top-left corner past the screen's", start, northWest, -205, -205, area, free, platform.Rect{X: 0, Y: 0, Width: 600, Height: 500}},
+		{"right edge past the work area", start, east, 2000, 0, area, free, platform.Rect{X: 200, Y: 200, Width: 1720, Height: 300}},
+		{"another output", platform.Rect{X: 2120, Y: 200, Width: 400, Height: 300}, east, 2000, 0, platform.Rect{X: 1920, Width: 1280, Height: 1024}, free, platform.Rect{X: 2120, Y: 200, Width: 1080, Height: 300}},
+		{"past the edge already", platform.Rect{X: 200, Y: 900, Width: 400, Height: 300}, south, 0, 50, area, free, platform.Rect{X: 200, Y: 900, Width: 400, Height: 300}},
+		{"shrinking past the edge", platform.Rect{X: 200, Y: 900, Width: 400, Height: 300}, south, 0, -50, area, free, platform.Rect{X: 200, Y: 900, Width: 400, Height: 250}},
+		{"minimum size", start, north, 0, 500, area, least, platform.Rect{X: 200, Y: 400, Width: 400, Height: 100}},
+		{"no work area", start, south, 0, 2000, platform.Rect{}, free, platform.Rect{X: 200, Y: 200, Width: 400, Height: 2300}},
+	} {
+		if got := layerResize(c.start, c.edge, c.dx, c.dy, c.area, c.constrain); got != c.want {
+			t.Errorf("%s: layerResize = %v, want %v", c.name, got, c.want)
+		}
+	}
+}

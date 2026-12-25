@@ -34,7 +34,7 @@ func TestDisabledColorsKeepInputAndAccessibilitySemantics(t *testing.T) {
 		if !tt.Focused("Enabled") {
 			t.Fatalf("DimDisabled(%v): Tab did not pass over the disabled button", dim)
 		}
-		n := accessNode(t, tt.Access(), platform.RoleButton, "Disabled")
+		n := accessNode(t, tt.accessTree(), platform.RoleButton, "Disabled")
 		if n.States&platform.AccessDisabled == 0 {
 			t.Fatalf("DimDisabled(%v): the disabled button is not disabled to assistive technology", dim)
 		}

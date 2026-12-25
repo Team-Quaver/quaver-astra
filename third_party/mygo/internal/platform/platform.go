@@ -302,6 +302,10 @@ type AppHandler interface {
 	// for apps has for one, as it writes them, "" when it bound none.
 	HotkeyBound(id int, keys string)
 	NotificationClicked(id string)
+	// NotificationAction reports the user's tap of an action of the
+	// notification with id; the notification is gone, removed by the
+	// system or by the backend.
+	NotificationAction(id, action string)
 	// MediaCommand reports a media key or a remote command for what
 	// NowPlaying shows; position is where MediaSeek asks to go.
 	MediaCommand(cmd MediaCommand, position time.Duration)
@@ -462,9 +466,14 @@ type WindowOptions struct {
 	X, Y           int
 	Width, Height  int
 	Center         bool
-	UseContentSize bool
+	UseContentSize bool // Width and Height are the content's, not the frame's
 	MinSize        Size
 	MaxSize        Size
+	// ContentLimits makes MinSize and MaxSize, and the limits
+	// SetMinimumSize and SetMaximumSize give later, bound the content
+	// rather than the frame: what the app asked for with UseContentSize,
+	// which a window restored to its frame's size no longer has.
+	ContentLimits bool
 	// StateBounds is the window's restored normal rectangle in the
 	// screen's pixels, set by WindowStateBackend. It overrides X, Y,
 	// Width and Height.
@@ -552,6 +561,10 @@ type WindowOptions struct {
 	// Autoplay lets the page play audible media without a user gesture
 	// (mygo.PageOptions.Autoplay).
 	Autoplay bool
+	// HighRefreshRate lets WebKit follow the display's refresh rate above
+	// 60 Hz instead of preferring updates near 60 FPS
+	// (mygo.PageOptions.HighRefreshRate).
+	HighRefreshRate bool
 	// PictureInPicture lets the page's videos go into picture in picture
 	// (macOS, WebKit's private _allowsPictureInPictureMediaPlayback);
 	// WebView2 lets them already, and WebKitGTK has none.
@@ -966,6 +979,15 @@ type WebView interface {
 	Close()
 }
 
+// ContentSizeWebView is a WebView showing content of the app's whose
+// size in pixels may change without its placement changing, as a
+// swap chain the app resizes (Windows): the content places it again when
+// ContentSize changes. ContentSize returns 0, 0 for any other content.
+type ContentSizeWebView interface {
+	WebView
+	ContentSize() (width, height int32)
+}
+
 // WebViewPlacement is where the content of a surface shows a web view
 // (Surface.PlaceWebViews), in DIPs relative to the surface.
 type WebViewPlacement struct {
@@ -1144,6 +1166,11 @@ type WindowHandler interface {
 	// backend describes its menu only while it does.
 	ContextMenu(m *ContextMenu) ContextMenuResponse
 	HandlesContextMenu() bool
+	// FileChooser asks how to answer a page's <input type="file"> request,
+	// and HandlesFileChooser whether to ask at all: a backend intercepts
+	// file choosers only while it does.
+	FileChooser(req FileChooserRequest) FileChooserResponse
+	HandlesFileChooser() bool
 
 	// SurfaceEvent delivers input on the window's Surface, and changes of
 	// it. For FileDragOver and FileDrop it reports whether the content
@@ -1192,6 +1219,13 @@ type NewWindowRequest struct {
 
 // SchemeRequest is a request for a custom protocol.
 type SchemeRequest struct {
+	BodyReservation SchemeBodyReservation
+	// BodyUncounted is set when a backend left a BytesBody uncounted against
+	// SchemeBodyLimits (darwin for POSTs to the bridge's IPC path while
+	// BridgeFetch is active), so the core counts it if it is not a bridge
+	// message.
+	BodyUncounted bool
+	RejectStatus  int // Nonzero when the native request body could not be accepted.
 	// Context is cancelled when the webview no longer needs the response.
 	Context context.Context
 	Method  string
@@ -1236,6 +1270,22 @@ func (r *SchemeRequest) BodyBytes() ([]byte, bool) {
 		return nil, false
 	}
 	return bb.b, true
+}
+
+// CountBody counts a body held in memory against the limits on request
+// bodies if the backend left it uncounted (BodyUncounted), as darwin does
+// for POSTs to the bridge's path while BridgeFetch is active, and returns
+// the status to refuse it with, or 0.
+func (r *SchemeRequest) CountBody() int {
+	if !r.BodyUncounted {
+		return 0
+	}
+	r.BodyUncounted = false
+	b, ok := r.BodyBytes()
+	if !ok || r.BodyReservation.size != 0 {
+		return 0
+	}
+	return r.BodyReservation.Reserve(int64(len(b)))
 }
 
 func (*bytesBody) Close() error { return nil }
@@ -1303,6 +1353,9 @@ const (
 // native item was built from.
 type MenuItem struct {
 	ID             int
+	// Key is the application's MenuItem.ID when set, used to match items
+	// across menu updates without replacing the native items.
+	Key            string
 	Type           MenuItemType
 	Label          string
 	Subtitle       string
@@ -1602,7 +1655,8 @@ const (
 )
 
 // FontRendering is how the desktop's settings say to rasterize text, as
-// GTK's gtk-xft settings: each field is "" for the default, or unknown.
+// GTK has its labels rasterize it: each string is "" for the default, or
+// unknown.
 type FontRendering struct {
 	// Antialias is "none", "gray" or "subpixel".
 	Antialias string
@@ -1611,6 +1665,10 @@ type FontRendering struct {
 	// Subpixels is the order of the screen's subpixels: "rgb", "bgr",
 	// "vrgb" or "vbgr".
 	Subpixels string
+	// HintMetrics fits the metrics of fonts to whole pixels and puts
+	// glyphs on whole pixels, as GTK 3 did; GTK 4 lays text out unhinted
+	// unless its settings say otherwise.
+	HintMetrics bool
 }
 
 // PDFOptions configures Window.PrintToPDF; lengths are in inches.
@@ -1753,6 +1811,8 @@ type Secrets interface {
 type TrayHandler interface {
 	Clicked()
 	RightClicked()
+	// MenuWillOpen is called just before the tray's menu is shown.
+	MenuWillOpen()
 	// AppearanceChanged tells that the bar the icon shows on turned dark
 	// or light.
 	AppearanceChanged()
@@ -1826,6 +1886,17 @@ type Notification struct {
 	// it gives one.
 	Image  []byte
 	Sender *NotificationSender
+	// Actions are the notification's buttons, at most 3, each with an ID
+	// and Title of its own (the core checks them).
+	Actions []NotificationAction
+}
+
+// NotificationAction is a button on a notification
+// (mygo.NotificationAction).
+type NotificationAction struct {
+	ID, Title   string
+	Foreground  bool
+	Destructive bool
 }
 
 // NotificationLevel is how much a notification interrupts the user, in

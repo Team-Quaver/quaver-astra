@@ -58,7 +58,7 @@ func TestDisabledInside(t *testing.T) {
 	if !tt.Focused("Enabled") {
 		t.Error("Tab did not pass over the button inside the disabled group")
 	}
-	n := accessNode(t, tt.Access(), platform.RoleButton, "Inner")
+	n := accessNode(t, tt.accessTree(), platform.RoleButton, "Inner")
 	if n.States&platform.AccessDisabled == 0 {
 		t.Error("the button inside the disabled group is not disabled to assistive technology")
 	}

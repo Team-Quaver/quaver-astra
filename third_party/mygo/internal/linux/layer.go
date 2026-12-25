@@ -230,6 +230,35 @@ func (w *window) sizeLayer(width, height int32) {
 type layerMove struct {
 	edge  int32         // the GdkWindowEdge resized, or -1 to move
 	start platform.Rect // the bounds as the button pressed
+	area  platform.Rect // the work area of its output, which a resize stays in
+}
+
+// startLayerMove starts moving a layer surface after the pointer, or
+// resizing it from an edge (a GdkWindowEdge, or -1 to move).
+func (w *window) startLayerMove(edge int32) {
+	m := &layerMove{edge: edge, start: w.layerBounds()}
+	if edge >= 0 {
+		m.area = w.layerArea(m.start)
+	}
+	w.layerMove = m
+}
+
+// layerArea returns the work area of the output a layer surface is on,
+// which the compositor does not keep a surface it resizes in, as it does
+// a toplevel.
+func (w *window) layerArea(r platform.Rect) platform.Rect {
+	var m ptr
+	if s := w.gdkSurface(); s != 0 && gtkWidgetGetMapped(w.win) {
+		m = gdkDisplayGetMonitorAtSurface(gdkDisplayGetDefault(), s)
+	}
+	if m == 0 {
+		m = monitorAt(r.X+r.Width/2, r.Y+r.Height/2)
+	}
+	if m == 0 {
+		return platform.Rect{}
+	}
+	g := workArea(m)
+	return platform.Rect{X: int(g.X), Y: int(g.Y), Width: int(g.Width), Height: int(g.Height)}
 }
 
 // moveLayer moves or resizes a layer surface after the pointer while the
@@ -249,32 +278,7 @@ func (w *window) moveLayer(x, y float64, state uint32) bool {
 	if m.edge < 0 {
 		r.X, r.Y = r.X+dx, r.Y+dy
 	} else {
-		// GdkWindowEdge: NORTH_WEST 0, NORTH 1, NORTH_EAST 2, WEST 3,
-		// EAST 4, SOUTH_WEST 5, SOUTH 6, SOUTH_EAST 7.
-		e := m.edge
-		west, east := e == 0 || e == 3 || e == 5, e == 2 || e == 4 || e == 7
-		north, south := e <= 2, e >= 5
-		switch {
-		case west:
-			r.Width -= dx
-		case east:
-			r.Width += dx
-		}
-		switch {
-		case north:
-			r.Height -= dy
-		case south:
-			r.Height += dy
-		}
-		width, height := w.constrain(int32(r.Width), int32(r.Height))
-		r.Width, r.Height = int(width), int(height)
-		// The opposite edges stay where they were.
-		if west {
-			r.X = m.start.X + m.start.Width - r.Width
-		}
-		if north {
-			r.Y = m.start.Y + m.start.Height - r.Height
-		}
+		r = layerResize(m.start, m.edge, dx, dy, m.area, w.constrain)
 	}
 	if r.X != now.X || r.Y != now.Y {
 		w.placeLayer(r.X, r.Y)
@@ -284,6 +288,48 @@ func (w *window) moveLayer(x, y float64, state uint32) bool {
 		w.sizeLayer(int32(r.Width), int32(r.Height))
 	}
 	return true
+}
+
+// layerResize returns the bounds of a layer surface resized from an edge
+// (a GdkWindowEdge) by dx, dy since the press, when it had the bounds
+// start. The opposite edges stay where they were, and the edges it moves
+// stop at the work area's, as window managers stop a toplevel's, unless
+// they were past them already: the surface shrinks no edge to keep in it.
+// constrain applies the window's minimum and maximum sizes, which win.
+func layerResize(start platform.Rect, edge int32, dx, dy int, area platform.Rect, constrain func(width, height int32) (int32, int32)) platform.Rect {
+	// GdkWindowEdge: NORTH_WEST 0, NORTH 1, NORTH_EAST 2, WEST 3,
+	// EAST 4, SOUTH_WEST 5, SOUTH 6, SOUTH_EAST 7.
+	west, east := edge == 0 || edge == 3 || edge == 5, edge == 2 || edge == 4 || edge == 7
+	north, south := edge <= 2, edge >= 5
+	r := start
+	// The farthest an edge goes is the work area's edge, or where it was.
+	limit := func(size, room int) int {
+		if area.Width <= 0 || area.Height <= 0 {
+			return size
+		}
+		return min(size, max(room, 0))
+	}
+	switch {
+	case west:
+		r.Width = limit(r.Width-dx, max(start.X+start.Width-area.X, start.Width))
+	case east:
+		r.Width = limit(r.Width+dx, max(area.X+area.Width-start.X, start.Width))
+	}
+	switch {
+	case north:
+		r.Height = limit(r.Height-dy, max(start.Y+start.Height-area.Y, start.Height))
+	case south:
+		r.Height = limit(r.Height+dy, max(area.Y+area.Height-start.Y, start.Height))
+	}
+	width, height := constrain(int32(r.Width), int32(r.Height))
+	r.Width, r.Height = int(width), int(height)
+	if west {
+		r.X = start.X + start.Width - r.Width
+	}
+	if north {
+		r.Y = start.Y + start.Height - r.Height
+	}
+	return r
 }
 
 // layerBounds returns where a layer surface is: where it was put, or the

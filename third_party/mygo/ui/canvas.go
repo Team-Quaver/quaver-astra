@@ -1,6 +1,10 @@
 package ui
 
-import "github.com/egoist/mygo/internal/scene"
+import (
+	"slices"
+
+	"github.com/egoist/mygo/internal/scene"
+)
 
 // A Canvas is a bitmap that a painter draws, on the GPU where the window
 // draws there: render to texture, as SkSurface, LÖVE's Canvas and raylib's
@@ -42,6 +46,9 @@ func (cv *Canvas) Size() (w, h int) { return cv.img.W, cv.img.H }
 // wherever it shows: the renderers draw again what shows it, though what
 // shows it paints nothing anew.
 func (cv *Canvas) Draw(p *Painter, fn func(cp *Painter)) {
+	if e := p.e; e.painting {
+		e.canvasDraws = append(e.canvasDraws, canvasDraw{cv.img, func() { cv.Draw(&e.painter, fn) }})
+	}
 	s := cv.img.Scene
 	s.Reset(cv.img.W, cv.img.H, scene.Color{})
 	s.Scale = 1
@@ -57,6 +64,25 @@ func (cv *Canvas) Draw(p *Painter, fn func(cp *Painter)) {
 		top = p.e.painter.s
 	}
 	top.Canvases = append(top.Canvases, cv.img)
+}
+
+// A canvasDraw is a canvas drawn as a frame paints, and how to draw it
+// again (engine.canvasDraws): what the canvas holds points at the atlases
+// as the try that drew it left them, which a try that paints again after
+// making room in them moves, and masks they had no room for, it lacks.
+type canvasDraw struct {
+	img   *scene.Image
+	again func()
+}
+
+// redrawCanvases draws again the canvases the try before drew that this
+// one did not (engine.canvasRedo).
+func (e *engine) redrawCanvases() {
+	for _, d := range e.canvasRedo {
+		if !slices.ContainsFunc(e.canvasDraws, func(c canvasDraw) bool { return c.img == d.img }) {
+			d.again()
+		}
+	}
 }
 
 // keep has the canvas's scene keep the bitmaps of the glyphs and masks it

@@ -112,6 +112,100 @@ func TestDebCommand(t *testing.T) {
 	}
 }
 
+// A build on Windows leaves no executable bit on the app, and the packages
+// still make the app executable: the Debian package, the RPM and the
+// archive.
+func TestLinuxPackagePermissions(t *testing.T) {
+	c := &Config{root: t.TempDir(), Name: "My App", Version: "1.0.0"}
+	c.Linux.WebView = new(false)
+	stage := t.TempDir()
+	for _, name := range []string{"my-app", "config.yaml"} {
+		p := filepath.Join(stage, name)
+		if err := os.WriteFile(p, []byte(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := linuxPackageMode("my-app", "my-app", 0o644); got != 0o755 {
+		t.Errorf("mode of the app executable = %o, want 755", got)
+	}
+	if got := linuxPackageMode("config.yaml", "my-app", 0o644); got != 0o644 {
+		t.Errorf("mode of a resource = %o, want 644", got)
+	}
+	deb, err := writeDeb(c, stage, "my-app", "amd64", []string{"my-app", "config.yaml"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	debModes := map[string]int64{}
+	debEntries(t, deb, "data.tar.gz", func(hdr *tar.Header, content []byte) {
+		debModes[strings.TrimPrefix(hdr.Name, "./")] = hdr.Mode
+	})
+	if debModes["opt/my-app/my-app"] != 0o755 {
+		t.Errorf("deb app mode = %o, want 755", debModes["opt/my-app/my-app"])
+	}
+	if debModes["opt/my-app/config.yaml"] != 0o644 {
+		t.Errorf("deb resource mode = %o, want 644", debModes["opt/my-app/config.yaml"])
+	}
+	if rpm, err := exec.LookPath("rpm"); err == nil {
+		written, err := writeRpm(c, stage, "my-app", "amd64", []string{"my-app", "config.yaml"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rpmModes := map[string]int64{}
+		query := rpmQuery(t, rpm, written, "-qp", "--qf", "[%{FILENAMES}\t%{FILEMODES:octal}\n]")
+		for line := range strings.SplitSeq(strings.TrimSuffix(query, "\n"), "\n") {
+			name, mode, ok := strings.Cut(line, "\t")
+			if !ok {
+				t.Fatalf("rpm file %q", line)
+			}
+			v, err := strconv.ParseInt(mode, 8, 64)
+			if err != nil {
+				t.Fatalf("rpm mode of %s: %v", name, err)
+			}
+			rpmModes[name] = v & 0o777
+		}
+		if rpmModes["/opt/my-app/my-app"] != 0o755 {
+			t.Errorf("rpm app mode = %o, want 755", rpmModes["/opt/my-app/my-app"])
+		}
+		if rpmModes["/opt/my-app/config.yaml"] != 0o644 {
+			t.Errorf("rpm resource mode = %o, want 644", rpmModes["/opt/my-app/config.yaml"])
+		}
+	}
+	written, err := writeArchive(c, stage, "linux-amd64", []string{"my-app", "config.yaml"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(written[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archiveModes := map[string]int64{}
+	tr := tar.NewReader(gz)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		archiveModes[hdr.Name] = hdr.Mode
+	}
+	if archiveModes["my-app"] != 0o755 {
+		t.Errorf("archive app mode = %o, want 755", archiveModes["my-app"])
+	}
+	if archiveModes["config.yaml"] != 0o644 {
+		t.Errorf("archive resource mode = %o, want 644", archiveModes["config.yaml"])
+	}
+}
+
 // An app that shows no web page depends on GTK alone, and install.sh does
 // not ask for WebKitGTK (#551).
 func TestLinuxWebView(t *testing.T) {
@@ -304,7 +398,8 @@ func TestLinuxFormatsName(t *testing.T) {
 		{[]string{}, true},
 		{[]string{"deb"}, true},
 		{[]string{"deb", "rpm", "pkgbuild"}, true},
-		{[]string{"appimage"}, false},
+		{[]string{"appimage"}, true},
+		{[]string{"flatpak"}, false},
 		{[]string{"deb", "Deb"}, false},
 		{[]string{"arch"}, false},
 	} {
@@ -314,7 +409,7 @@ func TestLinuxFormatsName(t *testing.T) {
 		if (err == nil) != tc.ok {
 			t.Errorf("linux.formats %q: %v", tc.formats, err)
 		}
-		if err != nil && !strings.Contains(err.Error(), "deb, rpm, pkgbuild") {
+		if err != nil && !strings.Contains(err.Error(), "deb, rpm, pkgbuild, appimage") {
 			t.Errorf("linux.formats %q: the error does not name the formats: %v", tc.formats, err)
 		}
 	}

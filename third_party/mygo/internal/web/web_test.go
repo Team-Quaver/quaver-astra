@@ -3,8 +3,12 @@
 package web
 
 import (
+	"bytes"
 	"errors"
 	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
 	"io/fs"
 	"os"
 	"path"
@@ -14,7 +18,90 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/internal/wait"
+	"github.com/egoist/mygo/transfer"
 )
+
+type fullscreenTestHandler struct{ platform.WindowHandler }
+
+func (fullscreenTestHandler) EnteredFullScreen() {}
+func (fullscreenTestHandler) LeftFullScreen()    {}
+
+func TestFullscreenWithoutEval(t *testing.T) {
+	// A page's content security policy can forbid new Function even for
+	// an empty body. Record the attempt without logging inside the JS
+	// callback (go test -v writes synchronously via fsCall, which would
+	// deadlock inside a synchronous syscall/js callback).
+	g := js.Global()
+	fn := g.Get("Function")
+	constructed := false
+	eval := js.FuncOf(func(js.Value, []js.Value) any {
+		constructed = true
+		return fn.Get("prototype")
+	})
+	defer eval.Release()
+	g.Set("Function", g.Get("Proxy").New(fn, map[string]any{"construct": eval, "apply": eval}))
+	defer g.Set("Function", fn)
+
+	var handler js.Value
+	catch := js.FuncOf(func(_ js.Value, args []js.Value) any {
+		handler = args[0]
+		return nil
+	})
+	defer catch.Release()
+	promise := js.FuncOf(func(js.Value, []js.Value) any {
+		return map[string]any{"catch": catch}
+	})
+	defer promise.Release()
+
+	checkHandler := func(name string) {
+		t.Helper()
+		if constructed {
+			t.Errorf("%s: constructed a function from a string", name)
+			constructed = false
+		}
+		if handler.Type() != js.TypeFunction || !handler.Invoke("denied").IsUndefined() {
+			t.Errorf("%s: expected a no-op rejection handler", name)
+		}
+		handler = js.Undefined()
+	}
+
+	el := js.ValueOf(map[string]any{"requestFullscreen": promise})
+	w := window{h: fullscreenTestHandler{}, el: el}
+	w.SetFullScreen(true)
+	checkHandler("requestFullscreen")
+
+	if g.Get("document").IsUndefined() {
+		g.Set("document", map[string]any{"fullscreenElement": el, "exitFullscreen": promise})
+		defer g.Delete("document")
+		w.SetFullScreen(false)
+		checkHandler("exitFullscreen")
+	}
+
+	if nav := g.Get("navigator"); !nav.IsUndefined() {
+		obj := g.Get("Object")
+		origDesc := obj.Call("getOwnPropertyDescriptor", nav, "clipboard")
+		obj.Call("defineProperty", nav, "clipboard", map[string]any{
+			"value":        map[string]any{"writeText": promise},
+			"configurable": true,
+		})
+		defer func() {
+			if origDesc.IsUndefined() {
+				nav.Delete("clipboard")
+			} else {
+				obj.Call("defineProperty", nav, "clipboard", origDesc)
+			}
+		}()
+		clipboard{b: &Backend{}}.WriteText("hello")
+		checkHandler("clipboard.writeText")
+	}
+
+	// A real rejected promise settles cleanly without an unhandled rejection.
+	ignoreRejection(g.Get("Promise").Call("reject", "denied"))
+	if constructed {
+		t.Error("ignoreRejection: constructed a function from a string")
+	}
+}
 
 func TestKeyOf(t *testing.T) {
 	for _, tc := range []struct {
@@ -425,6 +512,65 @@ func TestWheelPreventDefault(t *testing.T) {
 	}
 }
 
+// Shift+Insert pastes as Ctrl+V does: the content gets no key, and the
+// browser goes on to its paste event, which brings the clipboard's text
+// (surface.paste). Ctrl+Insert and Shift+Delete go to the content, which
+// copies and cuts, as other keys with a name do.
+func TestCUAClipboardKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		key         string
+		shift, ctrl bool
+		capture     bool
+		wantKey     platform.Key
+		wantPrevent bool
+	}{
+		{name: "Shift+Insert", key: "Insert", shift: true},
+		{name: "Ctrl+V", key: "v", ctrl: true},
+		{name: "Shift+Insert with keys captured", key: "Insert", shift: true, capture: true, wantKey: platform.KeyInsert, wantPrevent: true},
+		{name: "Ctrl+Insert", key: "Insert", ctrl: true, wantKey: platform.KeyInsert, wantPrevent: true},
+		{name: "Shift+Delete", key: "Delete", shift: true, wantKey: platform.KeyDelete, wantPrevent: true},
+		{name: "Insert", key: "Insert", wantKey: platform.KeyInsert, wantPrevent: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &wheelTestHandler{take: true}
+			s := &surface{w: &window{b: &Backend{}, h: h}, capture: tc.capture}
+			prevented := false
+			preventFn := js.FuncOf(func(js.Value, []js.Value) any {
+				prevented = true
+				return nil
+			})
+			defer preventFn.Release()
+			code := tc.key
+			if code == "v" {
+				code = "KeyV"
+			}
+			e := js.Global().Get("Object").New()
+			e.Set("key", tc.key)
+			e.Set("code", code)
+			e.Set("shiftKey", tc.shift)
+			e.Set("ctrlKey", tc.ctrl)
+			e.Set("altKey", false)
+			e.Set("metaKey", false)
+			e.Set("isComposing", false)
+			e.Set("keyCode", 0)
+			e.Set("repeat", false)
+			e.Set("preventDefault", preventFn)
+			s.key(e, true)
+			got := platform.KeyUnknown
+			if h.called && h.event.Kind == platform.KeyPressed {
+				got = h.event.Key
+			}
+			if got != tc.wantKey {
+				t.Errorf("the content got key %v, want %v", got, tc.wantKey)
+			}
+			if prevented != tc.wantPrevent {
+				t.Errorf("preventDefault = %v, want %v", prevented, tc.wantPrevent)
+			}
+		})
+	}
+}
+
 // The backend of a browser says so, and answers the check an app makes with
 // errors.Is to find out whether a call it can live without is worth making.
 func TestErrorsAreUnsupported(t *testing.T) {
@@ -523,4 +669,374 @@ func TestMainBeforeInit(t *testing.T) {
 	if New().IsMainThread() {
 		t.Error("a goroutine other than main passes for the main thread before Init")
 	}
+}
+
+// A window showing takes away the spinner of mygo build's page
+// (#mygo-loading), which it would cover still turning, and which screen
+// readers would read as loading for as long as the app runs.
+func TestShowDropsLoading(t *testing.T) {
+	g := js.Global()
+	doc := g.Get("document")
+	defer g.Set("document", doc)
+	removed := 0
+	remove := js.FuncOf(func(js.Value, []js.Value) any { removed++; return nil })
+	defer remove.Release()
+	byID := js.FuncOf(func(_ js.Value, args []js.Value) any {
+		if args[0].String() == "mygo-loading" && removed == 0 {
+			return map[string]any{"remove": remove}
+		}
+		return nil
+	})
+	defer byID.Release()
+	g.Set("document", map[string]any{"getElementById": byID})
+	dropLoading()
+	dropLoading()
+	if removed != 1 {
+		t.Errorf("the spinner was removed %d times, want once", removed)
+	}
+}
+
+func makeMockJSFile(name, mime string, raw []byte) (js.Value, func()) {
+	u8 := js.Global().Get("Uint8Array").New(len(raw))
+	js.CopyBytesToJS(u8, raw)
+	buf := u8.Get("buffer")
+	abFn := js.FuncOf(func(js.Value, []js.Value) any {
+		return js.Global().Get("Promise").Call("resolve", buf)
+	})
+	f := js.Global().Get("Object").New()
+	f.Set("name", name)
+	f.Set("type", mime)
+	f.Set("arrayBuffer", abFn)
+	return f, abFn.Release
+}
+
+func makeTinyImage(t *testing.T, asJPEG bool) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	img.Set(0, 0, color.RGBA{R: 255, A: 255})
+	var buf bytes.Buffer
+	if asJPEG {
+		if err := jpeg.Encode(&buf, img, nil); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// fakeBrowserPNG stands in for the browser's image decoding and encoding
+// (createImageBitmap, OffscreenCanvas), which make png of any image, and
+// returns what puts them back.
+func fakeBrowserPNG(png []byte) func() {
+	g := js.Global()
+	prevBitmap, prevCanvas := g.Get("createImageBitmap"), g.Get("OffscreenCanvas")
+	var funcs []js.Func
+	fn := func(f func(this js.Value, args []js.Value) any) js.Func {
+		jf := js.FuncOf(f)
+		funcs = append(funcs, jf)
+		return jf
+	}
+	resolve := func(v any) js.Value { return g.Get("Promise").Call("resolve", v) }
+	g.Set("createImageBitmap", fn(func(js.Value, []js.Value) any {
+		bmp := g.Get("Object").New()
+		bmp.Set("width", 2)
+		bmp.Set("height", 2)
+		bmp.Set("close", fn(func(js.Value, []js.Value) any { return nil }))
+		return resolve(bmp)
+	}))
+	g.Set("OffscreenCanvas", fn(func(this js.Value, _ []js.Value) any {
+		ctx := g.Get("Object").New()
+		ctx.Set("drawImage", fn(func(js.Value, []js.Value) any { return nil }))
+		this.Set("getContext", fn(func(js.Value, []js.Value) any { return ctx }))
+		this.Set("convertToBlob", fn(func(js.Value, []js.Value) any {
+			blob := g.Get("Object").New()
+			blob.Set("arrayBuffer", fn(func(js.Value, []js.Value) any {
+				u8 := g.Get("Uint8Array").New(len(png))
+				js.CopyBytesToJS(u8, png)
+				return resolve(u8.Get("buffer"))
+			}))
+			return resolve(blob)
+		}))
+		return nil
+	}))
+	return func() {
+		g.Set("createImageBitmap", prevBitmap)
+		g.Set("OffscreenCanvas", prevCanvas)
+		for _, f := range funcs {
+			f.Release()
+		}
+	}
+}
+
+type pasteTestHandler struct {
+	platform.WindowHandler
+	events chan platform.SurfaceEvent
+}
+
+func (h *pasteTestHandler) SurfaceEvent(ev platform.SurfaceEvent) bool {
+	h.events <- ev
+	return true
+}
+
+func TestPasteImage(t *testing.T) {
+	installFiles()
+	for _, tc := range []struct {
+		name   string
+		fname  string
+		mime   string
+		asJPEG bool
+	}{
+		{"png", "shot.png", "image/png", false},
+		{"jpeg_converted_to_png", "", "image/jpeg", true},
+		{"jpeg_without_a_decoder", "", "image/jpeg", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := makeTinyImage(t, tc.asJPEG)
+			converted := makeTinyImage(t, false)
+			if tc.name == "jpeg_converted_to_png" {
+				defer fakeBrowserPNG(converted)()
+			}
+			fileObj, releaseFile := makeMockJSFile(tc.fname, tc.mime, raw)
+			defer releaseFile()
+
+			getAsFile := js.FuncOf(func(js.Value, []js.Value) any { return fileObj })
+			defer getAsFile.Release()
+			item := js.Global().Get("Object").New()
+			item.Set("kind", "file")
+			item.Set("type", tc.mime)
+			item.Set("getAsFile", getAsFile)
+
+			getData := js.FuncOf(func(js.Value, []js.Value) any { return "" })
+			defer getData.Release()
+			cd := js.Global().Get("Object").New()
+			cd.Set("types", js.ValueOf([]any{"Files"}))
+			cd.Set("items", js.ValueOf([]any{item}))
+			cd.Set("getData", getData)
+
+			prevent := js.FuncOf(func(js.Value, []js.Value) any { return nil })
+			defer prevent.Release()
+			ev := js.Global().Get("Object").New()
+			ev.Set("clipboardData", cd)
+			ev.Set("preventDefault", prevent)
+
+			h := &pasteTestHandler{events: make(chan platform.SurfaceEvent, 1)}
+			b := testBackend(t)
+			s := &surface{w: &window{b: b, h: h}}
+			s.paste(ev)
+
+			if got := wait.For(t, "the paste", h.events); got.Kind != platform.SurfaceCommand || got.Text != "paste" {
+				t.Fatalf("event = %+v, want paste command", got)
+			}
+
+			gotPNG := b.Clipboard().ReadImage()
+			switch tc.name {
+			case "png":
+				if !bytes.Equal(gotPNG, raw) {
+					t.Errorf("ReadImage returned %d bytes, not the PNG pasted", len(gotPNG))
+				}
+			case "jpeg_converted_to_png":
+				if !bytes.Equal(gotPNG, converted) {
+					t.Errorf("ReadImage returned %d bytes, not the browser's PNG", len(gotPNG))
+				}
+			default:
+				// Without the browser's decoder: no PNG, the JPEG as it is.
+				if gotPNG != nil {
+					t.Errorf("ReadImage returned %d bytes without a decoder", len(gotPNG))
+				}
+			}
+			if tc.asJPEG {
+				d, err := b.Clipboard().ReadData([]transfer.Format{"image/jpeg"})
+				if b, rerr := d.Read("image/jpeg"); err != nil || rerr != nil || !bytes.Equal(b, raw) {
+					t.Errorf("the JPEG as pasted: %v, %v", err, rerr)
+				}
+			}
+
+			d, err := b.Clipboard().ReadData([]transfer.Format{transfer.FileList})
+			if err != nil {
+				t.Fatalf("ReadData(FileList) = %v", err)
+			}
+			paths, err := d.Files()
+			if err != nil || len(paths) != 1 {
+				t.Fatalf("Files() = %v, %v", paths, err)
+			}
+			gotFile, err := os.ReadFile(paths[0])
+			if err != nil || !bytes.Equal(gotFile, raw) {
+				t.Errorf("ReadFile(%s) = %d bytes, %v (want %d bytes)", paths[0], len(gotFile), err, len(raw))
+			}
+		})
+	}
+}
+
+func TestPasteTextAndHTML(t *testing.T) {
+	getData := js.FuncOf(func(_ js.Value, args []js.Value) any {
+		switch args[0].String() {
+		case "text/plain":
+			return "hello"
+		case "text/html":
+			return "<b>hello</b>"
+		default:
+			return ""
+		}
+	})
+	defer getData.Release()
+	cd := js.Global().Get("Object").New()
+	cd.Set("types", js.ValueOf([]any{"text/plain", "text/html"}))
+	cd.Set("getData", getData)
+
+	prevent := js.FuncOf(func(js.Value, []js.Value) any { return nil })
+	defer prevent.Release()
+	ev := js.Global().Get("Object").New()
+	ev.Set("clipboardData", cd)
+	ev.Set("preventDefault", prevent)
+
+	h := &pasteTestHandler{events: make(chan platform.SurfaceEvent, 1)}
+	b := testBackend(t)
+	s := &surface{w: &window{b: b, h: h}}
+	s.paste(ev)
+
+	evGot := <-h.events
+	if evGot.Kind != platform.SurfaceCommand || evGot.Text != "paste" {
+		t.Fatalf("event = %+v, want paste command", evGot)
+	}
+	if got := b.Clipboard().ReadText(); got != "hello" {
+		t.Errorf("ReadText() = %q, want %q", got, "hello")
+	}
+	if got := b.Clipboard().ReadHTML(); got != "<b>hello</b>" {
+		t.Errorf("ReadHTML() = %q, want %q", got, "<b>hello</b>")
+	}
+	if got := b.Clipboard().ReadImage(); got != nil {
+		t.Errorf("ReadImage() = %d bytes, want nil", len(got))
+	}
+}
+
+func TestDialogAccept(t *testing.T) {
+	got := dialogAccept([]platform.FileFilter{
+		{Name: "Images", Extensions: []string{"png", ".jpg", "*.webp", "*"}, MIMETypes: []string{"image/*"}},
+		{Name: "Dup", Extensions: []string{"png"}},
+	})
+	if want := "image/*,.png,.jpg,.webp"; got != want {
+		t.Errorf("dialogAccept = %q, want %q", got, want)
+	}
+}
+
+func TestShowOpenDialog(t *testing.T) {
+	installFiles()
+	b := testBackend(t)
+
+	// Directory-only selection remains unsupported in browsers.
+	var dirErr error
+	b.Dialogs().ShowOpenDialog(nil, &platform.OpenDialogOptions{OpenDirectories: true}, func(_ []string, err error) {
+		dirErr = err
+	})
+	if !errors.Is(dirErr, platform.ErrUnsupported) {
+		t.Fatalf("OpenDirectories err = %v, want ErrUnsupported", dirErr)
+	}
+
+	// Mock document.createElement("input") for file selection and cancel.
+	origDoc := js.Global().Get("document")
+	defer js.Global().Set("document", origDoc)
+
+	for _, tc := range []struct {
+		name     string
+		canceled bool
+	}{
+		{"selected", false},
+		{"canceled", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := []byte("picked-content")
+			fileObj, releaseFile := makeMockJSFile("photo.png", "image/png", raw)
+			defer releaseFile()
+
+			listeners := map[string]js.Value{}
+			addListener := js.FuncOf(func(_ js.Value, args []js.Value) any {
+				listeners[args[0].String()] = args[1]
+				return nil
+			})
+			defer addListener.Release()
+
+			input := js.Global().Get("Object").New()
+			input.Set("addEventListener", addListener)
+			clickFn := js.FuncOf(func(js.Value, []js.Value) any {
+				if tc.canceled {
+					listeners["cancel"].Invoke()
+				} else {
+					input.Set("files", js.ValueOf([]any{fileObj}))
+					listeners["change"].Invoke()
+				}
+				return nil
+			})
+			defer clickFn.Release()
+			input.Set("click", clickFn)
+
+			createEl := js.FuncOf(func(js.Value, []js.Value) any { return input })
+			defer createEl.Release()
+			doc := js.Global().Get("Object").New()
+			doc.Set("createElement", createEl)
+			js.Global().Set("document", doc)
+
+			done := make(chan struct {
+				paths []string
+				err   error
+			}, 1)
+			b.Dialogs().ShowOpenDialog(nil, &platform.OpenDialogOptions{
+				OpenFiles: true,
+				Multiple:  true,
+				Filters:   []platform.FileFilter{{Extensions: []string{"png"}}},
+			}, func(paths []string, err error) {
+				done <- struct {
+					paths []string
+					err   error
+				}{paths, err}
+			})
+
+			{
+				res := wait.For(t, "the open dialog's callback", done)
+				if res.err != nil {
+					t.Fatalf("ShowOpenDialog err = %v", res.err)
+				}
+				if tc.canceled {
+					if res.paths != nil {
+						t.Errorf("canceled paths = %v, want nil", res.paths)
+					}
+					return
+				}
+				if input.Get("type").String() != "file" || !input.Get("multiple").Bool() || input.Get("accept").String() != ".png" {
+					t.Errorf("input attrs: type=%v multiple=%v accept=%v", input.Get("type"), input.Get("multiple"), input.Get("accept"))
+				}
+				if len(res.paths) != 1 {
+					t.Fatalf("paths = %v, want 1 file", res.paths)
+				}
+				got, err := os.ReadFile(res.paths[0])
+				if err != nil || !bytes.Equal(got, raw) {
+					t.Errorf("ReadFile(%s) = %q, %v; want %q", res.paths[0], got, err, raw)
+				}
+			}
+		})
+	}
+}
+
+// testBackend returns a backend whose main goroutine runs the tasks of
+// JavaScript's callbacks (Backend.sync), as Run does, until the test ends.
+func testBackend(t *testing.T) *Backend {
+	b := New()
+	started := make(chan struct{})
+	go func() {
+		b.mainID = goroutineID()
+		close(started)
+		for {
+			select {
+			case f := <-b.tasks:
+				f()
+			case <-b.quit:
+				return
+			}
+		}
+	}()
+	<-started
+	t.Cleanup(func() { close(b.quit) })
+	return b
 }

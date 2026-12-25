@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"image"
 	"runtime"
 	"testing"
 	"time"
@@ -133,6 +134,31 @@ func TestClosedEngineLetsGo(t *testing.T) {
 	}
 }
 
+// TestClosedEngineLetsBitmapsGo checks that a closed engine drops its
+// painter's scene and bitmaps' pixels even while something still holds the
+// engine (such as a retained Context or a stopped runtime timer).
+func TestClosedEngineLetsBitmapsGo(t *testing.T) {
+	src := image.NewRGBA(image.Rect(0, 0, 128, 128))
+	pix := weak.Make(&src.Pix[0])
+	bmp := NewBitmap(src)
+	bitmap := weak.Make(bmp)
+	src = nil
+	tt := NewTester(func() {
+		Box().Style(style.Width(128), style.Height(128)).Draw(func(p *Painter, r Rect) {
+			p.Image(bmp, r, FillBox)
+		})
+	}, 128, 128)
+	tt.Frame()
+	ctx := tt.e.ctx
+	bmp = nil
+	tt.Close()
+	if !collected(bitmap) || !collected(pix) {
+		t.Fatalf("after close with Context kept: bitmap kept %v, pixels kept %v",
+			bitmap.Value() != nil, pix.Value() != nil)
+	}
+	runtime.KeepAlive(ctx)
+}
+
 // TestClosedWindowStopsItsTimers sets a timer far off in a window and
 // closes it: the runtime's timer is stopped, and the window goes at once,
 // not when it would have fired (#3376). A timer cancelled stops it too.
@@ -157,16 +183,25 @@ func TestClosedWindowStopsItsTimers(t *testing.T) {
 		t.Fatal("detached, the window keeps its timers")
 	}
 
-	w := func() weak.Pointer[engine] {
+	// Keep an earlier timer ahead in this P's timer heap so stopped timers
+	// stay heaped as zombies until swept: neither the host nor its timers'
+	// closures may be pinned by them.
+	head := time.AfterFunc(time.Minute, func() {})
+	defer head.Stop()
+
+	w, bigRef := func() (weak.Pointer[engine], weak.Pointer[byte]) {
 		h := newHost()
 		big := make([]byte, 1<<20)
+		ref := weak.Make(&big[0])
+		h.armIdle(time.Hour)
 		h.e.ctx.After(time.Hour, func() { _ = big })
 		h.later(time.Hour, func() { _ = big })
 		h.detach()
-		return weak.Make(h.e)
+		return weak.Make(h.e), ref
 	}()
-	if !collected(w) {
-		t.Fatal("the closed window is kept by its timers")
+	if !collected(w) || !collected(bigRef) {
+		t.Fatalf("the closed window is kept by its timers: engine kept %v, closure kept %v",
+			w.Value() != nil, bigRef.Value() != nil)
 	}
 }
 

@@ -36,7 +36,7 @@ func panes(tt *Tester) (first, second Rect) {
 // is, from where to where it goes.
 func divider(t *testing.T, tt *Tester) (now, lo, hi float64) {
 	t.Helper()
-	n := accessNode(t, tt.Access(), RoleSplitter, "Divider")
+	n := accessNode(t, tt.accessTree(), RoleSplitter, "Divider")
 	return n.Now, n.Min, n.Max
 }
 

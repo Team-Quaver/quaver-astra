@@ -27,6 +27,17 @@ func (m tinted) PaintMaterial(p *Painter, box Rect, radii [4]float32) {
 	p.Effect(testEffect, box, radii, 4, [5][4]float32{c})
 }
 
+type pressedAtMaterial struct {
+	at      Point
+	pressed bool
+	by      PointerType
+}
+
+func (m *pressedAtMaterial) PaintMaterial(p *Painter, box Rect, radii [4]float32) {
+	m.at, m.pressed = p.PressedAt()
+	m.by = p.PressedBy()
+}
+
 // effects returns the effects of the Tester's last scene.
 func effects(tt *Tester) []scene.EffectOp {
 	s := tt.scene()
@@ -105,6 +116,88 @@ func TestMaterialReadsStates(t *testing.T) {
 	tt.Frame()
 	if fx := effects(tt); fx[0].Params[0] != [4]float32{0, 0, 0, 1} {
 		t.Errorf("left, the material painted %+v", fx[0].Params[0])
+	}
+}
+
+// PressedAt reports an element's own press and a child's press in the
+// element's local coordinates, then clears when the press ends.
+func TestMaterialPressedAt(t *testing.T) {
+	m := new(pressedAtMaterial)
+	tt := NewTester(func() {
+		Column().Style(style.Padding(10)).Children(func() {
+			Box().Label("pane").Style(style.Width(100), style.Height(40), style.Margin(5, 0, 0, 0)).
+				Material(m).OnClick(func() {}).Children(func() {
+				ButtonBase().Label("inside").
+					Style(style.Position(style.Absolute), style.Left(20), style.Top(10), style.Width(30), style.Height(20)).
+					OnClick(func() {})
+			})
+		})
+	}, 200, 100)
+	pane, ok := tt.Find("pane")
+	if !ok {
+		t.Fatal("missing pane")
+	}
+	tt.Press(Point{X: pane.X + 12, Y: pane.Y + 8}, 0)
+	if !m.pressed || abs32(m.at.X-12) > .01 || abs32(m.at.Y-8) > .01 {
+		t.Fatalf("own press at %.3f, %.3f, pressed %v; want 12, 8", m.at.X, m.at.Y, m.pressed)
+	}
+	tt.Release(Point{X: pane.X + 12, Y: pane.Y + 8})
+	if m.pressed {
+		t.Fatal("press remains after release")
+	}
+	child, ok := tt.Find("inside")
+	if !ok {
+		t.Fatal("missing child")
+	}
+	tt.Press(Point{X: child.X + 5, Y: child.Y + 7}, 0)
+	wantX, wantY := child.X-pane.X+5, child.Y-pane.Y+7
+	if !m.pressed || abs32(m.at.X-wantX) > .01 || abs32(m.at.Y-wantY) > .01 {
+		t.Fatalf("child press at %.3f, %.3f, pressed %v; want %.3f, %.3f", m.at.X, m.at.Y, m.pressed, wantX, wantY)
+	}
+	tt.Release(Point{X: child.X + 5, Y: child.Y + 7})
+}
+
+// PressedBy reports the device of a press on an element or inside it, and
+// reports PointerMouse without a press.
+func TestMaterialPressedBy(t *testing.T) {
+	m := new(pressedAtMaterial)
+	tt := NewTester(func() {
+		Box().Label("pane").Style(style.Width(100), style.Height(40)).
+			Material(m).OnClick(func() {}).Children(func() {
+			ButtonBase().Label("inside").
+				Style(style.Position(style.Absolute), style.Left(20), style.Top(10), style.Width(30), style.Height(20)).
+				OnClick(func() {})
+		})
+	}, 200, 100)
+	pane, ok := tt.Find("pane")
+	if !ok {
+		t.Fatal("missing pane")
+	}
+	if m.pressed || m.by != PointerMouse {
+		t.Fatalf("without a press: pressed %v, by %v; want no press and PointerMouse", m.pressed, m.by)
+	}
+	tt.PressButton(pane.Center(), 0, 1)
+	if !m.pressed || m.by != PointerMouse {
+		t.Fatalf("a mouse press: pressed %v, by %v; want PointerMouse", m.pressed, m.by)
+	}
+	tt.ReleaseButton(pane.Center(), 0)
+	tt.UsePointer(PointerPen, 0.8)
+	tt.PressButton(pane.Center(), 0, 1)
+	if !m.pressed || m.by != PointerPen {
+		t.Fatalf("a pen press: pressed %v, by %v; want PointerPen", m.pressed, m.by)
+	}
+	tt.ReleaseButton(pane.Center(), 0)
+	child, ok := tt.Find("inside")
+	if !ok {
+		t.Fatal("missing child")
+	}
+	tt.FingerDown(child.Center())
+	if !m.pressed || m.by != PointerTouch {
+		t.Fatalf("a finger press on a child: pressed %v, by %v; want PointerTouch", m.pressed, m.by)
+	}
+	tt.FingerUp(child.Center())
+	if m.pressed || m.by != PointerMouse {
+		t.Fatalf("after the finger lifted: pressed %v, by %v; want no press and PointerMouse", m.pressed, m.by)
 	}
 }
 

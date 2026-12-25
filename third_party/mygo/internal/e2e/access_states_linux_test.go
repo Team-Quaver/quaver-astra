@@ -8,7 +8,6 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/internal/linux"
-	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -19,23 +18,17 @@ import (
 // is, and presents navigation as a filler).
 func TestAccessBusyAndCurrent(t *testing.T) {
 	var frames atomic.Int32
-	var loading atomic.Bool
-	loading.Store(true)
+	loading := ui.NewSignal(true)
 	var finish func() // what loading does, set on the main thread
 	view := func() {
 		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20), style.Gap(10)).Draw(countFrames(&frames)).Children(func() {
 			ui.Breadcrumbs([]string{"Home", "Settings"}, func(int) {}).Label("Path")
 			load := ui.Button("Load")
-			messages := ui.Column().Label("Messages").Access(func(n *platform.AccessNode) {
-				if loading.Load() {
-					n.States |= platform.AccessBusy
-				}
-			}).Children(func() {
+			ui.Column().Label("Messages").Busy(loading).Children(func() {
 				ui.Text("Inbox")
 			})
 			finish = func() {
-				loading.Store(false)
-				messages.Repaint() // what it tells changed
+				loading.Set(false)
 			}
 			load.OnClick(finish)
 		})

@@ -121,9 +121,9 @@ func TestTableRows(t *testing.T) {
 // TestNumberInputsKeepToTheirWidth: a number input given a width keeps
 // its buttons inside it.
 func TestNumberInputsKeepToTheirWidth(t *testing.T) {
-	for _, input := range []func() Element{
-		func() Element { return NumberInput(NewSignal(600.0), 100, 2000, 100) },
-		func() Element { return DecimalInput(NewSignal("600"), "100", "2000", "100") },
+	for _, input := range []func() *NumberInputElement{
+		func() *NumberInputElement { return NumberInput(NewSignal(600.0), 100, 2000, 100) },
+		func() *NumberInputElement { return DecimalInput(NewSignal("600"), "100", "2000", "100") },
 	} {
 		tt := NewTester(func() {
 			Row().Style(style.Padding(10), style.Align(style.Center)).Children(func() {

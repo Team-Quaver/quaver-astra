@@ -36,14 +36,14 @@ func TestMenuButtonNamesItsMenu(t *testing.T) {
 				})
 			}, 300, 300)
 			tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
-			accessNode(t, tt.Access(), platform.RoleMenu, c.want)
+			accessNode(t, tt.accessTree(), platform.RoleMenu, c.want)
 			// Named by the app, it keeps its name.
 			open.Set(false)
 			tt.Frame()
 			panelName = "Choices"
 			open.Set(true)
 			tt.Frame()
-			accessNode(t, tt.Access(), platform.RoleMenu, "Choices")
+			accessNode(t, tt.accessTree(), platform.RoleMenu, "Choices")
 		})
 	}
 }

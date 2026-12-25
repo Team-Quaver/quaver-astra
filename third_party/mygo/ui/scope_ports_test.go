@@ -319,7 +319,7 @@ func TestBehindADialogIsHidden(t *testing.T) {
 	d := newDialogView()
 	tt := NewTester(d.view, 500, 400)
 	tt.Click("Open")
-	tree := tt.Access()
+	tree := tt.accessTree()
 	labels := map[string]bool{}
 	for _, n := range tree.Nodes {
 		labels[n.Label] = true

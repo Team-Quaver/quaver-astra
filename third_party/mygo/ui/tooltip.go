@@ -26,7 +26,8 @@ const tooltipDelay = 600 * time.Millisecond
 
 // Tooltip shows s by the element once the pointer has rested on it, or the
 // keyboard focus comes to it from the keyboard, and describes the element
-// to assistive technology: a string, or a function, signal or memo giving
+// to assistive technology, unless s only repeats the element's name,
+// which would be read twice: a string, or a function, signal or memo giving
 // one.
 //
 // The tip shows after the theme's TooltipDelay (0.6 seconds by default),
@@ -34,12 +35,13 @@ const tooltipDelay = 600 * time.Millisecond
 // after a tip went, the next one shows at once, as the pointer moves
 // along a toolbar, unless the theme's TooltipWarm says otherwise. It goes
 // above the element, centered, or below it where there is no room above,
-// unless TooltipPlacement or TooltipFollowsPointer place it otherwise. It
-// goes as the pointer leaves, and as the wheel or a touchpad scrolls the
-// element, until the pointer moves again; a press on the element or Escape
-// hides it until the pointer leaves and comes back. Over elements inside
-// one another, the innermost one's tip shows; a disabled element shows its
-// tip too, so that it can say why it is disabled.
+// unless TooltipPlacement, TooltipFollowsPointer or TooltipAtPointer
+// place it otherwise. It goes as the pointer leaves, and as the wheel or a
+// touchpad scrolls the element, until the pointer moves again; a press on
+// the element or Escape hides it until the pointer leaves and comes back.
+// Over elements inside one another, the innermost one's tip shows; a
+// disabled element shows its tip too, so that it can say why it is
+// disabled.
 func (el Element) Tooltip[V StringValue](v V) Element {
 	id := el.node()
 	if id == 0 {
@@ -111,6 +113,32 @@ func (el Element) TooltipPlacement(p Placement) Element {
 //	row.Tooltip(preview).TooltipFollowsPointer()
 //	chart.Tooltip(value).TooltipFollowsPointer(s.Horizontal)
 func (el Element) TooltipFollowsPointer(axes ...style.Axis) Element {
+	f := tipAxes(axes)
+	return el.tipPlace(func(tp *tipPlace) { tp.follow, tp.still = f, false })
+}
+
+// TooltipAtPointer has the element's tip, that of Tooltip or TooltipBase,
+// show by the pointer where it is as the tip shows, and stay there while
+// the pointer moves on the element, as the system's tips do: the next
+// tip, on the element again or on another, shows by the pointer where it
+// is then. Its axes are TooltipFollowsPointer's: along s.Horizontal, the
+// pointer's x, beside the element as TooltipPlacement places it; along
+// s.Vertical, its y; or with no axis, by the pointer itself. A wide row's
+// preview so shows where the pointer came to it, and does not slide
+// while it is read. A tip shown for the keyboard focus goes by the
+// element as it would. Of TooltipFollowsPointer and TooltipAtPointer, the
+// one called last places the tip:
+//
+//	row.Tooltip(preview).TooltipAtPointer()
+//	row.Tooltip(path).TooltipAtPointer(s.Horizontal).TooltipPlacement(ui.Placement{Side: ui.SideBottom, Align: s.Start, Offset: 4})
+func (el Element) TooltipAtPointer(axes ...style.Axis) Element {
+	f := tipAxes(axes)
+	return el.tipPlace(func(tp *tipPlace) { tp.follow, tp.still = f, true })
+}
+
+// tipAxes returns the axes of TooltipFollowsPointer and TooltipAtPointer
+// as a layer's follow: across (1), down (2), or both (3) for none.
+func tipAxes(axes []style.Axis) uint8 {
 	var f uint8
 	for _, a := range axes {
 		switch a {
@@ -123,16 +151,18 @@ func (el Element) TooltipFollowsPointer(axes ...style.Axis) Element {
 	if f == 0 {
 		f = 3
 	}
-	return el.tipPlace(func(tp *tipPlace) { tp.follow = f })
+	return f
 }
 
-// tipPlace is how TooltipPlacement and TooltipFollowsPointer place the
-// tip of an element made gen.
+// tipPlace is how TooltipPlacement, TooltipFollowsPointer and
+// TooltipAtPointer place the tip of an element made gen: still, it stays
+// where the pointer was as it showed.
 type tipPlace struct {
 	gen    uint32
 	place  Placement
 	set    bool
 	follow uint8
+	still  bool
 }
 
 // tipPlace changes how the element's tip is placed with fn.
@@ -278,6 +308,10 @@ func newTips(c *Context) *tipState {
 	t := &tipState{e: c.e, c: c, link: -1, waitLink: -1}
 	t.l = layer{flags: layerNoInput | layerEscape, place: tipPlacement}
 	t.l.dismiss = func() {
+		if t.shown == 0 {
+			// It went already with its element, and another's may wait.
+			return
+		}
 		t.dismissed = t.shown
 		t.hide()
 	}
@@ -312,9 +346,11 @@ type tipState struct {
 	// app's look of the others' (SetTooltipStyle).
 	looks map[nodeID]func(tip Element)
 	style style.Attr
-	// places place the tips of TooltipPlacement and
-	// TooltipFollowsPointer, by their elements.
+	// places place the tips of TooltipPlacement, TooltipFollowsPointer
+	// and TooltipAtPointer, by their elements; still is whether the tip
+	// shown stays where the pointer was as it showed (TooltipAtPointer).
 	places map[nodeID]tipPlace
+	still  bool
 }
 
 // delay returns how long the pointer rests on id before its tip shows,
@@ -506,13 +542,13 @@ func (t *tipState) show(id nodeID, link int, pointer bool) {
 	}
 	t.shown, t.link = id, link
 	t.l.anchor = id
-	t.l.place, t.l.follow = tipPlacement, 0
+	t.l.place, t.l.follow, t.still = tipPlacement, 0, false
 	if tp, ok := t.places[id]; ok && tp.gen == e.n(id).gen && link < 0 {
 		if tp.set {
 			t.l.place = tp.place
 		}
 		if pointer {
-			t.l.follow, t.l.pt = tp.follow, e.pointer
+			t.l.follow, t.l.pt, t.still = tp.follow, e.pointer, tp.still
 		}
 	}
 	if t.text == nil {
@@ -572,14 +608,15 @@ func (t *tipState) scrolled(id nodeID) {
 	}
 }
 
-// pointerMoved moves the tip that follows the pointer with it, and waits
-// to show the one that went as its element scrolled.
+// pointerMoved moves the tip that follows the pointer with it, but for
+// one staying where it showed (TooltipAtPointer), and waits to show the
+// one that went as its element scrolled.
 func (t *tipState) pointerMoved() {
 	if t.away != 0 && t.away == t.hover {
 		t.away = 0
 		t.update()
 	}
-	if t.shown != 0 && t.l.follow != 0 && t.l.pt != t.e.pointer {
+	if t.shown != 0 && t.l.follow != 0 && !t.still && t.l.pt != t.e.pointer {
 		t.l.pt = t.e.pointer
 		t.e.mark(t.l.root, dirtyLayout)
 	}

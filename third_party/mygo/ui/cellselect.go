@@ -86,7 +86,13 @@ func (tb *TableElement[T, K]) CellSelect(cells *Signal[ColumnRange]) *TableEleme
 	e := t.e
 	l.ownLook = true
 	l.DragSelect()
-	l.across = &dragAcross{to: tb.cellDragTo, area: tb.scrolledArea}
+	l.across = &dragAcross{
+		to:     tb.cellDragTo,
+		area:   tb.scrolledArea,
+		chosen: tb.holdCell,
+		commit: tb.commitHeld,
+		clear:  func() { tb.held = false },
+	}
 	// The cursor's column stays made out of view (VirtualColumns), for the
 	// keys to move from it.
 	t.keep = func(j int) bool { return t.cols[j].id() == cells.Peek().Cursor }
@@ -255,7 +261,9 @@ func (tb *TableElement[T, K]) styleCell(s *tableStrip, j int) {
 	if c := tb.look.CellText; c.IsSet() {
 		fg = c
 	}
-	look := e.n(id).base
+	// Over the column's style, not the base, which holds the last look.
+	cell := t.rowCellStyle(j)
+	look := e.styles.styleID(cell[:]...)
 	var border style.Color
 	switch {
 	case on:
@@ -274,7 +282,7 @@ func (tb *TableElement[T, K]) styleCell(s *tableStrip, j int) {
 			border = style.Palette.Accent
 		}
 	}
-	e.setStyle(id, look)
+	e.setBase(id, look)
 	if s.look.border[j] != border {
 		s.look.border[j] = border
 		e.mark(id, dirtyPaint)
@@ -334,8 +342,15 @@ func (tb *TableElement[T, K]) inBlockOf(c ColumnRange, j int) bool {
 	return k >= lo && k <= hi
 }
 
-// inBlock reports whether column j is one of the block chosen now.
-func (tb *TableElement[T, K]) inBlock(j int) bool { return tb.inBlockOf(tb.cells.Peek(), j) }
+// inBlock reports whether column j is one of the block chosen now, as a
+// RowHeader column is of whole rows.
+func (tb *TableElement[T, K]) inBlock(j int) bool {
+	c := tb.cells.Peek()
+	if tb.t.cols[j].RowHeader {
+		return c.All
+	}
+	return tb.inBlockOf(c, j)
+}
 
 // colIndex returns the column whose ID is id, or -1.
 func (tb *TableElement[T, K]) colIndex(id string) int {
@@ -414,6 +429,49 @@ func (tb *TableElement[T, K]) columnAt(p Point) int {
 	return order[len(order)-1]
 }
 
+// holdCell reports whether a press at p hits a cell inside a block of
+// more than one cell, so both rows and columns wait for release or drag.
+func (tb *TableElement[T, K]) holdCell(rowChosen bool, p Point) bool {
+	if !rowChosen {
+		return false
+	}
+	j := tb.columnAt(p)
+	if j < 0 || !tb.inBlock(j) {
+		return false
+	}
+	if tb.Rows.ch.set.PeekLen() > 1 {
+		return true
+	}
+	lo, hi := tb.block(tb.cells.Peek())
+	order := tb.t.order()
+	cols := 0
+	for k := max(lo, 0); k <= hi && k < len(order); k++ {
+		if !tb.t.cols[order[k]].RowHeader {
+			cols++
+			if cols > 1 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// commitHeld applies the column press kept while Rows.held waited for
+// release or drag.
+func (tb *TableElement[T, K]) commitHeld() {
+	if !tb.held {
+		return
+	}
+	tb.held = false
+	c := tb.cells.Peek()
+	if tb.heldAll {
+		c.All = true
+	} else {
+		c = ColumnRange{Cursor: tb.heldID, Anchor: tb.heldID}
+	}
+	setByUser(tb.t.e, tb.id, tb.cells, c)
+}
+
 // cellPointer sets the columns of the block as the pointer presses a cell
 // of row r and drags over the cells.
 func (tb *TableElement[T, K]) cellPointer(r *vrow[T, K], ev PointerEvent) {
@@ -431,6 +489,12 @@ func (tb *TableElement[T, K]) cellPointer(r *vrow[T, K], ev PointerEvent) {
 		if j < 0 {
 			return
 		}
+		if l.held {
+			tb.held = true
+			tb.heldID, tb.heldAll = t.cols[j].id(), t.cols[j].RowHeader
+			return
+		}
+		tb.held = false
 		c, id := tb.cells.Peek(), t.cols[j].id()
 		switch {
 		case t.cols[j].RowHeader:
@@ -498,6 +562,9 @@ func (tb *TableElement[T, K]) cellKeys(k KeyEvent, keys func(KeyEvent) bool) boo
 	t := tb.t
 	e := t.e
 	l := tb.Rows
+	if e.focused != l.id && e.editor() != nil {
+		return false
+	}
 	d := 0
 	if k.Mods&^Shift == 0 && !tb.outline {
 		switch k.Key {

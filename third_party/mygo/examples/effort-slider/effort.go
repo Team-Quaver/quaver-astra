@@ -4,7 +4,6 @@ import (
 	"math"
 	"time"
 
-	"github.com/egoist/mygo/internal/platform"
 	s "github.com/egoist/mygo/style"
 
 	"github.com/egoist/mygo/ui"
@@ -107,6 +106,9 @@ type slider struct {
 	// that draws the card, painted again as the level changes.
 	c    *ui.Context
 	card ui.Element
+	// track is the slider assistive technology reads, its value the
+	// level's name.
+	track ui.Element
 
 	level   int       // the level the thumb goes to
 	from    float64   // where the thumb was when it set off
@@ -161,6 +163,7 @@ func (s *slider) setLevel(l int, t time.Time) {
 		s.galaxyLeft = t
 	}
 	s.level, s.movedAt = l, t
+	s.track.Value(levels[l]).Range(0, galaxy, float64(l))
 	s.card.Repaint()
 }
 
@@ -205,8 +208,8 @@ func (st *slider) view() {
 				p.AnimationFrame()
 			}
 		}).Children(func() {
-			ui.Box().Style(track).Focusable().Role(ui.RoleSlider).Label("Effort").
-				Access(func(n *platform.AccessNode) { n.Value = levels[st.level] }).
+			st.track = ui.Box().Style(track).Focusable().Role(ui.RoleSlider).Label("Effort").
+				Value(levels[st.level]).Range(0, galaxy, float64(st.level)).Step(1).
 				OnKey(st.key).OnPointer(st.pointer)
 		})
 	})

@@ -2,8 +2,10 @@ package ui
 
 import (
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/internal/text"
 	"github.com/egoist/mygo/style"
 )
 
@@ -72,54 +74,207 @@ func (f *fingers) touchSurface(fn func(platform.TouchSurface)) {
 	}
 }
 
-// textClient returns the input method's client of the focused text
-// input, nil without one or for a password, whose selection shows no
-// handles.
-func (f *fingers) textClient() platform.TextInputClient {
+// textClient returns the client of the focused text input for touch
+// selection handles, false without one or for a password, whose selection
+// shows no handles. Read-only inputs and TextInputClients have no IME
+// session, but their selections still show handles.
+func (f *fingers) textClient() (contentClient, bool) {
 	ed := f.e.editor()
 	if ed == nil {
-		return nil
+		return contentClient{}, false
 	}
-	if a, ok := ed.inputState().Client.(*clientEditor); ok {
-		return contentClient{a}
+	switch ed := ed.(type) {
+	case *clientEditor:
+		if ed.focused() {
+			return contentClient{ed}, true
+		}
+	case *textEdit:
+		if !ed.password {
+			return contentClient{ed.client()}, true
+		}
+	default:
+		if a, ok := ed.inputState().Client.(*clientEditor); ok {
+			return contentClient{a}, true
+		}
 	}
-	return nil
+	return contentClient{}, false
 }
 
 // contentClient is the client of a text input in the content's DIPs,
-// where fingers and the handles are, rather than the window's.
+// where fingers and the handles are, rather than the window's. It reads
+// and moves the selection even when the client is read-only.
 type contentClient struct{ *clientEditor }
 
-func (c contentClient) BoundsForRange(r platform.TextRange) (platform.RectF, platform.TextRange, bool) {
-	return c.bounds(r)
+func (c contentClient) Selection() platform.TextSelection {
+	return c.selectionOf(c.focusedClient())
 }
 
-func (c contentClient) IndexForPoint(x, y float64) (int, bool) { return c.index(x, y) }
+func (c contentClient) BoundsForRange(r platform.TextRange) (platform.RectF, platform.TextRange, bool) {
+	return c.boundsOf(c.focusedClient(), r)
+}
+
+func (c contentClient) IndexForPoint(x, y float64) (int, bool) {
+	return c.indexOf(c.focusedClient(), x, y)
+}
+
+func (c contentClient) setSelection(r platform.TextRange) bool {
+	return c.setSelectionOf(c.focusedClient(), r)
+}
+
+// selEnds is where the ends of the selection a finger edits are, in the
+// content: whether it is a caret, and whether each end shows, as what
+// holds the text may scroll or clip one away.
+type selEnds struct {
+	start, end           platform.RectF
+	caret                bool
+	startShows, endShows bool
+}
+
+// inputHandles returns the client of the focused text input whose handles
+// show, the places of its selection's ends in the content, and its range.
+func (f *fingers) inputHandles() (c contentClient, s selEnds, sel platform.TextRange, ok bool) {
+	e, t := f.e, &f.tx
+	if t.id == 0 || t.id != e.focused || e.n(t.id).gen != t.gen || e.n(t.id).flags&flagRemoved != 0 {
+		return contentClient{}, selEnds{}, sel, false
+	}
+	if c, ok = f.textClient(); !ok {
+		return contentClient{}, selEnds{}, sel, false
+	}
+	sel = c.Selection().Range
+	if sel.Start == sel.End && c.isReadOnly() {
+		// Nothing is typed at a read-only input's caret.
+		return contentClient{}, selEnds{}, sel, false
+	}
+	start, _, startGot := c.BoundsForRange(platform.TextRange{Start: sel.Start, End: sel.Start})
+	end, _, endGot := c.BoundsForRange(platform.TextRange{Start: sel.End, End: sel.End})
+	clip := e.clipOf(t.id)
+	r := e.posedRect(t.id, e.absRect(t.id))
+	shows := func(b platform.RectF, got bool) bool {
+		if !got {
+			return false
+		}
+		return b.X >= float64(clip.X)-1 && b.X <= float64(clip.X+clip.W)+1 &&
+			b.Y+b.H/2 >= float64(clip.Y)-1 && b.Y+b.H/2 <= float64(clip.Y+clip.H)+1 &&
+			b.Y+b.H >= float64(r.Y)-1 && b.Y <= float64(r.Y+r.H)+1
+	}
+	s = selEnds{
+		start:      start,
+		end:        end,
+		caret:      sel.Start == sel.End,
+		startShows: shows(start, startGot),
+		endShows:   shows(end, endGot),
+	}
+	if !s.startShows && !s.endShows {
+		return contentClient{}, selEnds{}, sel, false
+	}
+	return c, s, sel, true
+}
 
 // handles returns the client of the input whose handles show and the
 // places of its selection's ends, in the window.
 func (f *fingers) handles() (c platform.TextInputClient, start, end platform.RectF, sel platform.TextRange, ok bool) {
-	e, t := f.e, &f.tx
-	if t.id == 0 || t.id != e.focused || e.n(t.id).gen != t.gen || e.n(t.id).flags&flagRemoved != 0 {
+	cc, s, sel, ok := f.inputHandles()
+	if !ok {
 		return nil, start, end, sel, false
 	}
-	if c = f.textClient(); c == nil {
-		return nil, start, end, sel, false
+	return cc, s.start, s.end, sel, true
+}
+
+// selectableText returns the focused standalone Selectable text whose
+// selection a finger made, nil for none.
+func (f *fingers) selectableText() *textNode {
+	e := f.e
+	id := e.focused
+	if id == 0 || e.n(id).kind != kindText || e.n(id).flags&flagRemoved != 0 {
+		return nil
 	}
-	sel = c.Selection().Range
-	var got bool
-	if start, _, got = c.BoundsForRange(platform.TextRange{Start: sel.Start, End: sel.Start}); !got {
-		return nil, start, end, sel, false
+	tn, ok := e.ext[id].widgetOf().(*textNode)
+	if !ok || !tn.selectable || !tn.finger || !e.showsSelection(id) {
+		return nil
 	}
-	if end, _, got = c.BoundsForRange(platform.TextRange{Start: sel.End, End: sel.End}); !got {
-		return nil, start, end, sel, false
+	return tn
+}
+
+// textNodeEnds returns the selection ends of a focused standalone
+// Selectable text whose selection a finger made.
+func (f *fingers) textNodeEnds() (selEnds, bool) {
+	tn := f.selectableText()
+	if tn == nil {
+		return selEnds{}, false
 	}
-	// Hidden as what holds the text scrolled it away.
-	r := e.absRect(t.id)
-	if end.Y+end.H < float64(r.Y)-1 || start.Y > float64(r.Y+r.H)+1 {
-		return nil, start, end, sel, false
+	e := f.e
+	n := utf8.RuneCountInString(e.texts[tn.id])
+	a, b := tn.sel()
+	a, b = min(a, n), min(b, n)
+	if a == b {
+		return selEnds{}, false
 	}
-	return c, start, end, sel, true
+	lay, l, top := tn.layout()
+	box := e.absRect(tn.id)
+	ox, oy := box.X+l, box.Y+top
+	clip := e.clipOf(tn.id)
+	endAt := func(at int) (platform.RectF, bool) {
+		x, y, h := lay.Caret(at)
+		r := Rect{ox + x, oy + y, 0, h}
+		shows := r.X >= clip.X-1 && r.X <= clip.X+clip.W+1 && r.Y+h/2 >= clip.Y-1 && r.Y+h/2 <= clip.Y+clip.H+1
+		return rectF(e.posedRect(tn.id, r)), shows
+	}
+	var s selEnds
+	s.start, s.startShows = endAt(a)
+	s.end, s.endShows = endAt(b)
+	return s, s.startShows || s.endShows
+}
+
+// scope returns the Selectable container whose text has the focus,
+// while a finger made its selection, nil for none.
+func (f *fingers) scope() *selScope {
+	if sc := f.e.scopeOfText(f.e.focused); sc != nil && sc.finger && f.e.showsScope(sc.id) {
+		return sc
+	}
+	return nil
+}
+
+// scopeEnds returns the selection ends of the focused Selectable
+// container whose selection a finger made.
+func (f *fingers) scopeEnds() (selEnds, bool) {
+	sc := f.scope()
+	if sc == nil {
+		return selEnds{}, false
+	}
+	a, b, ok := sc.bounds()
+	if !ok {
+		return selEnds{}, false
+	}
+	var s selEnds
+	s.start, s.startShows = f.textEnd(sc, a)
+	s.end, s.endShows = f.textEnd(sc, b)
+	return s, s.startShows || s.endShows
+}
+
+// textEnd returns the line of a container's selection's end p, in the
+// content, and whether it shows: not scrolled or clipped out of what
+// holds its text.
+func (f *fingers) textEnd(sc *selScope, p textPoint) (platform.RectF, bool) {
+	e := f.e
+	lay, ox, oy := sc.layout(p.id)
+	x, y, h := lay.Caret(p.at)
+	r := Rect{ox + x, oy + y, 0, h}
+	clip := e.clipOf(p.id)
+	shows := r.X >= clip.X-1 && r.X <= clip.X+clip.W+1 && r.Y+h/2 >= clip.Y-1 && r.Y+h/2 <= clip.Y+clip.H+1
+	return rectF(e.posedRect(p.id, r)), shows
+}
+
+// ends returns the ends of the selection whose handles show: the focused
+// text input's, a Selectable container's, or a focused standalone
+// Selectable text's.
+func (f *fingers) ends() (selEnds, bool) {
+	if _, s, _, ok := f.inputHandles(); ok {
+		return s, true
+	}
+	if s, ok := f.scopeEnds(); ok {
+		return s, true
+	}
+	return f.textNodeEnds()
 }
 
 // caretHandle reports whether a caret, with nothing selected, has a
@@ -137,12 +292,13 @@ func (f *fingers) paintTop(p *Painter) {
 	if t.menu && (f.e.focused != t.menuFocus || t.id == 0 || f.e.n(t.id).flags&flagRemoved != 0) {
 		f.hideEditMenu()
 	}
-	_, a, b, sel, ok := f.handles()
+	s, ok := f.ends()
 	if !ok {
 		return
 	}
+	a, b := s.start, s.end
 	color := f.e.theme.Accent
-	if sel.Start == sel.End {
+	if s.caret {
 		if f.caretHandle() || t.held == handleCaret {
 			drawTeardrop(p, float32(b.X), float32(b.Y+b.H), color, 0)
 		}
@@ -159,13 +315,21 @@ func (f *fingers) paintTop(p *Painter) {
 			}
 			p.Fill(Rect{x - 5, cy - 5, 10, 10}, color, 5)
 		}
-		bar(a, true)
-		bar(b, false)
+		if s.startShows {
+			bar(a, true)
+		}
+		if s.endShows {
+			bar(b, false)
+		}
 		return
 	}
 	// Android's teardrops under the line, leaning out of the selection.
-	drawTeardrop(p, float32(a.X), float32(a.Y+a.H), color, -1)
-	drawTeardrop(p, float32(b.X), float32(b.Y+b.H), color, 1)
+	if s.startShows {
+		drawTeardrop(p, float32(a.X), float32(a.Y+a.H), color, -1)
+	}
+	if s.endShows {
+		drawTeardrop(p, float32(b.X), float32(b.Y+b.H), color, 1)
+	}
 }
 
 // drawTeardrop draws Android's text handle with its point at x, y:
@@ -185,25 +349,26 @@ func drawTeardrop(p *Painter, x, y float32, c style.Color, lean float32) {
 
 // handleAt returns the handle a finger going down at x, y takes.
 func (f *fingers) handleAt(x, y float32) int {
-	_, a, b, sel, ok := f.handles()
+	s, ok := f.ends()
 	if !ok {
 		return handleNone
 	}
+	a, b := s.start, s.end
 	near := func(px, py float64) bool {
 		dx, dy := float64(x)-px, float64(y)-py
 		return dx*dx+dy*dy < handleReach*handleReach
 	}
-	if sel.Start == sel.End {
+	if s.caret {
 		if f.caretHandle() && near(b.X, b.Y+b.H+9) {
 			return handleCaret
 		}
 		return handleNone
 	}
 	// The nearer one, as they may touch.
-	if near(b.X, b.Y+b.H) || near(b.X, b.Y+b.H+9) {
+	if s.endShows && (near(b.X, b.Y+b.H) || near(b.X, b.Y+b.H+9)) {
 		return handleEnd
 	}
-	if near(a.X, a.Y) || near(a.X, a.Y+a.H) || near(a.X, a.Y+a.H+9) {
+	if s.startShows && (near(a.X, a.Y) || near(a.X, a.Y+a.H) || near(a.X, a.Y+a.H+9)) {
 		return handleStart
 	}
 	return handleNone
@@ -212,8 +377,11 @@ func (f *fingers) handleAt(x, y float32) int {
 // dragHandle moves the selection's end a finger holds to under it, with
 // the system's magnifier over the finger.
 func (f *fingers) dragHandle(x, y float32) {
-	c, _, _, sel, ok := f.handles()
+	c, _, sel, ok := f.inputHandles()
 	if !ok {
+		if f.dragScopeEnd(x, y) || f.dragTextNodeEnd(x, y) {
+			f.magnify(x, y)
+		}
 		return
 	}
 	t := &f.tx
@@ -231,16 +399,117 @@ func (f *fingers) dragHandle(x, y float32) {
 	case handleEnd:
 		to.End = max(i, sel.Start+1)
 	}
-	if s, ok := c.(platform.TextSelectionSetter); ok && to != sel {
-		f.e.handle(func() { s.SetTextSelection(to) })
+	if to != sel && c.setSelection(to) {
 		f.haptic("selection")
 	}
+	f.magnify(x, y)
+}
+
+// magnify shows the system's magnifier over a finger at x, y, which moves
+// what is selected.
+func (f *fingers) magnify(x, y float32) {
 	// The system's magnifier is in the window's DIPs, which a zoom scales.
 	at := f.e.windowPoint(Point{x, y})
 	f.touchSurface(func(s platform.TouchSurface) { s.ShowMagnifier(float64(at.X), float64(at.Y)) })
-	t.caretAt = f.now()
+	f.tx.caretAt = f.now()
 	f.e.mark(f.e.root, dirtyPaint)
 	f.e.wake()
+}
+
+// dragScopeEnd moves the end of a Selectable container's selection a
+// finger holds to the text above it, short of the other end by a
+// grapheme, as an input's, and reports whether it holds one.
+func (f *fingers) dragScopeEnd(x, y float32) bool {
+	sc := f.scope()
+	if sc == nil {
+		return false
+	}
+	a, b, ok := sc.bounds()
+	p := sc.textAt(Point{x, y - 12})
+	if !ok || p.id == 0 {
+		return false
+	}
+	fixed := a
+	switch f.tx.held {
+	case handleStart:
+		fixed = b
+		if sc.compare(p, b) >= 0 {
+			p = sc.step(b, false)
+		}
+	case handleEnd:
+		if sc.compare(p, a) <= 0 {
+			p = sc.step(a, true)
+		}
+	default:
+		return false
+	}
+	if sc.anchor != fixed || sc.caret != p {
+		sc.anchor, sc.caret, sc.unit, sc.goal = fixed, p, 1, false
+		sc.sync()
+		f.haptic("selection")
+	}
+	return true
+}
+
+// dragTextNodeEnd moves the end of a standalone Selectable text's
+// selection a finger holds to the text above it, short of the other end by
+// a grapheme, and reports whether it holds one.
+func (f *fingers) dragTextNodeEnd(x, y float32) bool {
+	tn := f.selectableText()
+	if tn == nil {
+		return false
+	}
+	e := f.e
+	runes := []rune(e.texts[tn.id])
+	n := len(runes)
+	a, b := tn.sel()
+	a, b = min(a, n), min(b, n)
+	if a == b {
+		return false
+	}
+	lay, l, top := tn.layout()
+	box := e.absRect(tn.id)
+	p := e.unpose(tn.id, Point{x, y - 12})
+	lx, ly := p.X-box.X-l, p.Y-box.Y-top
+	var i int
+	switch {
+	case ly < 0:
+		i = 0
+	case ly >= lay.Height:
+		i = e.ownRune(tn.id, len(lay.Runes))
+	default:
+		i = e.ownRune(tn.id, lay.IndexAt(lx, ly))
+	}
+	var bd text.Boundaries
+	bd.Reset(runes)
+	fixed := a
+	switch f.tx.held {
+	case handleStart:
+		fixed = b
+		if i >= b {
+			i = bd.PrevGrapheme(b)
+		}
+	case handleEnd:
+		if i <= a {
+			i = bd.NextGrapheme(a)
+		}
+	default:
+		return false
+	}
+	if tn.anchor != fixed || tn.caret != i {
+		tn.anchor, tn.caret, tn.unit = fixed, i, 0
+		e.mark(tn.id, dirtyPaint)
+		if primary := e.primarySelection(); primary != nil {
+			lo, hi := min(fixed, i), max(fixed, i)
+			s := string(runes[lo:hi])
+			if e.inline != nil && e.n(tn.id).first != 0 {
+				s = e.inline.plain(tn.id, lo, hi)
+			}
+			e.publishPrimary(primary, Element{c: e.ctx, id: tn.id, gen: e.n(tn.id).gen}, s)
+		}
+		f.haptic("selection")
+	}
+	return true
 }
 
 // releaseHandle lets go of the handle a finger held: the magnifier goes,
@@ -267,12 +536,21 @@ func (f *fingers) showEditMenu() {
 		return
 	}
 	var x, y float64
-	if _, a, b, _, ok := f.handles(); ok {
+	s, ok := f.ends()
+	switch a, b := s.start, s.end; {
+	case ok && s.startShows && s.endShows:
 		x, y = (a.X+b.X)/2, a.Y
-	} else {
+	case ok && s.startShows:
+		x, y = a.X, a.Y
+	case ok:
+		// Over the end's line, the start scrolled away.
+		x, y = b.X, b.Y
+	default:
 		r := e.absRect(e.focused)
 		x, y = float64(r.X+r.W/2), float64(r.Y)
 	}
+	// In the window, where the system points it.
+	x, y = min(max(x, 0), float64(e.width)), min(max(y, 0), float64(e.height))
 	// The system's menu is in the window's DIPs, which a zoom scales.
 	at := f.e.windowPoint(Point{float32(x), float32(y)})
 	f.touchSurface(func(s platform.TouchSurface) {
@@ -296,7 +574,7 @@ func (f *fingers) textDown() {
 	t := &f.tx
 	t.tapFocus, t.tapMenu, t.tapSel = f.e.focused, t.menu, platform.TextRange{}
 	if f.e.focused != 0 && f.e.n(f.e.focused).flags&flagTextInput != 0 {
-		if c := f.textClient(); c != nil {
+		if c, ok := f.textClient(); ok {
 			t.tapSel = c.Selection().Range
 		}
 	}
@@ -313,8 +591,8 @@ func (f *fingers) textTapped() {
 	if id == 0 || e.n(id).flags&flagTextInput == 0 {
 		return
 	}
-	c := f.textClient()
-	if c == nil {
+	c, ok := f.textClient()
+	if !ok {
 		return
 	}
 	t.id, t.gen = id, e.n(id).gen
@@ -324,7 +602,7 @@ func (f *fingers) textTapped() {
 		f.showEditMenu()
 	}
 	e.mark(e.root, dirtyPaint)
-	if overscrollKind == overscrollStretch {
+	if overscrollKind == overscrollStretch && !c.isReadOnly() {
 		// The caret's handle goes after a while.
 		e.schedule(caretHandleFor, func() { e.mark(e.root, dirtyPaint); e.wake() })
 	}

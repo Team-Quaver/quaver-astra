@@ -21,20 +21,24 @@ import (
 // elemNote is what a view notes of a text it made, for copying: the row
 // of the block it shows, and, for a code block's, the chunk of its lines
 // it shows; line is -1 for the text of a paragraph, a heading or a cell,
-// 0 for an HTML or math block's.
+// 0 for an HTML or math block's. image is the image that the text, its
+// description, shows in place of.
 type elemNote struct {
 	el    ui.Element
 	row   *blockRow
 	chunk *codeChunk
 	line  int
+	image *imageRef
 }
 
 // elemInfo is where a text of the view is among its blocks: the block it
 // shows, and the first of its lines that it shows, -1 for the text of a
-// paragraph, a heading or a cell.
+// paragraph, a heading or a cell. For an image's description, image is
+// the index of the image among the block's inlines, plus 1.
 type elemInfo struct {
 	row         *blockRow
 	block, line int
+	image       int
 }
 
 // note notes el, a text of block row r (of chunk of its code), for
@@ -44,8 +48,17 @@ func (st *viewState) note(el ui.Element, r *blockRow, chunk *codeChunk, line int
 	if st.elems == nil {
 		st.elems = map[uint64]elemNote{}
 	}
-	st.elems[id] = elemNote{el, r, chunk, line}
+	st.elems[id] = elemNote{el: el, row: r, chunk: chunk, line: line}
 	ui.OnCleanup(func() { delete(st.elems, id) })
+}
+
+// noteImage notes el, the description of image ref of paragraph r, for
+// copying, until it goes.
+func (st *viewState) noteImage(el ui.Element, r *blockRow, ref imageRef) {
+	st.note(el, r, nil, -1)
+	n := st.elems[el.ID()]
+	n.image = &ref
+	st.elems[el.ID()] = n
 }
 
 // elem returns where the text of element id is among the view's blocks,
@@ -66,6 +79,17 @@ func (st *viewState) elem(id uint64) (elemInfo, bool) {
 			return elemInfo{}, false
 		}
 		inf.line = k * chunkLines
+	}
+	if n.image != nil {
+		in := st.doc.Inlines(inf.block)
+		for k := 0; k < len(in) && inf.image == 0; k = in[k].Next {
+			if in[k].Kind == parser.Image && imageOf(in, k) == *n.image {
+				inf.image = k + 1
+			}
+		}
+		if inf.image == 0 {
+			return elemInfo{}, false
+		}
 	}
 	return inf, true
 }
@@ -257,6 +281,14 @@ func (st *viewState) within(i, anc int) bool {
 func (st *viewState) srcAt(inf elemInfo, r int, end bool) int {
 	d := st.doc
 	b := d.Block(inf.block)
+	if inf.image > 0 {
+		// An image goes whole, whatever is selected of its description.
+		img := &d.Inlines(inf.block)[inf.image-1]
+		if end && r > 0 {
+			return img.End
+		}
+		return img.Start
+	}
 	switch b.Kind {
 	case parser.CodeBlock, parser.HTMLBlock, parser.MathBlock, parser.Frontmatter:
 		// Lines from inf.line on, each followed by a newline.
@@ -276,6 +308,12 @@ func (st *viewState) srcAt(inf elemInfo, r int, end bool) int {
 				return off
 			}
 			r -= c + 1
+		}
+		return b.Start
+	case parser.Quote:
+		// An alert's title: the line of its marker.
+		if end {
+			return lineEndOf(d.Source(), b.Start)
 		}
 		return b.Start
 	}
@@ -421,9 +459,19 @@ func (st *viewState) ownMarkdown(parts []ui.SelectedText) string {
 		// Only the last chunk of lines ends the block.
 		atEnd = li.line+chunkLines >= d.LineCount(li.block)
 	}
+	// Of a paragraph of images, only the first starts it, and the last
+	// ends it.
+	if fi.image > 1 {
+		atStart = false
+	}
+	if li.image > 0 {
+		in := d.Inlines(li.block)
+		atEnd = atEnd && in[li.image-1].Next == len(in)
+	}
 	// From a block's start, or to its end, its syntax too: a heading's #,
-	// a list's marker, a quote's >, a table row's pipes, a code block's
-	// fences when it is selected whole.
+	// a list's marker, a quote's >, a table row's pipes, the fences of
+	// a code block or math when it is selected whole, or with other blocks.
+	across := fi.block != li.block
 	switch {
 	case !atStart:
 	case fb.Kind == parser.TableCell:
@@ -432,8 +480,8 @@ func (st *viewState) ownMarkdown(parts []ui.SelectedText) string {
 			a = lineStartOf(d.Source(), fb.Start)
 		}
 	case fb.Kind == parser.Frontmatter:
-	case fb.Kind == parser.CodeBlock:
-		if fb.Fenced && atEnd && fi.block == li.block {
+	case fb.Kind == parser.CodeBlock, fb.Kind == parser.MathBlock:
+		if across || atEnd && fenced(fb) {
 			a = lineStartOf(d.Source(), fb.Start)
 		}
 	default:
@@ -445,9 +493,9 @@ func (st *viewState) ownMarkdown(parts []ui.SelectedText) string {
 		if lb.Next == d.Block(lb.Parent).Next && li.block != fi.block {
 			b = lineEndOf(d.Source(), lb.End)
 		}
-	case lb.Kind == parser.Frontmatter:
-	case lb.Kind == parser.CodeBlock:
-		if lb.Fenced && !lb.Open && atStart && fi.block == li.block {
+	case lb.Kind == parser.Frontmatter, lb.Kind == parser.Quote:
+	case lb.Kind == parser.CodeBlock, lb.Kind == parser.MathBlock:
+		if fenced(lb) && !lb.Open && (across || atStart) {
 			b = lb.End
 		}
 	default:
@@ -459,6 +507,14 @@ func (st *viewState) ownMarkdown(parts []ui.SelectedText) string {
 	body := st.hardBreaks(d.Source(), a, b)
 	prefix := st.openAt(fi.block, a)
 	suffix := st.closeAt(li.block, b)
+	if across {
+		if (fb.Kind == parser.CodeBlock || fb.Kind == parser.MathBlock) && !atStart {
+			prefix = st.openCode(fi.block, a)
+		}
+		if fenced(lb) && !atEnd {
+			suffix = st.closeCode(li.block)
+		}
+	}
 	// Emphasis's delimiters open and close nothing next to whitespace,
 	// as **bold **: what the selection has at its ends goes outside them.
 	var lead, trail string
@@ -477,8 +533,8 @@ func (st *viewState) ownMarkdown(parts []ui.SelectedText) string {
 }
 
 // inEmphasis reports whether the innermost span of block i whose syntax
-// copying completes, that offset at falls inside, is emphasis, strong or
-// strikethrough.
+// copying completes, that offset at falls inside, is emphasis, strong,
+// strikethrough or math, whose $ neither opens nor closes next to a space.
 func (st *viewState) inEmphasis(i, at int) bool {
 	in := st.doc.Inlines(i)
 	inner := -1
@@ -491,10 +547,53 @@ func (st *viewState) inEmphasis(i, at int) bool {
 		return false
 	}
 	switch in[inner].Kind {
-	case parser.Emphasis, parser.Strong, parser.Strikethrough:
+	case parser.Emphasis, parser.Strong, parser.Strikethrough, parser.Math:
 		return true
 	}
 	return false
+}
+
+// fenced reports whether b is between fences: a fenced code block, or
+// math, between its $$ or \[ \].
+func fenced(b *parser.Block) bool {
+	return b.Kind == parser.CodeBlock && b.Fenced || b.Kind == parser.MathBlock
+}
+
+// openCode returns what goes before the code or math of block i copied
+// from offset at, inside it, with the blocks after it: its opening fence,
+// and what its line has before its code, as a quote's >; without a fence
+// on a line of its own, what its first line has before its code, as the
+// indentation that makes it code, or the $$ of math.
+func (st *viewState) openCode(i, at int) string {
+	d := st.doc
+	src, b := d.Source(), d.Block(i)
+	open, start := lineStartOf(src, b.Start), lineStartOf(src, at)
+	lead := ""
+	for k := range d.LineCount(i) {
+		_, off := d.Line(i, k)
+		if k == 0 && lineStartOf(src, off) == open {
+			return src[open:off]
+		}
+		if lineStartOf(src, off) == start {
+			lead = src[start:off]
+			break
+		}
+	}
+	return src[open:lineEndOf(src, b.Start)] + "\n" + lead
+}
+
+// closeCode returns what goes after the code or math of block i, which is
+// fenced, copied to inside it, with the blocks before it: what follows
+// its last line, its closing fence if it has one.
+func (st *viewState) closeCode(i int) string {
+	d := st.doc
+	src, b := d.Source(), d.Block(i)
+	n := d.LineCount(i)
+	if b.Open || n == 0 {
+		return ""
+	}
+	line, off := d.Line(i, n-1)
+	return src[min(off+len(line)-linePad(src, line, off), b.End):b.End]
 }
 
 func lineEndOf(src string, off int) int {
@@ -547,6 +646,9 @@ func (st *viewState) openSyntax(in []parser.Inline, k int) string {
 		}
 	case parser.Code:
 		return src[n.Start:codeStart(src, n)]
+	case parser.Math:
+		start, _ := mathText(src, n)
+		return src[n.Start:start]
 	}
 	return ""
 }
@@ -567,6 +669,9 @@ func (st *viewState) closeSyntax(in []parser.Inline, k int) string {
 	case parser.Code:
 		ticks := codeStart(src, n) - n.Start
 		return src[n.End-ticks : n.End]
+	case parser.Math:
+		_, end := mathText(src, n)
+		return src[end:n.End]
 	}
 	return ""
 }

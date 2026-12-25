@@ -90,6 +90,51 @@ func TestGridViewReorderChosen(t *testing.T) {
 	}
 }
 
+// TestGridViewReorderItemsChanged changes the items while some are dragged:
+// those dragged move, wherever they are by then, and nothing does once
+// they are gone.
+func TestGridViewReorderItemsChanged(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		chosen []int
+		now    []int
+		moves  [][]int
+	}{
+		{"more before", nil, []int{8, 9, 0, 1, 2, 3, 4}, [][]int{{5, 0}}},
+		{"fewer than its place", nil, []int{0, 3}, [][]int{{1, 0}}},
+		{"gone", nil, []int{0, 1, 2, 4, 5}, nil},
+		{"chosen", []int{1, 3}, []int{8, 3, 4, 1}, [][]int{{1, 3, 0}}},
+		{"one chosen gone", []int{1, 3}, []int{8, 0, 3}, [][]int{{2, 0}}},
+		{"all chosen gone", []int{1, 3}, []int{8, 0}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			items := NewSignalFunc(ints(6), nil)
+			set := NewSet[int]()
+			var moves [][]int
+			tt := NewTester(func() {
+				g := GridView(items, self, func(i int, _ ListRow) { Textf("Item %d", i) }).CellSize(100, 60)
+				if c.chosen != nil {
+					g.SelectMany(set)
+				}
+				g.Reorder(func(rows []int, to int) { moves = append(moves, append(slices.Clone(rows), to)) })
+			}, 448, 400)
+			for _, i := range c.chosen {
+				set.Add(i)
+			}
+			tt.Frame()
+			first, three := textBox(tt, "Item 0"), textBox(tt, "Item 3")
+			tt.Press(three.Center(), 0)
+			tt.MoveTo(Point{first.X + 2, first.Y + 2})
+			items.Set(c.now)
+			tt.Frame()
+			tt.Release(Point{first.X + 2, first.Y + 2})
+			if !slices.EqualFunc(moves, c.moves, slices.Equal) {
+				t.Errorf("moves %v, want %v", moves, c.moves)
+			}
+		})
+	}
+}
+
 // TestGridViewRightToLeft lays a grid view's items out from the right,
 // right to left, and moves Left to the next item.
 func TestGridViewRightToLeft(t *testing.T) {

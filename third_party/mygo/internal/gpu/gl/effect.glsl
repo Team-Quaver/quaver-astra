@@ -51,8 +51,8 @@ void main() {
 		// renderer's own shader draws one, its paint the shader's color.
 		vec4 c = effect(p, e);
 		float glyphCov = transformedAA() > 0.5 ? localCoverage(p, vRect, vec4(0.0), 1.0, fr) : 1.0;
-		fragColor = c * (textCoverage(sampleLocal(uMask, vPoint.zw, vWidths, transformedAA()).r, unpremul(c), vInner.x,
-									  vInner.y, vRadii) *
+		fragColor = c * (textCoverage(sampleLocal(uMask, textureSize(uMask, 0), vPoint.zw, vWidths, transformedAA()).r,
+									  unpremul(c), vInner.x, vInner.y, vRadii) *
 						 glyphCov * clipCoverage() * vOpacity);
 	} else {
 		fragColor = effect(p, e) * (localCoverage(p, vRect, vRadii, transformedAA(), fr) * clipCoverage() * vOpacity);

@@ -57,7 +57,7 @@ func (a *baseMenuApp) items(m *MenuParts, panel Element) {
 
 // menuShows reports whether a menu shows in the window.
 func menuShows(tt *Tester) bool {
-	for _, n := range tt.Access().Nodes {
+	for _, n := range tt.accessTree().Nodes {
 		if n.Role == platform.RoleMenu {
 			return true
 		}
@@ -224,14 +224,14 @@ func TestMenuBasePointer(t *testing.T) {
 func TestMenuBaseAccessibility(t *testing.T) {
 	a := newBaseMenuApp("Date", true)
 	tt := NewTester(a.view, 400, 400)
-	n := accessNode(t, tt.Access(), platform.RoleMenuButton, "Actions")
+	n := accessNode(t, tt.accessTree(), platform.RoleMenuButton, "Actions")
 	if n.Actions&platform.ActionPress == 0 || n.States&platform.AccessExpanded != 0 {
 		t.Errorf("the menu button: %+v", n)
 	}
 	// Pressing it opens the menu, on its first item.
 	tt.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: n.ID, Action: platform.AccessPress})
 	wantFocus(t, tt, "Open")
-	tree := tt.Access()
+	tree := tt.accessTree()
 	if n := accessNode(t, tree, platform.RoleMenuButton, "Actions"); n.States&platform.AccessExpanded == 0 {
 		t.Error("the button is not expanded with its menu open")
 	}
@@ -253,7 +253,7 @@ func TestMenuBaseAccessibility(t *testing.T) {
 	}
 	tt.Key(0, KeyEnd)
 	tt.Key(0, KeyRight)
-	tree = tt.Access()
+	tree = tt.accessTree()
 	if n := accessNode(t, tree, platform.RoleMenuItem, "Sort by"); n.States&platform.AccessExpanded == 0 {
 		t.Error("Sort by is not expanded with its submenu open")
 	}

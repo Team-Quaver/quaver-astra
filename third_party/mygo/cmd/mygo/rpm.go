@@ -154,10 +154,7 @@ func writeRpm(c *Config, stage, name, goarch string, app []string, manifests []l
 				}
 				files.link(target, link)
 			default:
-				mode := uint(0o644)
-				if info.Mode()&0o111 != 0 {
-					mode = 0o755
-				}
+				mode := uint(linuxPackageMode(rel, name, info.Mode()))
 				files.fileFromPath(target, p, mode)
 			}
 			return nil

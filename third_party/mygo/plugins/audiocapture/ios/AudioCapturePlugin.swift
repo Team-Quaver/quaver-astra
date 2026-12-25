@@ -7,6 +7,7 @@ final class AudioCapturePlugin: MyGoPlugin {
     private var engine: AVAudioEngine?
     private var _activeID: String?
     private var starting = false
+    private var preferredBuiltInMic = false
     private var interruption: NSObjectProtocol?
 
     private var activeID: String? {
@@ -89,13 +90,29 @@ final class AudioCapturePlugin: MyGoPlugin {
         defer { starting = false }
         let id = (args["id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? UUID().uuidString
         let session = AVAudioSession.sharedInstance()
+        let builtIn = args["builtInMic"] as? Bool ?? false
         do {
-            try session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .allowBluetoothHFP])
-            if let devID = args["deviceId"] as? String, !devID.isEmpty,
+            try session.setCategory(.playAndRecord, mode: .measurement,
+                                    options: builtIn ? [.defaultToSpeaker] : [.defaultToSpeaker, .allowBluetoothHFP])
+            if !builtIn, let devID = args["deviceId"] as? String, !devID.isEmpty,
                let port = session.availableInputs?.first(where: { $0.uid == devID }) {
                 try session.setPreferredInput(port)
             }
             try session.setActive(true)
+            if builtIn {
+                guard let input = session.availableInputs?.first(where: { $0.portType == .builtInMic }) else {
+                    releaseSession()
+                    reply(.failure(PluginFailure("NoDevice", "built-in microphone unavailable")))
+                    return
+                }
+                try session.setPreferredInput(input)
+                preferredBuiltInMic = true
+                guard session.currentRoute.inputs.contains(where: { $0.portType == .builtInMic }) else {
+                    releaseSession()
+                    reply(.failure(PluginFailure("NoDevice", "built-in microphone unavailable")))
+                    return
+                }
+            }
         } catch {
             releaseSession()
             reply(.failure(PluginFailure("AudioSession", error.localizedDescription)))
@@ -187,7 +204,12 @@ final class AudioCapturePlugin: MyGoPlugin {
     }
 
     private func releaseSession() {
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        let session = AVAudioSession.sharedInstance()
+        if preferredBuiltInMic {
+            try? session.setPreferredInput(nil)
+            preferredBuiltInMic = false
+        }
+        try? session.setActive(false, options: .notifyOthersOnDeactivation)
     }
 
     private func stop(_ id: String?, emitEnded: Bool) {

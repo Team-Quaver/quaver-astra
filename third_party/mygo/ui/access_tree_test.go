@@ -327,7 +327,7 @@ func TestRowNamedByLabels(t *testing.T) {
 			})
 		}).Style(style.Width(style.Fill), style.Height(style.Fill))
 	}, 320, 240)
-	for _, n := range tt.Access().Nodes {
+	for _, n := range tt.accessTree().Nodes {
 		if n.Role == RoleListItem {
 			if n.Label != "Done Write the report" {
 				t.Errorf("row named %q, want %q", n.Label, "Done Write the report")

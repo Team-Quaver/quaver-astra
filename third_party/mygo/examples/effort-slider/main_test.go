@@ -45,6 +45,11 @@ func TestSlider(t *testing.T) {
 	if s.level != 4 {
 		t.Errorf("right arrow went to level %d, want 4", s.level)
 	}
+	// Screen readers read the level and where it is among them.
+	tt.Frame()
+	if n, _ := tt.AccessNamed("Effort"); n.Value != "Max" || n.Now != 4 || n.Min != 0 || n.Max != galaxy {
+		t.Errorf("at Max, the slider reads %q, %v of %v to %v", n.Value, n.Now, n.Min, n.Max)
+	}
 	tt.Key(0, ui.KeyHome)
 	if s.level != 0 {
 		t.Errorf("Home went to level %d, want 0", s.level)

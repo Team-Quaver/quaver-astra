@@ -13,7 +13,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/internal/l10n"
-	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -162,7 +161,7 @@ func palette(c *ui.Context, s *State, items func() []Item, panel ui.Element, cho
 		// Its options always show, the matches of what is typed, in a
 		// list box.
 		in.AutoComplete(ui.AutoCompleteList).HasPopup(ui.PopupListBox)
-		in.Access(func(n *platform.AccessNode) { n.States |= platform.AccessExpanded })
+		in.Expanded(true)
 	})
 	// The keys the field leaves move the choice.
 	field.OnKey(func(k ui.KeyEvent) bool {

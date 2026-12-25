@@ -110,4 +110,34 @@ func TestCorners(t *testing.T) {
 	if radii := Corners(Rect{X: 0, Y: 0, W: 40, H: 40}, [4]float32{4, 4, 4, 4}, true); radii[0] != -4 || radii[3] != -4 {
 		t.Errorf("continuous Corners = %v, want them negative", radii)
 	}
+	negZero := float32(0)
+	negZero = -negZero
+	cases := []struct {
+		name       string
+		r          Rect
+		radii      [4]float32
+		continuous bool
+		want       [4]float32
+	}{
+		{"zero", Rect{W: 40, H: 40}, [4]float32{}, false, [4]float32{}},
+		{"zero continuous", Rect{W: 40, H: 40}, [4]float32{}, true, [4]float32{}},
+		{"neg zero", Rect{W: 40, H: 40}, [4]float32{negZero, 0, 0, 0}, false, [4]float32{}},
+		{"uniform fits", Rect{W: 24, H: 24}, Uniform(6), false, Uniform(6)},
+		{"uniform fits continuous", Rect{W: 24, H: 24}, Uniform(6), true, Uniform(-6)},
+		{"uniform exact half", Rect{W: 24, H: 12}, Uniform(6), false, Uniform(6)},
+		{"uniform oversized", Rect{W: 24, H: 12}, Uniform(10), false, Uniform(6)},
+		{"uniform oversized continuous", Rect{W: 24, H: 12}, Uniform(10), true, Uniform(-6)},
+		{"negative clamped", Rect{W: 24, H: 24}, [4]float32{-4, 6, -2, 6}, false, [4]float32{0, 6, 0, 6}},
+		{"empty rect", Rect{W: 0, H: 20}, Uniform(6), false, [4]float32{}},
+	}
+	for _, tc := range cases {
+		if got := Corners(tc.r, tc.radii, tc.continuous); got != tc.want {
+			t.Errorf("%s: Corners = %v, want %v", tc.name, got, tc.want)
+		}
+		if !tc.continuous {
+			if got := FitRadii(tc.r, tc.radii); got != tc.want {
+				t.Errorf("%s: FitRadii = %v, want %v", tc.name, got, tc.want)
+			}
+		}
+	}
 }

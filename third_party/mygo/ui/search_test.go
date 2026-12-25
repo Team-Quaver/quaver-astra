@@ -49,7 +49,7 @@ func TestSearchField(t *testing.T) {
 		t.Errorf("undo after Escape: %q", query.Peek())
 	}
 	tt.Key(0, KeyEscape)
-	n := accessNode(t, tt.Access(), platform.RoleTextField, "Search mail")
+	n := accessNode(t, tt.accessTree(), platform.RoleTextField, "Search mail")
 	if n.States&platform.AccessSearch == 0 || n.Placeholder != "Search" {
 		t.Errorf("the search field reads %+v", n)
 	}
@@ -79,7 +79,7 @@ func TestSearchFieldLook(t *testing.T) {
 	if r := search.Bounds(); clear.X+clear.W > r.X+r.W || clear.X < r.X+r.W-30 || clear.Y < r.Y || clear.Y+clear.H > r.Y+r.H {
 		t.Errorf("the clear button %+v in %+v", clear, r)
 	}
-	if n := accessNode(t, tt.Access(), platform.RoleTextField, "Find"); n.Placeholder != "Find" {
+	if n := accessNode(t, tt.accessTree(), platform.RoleTextField, "Find"); n.Placeholder != "Find" {
 		t.Errorf("the placeholder %q", n.Placeholder)
 	}
 }
@@ -102,7 +102,7 @@ func TestAutocomplete(t *testing.T) {
 	if texts := tt.Texts(); slices.Index(texts, "Comparis") < slices.Index(texts, "Parma") {
 		t.Errorf("those starting with par are not first: %q", texts)
 	}
-	n := accessNode(t, tt.Access(), platform.RoleComboBox, "City")
+	n := accessNode(t, tt.accessTree(), platform.RoleComboBox, "City")
 	if n.AutoComplete != platform.AutoCompleteList || n.States&platform.AccessExpanded == 0 {
 		t.Errorf("with suggestions, the field reads %+v", n)
 	}
@@ -177,7 +177,7 @@ func TestAutocompleteOpenOnClick(t *testing.T) {
 			TextInput(other).Label("Other")
 		})
 	}, 400, 400)
-	field := func() platform.AccessNode { return accessNode(t, tt.Access(), platform.RoleComboBox, "City") }
+	field := func() platform.AccessNode { return accessNode(t, tt.accessTree(), platform.RoleComboBox, "City") }
 	// Without suggestions it is a field alone, which shows them as they
 	// come while it is open.
 	tt.Click("City")
@@ -287,7 +287,7 @@ func TestTokenField(t *testing.T) {
 		t.Errorf("a token is suggested: %q", tt.Texts())
 	}
 	tt.Key(0, KeyEscape)
-	acc := tt.Access()
+	acc := tt.accessTree()
 	if n := accessNode(t, acc, platform.RoleComboBox, "Tags"); n.AutoComplete != platform.AutoCompleteList {
 		t.Errorf("the input reads %+v", n)
 	}
@@ -309,7 +309,7 @@ func TestTokenFieldWithoutSuggestions(t *testing.T) {
 			f.Style(style.Width(300))
 		})
 	}, 400, 200)
-	n := accessNode(t, tt.Access(), platform.RoleTextField, "Labels")
+	n := accessNode(t, tt.accessTree(), platform.RoleTextField, "Labels")
 	if n.AutoComplete != platform.AutoCompleteNone || n.Placeholder != "Add a label" {
 		t.Errorf("the input reads %+v", n)
 	}
@@ -349,15 +349,15 @@ func TestTokenFieldsBoxIsNoGroup(t *testing.T) {
 		if suggestions == nil {
 			role = platform.RoleTextField
 		}
-		if in := accessNode(t, tt.Access(), role, "Labels"); in.Description != "One label, then Enter" {
+		if in := accessNode(t, tt.accessTree(), role, "Labels"); in.Description != "One label, then Enter" {
 			t.Errorf("suggestions %q: the input describes itself %q; want the field's tip", suggestions, in.Description)
 		}
-		for _, n := range tt.Access().Nodes {
+		for _, n := range tt.accessTree().Nodes {
 			if n.ID == uint64(f.id) || n.Role == platform.RoleGroup && n.Label == "" {
 				t.Errorf("suggestions %q: the field's box reads %+v", suggestions, n)
 			}
 		}
-		accessNode(t, tt.Access(), platform.RoleButton, "Remove ui")
+		accessNode(t, tt.accessTree(), platform.RoleButton, "Remove ui")
 		r := f.Bounds()
 		tt.ClickAt(Point{r.X + r.W - 4, r.Y + r.H/2})
 		if !tt.Focused("Labels") {
@@ -407,9 +407,9 @@ func TestTokenFieldQuery(t *testing.T) {
 	}, 500, 400)
 	text := func() string {
 		t.Helper()
-		return accessNode(t, tt.Access(), platform.RoleComboBox, "To").Value
+		return accessNode(t, tt.accessTree(), platform.RoleComboBox, "To").Value
 	}
-	if n := accessNode(t, tt.Access(), platform.RoleComboBox, "To"); n.AutoComplete != platform.AutoCompleteList {
+	if n := accessNode(t, tt.accessTree(), platform.RoleComboBox, "To"); n.AutoComplete != platform.AutoCompleteList {
 		t.Errorf("with Query and no suggestions yet, it reads %+v", n)
 	}
 	tt.Click("To")
@@ -490,7 +490,7 @@ func TestTokenFieldQuerySetByApp(t *testing.T) {
 	}, 500, 400)
 	text := func() string {
 		t.Helper()
-		return accessNode(t, tt.Access(), platform.RoleComboBox, "To").Value
+		return accessNode(t, tt.accessTree(), platform.RoleComboBox, "To").Value
 	}
 	if text() != "gr" {
 		t.Fatalf("the query the app started with: input %q", text())

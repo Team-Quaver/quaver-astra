@@ -43,7 +43,7 @@ func TestPassword(t *testing.T) {
 	if st.Text != "" || st.Start != 0 || st.End != 0 || !st.Traits.Secure {
 		t.Errorf("the input method reads %+v", st)
 	}
-	n := accessNode(t, tt.Access(), platform.RoleTextField, "Password")
+	n := accessNode(t, tt.accessTree(), platform.RoleTextField, "Password")
 	if n.Value != "" || n.States&platform.AccessPassword == 0 {
 		t.Errorf("assistive technology reads %+v", n)
 	}
@@ -66,7 +66,7 @@ func TestPassword(t *testing.T) {
 	if got := ed.paras[0].l.Params.Text; got != "hunter2!?" {
 		t.Fatalf("shown, it shows %q", got)
 	}
-	if n := accessNode(t, tt.Access(), platform.RoleTextField, "Password"); n.Value != "hunter2!?" || n.States&platform.AccessPassword != 0 {
+	if n := accessNode(t, tt.accessTree(), platform.RoleTextField, "Password"); n.Value != "hunter2!?" || n.States&platform.AccessPassword != 0 {
 		t.Errorf("shown, assistive technology reads %+v", n)
 	}
 	if st := tt.TextInputState(); st.Text != "hunter2!?" || st.Traits.Secure {
@@ -84,7 +84,7 @@ func TestPasswordNotInTextArea(t *testing.T) {
 		ta := TextArea(notes)
 		ta.Label("Notes")
 	}, 300, 100)
-	if n := accessNode(t, tt.Access(), platform.RoleTextField, "Notes"); n.Value != "plain" || n.States&platform.AccessMultiline == 0 {
+	if n := accessNode(t, tt.accessTree(), platform.RoleTextField, "Notes"); n.Value != "plain" || n.States&platform.AccessMultiline == 0 {
 		t.Errorf("a text area reads %+v", n)
 	}
 }

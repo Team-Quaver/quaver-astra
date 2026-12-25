@@ -76,8 +76,9 @@ the title of the window opened last is the page's.
   clipboard's text, through the browser's copy, cut and paste. On a Mac,
   `ui.Cmd` is Control in a browser, which reports shortcuts as a non-macOS
   platform.
-- **Files dropped** on a window: `Element.OnFileDrop` and
-  `Element.OnFileDragOver` work as on desktops. Browsers give no paths, so
+- **Files dropped** on a window: `Element.OnFileDrop`,
+  `Element.OnFileDragOver` and `Element.OnFileDragHover` work as on
+  desktops. Browsers give no paths, so
   the backend reads the files as they drop and keeps them at paths of its
   own, as `/mygo-drop/3/photo.png`, which `os.Open`, `os.ReadFile`,
   `os.Stat` and `os.ReadDir` read; the files of the last 16 drops stay.
@@ -113,10 +114,8 @@ Builds for browsers leave out what package `mygo` has for web pages, which
 they do not show: its IPC, custom schemes and their HTTP, the TypeScript
 generator, and the updater, along with the JSON and cryptography they
 take. Their API stays, doing nothing: `Bind` binds nothing, events reach
-no page, `Updater.Check` reports `ErrUpdatesDisabled`. Only
-`Protocol.Handle`, `HandleFunc` and `FileServer`, which take `net/http`'s
-types, are missing, so code using them stays desktop-only
-(`//go:build !js`). The tag `mygo_noinspector`, which `mygo build` sets
+no page, `Updater.Check` reports `ErrUpdatesDisabled`, and the handlers
+of package `protocol` serve no page. The tag `mygo_noinspector`, which `mygo build` sets
 for production, leaves out the inspector of native UI too. Building for
 browsers adds nothing to desktop binaries: the browser backend is only
 compiled in `js/wasm` builds.

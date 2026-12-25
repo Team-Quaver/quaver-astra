@@ -7,6 +7,10 @@
             android:name="dev.mygo.KeepRunningService"
             android:exported="false"
             android:foregroundServiceType="shortService" />
+        <!-- The tap of a notification's action that runs in the background. -->
+        <receiver
+            android:name="dev.mygo.NotificationActionReceiver"
+            android:exported="false" />
         <!-- The files the app shares (Shell.OpenPath). -->
         <provider
             android:name="androidx.core.content.FileProvider"

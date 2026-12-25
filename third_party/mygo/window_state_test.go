@@ -84,9 +84,18 @@ func TestWindowState(t *testing.T) {
 
 	// The next launch gets it back.
 	relaunch()
-	_, fw = testWindow(t, WindowOptions{StateKey: "main", Width: 400, Height: 300, UseContentSize: true})
+	w, fw = testWindow(t, WindowOptions{StateKey: "main", Width: 400, Height: 300, UseContentSize: true, MinWidth: 320, MinHeight: 240})
 	if o := fw.Opts; o.X != 200 || o.Y != 150 || o.Width != 800 || o.Height != 600 || !o.Maximized || o.Center || o.UseContentSize {
 		t.Errorf("restored options = %+v", o)
+	}
+	// Its size is its frame's, its limits still its content's (#4271).
+	if o := fw.Opts; !o.ContentLimits || o.MinSize != (platform.Size{Width: 320, Height: 240}) {
+		t.Errorf("restored limits: of the content = %v, minimum = %+v", o.ContentLimits, o.MinSize)
+	}
+	w.Destroy()
+	_, fw = testWindow(t, WindowOptions{StateKey: "main", MinWidth: 320})
+	if fw.Opts.ContentLimits {
+		t.Error("a window without UseContentSize has its content limited")
 	}
 
 	// Off every display: centered, with its size as far as it fits.

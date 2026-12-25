@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -260,6 +261,647 @@ func TestTouchHoldSelectsWord(t *testing.T) {
 		}
 		if !tt.Command("copy") || tt.Clipboard() != "beta" {
 			t.Errorf("%s: held on beta, copied %q", name, tt.Clipboard())
+		}
+		tt.Close()
+	}
+}
+
+type readOnlyTouchClient struct {
+	primitiveClient
+	readOnly bool
+}
+
+func (c *readOnlyTouchClient) NoInputMethod() bool { return false }
+func (c *readOnlyTouchClient) ReadOnly() bool      { return c.readOnly }
+func (c *readOnlyTouchClient) SetTextSelection(r TextInputRange) {
+	c.selection = TextInputSelection{Range: r}
+}
+func (c *readOnlyTouchClient) Command(name string, run bool) bool {
+	a, b := c.selection.Range.Start, c.selection.Range.End
+	switch name {
+	case "copy":
+		return a != b
+	case "selectAll":
+		if run {
+			c.selection = TextInputSelection{Range: TextInputRange{Start: 0, End: UTF16Len(c.text)}}
+		}
+		return len(c.text) > 0
+	}
+	return false
+}
+
+// TestTouchReadOnlyTextInputClientHandles: a read-only TextInputClient
+// shows draggable selection handles for a selection while keeping input
+// methods off and disallowing edits; a plain caret gets no handle.
+func TestTouchReadOnlyTextInputClientHandles(t *testing.T) {
+	withOverscroll(t, overscrollBounce)
+	c := &readOnlyTouchClient{
+		text:      "alpha beta gamma",
+		selection: TextInputSelection{Range: TextInputRange{Start: 0, End: 5}},
+		readOnly:  true,
+	}
+	tt := NewTester(func() {
+		Box().Style(style.Width(250), style.Height(80)).Label("ro").TextInputClient(c).OnPointer(func(ev PointerEvent) {
+			if ev.Kind == PointerPress && ev.Clicks == 2 {
+				c.selection = TextInputSelection{Range: TextInputRange{Start: 0, End: 5}}
+			}
+		})
+	}, 300, 120)
+	tt.Frame()
+	r := box(t, tt, "ro")
+	p := Point{r.X + 10, r.Y + 12}
+	tt.FingerDown(p)
+	tt.Advance(600 * time.Millisecond)
+	tt.FingerUp(p)
+	tt.Frame()
+	if active, _ := tt.TextInputActive(); active {
+		t.Fatal("a read-only TextInputClient activated input methods")
+	}
+	if tt.TextInputState().Client != nil {
+		t.Fatal("a read-only TextInputClient exposed a platform IME client")
+	}
+	f := tt.e.touch.(*fingers)
+	_, start, end, sel, ok := f.handles()
+	if !ok || sel.Start != 0 || sel.End != 5 {
+		t.Fatalf("read-only client handles: ok=%v sel=%v", ok, sel)
+	}
+	knob := tt.Image().RGBAAt(int(end.X), int(end.Y+end.H+4))
+	if accent := tt.e.theme.Resolve(tt.e.theme.Accent); knob.R != accent.R || knob.G != accent.G || knob.B != accent.B {
+		t.Errorf("read-only client end knob shows %v, want accent %v", knob, accent)
+	}
+	from := Point{float32(end.X), float32(end.Y + end.H)}
+	tt.FingerDown(from)
+	if f.tx.held != handleEnd {
+		t.Fatalf("on end handle, finger holds %d", f.tx.held)
+	}
+	to := Point{from.X + 40, from.Y}
+	tt.FingerMove(to)
+	if _, ok := tt.Magnifier(); !ok {
+		t.Error("no magnifier while dragging read-only client handle")
+	}
+	tt.FingerUp(to)
+	if menu, _ := tt.EditMenu(); !slices.Contains(menu, "copy") || slices.Contains(menu, "cut") {
+		t.Errorf("read-only edit menu shows %q", menu)
+	}
+	if c.selection.Range.End <= 5 {
+		t.Errorf("dragging end handle left selection at %v", c.selection.Range)
+	}
+	tt.Type("NOPE")
+	if c.text != "alpha beta gamma" {
+		t.Errorf("read-only client was edited to %q", c.text)
+	}
+	_ = start
+
+	// Android: a tap leaving a plain caret on a read-only client shows no caret handle.
+	withOverscroll(t, overscrollStretch)
+	c.selection = TextInputSelection{Range: TextInputRange{Start: 2, End: 2}}
+	tt.FingerDown(p)
+	tt.FingerUp(p)
+	tt.Advance(16 * time.Millisecond)
+	if _, _, _, _, ok := f.handles(); ok {
+		t.Error("read-only client caret showed a handle")
+	}
+}
+
+// TestTouchStandaloneTextHoldDragAndHandles: standalone Text.Selectable()
+// extends selection when held and dragged without lifting, shows draggable
+// handles at its ends, hides them for mouse selections, and keeps the
+// selection on FingerCancel.
+func TestTouchStandaloneTextHoldDragAndHandles(t *testing.T) {
+	withOverscroll(t, overscrollBounce)
+	const line = "alpha beta gamma delta"
+	var sv Element
+	tt := NewTester(func() {
+		sv = ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Start)).Children(func() {
+			Text(line).Selectable()
+			Box().Style(style.Height(1000), style.NoShrink(true))
+		})
+	}, 390, 200)
+	tt.Frame()
+	p := textAt(t, tt, line, 1)   // "alpha"
+	to := textAt(t, tt, line, 12) // "gamma"
+	tt.FingerDown(p)
+	tt.Advance(600 * time.Millisecond)
+	tt.FingerMove(to)
+	tt.Advance(16 * time.Millisecond)
+	if _, ok := tt.Magnifier(); !ok {
+		t.Error("no magnifier while hold-dragging standalone Text.Selectable()")
+	}
+	tt.FingerUp(to)
+	tt.Frame()
+	if _, ok := tt.Magnifier(); ok {
+		t.Error("magnifier remained after lift")
+	}
+	if y, _ := scrollOf(tt, sv); y != 0 {
+		t.Errorf("hold-dragging scrolled to %v", y)
+	}
+	if menu, _ := tt.EditMenu(); !slices.Contains(menu, "copy") {
+		t.Errorf("edit menu after hold-drag shows %q", menu)
+	}
+	if got := copied(tt); got != "alpha beta gamma" {
+		t.Fatalf("hold-drag selected %q, want %q", got, "alpha beta gamma")
+	}
+
+	// Drag the end handle to "delta" and the start handle to "beta".
+	f := tt.e.touch.(*fingers)
+	endPos := textAt(t, tt, line, len("alpha beta gamma"))
+	endHandle := Point{endPos.X, endPos.Y + 6}
+	tt.FingerDown(endHandle)
+	if f.tx.held != handleEnd {
+		t.Fatalf("on standalone text end handle, finger holds %d", f.tx.held)
+	}
+	dragTo := textAt(t, tt, line, len(line))
+	dragTo = Point{dragTo.X + 20, dragTo.Y + 12}
+	tt.FingerMove(dragTo)
+	if _, ok := tt.Magnifier(); !ok {
+		t.Error("no magnifier while dragging standalone text handle")
+	}
+	tt.FingerUp(dragTo)
+	tt.Frame()
+	if got := copied(tt); got != line {
+		t.Fatalf("end handle drag selected %q, want %q", got, line)
+	}
+
+	startPos := textAt(t, tt, line, 0)
+	startHandle := Point{startPos.X, startPos.Y - 6}
+	tt.FingerDown(startHandle)
+	if f.tx.held != handleStart {
+		t.Fatalf("on standalone text start handle, finger holds %d", f.tx.held)
+	}
+	dragStart := textAt(t, tt, line, len("alpha "))
+	dragStart.Y += 12
+	tt.FingerMove(dragStart)
+	tt.FingerUp(dragStart)
+	tt.Frame()
+	if got := copied(tt); got != "beta gamma delta" {
+		t.Fatalf("start handle drag selected %q, want %q", got, "beta gamma delta")
+	}
+
+	// Dragging start past end stops one grapheme short of end.
+	startPos = textAt(t, tt, line, len("alpha "))
+	tt.FingerDown(Point{startPos.X, startPos.Y - 6})
+	if f.tx.held != handleStart {
+		t.Fatalf("re-grabbing start handle: finger holds %d", f.tx.held)
+	}
+	tt.FingerMove(Point{dragTo.X + 30, dragTo.Y})
+	tt.FingerUp(Point{dragTo.X + 30, dragTo.Y})
+	if got := copied(tt); got != "a" {
+		t.Errorf("start dragged past end selected %q, want %q", got, "a")
+	}
+
+	// Mouse selection has no touch handles.
+	selectBetween(t, tt, line, 0, line, 5)
+	if got := copied(tt); got != "alpha" {
+		t.Fatalf("mouse selected %q", got)
+	}
+	endPos = textAt(t, tt, line, 5)
+	if h := f.handleAt(endPos.X, endPos.Y+6); h != handleNone {
+		t.Errorf("mouse selection exposed handle %d", h)
+	}
+
+	// FingerCancel during hold-drag preserves the selection and hides the magnifier.
+	tt.FingerDown(p)
+	tt.Advance(600 * time.Millisecond)
+	tt.FingerMove(to)
+	tt.FingerCancel()
+	if _, ok := tt.Magnifier(); ok {
+		t.Error("magnifier remained after FingerCancel")
+	}
+	if got := copied(tt); got != "alpha beta gamma" {
+		t.Errorf("after FingerCancel copied %q, want %q", got, "alpha beta gamma")
+	}
+}
+
+// TestTouchHoldDragTextInput: long-pressing and dragging without lifting on
+// a TextInput or TextArea extends the selection by word with the magnifier.
+func TestTouchHoldDragTextInput(t *testing.T) {
+	withOverscroll(t, overscrollBounce)
+	for _, readOnly := range []bool{false, true} {
+		v := NewSignal("alpha beta gamma delta")
+		tt := NewTester(func() {
+			TextArea(v).ReadOnly(readOnly).Label("Area").Style(style.Width(300), style.Height(100))
+		}, 340, 140)
+		tt.Frame()
+		r := box(t, tt, "Area")
+		from := Point{r.X + 16, r.Y + 14} // "alpha"
+		to := Point{r.X + 120, r.Y + 14}  // "gamma"
+		tt.FingerDown(from)
+		tt.Advance(600 * time.Millisecond)
+		tt.FingerMove(to)
+		if _, ok := tt.Magnifier(); !ok {
+			t.Errorf("readOnly=%v: no magnifier while hold-dragging TextArea", readOnly)
+		}
+		tt.FingerUp(to)
+		tt.Frame()
+		if _, ok := tt.Magnifier(); ok {
+			t.Errorf("readOnly=%v: magnifier stayed after lift", readOnly)
+		}
+		if menu, _ := tt.EditMenu(); !slices.Contains(menu, "copy") {
+			t.Errorf("readOnly=%v: edit menu shows %q", readOnly, menu)
+		}
+		got := copied(tt)
+		if got == "alpha" || !strings.HasPrefix(got, "alpha ") {
+			t.Errorf("readOnly=%v: hold-drag copied %q, want extended word selection", readOnly, got)
+		}
+		tt.Close()
+	}
+}
+
+// TestTouchStandaloneTextClippedEnd: when one end of a standalone
+// Text.Selectable() selection is scrolled or clipped out of view, only the
+// visible end's handle shows and the edit menu anchors at the visible end.
+func TestTouchStandaloneTextClippedEnd(t *testing.T) {
+	withOverscroll(t, overscrollBounce)
+	const long = "alpha beta gamma delta epsilon zeta"
+	tt := NewTester(func() {
+		Box().Style(style.Width(100), style.Overflow(style.Clip)).Children(func() {
+			Text(long).Selectable().Style(style.NoWrap(true))
+		})
+	}, 300, 100)
+	tt.Frame()
+	p := textAt(t, tt, long, 1)
+	tt.FingerDown(p)
+	tt.Advance(600 * time.Millisecond)
+	tt.FingerUp(p)
+	tt.Key(Cmd, KeyA)
+	f := tt.e.touch.(*fingers)
+	s, ok := f.ends()
+	if !ok || !s.startShows || s.endShows || s.end.X <= 100 {
+		t.Fatalf("clipped standalone text ends: ok=%v %+v", ok, s)
+	}
+	f.showEditMenu()
+	if menu, at := tt.EditMenu(); menu == nil || at != (Point{float32(s.start.X), float32(s.start.Y)}) {
+		t.Errorf("edit menu shows %q at %v, want at visible start (%v, %v)", menu, at, s.start.X, s.start.Y)
+	}
+}
+
+// hold holds a finger still at p, long enough to long-press.
+func hold(tt *Tester, p Point) {
+	tt.FingerDown(p)
+	tt.Advance(600 * time.Millisecond)
+}
+
+// TestTouchHoldExtendsSelection: a finger held on a word of a Selectable
+// container, moved on without lifting, extends the selection from that
+// word, as iOS's text does, rather than panning what holds it; moved back
+// before the word, it keeps the word. It lifts with the edit menu.
+func TestTouchHoldExtendsSelection(t *testing.T) {
+	withOverscroll(t, overscrollBounce)
+	const first, second = "Alpha beta", "Gamma delta"
+	var sv Element
+	tt := NewTester(func() {
+		sv = ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Start)).Children(func() {
+			Column().Selectable().Style(style.Padding(12), style.Gap(8)).Children(func() {
+				Text(first)
+				Text(second)
+				Box().Style(style.Height(600), style.NoShrink(true))
+			})
+		})
+	}, 300, 200)
+	tt.Frame()
+	hold(tt, textAt(t, tt, first, 7))
+	to := textAt(t, tt, second, 2)
+	tt.FingerMove(to)
+	tt.Frame()
+	if _, ok := tt.Magnifier(); !ok {
+		t.Error("no magnifier as the finger selects")
+	}
+	tt.FingerUp(to)
+	if menu, _ := tt.EditMenu(); !slices.Contains(menu, "copy") {
+		t.Errorf("lifted: the edit menu shows %q", menu)
+	}
+	if _, ok := tt.Magnifier(); ok {
+		t.Error("the magnifier stays as the finger lifts")
+	}
+	// By words, as from a double click.
+	if got := copied(tt); got != "beta\nGamma" {
+		t.Errorf("held on beta and moved: copied %q", got)
+	}
+	if y, _ := scrollOf(tt, sv); y != 0 {
+		t.Errorf("the finger scrolled to %v", y)
+	}
+	// A tap first, away from the handles, which take a finger near them.
+	p := textAt(t, tt, first, 0)
+	tt.FingerDown(p)
+	tt.FingerUp(p)
+	hold(tt, textAt(t, tt, second, 8))
+	to = textAt(t, tt, first, 1)
+	tt.FingerMove(to)
+	tt.FingerUp(to)
+	if got := copied(tt); got != "Alpha beta\nGamma delta" {
+		t.Errorf("held on delta and moved back: copied %q", got)
+	}
+}
+
+// TestTouchHoldSelectsNearEdge: a finger extending a Selectable
+// container's selection near the bottom of its ScrollView scrolls it, as
+// the mouse does, the selection following the lines coming in.
+func TestTouchHoldSelectsNearEdge(t *testing.T) {
+	withOverscroll(t, overscrollBounce)
+	var sv Element
+	tt := NewTester(func() {
+		sv = ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Start)).Children(func() {
+			Column().Selectable().Style(style.Padding(12), style.Gap(8)).Children(func() {
+				for i := range 30 {
+					Text(fmt.Sprintf("Line %02d here", i))
+				}
+			})
+		})
+	}, 300, 200)
+	tt.Frame()
+	hold(tt, textAt(t, tt, "Line 01 here", 1))
+	tt.FingerMove(Point{60, 195})
+	for range 40 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	if y, _ := scrollOf(tt, sv); y <= 0 {
+		t.Fatalf("held near the bottom edge: scrolled to %v", y)
+	}
+	tt.FingerUp(Point{60, 195})
+	if got := copied(tt); !strings.HasPrefix(got, "Line 01 here\nLine 02") || strings.Count(got, "\n") < 8 {
+		t.Errorf("selected while scrolling: %q", got)
+	}
+}
+
+// TestTouchHoldSelectingCanceled: the system taking the finger away
+// leaves the selection as it was, and the finger's moves select no more.
+func TestTouchHoldSelectingCanceled(t *testing.T) {
+	const first, second = "Alpha beta", "Gamma delta"
+	var col Element
+	tt := NewTester(func() {
+		col = Column().Selectable().Style(style.Padding(12), style.Gap(8)).Children(func() {
+			Text(first)
+			Text(second)
+		})
+	}, 300, 150)
+	tt.Frame()
+	hold(tt, textAt(t, tt, first, 7))
+	tt.FingerMove(textAt(t, tt, second, 2))
+	tt.FingerCancel()
+	if col.Selecting() {
+		t.Error("still selecting after the cancel")
+	}
+	if _, ok := tt.Magnifier(); ok {
+		t.Error("the magnifier stays after the cancel")
+	}
+	if got := copied(tt); got != "beta\nGamma" {
+		t.Errorf("canceled: copied %q", got)
+	}
+}
+
+// pairTester is a Selectable column of two paragraphs, 300 by 150.
+func pairTester() *Tester {
+	return NewTester(func() {
+		Column().Selectable().Style(style.Padding(12), style.Gap(8)).Children(func() {
+			Text("Alpha beta")
+			Text("Gamma delta")
+		})
+	}, 300, 150)
+}
+
+// holdWord long-presses rune at of text s, and lifts the finger.
+func holdWord(t *testing.T, tt *Tester, s string, at int) {
+	t.Helper()
+	p := textAt(t, tt, s, at)
+	hold(tt, p)
+	tt.FingerUp(p)
+}
+
+// scopeEnds returns the ends of the selection a finger edits.
+func scopeEnds(t *testing.T, tt *Tester) selEnds {
+	t.Helper()
+	s, ok := tt.e.touch.(*fingers).ends()
+	if !ok {
+		t.Fatal("no handles show")
+	}
+	return s
+}
+
+// TestTouchScopeHandles: a Selectable container's selection that a finger
+// chose has handles at its ends, which drag them across its paragraphs;
+// a tap leaves a caret, without them.
+func TestTouchScopeHandles(t *testing.T) {
+	withOverscroll(t, overscrollBounce)
+	tt := pairTester()
+	tt.Frame()
+	holdWord(t, tt, "Alpha beta", 7)
+	s := scopeEnds(t, tt)
+	if !s.startShows || !s.endShows || s.caret {
+		t.Fatalf("held on beta: %+v", s)
+	}
+	f := tt.e.touch.(*fingers)
+	from := Point{float32(s.end.X), float32(s.end.Y + s.end.H)}
+	tt.FingerDown(from)
+	if f.tx.held != handleEnd {
+		t.Fatalf("on the end's handle, the finger holds %d", f.tx.held)
+	}
+	to := textAt(t, tt, "Gamma delta", 11)
+	to = Point{to.X + 20, to.Y + 12}
+	tt.FingerMove(to)
+	if _, ok := tt.Magnifier(); !ok {
+		t.Error("no magnifier as the handle moves")
+	}
+	tt.FingerUp(to)
+	if menu, _ := tt.EditMenu(); !slices.Contains(menu, "copy") {
+		t.Errorf("the handle let go: the edit menu shows %q", menu)
+	}
+	if got := copied(tt); got != "beta\nGamma delta" {
+		t.Fatalf("the end dragged: copied %q", got)
+	}
+	s = scopeEnds(t, tt)
+	from = Point{float32(s.start.X), float32(s.start.Y)}
+	tt.FingerDown(from)
+	if f.tx.held != handleStart {
+		t.Fatalf("on the start's handle, the finger holds %d", f.tx.held)
+	}
+	to = textAt(t, tt, "Alpha beta", 0)
+	to = Point{to.X - 10, to.Y + 12}
+	tt.FingerMove(to)
+	tt.FingerUp(to)
+	if got := copied(tt); got != "Alpha beta\nGamma delta" {
+		t.Fatalf("the start dragged: copied %q", got)
+	}
+	p := textAt(t, tt, "Gamma delta", 3)
+	tt.FingerDown(p)
+	tt.FingerUp(p)
+	if _, ok := f.ends(); ok {
+		t.Error("handles after a tap")
+	}
+}
+
+// TestTouchScopeHandleStopsShort: a container's handle dragged past the
+// other end stops a grapheme short of it, as an input's does.
+func TestTouchScopeHandleStopsShort(t *testing.T) {
+	withOverscroll(t, overscrollBounce)
+	tt := pairTester()
+	tt.Frame()
+	holdWord(t, tt, "Gamma delta", 8)
+	f := tt.e.touch.(*fingers)
+	s := scopeEnds(t, tt)
+	tt.FingerDown(Point{float32(s.end.X), float32(s.end.Y + s.end.H)})
+	if f.tx.held != handleEnd {
+		t.Fatalf("on the end's handle, the finger holds %d", f.tx.held)
+	}
+	to := textAt(t, tt, "Alpha beta", 2)
+	to.Y += 12
+	tt.FingerMove(to)
+	tt.FingerUp(to)
+	if got := copied(tt); got != "d" {
+		t.Errorf("the end dragged before the start: copied %q", got)
+	}
+	holdWord(t, tt, "Gamma delta", 1)
+	s = scopeEnds(t, tt)
+	tt.FingerDown(Point{float32(s.start.X), float32(s.start.Y)})
+	if f.tx.held != handleStart {
+		t.Fatalf("on the start's handle, the finger holds %d", f.tx.held)
+	}
+	to = textAt(t, tt, "Gamma delta", 11)
+	to = Point{to.X + 20, to.Y + 12}
+	tt.FingerMove(to)
+	tt.FingerUp(to)
+	if got := copied(tt); got != "a" {
+		t.Errorf("the start dragged past the end: copied %q", got)
+	}
+}
+
+// TestTouchScopeMouseNoHandles: a selection the mouse makes in a
+// Selectable container has no handles, though a finger's had.
+func TestTouchScopeMouseNoHandles(t *testing.T) {
+	tt := pairTester()
+	tt.Frame()
+	holdWord(t, tt, "Alpha beta", 7)
+	scopeEnds(t, tt)
+	selectBetween(t, tt, "Alpha beta", 0, "Gamma delta", 5)
+	if got := copied(tt); got != "Alpha beta\nGamma" {
+		t.Fatalf("the mouse selected %q", got)
+	}
+	if _, ok := tt.e.touch.(*fingers).ends(); ok {
+		t.Error("the mouse's selection has handles")
+	}
+}
+
+// TestTouchScopeShownEnd: an end of a container's selection scrolled or
+// clipped out of what holds it has no handle, and the edit menu shows
+// over the end that does, in the window.
+func TestTouchScopeShownEnd(t *testing.T) {
+	withOverscroll(t, overscrollBounce)
+	var sv Element
+	tt := NewTester(func() {
+		sv = ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Start)).Children(func() {
+			Column().Selectable().Style(style.Padding(12), style.Gap(8)).Children(func() {
+				for i := range 30 {
+					Text(fmt.Sprintf("Line %02d here", i))
+				}
+			})
+		})
+	}, 300, 200)
+	tt.Frame()
+	hold(tt, textAt(t, tt, "Line 01 here", 1))
+	to := textAt(t, tt, "Line 05 here", 4)
+	tt.FingerMove(to)
+	tt.FingerUp(to)
+	sv.ScrollTo(0, 80)
+	tt.Frame()
+	s := scopeEnds(t, tt)
+	if s.startShows || !s.endShows || s.start.Y >= 0 {
+		t.Fatalf("scrolled: %+v", s)
+	}
+	tt.e.touch.(*fingers).showEditMenu()
+	if menu, at := tt.EditMenu(); menu == nil || at != (Point{float32(s.end.X), float32(s.end.Y)}) {
+		t.Errorf("the menu shows %q at %v, not over the end at %v,%v", menu, at, s.end.X, s.end.Y)
+	}
+	// A text area's selection from above the window shows the menu at its
+	// top.
+	v := NewSignal(strings.Repeat("A line of a text area\n", 40))
+	tt = NewTester(func() {
+		sv = ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Start)).Children(func() {
+			TextArea(v).Label("Area").Style(style.Width(style.Fill), style.Height(1200), style.NoShrink(true))
+		})
+	}, 300, 200)
+	tt.Frame()
+	at := Point{40, 60}
+	hold(tt, at)
+	tt.FingerUp(at)
+	tt.Command("selectAll")
+	sv.ScrollTo(0, 100)
+	tt.Frame()
+	tt.e.touch.(*fingers).showEditMenu()
+	if menu, at := tt.EditMenu(); menu == nil || at.Y != 0 {
+		t.Errorf("the menu over a selection from above shows %q at %v", menu, at)
+	}
+	// Sideways, in a box narrower than its line.
+	const long = "Alpha beta gamma delta epsilon zeta"
+	tt = NewTester(func() {
+		Box().Style(style.Width(120), style.Overflow(style.Clip)).Children(func() {
+			Column().Selectable().Style(style.Padding(12)).Children(func() {
+				Text(long).Style(style.NoWrap(true))
+			})
+		})
+	}, 300, 150)
+	tt.Frame()
+	holdWord(t, tt, long, 1)
+	tt.Key(Cmd, KeyA)
+	s = scopeEnds(t, tt)
+	if !s.startShows || s.endShows || s.end.X <= 120 {
+		t.Errorf("clipped at its end: %+v", s)
+	}
+}
+
+// TestTouchReadOnlyHandles: a word held in a read-only text area has
+// handles, as in an editable one, which drag its ends; the text does not
+// change, and input methods still see none of it.
+func TestTouchReadOnlyHandles(t *testing.T) {
+	withOverscroll(t, overscrollBounce)
+	const text = "hello big world\nsecond line here"
+	v := NewSignal(text)
+	tt := NewTester(func() {
+		TextArea(v).ReadOnly(true).Label("Area").Style(style.Width(style.Fill), style.Height(style.Fill))
+	}, 300, 120)
+	tt.Frame()
+	r := box(t, tt, "Area")
+	at := Point{r.X + 20, r.Y + 14}
+	hold(tt, at)
+	tt.FingerUp(at)
+	f := tt.e.touch.(*fingers)
+	_, _, end, sel, ok := f.handles()
+	if !ok || sel.Start != 0 || sel.End != 5 {
+		t.Fatalf("held on hello: handles %v, selected %v", ok, sel)
+	}
+	from := Point{float32(end.X), float32(end.Y + end.H)}
+	tt.FingerDown(from)
+	if f.tx.held != handleEnd {
+		t.Fatalf("on the end's handle, the finger holds %d", f.tx.held)
+	}
+	to := Point{from.X + 250, from.Y + 40}
+	tt.FingerMove(to)
+	tt.FingerUp(to)
+	if got := copied(tt); got != text {
+		t.Errorf("the end dragged to the end: copied %q", got)
+	}
+	if v.Peek() != text {
+		t.Errorf("the read-only text changed to %q", v.Peek())
+	}
+	if active, _ := tt.TextInputActive(); active {
+		t.Error("a read-only text area is open to input methods")
+	}
+}
+
+// TestTouchReadOnlyCaretNoHandle: a tap on a read-only text area leaves
+// a caret without the handle an editable one's has on Android.
+func TestTouchReadOnlyCaretNoHandle(t *testing.T) {
+	withOverscroll(t, overscrollStretch)
+	for _, readOnly := range []bool{false, true} {
+		v := NewSignal("hello big world")
+		tt := NewTester(func() {
+			TextArea(v).ReadOnly(readOnly).Label("Area").Style(style.Width(style.Fill), style.Height(style.Fill))
+		}, 300, 120)
+		tt.Frame()
+		r := box(t, tt, "Area")
+		at := Point{r.X + 30, r.Y + 14}
+		tt.FingerDown(at)
+		tt.FingerUp(at)
+		if s, ok := tt.e.touch.(*fingers).ends(); ok == readOnly || ok && !s.caret {
+			t.Errorf("read-only %v: a tap leaves %+v, handles %v", readOnly, s, ok)
 		}
 		tt.Close()
 	}

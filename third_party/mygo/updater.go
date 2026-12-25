@@ -12,21 +12,16 @@ import (
 	"io"
 	"io/fs"
 	"log"
-	"net"
-	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/internal/update"
-	"github.com/egoist/mygo/netproxy"
 )
 
 // Set by `mygo build` with -ldflags -X when mygo.config.ts configures updates:
@@ -34,13 +29,16 @@ import (
 // feed in the newest tagged release (update.TaggedFeed), the public key
 // updates must be signed with, the post-quantum public keys of
 // updates.publicKeys, which must have signed them too
-// (pq.FormatKeys), and the target the build is of, as
-// darwin-universal, which its updates are signed for.
+// (pq.FormatKeys), the target the build is of, as darwin-universal, which
+// its updates are signed for, and packageAppImage in Linux builds whose
+// releases have an AppImage (linux.formats), which an app running as one
+// updates itself from.
 var (
 	packageUpdateFeed   string
 	packageUpdateKey    string
 	packageUpdateKeys   string
 	packageUpdateTarget string
+	packageAppImage     string
 )
 
 // updateTarget is the target the app's updates are signed for: the one of
@@ -111,57 +109,6 @@ func (u *UpdaterModule) SetSource(s UpdateSource) {
 	updateSource.Store(&s)
 }
 
-// customUpdateClient is the client of SetHTTPClient, copied with the
-// updater's redirect policy installed; nil selects the default client.
-var customUpdateClient atomic.Pointer[http.Client]
-
-// SetHTTPClient makes the updater fetch the feed of mygo.config.ts and the
-// files it names through client instead of its own, as for a corporate
-// proxy, the app's own CA roots, or a RoundTripper of the app's policy;
-// nil restores the default client. It may be called from any goroutine,
-// and applies to the requests that start after it, including the download
-// of an Update that Check already returned. It does not apply to an
-// UpdateSource (SetSource), which makes its own requests.
-//
-// The updater keeps its rules over the client: it still requires HTTPS
-// (but from the loopback interface) and refuses a redirect to anything
-// else, before and after the client's own CheckRedirect, which it calls
-// too. It keeps its own deadlines, for the headers of a response and for a
-// body that stops arriving, and ignores Client.Timeout, which would end the
-// download of a large archive. It takes a copy of client: changing client
-// later changes nothing. The Transport and Jar must be safe for concurrent
-// use.
-//
-// The default client goes through the system's proxy (package netproxy);
-// a client of the app's replaces that, so a transport built from
-// netproxy.Transport().Clone() keeps it. Requests carry the User-Agent
-// mygo-updater: a transport that rewrites it with bytes outside ASCII gets
-// 400 from GitHub's store of release assets.
-//
-// Builds for browsers have no updater, nor net/http, and no SetHTTPClient.
-func (u *UpdaterModule) SetHTTPClient(client *http.Client) {
-	if client == nil {
-		customUpdateClient.Store(nil)
-		return
-	}
-	c := *client
-	c.Timeout = 0
-	policy := c.CheckRedirect
-	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if err := checkRedirect(req, via); err != nil {
-			return err
-		}
-		if policy != nil {
-			if err := policy(req, via); err != nil {
-				// Not tried again, as the updater's refusals are not.
-				return fmt.Errorf("%w: %w", errRedirect, err)
-			}
-		}
-		return checkRedirect(req, via)
-	}
-	customUpdateClient.Store(&c)
-}
-
 // ErrUpdatesDisabled is returned by Check for builds without updates:
 // development builds, and builds of apps without updates in mygo.config.ts.
 var ErrUpdatesDisabled = errors.New("mygo: updates are not enabled for this build")
@@ -188,7 +135,7 @@ type Update struct {
 // updates and can write where it is installed. Apps installed by a package
 // manager, such as a .deb in /opt, are updated by it instead.
 func (u *UpdaterModule) Enabled() bool {
-	if packageUpdateFeed == "" || packageUpdateKey == "" || IsDev() {
+	if packageUpdateFeed == "" || packageUpdateKey == "" || httpGet == nil || IsDev() {
 		return false
 	}
 	target, err := installTarget()
@@ -217,6 +164,18 @@ func (u *UpdaterModule) Check(ctx context.Context) (*Update, error) {
 	up, err := checkUpdate(ctx, src, packageUpdateKey, App.Version(), prereleases.Load())
 	if up != nil && skipsUpdate(up.Version) {
 		return nil, nil // it was put back after its first start failed
+	}
+	if up != nil && appImage() != "" {
+		if up.manifest.AppImage == nil {
+			// Offered, it could not be installed.
+			return nil, fmt.Errorf("mygo: checking for updates: %s has no AppImage", up.Version)
+		}
+		if up.manifest.AppImage.Signature2 == "" {
+			return nil, fmt.Errorf("mygo: checking for updates: the AppImage of %s has no signature2: build it with this MyGo", up.Version)
+		}
+		if name := update.MissingSignature(packageUpdateKeys, up.manifest.AppImage.Signatures); name != "" {
+			return nil, fmt.Errorf("mygo: checking for updates: the AppImage of %s has no %s signature", up.Version, name)
+		}
 	}
 	return up, err
 }
@@ -313,6 +272,8 @@ func checkUpdate(ctx context.Context, src UpdateSource, key, current string, pre
 // The app must be able to write where it is installed: a bundle in
 // /Applications of an administrator, or an app directory the user owns on
 // Linux and Windows. Apps installed by a package manager are updated by it.
+// An app running as an AppImage replaces the AppImage file, at the same
+// path, with the new version's (linux.formats).
 func (up *Update) Install(ctx context.Context, progress func(downloaded, total int64)) error {
 	target, err := installTarget()
 	if err != nil {
@@ -321,6 +282,12 @@ func (up *Update) Install(ctx context.Context, progress func(downloaded, total i
 	get := httpGet
 	if up.source != nil {
 		get = up.source.Open
+	}
+	if appImage() != "" {
+		if err := installAppImage(ctx, get, up.manifest, up.key, up.current, target, progress); err != nil {
+			return fmt.Errorf("mygo: installing the update: %w", err)
+		}
+		return nil
 	}
 	if err := installUpdate(ctx, get, up.manifest, up.key, up.current, target, progress); err != nil {
 		return fmt.Errorf("mygo: installing the update: %w", err)
@@ -355,10 +322,110 @@ func installTarget() (string, error) {
 		}
 		return bundle, nil
 	}
-	if os.Getenv("APPIMAGE") != "" {
-		return "", errors.New("mygo: AppImages cannot update themselves")
+	if p := appImage(); p != "" {
+		// The directory of the executable is the image the runtime
+		// mounted, which cannot be written: the update replaces the
+		// AppImage, of releases that have one.
+		if packageAppImage == "" {
+			return "", errors.New("mygo: this app is not published as an AppImage, which could update itself")
+		}
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			p = real
+		}
+		return p, nil
 	}
 	return filepath.Dir(exe), nil
+}
+
+// elfMachine is the ELF machine of the architectures AppImages are made
+// for, by GOARCH, or 0 for others.
+func elfMachine(goarch string) uint16 {
+	switch goarch {
+	case "amd64":
+		return 62
+	case "arm64":
+		return 183
+	}
+	return 0
+}
+
+// checkAppImage checks that the file at path is an executable of this
+// machine's architecture: the manifest that names the AppImage is not
+// signed, and a file signed with the app's key that is not one, as the
+// archive, would leave nothing that runs in its place.
+func checkAppImage(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	var h [20]byte
+	if _, err := io.ReadFull(f, h[:]); err != nil || string(h[:4]) != "\x7fELF" {
+		return errors.New("the AppImage is not an executable")
+	}
+	machine := uint16(h[18]) | uint16(h[19])<<8 // little-endian, as both are
+	if want := elfMachine(runtime.GOARCH); want == 0 || machine != want {
+		return fmt.Errorf("the AppImage is not for %s", runtime.GOARCH)
+	}
+	return nil
+}
+
+// installAppImage downloads the AppImage of m next to target, the
+// AppImage the app runs from, checks its size and signatures, keeps the
+// previous AppImage for rollback and renames the new one onto target,
+// which keeps its path for the shortcuts and menus that name it. The
+// running app goes on reading the file it started from, which the runtime
+// mounted, until it exits.
+func installAppImage(ctx context.Context, get update.Getter, m update.Manifest, key, current, target string, progress func(downloaded, total int64)) error {
+	img := m.AppImage
+	if img == nil {
+		return errors.New("the update has no AppImage")
+	}
+	if img.Size <= 0 || img.Size > update.MaxArchiveSize {
+		return fmt.Errorf("invalid size %d", img.Size)
+	}
+	pub, err := update.ParsePublicKey(key)
+	if err != nil {
+		return err
+	}
+	work, err := os.MkdirTemp(filepath.Dir(target), workPattern(target))
+	if err != nil {
+		return fmt.Errorf("cannot write next to the app: %w", err)
+	}
+	defer os.RemoveAll(work)
+	path := filepath.Join(work, filepath.Base(target))
+	file := update.File{App: packageIdentifier, Kind: "appimage", Target: updateTarget(), Version: m.Version}
+	if err := download(ctx, get, img.URL, img.Size, file, img.Signature2, img.Signatures, pub, path, progress); err != nil {
+		return err
+	}
+	if err := checkAppImage(path); err != nil {
+		return err
+	}
+	mode := fs.FileMode(0o755)
+	if info, err := os.Stat(target); err == nil {
+		mode = info.Mode().Perm() | 0o111
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	prev := previousDir(target)
+	if err := os.RemoveAll(prev); err != nil {
+		return err
+	}
+	kept := keepPreviousAppImage(prev, target)
+	if err := os.Rename(path, target); err != nil {
+		if kept {
+			_ = os.RemoveAll(prev)
+		}
+		return err
+	}
+	if kept {
+		markPrevious(prev, m.Version, current)
+	}
+	return nil
 }
 
 // installUpdate installs the version of m in place of target, the app of
@@ -638,7 +705,7 @@ func setArgs(args []string) string {
 // With keep, the replaced and removed entries move there instead of being
 // deleted, the list of the version they were among them (keepPrevious).
 func swapFiles(dir, target, keep string) error {
-	entries, err := os.ReadDir(dir)
+	entries, err := readDirBounded(dir)
 	if err != nil {
 		return err
 	}
@@ -776,8 +843,13 @@ func relaunchNow() {
 		return
 	}
 	// The executable the app started from, which an update may have
-	// replaced.
-	cmd := exec.Command(startExe, args...)
+	// replaced; of an AppImage, the AppImage, as the image it was mounted
+	// from goes once the app exits, and an update replaced the file.
+	exe := startExe
+	if p := appImage(); p != "" {
+		exe = p
+	}
+	cmd := exec.Command(exe, args...)
 	cmd.Dir = startDir
 	if runtime.GOOS != "windows" {
 		// GUI executables on Windows have no standard streams to pass on.
@@ -841,10 +913,32 @@ func cleanUpdateLeftovers() {
 	if runtime.GOOS == "darwin" || startExe == "" {
 		return
 	}
-	olds, _ := filepath.Glob(filepath.Join(filepath.Dir(startExe), ".*.old-*"))
-	for _, p := range olds {
-		if isUpdateLeftover(filepath.Base(p), os.Getpid()) {
-			_ = os.RemoveAll(p)
+	// What an update of the AppImage left next to it when the app was
+	// stopped in the middle of it.
+	if p := appImage(); p != "" {
+		if packageAppImage == "" {
+			return
+		}
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			p = real
+		}
+		// By prefix, not a pattern: the user names the AppImage.
+		dir, prefix := filepath.Dir(p), workPattern(p)
+		entries, _ := readDirBounded(dir)
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), prefix) {
+				_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+			}
+		}
+		return
+	}
+	// Not filepath.Glob, which reads the whole folder however long its
+	// listing goes on (readDirBounded).
+	dir := filepath.Dir(startExe)
+	entries, _ := readDirBounded(dir)
+	for _, e := range entries {
+		if isUpdateLeftover(e.Name(), os.Getpid()) {
+			_ = os.RemoveAll(filepath.Join(dir, e.Name()))
 		}
 	}
 }
@@ -868,222 +962,11 @@ func isUpdateLeftover(name string, pid int) bool {
 	return digits != strconv.Itoa(pid)
 }
 
-// httpGet fetches a URL over HTTPS (or plain HTTP from the loopback
-// interface, for tests), through the system's proxy (package netproxy) or
-// the app's client (SetHTTPClient).
-// A failure that a moment may mend, as a gateway timing out in front of
-// the store of a release's assets, is tried again (httpRetries).
-//
-// The deadlines of the request are these, whatever the client's transport:
-// the headers must arrive within httpHeaderTimeout, and a body that sends
-// nothing for httpStallTimeout is given up. Without them a connection that
-// the network dropped without a reset holds the caller until the socket
-// times out, which keepalive may never do, and a check in the background
-// has no window to cancel it from and keeps the updater from scheduling
-// the next one.
-func httpGet(ctx context.Context, rawURL string) (io.ReadCloser, error) {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return nil, err
-	}
-	if u.Scheme != "https" && !(u.Scheme == "http" && isLoopback(u.Hostname())) {
-		return nil, fmt.Errorf("refusing to download %s: updates need HTTPS", rawURL)
-	}
-	client := httpClient()
-	for try := 0; ; try++ {
-		// Canceled when the body closes, or when nothing arrives: the one
-		// cancels the request of a body that stopped, the other ends a
-		// request whose response was refused.
-		reqCtx, cancel := context.WithCancel(ctx)
-		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, nil)
-		if err != nil {
-			cancel()
-			return nil, err
-		}
-		// Not the app's name: GitHub's release assets come from a store that
-		// answers 400 to a User-Agent with bytes outside ASCII, as 云音乐, for
-		// every file its CDN has not cached yet.
-		req.Header.Set("User-Agent", "mygo-updater")
-		// The deadline of the headers is here rather than in the transport,
-		// so that it holds for the app's transport too. A response that
-		// arrives as it fires had its request canceled: it is late too.
-		headers := time.AfterFunc(httpHeaderTimeout, cancel)
-		resp, err := client.Do(req)
-		if !headers.Stop() && ctx.Err() == nil {
-			if err == nil {
-				resp.Body.Close()
-			}
-			err = fmt.Errorf("GET %s: no response within %v", rawURL, httpHeaderTimeout)
-		}
-		var wait time.Duration
-		switch {
-		case err != nil:
-			cancel()
-			if ctx.Err() != nil || try >= len(httpRetries) || errors.Is(err, errRedirect) {
-				return nil, err
-			}
-		case resp.StatusCode == http.StatusOK:
-			return newStalledBody(resp.Body, cancel), nil
-		default:
-			resp.Body.Close()
-			cancel()
-			if !transientStatus(resp.StatusCode) || try >= len(httpRetries) {
-				return nil, fmt.Errorf("GET %s: %s", rawURL, resp.Status)
-			}
-			wait = retryAfter(resp.Header.Get("Retry-After"))
-		}
-		wait = max(wait, httpRetries[try])
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(wait):
-		}
-	}
-}
-
-// httpHeaderTimeout is how long the headers of a response may take to
-// arrive (httpGet): the client has no deadline above the socket. Five
-// minutes of a check in the background would be five minutes without the
-// next check.
-var httpHeaderTimeout = 30 * time.Second
-
-// httpStallTimeout is how long a body may send nothing before the download
-// is given up. A slow download is fine, however long it takes; one that
-// stopped is not, and its reads never return.
-var httpStallTimeout = time.Minute
-
-// httpClient is the client of the updater's requests: the app's
-// (SetHTTPClient), or by default the transport of package netproxy, so
-// that the system's proxy settings apply.
-var updateHTTPClient struct {
-	once   sync.Once
-	client *http.Client
-}
-
-func httpClient() *http.Client {
-	if client := customUpdateClient.Load(); client != nil {
-		return client
-	}
-	updateHTTPClient.once.Do(func() { updateHTTPClient.client = newHTTPClient() })
-	return updateHTTPClient.client
-}
-
-func newHTTPClient() *http.Client {
-	return &http.Client{Transport: netproxy.Transport().Clone(), CheckRedirect: checkRedirect}
-}
-
-// checkRedirect follows a redirect of an update's request only to HTTPS,
-// as httpGet asks of the address it starts from: a feed or an archive
-// served over HTTPS that redirects to plain HTTP would otherwise be read
-// from anyone on the way. A test's server on the loopback may redirect over
-// HTTP, as it may serve over it.
-func checkRedirect(req *http.Request, via []*http.Request) error {
-	if len(via) >= 10 {
-		return fmt.Errorf("%w: stopped after 10", errRedirect)
-	}
-	if req.URL.Scheme != "https" && !(req.URL.Scheme == "http" && isLoopback(req.URL.Hostname())) {
-		return fmt.Errorf("%w to %s: updates need HTTPS", errRedirect, req.URL.Redacted())
-	}
-	return nil
-}
-
-// errRedirect is the error of a redirect checkRedirect refuses, which
-// httpGet does not try again: the server would only redirect again.
-var errRedirect = errors.New("refusing the redirect")
-
-// stalledBody cancels the request of a body that stops arriving, and says
-// so instead of the canceled request it would otherwise be read as.
-type stalledBody struct {
-	body   io.ReadCloser
-	cancel context.CancelFunc
-	// d is the timeout it was made with, which the watch reads in its own
-	// goroutine: reading the setting there would race with a test's change.
-	d time.Duration
-	// last is when the last byte arrived, in Unix nanoseconds; stalled is
-	// set once cancel was called, so that the error can say why; done ends
-	// the watch when the body closes.
-	last    atomic.Int64
-	stalled atomic.Bool
-	done    atomic.Bool
-	timer   *time.Timer
-}
-
-func newStalledBody(body io.ReadCloser, cancel context.CancelFunc) *stalledBody {
-	b := &stalledBody{body: body, cancel: cancel, d: httpStallTimeout}
-	b.last.Store(time.Now().UnixNano())
-	// Publish the timer before its callback can read it to rearm it.
-	b.timer = time.AfterFunc(1<<63-1, b.check)
-	b.timer.Stop()
-	b.timer.Reset(b.d / 4)
-	return b
-}
-
-// check cancels the request when nothing arrived for its timeout, and looks
-// again a quarter of that later otherwise: often enough to stop a download
-// soon after it stops, rarely enough to cost nothing while it runs.
-func (b *stalledBody) check() {
-	if b.done.Load() {
-		return
-	}
-	if time.Since(time.Unix(0, b.last.Load())) >= b.d {
-		b.stalled.Store(true)
-		b.cancel()
-		return
-	}
-	b.timer.Reset(b.d / 4)
-}
-
-func (b *stalledBody) Read(p []byte) (int, error) {
-	n, err := b.body.Read(p)
-	if n > 0 {
-		b.last.Store(time.Now().UnixNano())
-	}
-	if err != nil && b.stalled.Load() {
-		return n, errors.New("the download stalled: the connection sent nothing")
-	}
-	return n, err
-}
-
-func (b *stalledBody) Close() error {
-	b.done.Store(true)
-	b.timer.Stop()
-	b.cancel()
-	return b.body.Close()
-}
-
-// httpRetries are how long httpGet waits before each try after the first
-// of a request that failed for a while: three tries in all.
-var httpRetries = []time.Duration{time.Second, 3 * time.Second}
-
-// transientStatus reports whether a response of status code may succeed
-// when asked again: too many requests, or a server or gateway failing for
-// now.
-func transientStatus(code int) bool {
-	switch code {
-	case http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusBadGateway,
-		http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-		return true
-	}
-	return false
-}
-
-// retryAfter is the wait of a Retry-After header in seconds, up to 30
-// seconds; 0 for none, or for a date.
-func retryAfter(h string) time.Duration {
-	n, err := strconv.Atoi(strings.TrimSpace(h))
-	if err != nil || n <= 0 {
-		return 0
-	}
-	return min(time.Duration(n)*time.Second, 30*time.Second)
-}
-
-func isLoopback(host string) bool {
-	if host == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
-}
+// httpGet fetches the update feed and the files it names: package
+// updatehttp's Get in builds with updates (updater_start.go), which link
+// net/http for it, and nil in others, which have no update to fetch, so
+// that they link no net/http.
+var httpGet update.Getter
 
 // progressReader reports how much of a download was read.
 type progressReader struct {

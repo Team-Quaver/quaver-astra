@@ -141,6 +141,9 @@ func (tn *textNode) paintParts(p *Painter, l *text.Layout, x, y float32, ts *tex
 		tn.part = r.id
 		xf, clip := p.xf, p.clip
 		if r.posed {
+			if _, _, ok := r.m.Translation(); ok {
+				scene.FoldTranslations() // renderers draw it as what doesn't move
+			}
 			p.xf = p.xf.Mul(r.m.Pixels(p.scale))
 			p.clip = posedClip(p.clip, r.m)
 		}

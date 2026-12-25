@@ -41,6 +41,7 @@ rounds:
 		root := e.n(e.root)
 		switch {
 		case layoutDirty(root):
+			e.retract()
 			w, h := e.width, e.height
 			if inspectorBuilt {
 				// Beside the inspector's panel, or above it.
@@ -379,6 +380,9 @@ func (e *engine) arrange(id nodeID, w, h float32) {
 			}
 		}
 	} else {
+		if x := e.ext[id]; x != nil && (x.scrollsX || x.scrollsY) {
+			e.unscroll(id, x)
+		}
 		if c := n.first; e.nodes[c].next == 0 && e.nodes[c].kind == kindText && e.tryArrangeSingleText(id, w, h) {
 			e.noteOverflow(id)
 			return
@@ -543,19 +547,20 @@ func (e *engine) arrange(id nodeID, w, h float32) {
 	}
 	if sx || sy {
 		x := e.x(id)
-		was := x.contentW
+		x.scrollsX, x.scrollsY = sx, sy
 		x.contentW, x.contentH = extentW+l+r, extentH+t+b
 		switch {
 		case rtl && sx:
 			// Right to left, scrolling sideways starts at the right, and
-			// keeps the right where it is as what it holds grows.
+			// keeps as far from there as what it holds grows or it narrows.
 			x.contentW = max(x.contentW, span+l+r)
-			if was == 0 || !x.scrollRTL {
-				x.scrollX = x.contentW - w
+			end := max(x.contentW-w, 0)
+			if x.scrollRTL {
+				x.scrollX += end - x.endX
 			} else {
-				x.scrollX += x.contentW - was
+				x.scrollX = end
 			}
-			x.scrollRTL = true
+			x.scrollRTL, x.endX = true, end
 		case x.scrollRTL:
 			x.scrollX, x.scrollRTL = 0, false
 		}
@@ -825,10 +830,10 @@ func (s *cstyle) relative(rtl bool, iw, ih float32) (dx, dy float32) {
 // parent's flow: Absolute, or attached.
 func (s *cstyle) outOfFlow() bool { return s.Position == style.Absolute || s.Attach != 0 }
 
-// relaid marks id, a row whose children measuring it laid out at sizes
-// other than those it gives them, to lay out again, and the nodes around
-// it up to the one arranging them, or the virtual container placing them,
-// which arranges them after measuring them: the row, though its size
+// relaid marks id, a row or a grid whose children measuring it laid out at
+// sizes other than those it gives them, to lay out again, and the nodes
+// around it up to the one arranging them, or the virtual container placing
+// them, which arranges them after measuring them: it, though its size
 // stays, gives its children theirs back. The nodes around the one
 // arranging, laid out already, are left alone.
 func (e *engine) relaid(id nodeID) {
@@ -847,11 +852,14 @@ func (e *engine) relaid(id nodeID) {
 }
 
 // baselineOf returns how far below the top of id, as laid out, its first
-// baseline is, as CSS's: that of its first line of text, or of its first
-// child in the flow (in a row, of the first aligned by its baseline),
-// which a child without one takes from its bottom; false for an element
-// with neither text nor children.
+// baseline is, as CSS's: the one it declares (Element.Baseline), that of
+// its first line of text, or of its first child in the flow (in a row, of
+// the first aligned by its baseline), which a child without one takes
+// from its bottom; false for an element with none of those.
 func (e *engine) baselineOf(id nodeID) (float32, bool) {
+	if x := e.ext[id]; x != nil && x.hasBaseline {
+		return x.ownBaseline, true
+	}
 	n := e.n(id)
 	s := e.style(id)
 	if n.kind == kindText {
@@ -1022,6 +1030,28 @@ func (e *engine) placeSlow(id nodeID, x, y float32) {
 	if n.laid && e.motion != nil && !e.resized {
 		// A Position transition glides it from where it showed.
 		e.motion.glide(e, id, ox-x, oy-y)
+	}
+}
+
+// unscroll puts what id holds back at its start along the axes it scrolled
+// as last laid out and does not anymore, as nothing could scroll it back.
+func (e *engine) unscroll(id nodeID, x *nodeExt) {
+	f := e.meta(id).flags
+	sx, sy := f&lmScrollX != 0, f&lmScrollY != 0
+	at := Point{x.scrollX, x.scrollY}
+	if !sx && (x.scrollsX || !sy) {
+		x.scrollX = 0
+	}
+	if !sy && (x.scrollsY || !sx) {
+		x.scrollY = 0
+	}
+	if at != (Point{x.scrollX, x.scrollY}) {
+		e.moved++
+		e.mark(id, dirtyPaint)
+	}
+	x.scrollsX, x.scrollsY = sx, sy
+	if !sx && !sy {
+		x.contentW, x.contentH, x.scrollRTL = 0, 0, false
 	}
 }
 

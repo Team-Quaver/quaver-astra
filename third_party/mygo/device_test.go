@@ -30,9 +30,11 @@ func TestDeviceOnDesktop(t *testing.T) {
 	// The screen may turn as it likes, whatever the app says.
 	SetOrientations(OrientationLandscape)
 
-	// The share sheet is not there on a desktop.
-	if err := Share(ShareOptions{Text: "a link"}); !errors.Is(err, errors.ErrUnsupported) {
-		t.Errorf("Share = %v, want %v", err, errors.ErrUnsupported)
+	// On a desktop the share sheet is a window's: none is focused here.
+	if FocusedWindow() == nil {
+		if err := Share(ShareOptions{Text: "a link"}); !errors.Is(err, ErrNoWindow) {
+			t.Errorf("Share = %v, want %v", err, ErrNoWindow)
+		}
 	}
 
 	// A computer does not know its battery.

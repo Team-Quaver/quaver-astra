@@ -61,7 +61,7 @@ func (s *System) breakLines(text []rune, style Style, spans []Span, width, inden
 				// overflows, as a word too long for a line does.
 			}
 			if pads {
-				if w, pad := paddedWidth(l, text, spans); w+pad > limit+1e-3 {
+				if w, pad := paddedWidth(l, text, spans, rtl); w+pad > limit+1e-3 {
 					narrow := e.shape(text[l.start:l.end], style, spansIn(spans, l.start, l.end), max(limit-pad, 1), rtl, wholeWords)
 					if len(narrow) > 0 && narrow[0].end > 0 && narrow[0].end != l.end-l.start {
 						offsetLines(narrow[:1], l.start)
@@ -237,23 +237,22 @@ func (line *Line) BoxEdge(spans []Span, i int, left bool) (pad float32, closed b
 }
 
 // paddedWidth returns the width of the glyphs of a shaped line of a
-// paragraph text, the whitespace ending it left out, and the padding of
-// its spans' pieces.
-func paddedWidth(l shapedLine, text []rune, spans []Span) (w, pad float32) {
-	return linePaddedWidth(l, text, spans, false)
+// paragraph text, running right to left when rtl, the whitespace ending it
+// left out, and the padding and margins of its spans' pieces.
+func paddedWidth(l shapedLine, text []rune, spans []Span, rtl bool) (w, pad float32) {
+	return linePaddedWidth(l, text, spans, rtl, false)
 }
 
 // linePaddedWidth is paddedWidth, counting the whitespace ending the line
 // too when keepSpaces, as Params.KeepSpaces keeps it.
-func linePaddedWidth(l shapedLine, text []rune, spans []Span, keepSpaces bool) (w, pad float32) {
+func linePaddedWidth(l shapedLine, text []rune, spans []Span, rtl, keepSpaces bool) (w, pad float32) {
 	trim := l.end
 	if !keepSpaces {
 		for trim > l.start && hangs(text[trim-1]) {
 			trim--
 		}
 	}
-	// Where only the width counts, the paragraph's direction does not.
-	b, k, rtl := lineBox{spans, l.start, l.end, false}, -1, false
+	b, k, kRTL := lineBox{spans, l.start, l.end, rtl}, -1, false
 	for _, r := range l.runs {
 		for _, g := range r.glyphs {
 			if g.Cluster >= trim && g.Cluster < l.end {
@@ -264,12 +263,12 @@ func linePaddedWidth(l shapedLine, text []rune, spans []Span, keepSpaces bool) (
 				continue // the ellipsis, with the glyphs before it
 			}
 			if j := spanIndex(spans, g.Cluster); j != k {
-				pad += b.between(k, j, rtl, g.RTL)
-				k, rtl = j, g.RTL
+				pad += b.between(k, j, kRTL, g.RTL)
+				k, kRTL = j, g.RTL
 			}
 		}
 	}
-	return w, pad + b.pad(k, false, rtl)
+	return w, pad + b.pad(k, false, kRTL)
 }
 
 // padLine moves the glyphs of a line, in visual order, apart by the

@@ -153,7 +153,7 @@ func (a *app) welcome() {
 		ui.Text("Ask anything, or start with one of these.").Style(muted)
 		ui.Row().Style(chips).Children(func() {
 			for _, q := range suggestions {
-				ui.Box().Style(chip).Label(q).OnClick(func() { a.send(q) }).Children(func() { ui.Text(q) })
+				ui.Box().Style(chip).Role(ui.RoleButton).Label(q).OnClick(func() { a.send(q) }).Children(func() { ui.Text(q) })
 			}
 		})
 	})
@@ -248,7 +248,7 @@ func (a *app) composer() {
 						return s.Of(sendStyle, s.Background(s.Palette.Text))
 					}
 					return s.Of(sendStyle, s.Background(s.Palette.Border))
-				})).Label(func() string {
+				})).Role(ui.RoleButton).Label(func() string {
 					if a.busy.Get() {
 						return "Stop"
 					}

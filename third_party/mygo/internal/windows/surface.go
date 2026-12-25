@@ -163,7 +163,7 @@ type surface struct {
 	imeASCII      bool
 
 	// touch follows the fingers on the surface (fingerMessage).
-	touch platform.TouchGesture
+	touch touchTracker
 	// canceledUp tells that the system took the press of the pen or the
 	// finger (cancelPress): the mouse button's release that follows is
 	// its, and goes nowhere.

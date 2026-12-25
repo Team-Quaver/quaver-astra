@@ -71,14 +71,20 @@ type Backend struct {
 	onX11, onWayland bool
 	// x11ID returns a GdkSurface's X11 window (gdk_x11_surface_get_xid).
 	x11ID func(surface ptr) ptr
-	// compositorDecorates reports a tiling Wayland compositor that
-	// decorates windows itself, and wants no buttons of GTK's (titlebar.go).
+	// compositorDecorates reports a Wayland compositor besides KWin that
+	// prefers server-side decorations: a tiling one, which wants no buttons
+	// of GTK's, unless compositorStacks tells a stacking one (titlebar.go).
 	// Checked lazily (prefersServerDecorations) only when a window or
 	// WindowButtons needs it, and skipped when the compositor does not
 	// advertise org_kde_kwin_server_decoration_manager.
 	hasServerDecoration bool
 	decorationsChecked  bool
 	compositorDecorates bool
+	// compositorStacks reports that the compositor offered a window a
+	// window menu or minimizing, as stacking ones do (compositorTiles),
+	// and capabilitiesBound that gdk_toplevel_get_capabilities was looked
+	// for.
+	compositorStacks, capabilitiesBound bool
 	// onKWin reports KWin under Wayland, which activates a layer surface
 	// that takes the keyboard on demand as it maps (layerMode).
 	onKWin bool
@@ -274,6 +280,7 @@ func initCallbacks() {
 		initDownloadCallbacks()
 		initAuthCallbacks()
 		initContextMenuCallbacks()
+		initFileChooserCallbacks()
 		initMenuCallbacks()
 		initSystemCallbacks()
 		initClipboardCallbacks()
@@ -349,17 +356,19 @@ func (a appController) CancelBounce(int) {
 // SetDockMenu does nothing: there is no Dock.
 func (a appController) SetDockMenu(*platform.Menu) {}
 
-// SetDockIcon gives windows the icon on X11 (_NET_WM_ICON), those that
-// have none of their own. GTK 4 names windows' icons from the icon theme
-// alone, and Wayland compositors take them from the desktop entry.
+// SetDockIcon gives the app's icon to windows without one of their own.
 func (a appController) SetDockIcon(png []byte) error {
-	if _, err := pixbufFromPNG(png); err != nil {
-		return err
+	if png != nil {
+		pix, err := pixbufFromPNG(png)
+		if err != nil {
+			return err
+		}
+		gObjectUnref(pix)
 	}
 	a.b.dockIcon = png
 	for _, w := range a.b.windows {
 		if w.icon == nil {
-			w.applyIcon(png)
+			w.applyIcon()
 		}
 	}
 	return nil

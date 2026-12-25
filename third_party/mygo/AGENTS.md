@@ -60,6 +60,7 @@ wire protocol, TypeScript generation, and the checklist for adding features.
 go build ./... && GOOS=linux go build ./... && GOOS=windows go build ./...  # all must pass
 go vet ./... && GOOS=linux go vet ./... && GOOS=windows go vet ./...
 go vet -tags mygo_noinspector ./...        # production builds, without the inspector of native UI
+go test -tags mygo_devbrowser -run DevBrowser .   # the browser tabs of mygo dev, in its builds alone
 go fix -slicesbackward=false -stditerators=false ./...  # modern Go idioms (and per GOOS, tags): CI fails on what go fix -diff prints
 GOOS=js GOARCH=wasm go vet $(GOOS=js GOARCH=wasm go list ./... | grep -v /cmd/mygo)  # browsers, all but the CLI
 GOOS=ios GOARCH=arm64 CGO_ENABLED=1 CC="$(xcrun --sdk iphoneos --find clang) -isysroot $(xcrun --sdk iphoneos --show-sdk-path) -arch arm64" go vet ./...  # iPhones (Xcode)
@@ -95,6 +96,8 @@ go run ./examples/render                   # a video of native UI, drawn on the 
 go run ./plugins/automation/cmd/mygo-automation skills   # the automation CLI's guide, for agents driving an app
 go run ./cmd/mygo skills                  # the guides for agents the CLI serves to apps (cmd/mygo/skills)
 go run ./examples/sf-symbols               # the system's SF Symbols on macOS (plugins/sfsymbols)
+go run ./examples/screencapture            # a display or a window, taken and shown (plugins/screencapture)
+MYGO_SCREENCAPTURE=1 go test -run TestDevice ./plugins/screencapture   # real captures: asks for Screen Recording on macOS, through the portals on Linux
 go run ./cmd/mygo native build -target host examples/rust-native  # build a package's Rust/Zig library for go run and go test (cargo)
 go run ./cmd/mygo native build ./pkg       # its libraries for every platform, into mygo-plugin.json, ready to publish
 go generate ./plugins/terminal             # build libghostty-vt for every platform (with Zig), write Ghostty's themes
@@ -202,6 +205,11 @@ Windows GUI tests need Windows with the WebView2 Runtime (a GitHub Actions
   when asked. Its tests check frames against the CPU renderer's and the
   files' tracks; Media Foundation and GStreamer run on temp-runner and in
   Docker.
+  The screencapture plugin is Go only too: ScreenCaptureKit through
+  purego on macOS, Windows.Graphics.Capture through COM on Windows, and
+  xdg-desktop-portal with PipeWire, loaded through purego, on Linux;
+  errors.ErrUnsupported elsewhere. Its unit tests never reach the screen;
+  `TestDevice` (`MYGO_SCREENCAPTURE=1`) does, and the system asks first.
 - The `dist/` of npm packages is not committed: run `bun run build` after
   `bun install` (CI and releases do). Commit `internal/bridge/bridge.js`
   whenever its sources change, and keep the generated clients of examples

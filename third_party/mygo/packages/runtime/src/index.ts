@@ -1,8 +1,8 @@
 /**
  * Typed access to the MyGo runtime, which MyGo injects into every page of
- * an app as `window.mygo`. The client that `mygo generate` writes for your Go
- * services is built on it; use it directly for window controls and the
- * platform:
+ * an app as `window.mygo` by default. The client that `mygo generate`
+ * writes for your Go services is built on it. You can also use it directly
+ * for window controls and the platform.
  *
  * ```ts
  * import { currentWindow, runtime } from "mygo-runtime";
@@ -13,6 +13,7 @@
  *
  * @module
  */
+import { pageRuntime } from "./page";
 import type {
   CallOptions,
   Channel as ChannelType,
@@ -28,14 +29,14 @@ export type { CallOptions, Direction, LocaleChange, Platform, Runtime, ThemePref
 
 declare global {
   interface Window {
-    /** The MyGo runtime; missing outside MyGo windows. */
+    /** The MyGo runtime with the default PageOptions.RuntimeName. */
     mygo?: Runtime;
   }
 }
 
 /** Reports whether the page runs inside a MyGo window. */
 export function isMyGo(): boolean {
-  return typeof globalThis === "object" && (globalThis as { mygo?: Runtime }).mygo !== undefined;
+  return typeof globalThis === "object" && pageRuntime() !== undefined;
 }
 
 /**
@@ -43,7 +44,7 @@ export function isMyGo(): boolean {
  * MyGo window, e.g. when the dev server is opened in a regular browser.
  */
 export function runtime(): Runtime {
-  const rt = (globalThis as { mygo?: Runtime }).mygo;
+  const rt = pageRuntime();
   if (!rt) throw new Error("mygo: runtime not found; is this page running inside a MyGo window?");
   return rt;
 }

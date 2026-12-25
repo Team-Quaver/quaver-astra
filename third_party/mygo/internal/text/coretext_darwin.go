@@ -95,7 +95,8 @@ var ct struct {
 	attributedString      func(alloc, str, attrs uintptr) uintptr
 	attributedMutable     func(alloc uintptr, max int, attributed uintptr) uintptr
 	attributedSet         func(attributed uintptr, r cfRange, name, value uintptr)
-	dataCreate            func(alloc uintptr, bytes *byte, n int) uintptr
+	dataNoCopy            func(alloc uintptr, bytes *byte, n int, deallocator uintptr) uintptr
+	allocatorNull         uintptr
 	keyCallbacks          uintptr
 	valueCallbacks        uintptr
 	setCallbacks          uintptr
@@ -132,6 +133,7 @@ var ct struct {
 	fontGetUnderlinePos   func(font uintptr) float64
 	fontGetUnderlineThick func(font uintptr) float64
 	fontGetXHeight        func(font uintptr) float64
+	fontGetCapHeight      func(font uintptr) float64
 	fontGetUnitsPerEm     func(font uintptr) uint32
 	fontCopyTable         func(font uintptr, tag uint32, options uint32) uintptr
 	fontCreatePath        func(font uintptr, glyph uint16, matrix uintptr) uintptr
@@ -238,6 +240,7 @@ func loadCoreText() error {
 	bind(text, &ct.fontGetUnderlinePos, "CTFontGetUnderlinePosition")
 	bind(text, &ct.fontGetUnderlineThick, "CTFontGetUnderlineThickness")
 	bind(text, &ct.fontGetXHeight, "CTFontGetXHeight")
+	bind(text, &ct.fontGetCapHeight, "CTFontGetCapHeight")
 	bind(text, &ct.fontGetUnitsPerEm, "CTFontGetUnitsPerEm")
 	bind(text, &ct.fontCopyTable, "CTFontCopyTable")
 	bind(text, &ct.fontCreatePath, "CTFontCreatePathForGlyph")
@@ -249,7 +252,8 @@ func loadCoreText() error {
 	bind(cf, &ct.setCreate, "CFSetCreate")
 	bind(cf, &ct.arrayCreate, "CFArrayCreate")
 	bind(cf, &ct.numberGetValue, "CFNumberGetValue")
-	bind(cf, &ct.dataCreate, "CFDataCreate")
+	bind(cf, &ct.dataNoCopy, "CFDataCreateWithBytesNoCopy")
+	ct.allocatorNull = value(cf, "kCFAllocatorNull")
 	ct.keyCallbacks = addr(cf, "kCFTypeDictionaryKeyCallBacks")
 	ct.valueCallbacks = addr(cf, "kCFTypeDictionaryValueCallBacks")
 	ct.setCallbacks = addr(cf, "kCFTypeSetCallBacks")
@@ -1048,8 +1052,12 @@ func (e *coreText) fontOf(font uintptr) *Font {
 		Ascent:  float32(ct.fontGetAscent(font)),
 		Descent: float32(ct.fontGetDescent(font)),
 		LineGap: float32(ct.fontGetLeading(font)),
-		native:  font,
-		shaded:  e.smooth && !color,
+		// Core Text gives a font's heights, from its OS/2 table or else
+		// its glyphs.
+		CapHeight: float32(ct.fontGetCapHeight(font)),
+		XHeight:   float32(ct.fontGetXHeight(font)),
+		native:    font,
+		shaded:    e.smooth && !color,
 		// Smoothing thickens glyphs, whatever the user's setting.
 		thickens: !color,
 		color:    color,
@@ -2069,6 +2077,16 @@ func monospacedFamily(family string) bool {
 	return v&ctFontMonoSpaceTrait != 0
 }
 
+// cfFontData returns a CFData, owned, that reads data in place, for Core
+// Text to make the fonts of: a copy took the font's size again outside
+// Go's heap. data stays pinned for the process (pinFontData), as the
+// fonts Core Text makes of it may outlive the engine, in its caches, and
+// the CFData never frees it (kCFAllocatorNull).
+func cfFontData(data []byte) uintptr {
+	pinFontData(data)
+	return ct.dataNoCopy(0, &data[0], len(data), ct.allocatorNull)
+}
+
 func (e *coreText) register(data []byte, family string) error {
 	if ct.descriptorsFromData == nil {
 		return errors.New("mygo: adding fonts needs macOS 10.13 or later")
@@ -2076,7 +2094,7 @@ func (e *coreText) register(data []byte, family string) error {
 	if len(data) == 0 {
 		return errors.New("mygo: no font data")
 	}
-	d := ct.dataCreate(0, &data[0], len(data))
+	d := cfFontData(data)
 	defer ct.release(d)
 	descs := ct.descriptorsFromData(d)
 	if descs == 0 {
@@ -2205,4 +2223,19 @@ func (e *coreText) close() {
 	clear(e.gaveFaces)
 	clear(e.ownFaces)
 	clear(e.registered)
+}
+
+// fontTable returns a copy of f's table tagged tag, nil if it has none
+// (tableReader).
+func (e *coreText) fontTable(f *Font, tag uint32) []byte {
+	t := ct.fontCopyTable(f.native, tag, 0)
+	if t == 0 {
+		return nil
+	}
+	defer ct.release(t)
+	n := ct.dataGetLength(t)
+	if n <= 0 {
+		return nil
+	}
+	return append([]byte(nil), unsafe.Slice(ct.dataGetBytePtr(t), n)...)
 }

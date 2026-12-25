@@ -58,13 +58,26 @@ func TestConfigPublisher(t *testing.T) {
 }
 
 // TestNSISCloseApp checks the functions with which the installer and the
-// uninstaller quit the app, silent ones too.
+// uninstaller quit the app, silent ones too, and that declining the
+// prompt restores the stack and exits cleanly instead of calling Abort.
 func TestNSISCloseApp(t *testing.T) {
-	script := nsisCloseApp(&Config{Name: "My App"})
-	for _, s := range []string{"Function CloseApp\n", "Function un.CloseApp\n", "IfSilent close\n", "$$env:MYGO_APP_SCRIPT"} {
+	script := nsisCloseApp()
+	for _, s := range []string{
+		"Function CloseApp\n",
+		"Function un.CloseApp\n",
+		"IfSilent close\n",
+		"$$env:MYGO_APP_SCRIPT",
+		`MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "$(MYGO_APP_RUNNING)" IDOK close` + "\n" +
+			"  Pop $2\n  Pop $1\n  Pop $0\n  SetErrorLevel 1\n  Quit\n",
+		`MessageBox MB_OK|MB_ICONSTOP "$(MYGO_APP_STILL_RUNNING)" /SD IDOK` + "\n" +
+			"  Pop $2\n  Pop $1\n  Pop $0\n  SetErrorLevel 2\n  Quit\n",
+	} {
 		if !strings.Contains(script, s) {
 			t.Errorf("no %q in:\n%s", s, script)
 		}
+	}
+	if strings.Contains(script, "\n  Abort\n") {
+		t.Errorf("CloseApp must not call Abort (leaves the installer on the abort page with an unbalanced stack):\n%s", script)
 	}
 	for _, s := range []string{
 		"$_.ExecutablePath.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase)",
@@ -144,6 +157,10 @@ func TestWindowsInstaller(t *testing.T) {
 		`!define MUI_FINISHPAGE_SHOWREADME_TEXT "$(MYGO_DESKTOP_SHORTCUT)"`,
 		`LangString MYGO_DESKTOP_SHORTCUT ${LANG_ENGLISH} "Create a desktop shortcut"`,
 		`LangString MYGO_DESKTOP_SHORTCUT ${LANG_SIMPCHINESE} "创建桌面快捷方式"`,
+		`LangString MYGO_APP_RUNNING ${LANG_ENGLISH} "Setup Test is running. Close it to continue?"`,
+		`LangString MYGO_APP_RUNNING ${LANG_SIMPCHINESE} "Setup Test正在运行。是否关闭它以继续？"`,
+		`LangString MYGO_APP_STILL_RUNNING ${LANG_ENGLISH} "Setup Test is still running. Quit it, then try again."`,
+		`LangString MYGO_APP_STILL_RUNNING ${LANG_SIMPCHINESE} "Setup Test仍在运行。请先退出，然后重试。"`,
 	} {
 		if n := strings.Count(string(script), want); n != 1 {
 			t.Errorf("installer.nsi has %d of %q, want one", n, want)

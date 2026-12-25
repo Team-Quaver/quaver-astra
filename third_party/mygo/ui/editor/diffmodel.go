@@ -1005,6 +1005,11 @@ func (d *diffModel) hunkEdit(h diff.Hunk, old, nw rope.Text) Edit {
 			return Edit{Start: nw.LineEnd(h.B0 - 1), End: nw.Len()}
 		}
 		return Edit{Start: 0, End: nw.Len()}
+	case nw.Len() == 0:
+		// The target is empty, so the whole source goes in as it is: a
+		// source ending with a newline has an empty last line that
+		// pairLastLines omits from the hunk.
+		return Edit{Start: 0, End: 0, Text: old.String()}
 	case h.B0 < n:
 		at := nw.LineStart(h.B0)
 		return Edit{Start: at, End: at, Text: text + "\n"}
@@ -1039,17 +1044,20 @@ func (d *diffModel) hunksTouching(from, to int) []int {
 // newLineOf returns the new line an unchanged old line is, and false for
 // a line a hunk changes.
 func (d *diffModel) newLineOf(old int) (int, bool) {
-	delta := 0
-	for _, h := range d.hunks {
-		if old < h.A0 {
-			break
-		}
-		if old < h.A1 {
-			return 0, false
-		}
-		delta = h.B1 - h.A1
+	i := d.oldHunkAfter(old)
+	if i < len(d.hunks) && d.hunks[i].A0 <= old {
+		return 0, false
 	}
-	return old + delta, true
+	if i == 0 {
+		return old, true
+	}
+	prev := d.hunks[i-1]
+	return old + prev.B1 - prev.A1, true
+}
+
+// oldHunkAfter finds the first hunk whose old range ends after line.
+func (d *diffModel) oldHunkAfter(line int) int {
+	return sort.Search(len(d.hunks), func(i int) bool { return d.hunks[i].A1 > line })
 }
 
 // oldLineOf returns the line of the old text an unchanged line of the new

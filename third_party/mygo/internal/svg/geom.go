@@ -392,29 +392,44 @@ func (p *scanner) unit() string {
 	return p.s[start:p.i]
 }
 
+var pow10 = [...]float64{
+	1, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10,
+}
+
 // number reads a finite number: an optional sign, digits with an optional
 // fraction, and an optional exponent.
 func (p *scanner) number() (float64, bool) {
 	s, start := p.s, p.i
 	i := start
+	neg := false
 	if i < len(s) && (s[i] == '+' || s[i] == '-') {
+		neg = s[i] == '-'
 		i++
 	}
-	digits := 0
+	var mant uint64
+	digits, frac := 0, 0
 	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		if digits < 15 {
+			mant = mant*10 + uint64(s[i]-'0')
+		}
 		i++
 		digits++
 	}
 	if i < len(s) && s[i] == '.' {
 		i++
 		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			if digits < 15 {
+				mant = mant*10 + uint64(s[i]-'0')
+			}
 			i++
 			digits++
+			frac++
 		}
 	}
 	if digits == 0 {
 		return 0, false
 	}
+	hasExp := false
 	if i < len(s) && (s[i] == 'e' || s[i] == 'E') {
 		// An exponent, unless the e starts a unit such as em.
 		j := i + 1
@@ -426,7 +441,19 @@ func (p *scanner) number() (float64, bool) {
 				j++
 			}
 			i = j
+			hasExp = true
 		}
+	}
+	if !hasExp && digits <= 15 && frac < len(pow10) {
+		v := float64(mant)
+		if frac > 0 {
+			v /= pow10[frac]
+		}
+		if neg {
+			v = -v
+		}
+		p.i = i
+		return v, true
 	}
 	v, err := strconv.ParseFloat(s[start:i], 64)
 	if err != nil || math.IsInf(v, 0) {
@@ -585,6 +612,10 @@ func (pa *path) arcTo(rx, ry, rotation float64, large, sweep bool, p point) {
 const kappa = 0.5522847498307936
 
 func (pa *path) ellipse(cx, cy, rx, ry float64) {
+	if len(pa.ops) == 0 {
+		pa.ops = make([]pathOp, 0, 6)
+		pa.pts = make([]point, 0, 13)
+	}
 	kx, ky := rx*kappa, ry*kappa
 	pa.moveTo(point{cx + rx, cy})
 	pa.cubicTo(point{cx + rx, cy + ky}, point{cx + kx, cy + ry}, point{cx, cy + ry})
@@ -670,6 +701,11 @@ func ParsePath(d string) (ops []PathOp, pts [][2]float64, err error) {
 // in d the error is, or -1 for none.
 func parsePathAt(d string) (path, int) {
 	var pa path
+	if n := len(d); n > 0 {
+		est := max(n/8, 4)
+		pa.ops = make([]pathOp, 0, est)
+		pa.pts = make([]point, 0, est*2)
+	}
 	p := scanner{s: d}
 	var cmd, last byte // the command, and the last one in upper case
 	var ctrl point     // the last control point, for S and T
@@ -831,11 +867,19 @@ func (pa *path) bounds() (box, bool) {
 			c1, c2, e := pa.pts[i], pa.pts[i+1], pa.pts[i+2]
 			add(cur)
 			add(e)
-			for _, t := range extrema(cur.x, c1.x, c2.x, e.x) {
-				add(bezier(cur, c1, c2, e, t))
+			minX, maxX := min(cur.x, e.x), max(cur.x, e.x)
+			if c1.x < minX || c1.x > maxX || c2.x < minX || c2.x > maxX {
+				roots, rn := extrema(cur.x, c1.x, c2.x, e.x)
+				for k := range rn {
+					add(bezier(cur, c1, c2, e, roots[k]))
+				}
 			}
-			for _, t := range extrema(cur.y, c1.y, c2.y, e.y) {
-				add(bezier(cur, c1, c2, e, t))
+			minY, maxY := min(cur.y, e.y), max(cur.y, e.y)
+			if c1.y < minY || c1.y > maxY || c2.y < minY || c2.y > maxY {
+				roots, rn := extrema(cur.y, c1.y, c2.y, e.y)
+				for k := range rn {
+					add(bezier(cur, c1, c2, e, roots[k]))
+				}
 			}
 			cur = e
 			i += 3
@@ -845,29 +889,31 @@ func (pa *path) bounds() (box, bool) {
 }
 
 // extrema returns where in (0, 1) a cubic curve's coordinate turns.
-func extrema(a, b, c, d float64) []float64 {
+func extrema(a, b, c, d float64) (out [2]float64, count int) {
 	qa := -a + 3*b - 3*c + d
 	qb := 2 * (a - 2*b + c)
 	qc := b - a
-	var roots [2]float64
-	n := 0
 	if math.Abs(qa) < 1e-12 {
 		if qb != 0 {
-			roots[0] = -qc / qb
-			n = 1
+			if t := -qc / qb; t > 0 && t < 1 {
+				out[0] = t
+				count = 1
+			}
 		}
-	} else if disc := qb*qb - 4*qa*qc; disc >= 0 {
+		return out, count
+	}
+	if disc := qb*qb - 4*qa*qc; disc >= 0 {
 		s := math.Sqrt(disc)
-		roots[0], roots[1] = (-qb+s)/(2*qa), (-qb-s)/(2*qa)
-		n = 2
-	}
-	out := roots[:0]
-	for _, t := range roots[:n] {
-		if t > 0 && t < 1 {
-			out = append(out, t)
+		if t := (-qb + s) / (2 * qa); t > 0 && t < 1 {
+			out[count] = t
+			count++
+		}
+		if t := (-qb - s) / (2 * qa); t > 0 && t < 1 {
+			out[count] = t
+			count++
 		}
 	}
-	return out
+	return out, count
 }
 
 func bezier(a, b, c, d point, t float64) point {

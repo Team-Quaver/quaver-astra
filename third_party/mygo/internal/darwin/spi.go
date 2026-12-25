@@ -34,6 +34,8 @@ const (
 
 // WebKit's.
 const (
+	spiSetClipsToVisibleRect = "_setClipsToVisibleRect:"
+
 	spiDeveloperExtrasEnabled                 = "developerExtrasEnabled"
 	spiAllowFileAccessFromFileURLs            = "allowFileAccessFromFileURLs"
 	spiSetAllowsPictureInPictureMediaPlayback = "_setAllowsPictureInPictureMediaPlayback:"
@@ -47,6 +49,14 @@ const (
 	spiSetHiddenPageCSSAnimationSuspensionEnabled      = "_setHiddenPageCSSAnimationSuspensionEnabled:"
 	spiPageVisibilityBasedProcessSuppressionEnabled    = "_pageVisibilityBasedProcessSuppressionEnabled"
 	spiSetPageVisibilityBasedProcessSuppressionEnabled = "_setPageVisibilityBasedProcessSuppressionEnabled:"
+
+	spiFeatures                                    = "_features"
+	spiIsEnabledForFeature                         = "_isEnabledForFeature:"
+	spiSetEnabledForFeature                        = "_setEnabled:forFeature:"
+	spiExperimentalFeatures                        = "_experimentalFeatures"
+	spiIsEnabledForExperimentalFeature             = "_isEnabledForExperimentalFeature:"
+	spiSetEnabledForExperimentalFeature            = "_setEnabled:forExperimentalFeature:"
+	spiPreferPageRenderingUpdatesNear60FPSEnabled  = "PreferPageRenderingUpdatesNear60FPSEnabled"
 
 	spiIsPlayingAudio         = "_isPlayingAudio"
 	spiMediaMutedState        = "_mediaMutedState"
@@ -75,6 +85,7 @@ const (
 
 // AppKit's.
 const (
+	spiWantsKeyDownForEvent   = "_wantsKeyDownForEvent:"
 	spiCornerRadius           = "_cornerRadius"
 	spiSetForceMainAppearance = "_setForceMainAppearance:"
 	spiHasActiveAppearance    = "_hasActiveAppearance"

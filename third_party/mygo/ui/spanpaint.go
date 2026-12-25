@@ -138,10 +138,7 @@ func (p *Painter) textShadows(l *text.Layout, x, y float32, look *glyphLook) {
 				continue
 			}
 			c := p.e.theme.Resolve(sh.color).Alpha(p.opacity)
-			p.s.Glyphs = append(p.s.Glyphs, scene.Glyph{
-				X: float32(math.Floor(float64(pen))) + gi.Left, Y: sys.Baseline((y+g.Y+sh.y)*s+gs.dy) + gi.Top, W: float32(gi.W), H: float32(gi.H),
-				U: gi.X, V: gi.Y, UW: gi.W, VH: gi.H, Color: sceneColor(c),
-			})
+			p.s.Glyphs = append(p.s.Glyphs, maskGlyph(gi, pen, sys.Baseline((y+g.Y+sh.y)*s+gs.dy), sceneColor(c)))
 		}
 	}
 	if end := int32(len(p.s.Glyphs)); end > start {
@@ -185,10 +182,7 @@ func (p *Painter) textStrokes(l *text.Layout, x, y float32, look *glyphLook) {
 				gb = sys.Baseline((y+g.Y)*s + gs.dy)
 			}
 			c := p.e.theme.Resolve(st.color).Alpha(p.opacity)
-			p.s.Glyphs = append(p.s.Glyphs, scene.Glyph{
-				X: float32(math.Floor(float64(pen))) + gi.Left, Y: gb + gi.Top, W: float32(gi.W), H: float32(gi.H),
-				U: gi.X, V: gi.Y, UW: gi.W, VH: gi.H, Color: sceneColor(c),
-			})
+			p.s.Glyphs = append(p.s.Glyphs, maskGlyph(gi, pen, gb, sceneColor(c)))
 		}
 	}
 	if end := int32(len(p.s.Glyphs)); end > start {
@@ -332,7 +326,29 @@ func (tn *textNode) paintBackgrounds(p *Painter, l *text.Layout, x, y float32) {
 				pl += start
 			}
 			base := line.Baseline - st.BaselineShift
-			p.Fill(Rect{x + x0 - pl, y + base - size*0.98 - pt, x1 - x0 + pl + pr, size*1.32 + pt + pb}, st.Background, st.Radius)
+			left, right := st.Radius, st.Radius
+			if box := boxRun(tn.spans, k, text.Span{}); box.Slice {
+				start, end := 0, tn.ends[k]
+				if k > 0 {
+					start = tn.ends[k-1]
+				}
+				openLeft, openRight := box.OpenStart || start < line.Start, box.OpenEnd || end > line.End
+				if line.RTL {
+					openLeft, openRight = openRight, openLeft
+				}
+				if openLeft {
+					pl, left = 0, 0
+				}
+				if openRight {
+					pr, right = 0, 0
+				}
+			}
+			rect := Rect{x + x0 - pl, y + base - size*0.98 - pt, x1 - x0 + pl + pr, size*1.32 + pt + pb}
+			if left == right {
+				p.Fill(rect, st.Background, left)
+			} else {
+				p.FillRadii(rect, [4]float32{left, right, right, left}, st.Background)
+			}
 		})
 	}
 }
@@ -481,11 +497,13 @@ func (p *Painter) wave(x0, x1, y, thick float32, c style.Color) {
 
 // dots fills square dots as thick as the underline, which ends at bottom,
 // in device pixels, every three DIPs or two dots' widths apart when they
-// are thicker.
+// are thicker, each on whole pixels, as text placed between pixels would
+// blur them.
 func (p *Painter) dots(x0, x1, bottom, thick float32, c style.Color) {
 	size := max(float32(math.Round(float64(thick))), 1)
 	wide := p.wide(c, style.Color{}, style.Color{})
+	y := float32(math.Round(float64(bottom - size)))
 	for x := x0; x < x1; x += max(3*p.scale, 2*size) {
-		p.add(scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: x, Y: bottom - size, W: size, H: size}, Color: sceneColor(c), Wide: wide})
+		p.add(scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: float32(math.Round(float64(x))), Y: y, W: size, H: size}, Color: sceneColor(c), Wide: wide})
 	}
 }

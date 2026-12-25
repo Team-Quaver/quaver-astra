@@ -1,7 +1,10 @@
 package ui
 
 import (
+	"image"
+	"strconv"
 	"testing"
+	"time"
 
 	sty "github.com/egoist/mygo/style"
 )
@@ -165,5 +168,103 @@ func TestTableFollowsSpacing(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// Widgets made in a theme look the same as ones made in another that
+// then changes to it, whose styles are composed again: those that set
+// their parts' styles themselves follow its Spacing and Radius as they
+// are made, and keep what they show, as the cells chosen.
+func TestWidgetsLookTheSameAsMetricsChange(t *testing.T) {
+	words := []string{"One", "Two", "Three"}
+	cols := []TableColumn{{Title: "Name", Sortable: true}, {Title: "Kind", Width: 100}, {Title: "Size", Width: 80, Align: sty.End}}
+	cell := func(row, col int) { Text(strconv.Itoa(10*row + col)) }
+	toggles := func() {
+		ToggleGroup(func() {
+			Toggle(NewSignal(true), "Bold")
+			Toggle(NewSignal(false), "Italic")
+			Button("Clear")
+			Toggle(NewSignal(false), "Styled").Style(sty.Padding(3))
+		})
+	}
+	metrics := func(spacing, radius float32) *Theme {
+		th := *LightTheme()
+		th.Spacing, th.Radius = spacing, radius
+		return &th
+	}
+	plain := metrics(4, 6)
+	for name, widget := range map[string]func(){
+		"ToggleGroup": toggles,
+		"Toolbar":     func() { Toolbar(func() { Button("Cut"); toggles(); SplitButton("Save") }) },
+		"SplitButton": func() { SplitButton("Save") },
+		"Segmented":   func() { Segmented(NewSignal(1), words...) },
+		"Tabs":        func() { Tabs(NewSignal(1), words...) },
+		"Table":       func() { Table(ints(2), self, cols, cell).Sort(NewSignal(SortOrder{Column: "Name"})) },
+		"cells chosen": func() {
+			Table(ints(3), self, cols, cell).SelectMany(NewSet(1)).CellSelect(NewSignal(ColumnRange{Anchor: "Name", Cursor: "Kind"}))
+		},
+		"OutlineTable": func() { OutlineTable(ints(2), self, func(int) []int { return nil }, cols, cell) },
+		"List":         func() { List(ints(3), self, func(i int, _ ListRow) { Text(words[i]) }).Select(NewSignal(1)) },
+		"Sidebar": func() {
+			Sidebar(NewSignal("a"), func() {
+				SidebarSection("Places", NewSignal(true), func() { SidebarItem("a", nil, "Home"); SidebarItem("b", nil, "Work") })
+			})
+		},
+	} {
+		look := func(from, to *Theme) *image.RGBA {
+			th := NewSignal(from)
+			tt := NewTester(func() {
+				c := Current()
+				Effect(func() { c.SetTheme(th.Get()) })
+				Column().Style(sty.Width(sty.Fill), sty.Height(sty.Fill)).Children(widget)
+			}, 400, 200)
+			defer tt.Close()
+			tt.Image()
+			th.Set(to)
+			tt.Advance(time.Second)
+			return tt.Image()
+		}
+		for _, th := range []*Theme{metrics(3, 6), metrics(6, 6), metrics(4, 10)} {
+			for _, turn := range [][2]*Theme{{plain, th}, {th, plain}} {
+				from, to := turn[0], turn[1]
+				if diff := sameImage(look(from, to), look(to, to)); diff != "" {
+					t.Errorf("%s: changed from Spacing %v and Radius %v to %v and %v, not as made in them: %s",
+						name, from.Spacing, from.Radius, to.Spacing, to.Radius, diff)
+				}
+			}
+		}
+	}
+}
+
+// The title of a header that sorts starts where the cells below it do, at
+// any Spacing, and as far into the header while it is dragged and after.
+func TestSortableHeaderFollowsSpacing(t *testing.T) {
+	for _, spacing := range []float32{3, 4, 6} {
+		tt := NewTester(func() {
+			c := Current()
+			th := *LightTheme()
+			th.Spacing = spacing
+			c.SetTheme(&th)
+			Table(ints(1), self, []TableColumn{{Title: "Kind", Width: 100, Sortable: true}, {Title: "Name"}}, func(_, col int) {
+				Text([]string{"text", "a.txt"}[col])
+			}).Style(sty.Width(sty.Fill), sty.Height(sty.Fill))
+		}, 400, 200)
+		title := func() float32 { return textBox(tt, "Kind").X }
+		if at, cell := title(), textBox(tt, "text").X; at != cell {
+			t.Errorf("Spacing %v: the title starts at %v, its cell at %v", spacing, at, cell)
+		}
+		h := head(t, tt, "Kind")
+		in, p := title()-h.X, Point{h.X + h.W/2, h.Y + h.H/2}
+		tt.Press(p, 0)
+		p.X += 10
+		tt.MoveTo(p)
+		if at := title() - head(t, tt, "Kind").X; at != in {
+			t.Errorf("Spacing %v: dragged, the title is %v into its header, not %v", spacing, at, in)
+		}
+		tt.Release(p)
+		if at := title() - head(t, tt, "Kind").X; at != in {
+			t.Errorf("Spacing %v: let go, the title is %v into its header, not %v", spacing, at, in)
+		}
+		tt.Close()
 	}
 }

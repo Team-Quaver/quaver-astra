@@ -67,7 +67,10 @@ func regSet(root uintptr, path, name, value string) error {
 func regDeleteValue(root uintptr, path, name string) error {
 	var key uintptr
 	if r, _, _ := procRegOpenKeyExW.Call(root, uintptr(unsafe.Pointer(u16(path))), 0, keySetValue, uintptr(unsafe.Pointer(&key))); r != 0 {
-		return nil
+		if errno := syscall.Errno(r); errno == syscall.ERROR_FILE_NOT_FOUND || errno == syscall.ERROR_PATH_NOT_FOUND {
+			return nil
+		}
+		return fmt.Errorf("mygo: cannot open registry key %s: %w", path, syscall.Errno(r))
 	}
 	defer procRegCloseKey.Call(key)
 	if r, _, _ := procRegDeleteValueW.Call(key, uintptr(unsafe.Pointer(u16(name)))); r != 0 && syscall.Errno(r) != syscall.ERROR_FILE_NOT_FOUND {

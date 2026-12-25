@@ -30,16 +30,16 @@ func TestColorPicker(t *testing.T) {
 	if c := color.Peek(); c != style.Hex("#00ff0080") {
 		t.Fatalf("typed: %v", hexOf(c))
 	}
-	if n := accessNode(t, tt.Access(), RoleTextField, "Hex"); n.Value != "#00ff0080" {
+	if n := accessNode(t, tt.accessTree(), RoleTextField, "Hex"); n.Value != "#00ff0080" {
 		t.Errorf("the hex shows %q as typed", n.Value)
 	}
 	// The square: its top-right corner is the hue itself; its bottom black.
-	sq := accessNode(t, tt.Access(), RoleSlider, "Saturation and brightness").Bounds
+	sq := accessNode(t, tt.accessTree(), RoleSlider, "Saturation and brightness").Bounds
 	tt.ClickAt(Point{float32(sq.X + sq.W - 1), float32(sq.Y + 1)})
 	if h := toHSVA(color.Peek()); h.s < 0.98 || h.v < 0.98 || h.h < 115 || h.h > 125 {
 		t.Fatalf("the top-right corner: %v (%+v)", hexOf(color.Peek()), h)
 	}
-	if n := accessNode(t, tt.Access(), RoleTextField, "Hex"); n.Value != hexOf(color.Peek()) {
+	if n := accessNode(t, tt.accessTree(), RoleTextField, "Hex"); n.Value != hexOf(color.Peek()) {
 		t.Errorf("the hex shows %q, not the square's %s", n.Value, hexOf(color.Peek()))
 	}
 	// Let go at the bottom-left corner before a frame: black, though the
@@ -61,14 +61,14 @@ func TestColorPicker(t *testing.T) {
 	// The app sets another color.
 	color.Set(style.Hex("#ffffff"))
 	tt.Frame()
-	if n := accessNode(t, tt.Access(), RoleTextField, "Hex"); n.Value != "#ffffff" {
+	if n := accessNode(t, tt.accessTree(), RoleTextField, "Hex"); n.Value != "#ffffff" {
 		t.Errorf("the hex shows %q", n.Value)
 	}
-	if n := accessNode(t, tt.Access(), RoleSlider, "Hue"); n.Max != 360 || n.Now != 0 {
+	if n := accessNode(t, tt.accessTree(), RoleSlider, "Hue"); n.Max != 360 || n.Now != 0 {
 		t.Errorf("the hue: %+v", n)
 	}
 	// The opacity's slider.
-	op := accessNode(t, tt.Access(), RoleSlider, "Opacity")
+	op := accessNode(t, tt.accessTree(), RoleSlider, "Opacity")
 	tt.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: op.ID, Action: platform.AccessDecrement})
 	if c := color.Peek(); c.A != 252 {
 		t.Errorf("the opacity decremented: %v", hexOf(c))
@@ -90,7 +90,7 @@ func TestColorWell(t *testing.T) {
 	if c := color.Peek(); c != style.Hex("#22c55e") {
 		t.Errorf("chose %v", hexOf(c))
 	}
-	if n := accessNode(t, tt.Access(), RoleColorWell, "Tint"); n.Value != "#22c55e" || n.States&platform.AccessExpanded == 0 {
+	if n := accessNode(t, tt.accessTree(), RoleColorWell, "Tint"); n.Value != "#22c55e" || n.States&platform.AccessExpanded == 0 {
 		t.Errorf("the well: %+v", n)
 	}
 	tt.Key(0, KeyEscape)

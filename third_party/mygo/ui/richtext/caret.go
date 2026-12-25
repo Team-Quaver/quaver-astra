@@ -1,9 +1,11 @@
 package richtext
 
 import (
+	"github.com/egoist/mygo/internal/rope"
 	"time"
 
-	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 )
 
 // blinkInterval is how long the caret shows, and then hides, as it
@@ -142,64 +144,142 @@ func abs32(v float32) float32 {
 	return v
 }
 
+// A large document gives assistive technology a window of its text around
+// the paragraphs in view and the caret, as AccessText allows and Monaco
+// does (its accessibilityPageSize), rather than all of it at each change:
+// one of more than accessFullRunes runes or accessFullParagraphs
+// paragraphs. The window spans the paragraphs in view and up to
+// accessWindowParas on either side, at most accessWindowRunes runes, or
+// accessParaRunes around the caret in a paragraph longer than that.
+const (
+	accessFullRunes      = 64 << 10
+	accessFullParagraphs = 512
+	accessWindowRunes    = 16 << 10
+	accessParaRunes      = 4 << 10
+	accessWindowParas    = 8
+)
+
 // access tells assistive technology the editor's text, its selection,
 // and the formats of its runs, which screen readers read as bold,
 // italic, links and headings.
-func (ed *editor) access(n *platform.AccessNode) {
+// Its client tells whether it is read-only (ReadOnly).
+func (ed *editor) access(t *ui.AccessText) {
 	ed.sync()
-	n.Value = ed.text.String()
-	n.SelStart, n.SelEnd = ed.selection()
-	n.States |= platform.AccessMultiline
-	if ed.opts.ReadOnly {
-		n.States |= platform.AccessReadOnly
+	if total := ed.text.Len(); total > accessFullRunes || ed.text.ParagraphCount() > accessFullParagraphs {
+		start, end := ed.accessWindow()
+		a := rope.ByteOfRune(ed.text.text, start)
+		t.Value = rope.TextOf(ed.text.text).Slice(a, rope.ByteAfterRunes(ed.text.text, a, end-start))
+		s, e := ed.selection()
+		t.SelStart, t.SelEnd = min(max(s-start, 0), end-start), min(max(e-start, 0), end-start)
+		t.Runs = ed.accessRuns(t.Runs[:0], start, end)
+		return
 	}
+	t.Value = ed.text.String()
+	t.SelStart, t.SelEnd = ed.selection()
 	if ed.text.Len() == 0 {
-		n.Placeholder = ed.opts.Placeholder
+		t.Placeholder = ed.opts.Placeholder
 	}
-	n.TextRuns = ed.accessRuns(n.TextRuns[:0])
+	t.Runs = ed.accessRuns(t.Runs[:0], 0, ed.text.Len())
 }
 
-// accessRuns appends the runs of the text that have formats, as they
-// show: their fonts, colors and lines, links, and the headings they are
-// in. Neighbors alike are one run, or screen readers would announce a
-// change of format that is not.
-func (ed *editor) accessRuns(out []platform.AccessTextRun) []platform.AccessTextRun {
+// accessWindow returns the runes of the text a large document tells
+// assistive technology: around the paragraphs in view, and the caret.
+func (ed *editor) accessWindow() (start, end int) {
+	s := ed.text.seq()
+	paras := ed.text.ParagraphCount()
+	runesOf := func(p int) int { return seqAt(s, p).n }
+	caretPara := ed.text.paraAt(ed.caret)
+	from, to := -1, -1
+	for _, pv := range ed.rows {
+		if i, ok := ed.index(pv.id); ok && pv.el.Valid() {
+			if from < 0 || i < from {
+				from = i
+			}
+			to = max(to, i)
+		}
+	}
+	if from < 0 || to >= paras {
+		from, to = caretPara, caretPara
+	}
+	inParagraph := func(p, center int) (int, int) {
+		ps := ed.text.paraStart(p)
+		pe := ps + runesOf(p)
+		a := max(ps, center-accessParaRunes/2)
+		z := min(pe, a+accessParaRunes)
+		return max(ps, z-accessParaRunes), z
+	}
+	caretInView := caretPara >= from && caretPara <= to
+	switch {
+	case caretInView && runesOf(caretPara) > accessParaRunes:
+		return inParagraph(caretPara, ed.caret)
+	case !caretInView && runesOf(from) > accessParaRunes:
+		return inParagraph(from, ed.text.paraStart(from))
+	}
+	for k := 0; k < accessWindowParas && from > 0 && runesOf(from-1) <= accessParaRunes; k++ {
+		from--
+	}
+	for k := 0; k < accessWindowParas && to+1 < paras && runesOf(to+1) <= accessParaRunes; k++ {
+		to++
+	}
+	start = ed.text.paraStart(from)
+	end = min(ed.text.Len(), ed.text.paraStart(to)+runesOf(to))
+	if end-start > accessWindowRunes {
+		if caretInView && ed.caret >= start+accessWindowRunes {
+			start = min(ed.text.paraStart(caretPara), max(start, ed.caret-accessWindowRunes/2))
+		}
+		end = min(end, start+accessWindowRunes)
+	}
+	return start, end
+}
+
+// accessRuns appends the runs of the text from rune from to rune to that
+// have formats, as they show: their fonts, colors and lines, links, and
+// the headings they are in, from and to from. Neighbors alike are one
+// run, or screen readers would announce a change of format that is not.
+func (ed *editor) accessRuns(out []ui.AccessTextRun, from, to int) []ui.AccessTextRun {
+	if from >= to {
+		return out
+	}
 	lk := &ed.look
-	at := 0
-	seqEach(ed.text.seq(), 0, func(_ int, p *richPara) bool {
-		st := p.style
+	p := ed.text.paraAt(from)
+	at := ed.text.paraStart(p)
+	seqEach(ed.text.seq(), p, func(_ int, para *richPara) bool {
+		if at >= to {
+			return false
+		}
+		st := para.style
 		font := lk.paraStyle(st)
-		left := p.n
-		for _, r := range p.runs {
-			if left <= 0 {
+		left := para.n
+		for r := range eachRun(para.runs) {
+			if left <= 0 || at >= to {
 				break
 			}
 			n := min(r.n, left)
-			rl, sp := lk.runLookOf(r.a, st)
-			run := platform.AccessTextRun{Start: at, End: at + n, Family: sp.Family, Size: sp.Size, Weight: sp.Weight,
-				Italic: sp.Italic, Underline: rl.under, Strikethrough: rl.strike, Link: r.a.Link, Heading: st.Heading}
-			if run.Family == "" && font.Family != lk.family {
-				run.Family = font.Family
-			}
-			if run.Size == 0 && font.Size != lk.size {
-				run.Size = font.Size
-			}
-			if run.Weight == 0 && font.Weight > 0 {
-				run.Weight = font.Weight
-			}
-			if rl.color.IsSet() {
-				c := ed.theme.Resolve(rl.color)
-				run.Color = [4]uint8{c.R, c.G, c.B, c.A}
-			}
-			if rl.bg.IsSet() {
-				c := ed.theme.Resolve(rl.bg)
-				run.Background = [4]uint8{c.R, c.G, c.B, c.A}
-			}
-			if run != (platform.AccessTextRun{Start: run.Start, End: run.End}) {
-				if k := len(out) - 1; k >= 0 && out[k].End == run.Start && sameFormat(out[k], run) {
-					out[k].End = run.End
-				} else {
-					out = append(out, run)
+			if a, z := max(at, from), min(at+n, to); a < z {
+				rl, sp := lk.runLookOf(r.a, st)
+				run := ui.AccessTextRun{Start: a - from, End: z - from, Family: sp.Family, Size: sp.Size, Weight: style.Weight(sp.Weight),
+					Italic: sp.Italic, Underline: rl.under, Strikethrough: rl.strike, Link: r.a.Link, Heading: st.Heading}
+				if run.Family == "" && font.Family != lk.family {
+					run.Family = font.Family
+				}
+				if run.Size == 0 && font.Size != lk.size {
+					run.Size = font.Size
+				}
+				if run.Weight == 0 && font.Weight > 0 {
+					run.Weight = style.Weight(font.Weight)
+				}
+				if rl.color.IsSet() {
+					run.Color = ed.theme.Resolve(rl.color)
+				}
+				if rl.bg.IsSet() {
+					run.Background = ed.theme.Resolve(rl.bg)
+				}
+				if run != (ui.AccessTextRun{Start: run.Start, End: run.End}) {
+					if k := len(out) - 1; k >= 0 && out[k].End == run.Start && sameFormat(out[k], run) {
+						out[k].End = run.End
+					} else {
+						out = append(out, run)
+					}
 				}
 			}
 			at += n
@@ -212,7 +292,7 @@ func (ed *editor) accessRuns(out []platform.AccessTextRun) []platform.AccessText
 }
 
 // sameFormat reports whether two runs have the same formats.
-func sameFormat(a, b platform.AccessTextRun) bool {
+func sameFormat(a, b ui.AccessTextRun) bool {
 	a.Start, a.End, b.Start, b.End = 0, 0, 0, 0
 	return a == b
 }

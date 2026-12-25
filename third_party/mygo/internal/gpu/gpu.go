@@ -322,16 +322,22 @@ type Builder struct {
 	rp       replay
 	// batchBounds are where each batch of the last Build draws, once
 	// BoundBatches found it.
-	batchBounds  []Scissor
-	fold         scene.TranslationFolder
-	opaque       bool
-	joinSmall    bool // whether the last batch joinLast saw covers few pixels
-	culled       []bool
-	plan         []cullInfo
-	planStack    []clip
-	split        bool
-	splitScissor Scissor
-	stack        []clip
+	batchBounds    []Scissor
+	fold           scene.TranslationFolder
+	opaque         bool
+	joinSmall      bool    // whether the last batch joinLast saw covers few pixels (joinArea)
+	joinPlain      bool    // whether the last batch may join Plain with Glyph or Subpixel (joinGlyphArea)
+	batchArea      float32 // summed quad area of the tail batch, capped past joinGlyphArea
+	batchAreaExact bool    // true when batchArea was summed in exact sequential instance order
+	batchAreaValid bool    // false after Effect/Hole batch appends
+	havePlan       bool    // true when b.plan[i].occ holds occluderOf(s, &s.Ops[i], cur)
+	curMatchClipID int32   // lastClips index already verified equal to current clipCtx, or -1
+	culled         []bool
+	plan           []cullInfo
+	planStack      []clip
+	split          bool
+	splitScissor   Scissor
+	stack          []clip
 	// encloses tells, for each op of the scene, that it pushes a clip with
 	// an op or glyph inside it that a transform does more than move
 	// (scene.Reshaped).
@@ -470,6 +476,8 @@ type clip struct {
 	// (scene.MovedClipOp): drawing under the same transform shares them.
 	scaled     scene.Affine
 	scaledRect scene.Rect
+	// clipID indexes replay.clips (or replay.planClips during planCull).
+	clipID int32
 }
 
 // pushed returns the clip that op (an OpPushClip) of s makes within top,
@@ -511,7 +519,6 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 	if !b.NoFold {
 		s = b.fold.Fold(s)
 	}
-	b.markEnclosing(s)
 	b.imageTexture = image
 	b.maskUsed = 0
 	if !b.sharedMasks {
@@ -519,16 +526,23 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 	}
 	b.clipShapes = b.clipShapes[:0]
 	b.startReplay(s)
+	b.markEnclosing(s)
 	b.Replayed = 0
 	b.Batches = b.Batches[:0]
 	b.batchBounds = b.batchBounds[:0]
 	b.Backdrops = b.Backdrops[:0]
 	b.Stops = b.Stops[:0]
 	b.OpaqueCores = 0
-	b.joinSmall = false
+	b.joinSmall, b.joinPlain = false, false
+	b.batchArea, b.batchAreaExact, b.batchAreaValid = 0, true, true
+	b.curMatchClipID = -1
 	everything := scene.Rect{X: -1e6, Y: -1e6, W: 2e6, H: 2e6}
-	b.stack = append(b.stack[:0], clip{rect: everything, bounds: scene.Rect{W: float32(s.Width), H: float32(s.Height)},
-		scissor: Scissor{0, 0, int32(s.Width), int32(s.Height)}})
+	rootClip := clip{rect: everything, bounds: scene.Rect{W: float32(s.Width), H: float32(s.Height)},
+		scissor: Scissor{0, 0, int32(s.Width), int32(s.Height)}}
+	b.stack = append(b.stack[:0], rootClip)
+	if b.rp.recording {
+		b.rp.clips = append(b.rp.clips[:0], clipCtx{rootClip.rect, rootClip.radii, rootClip.scissor})
+	}
 	b.planCull(s)
 	b.OpStart = b.OpStart[:0]
 	for i := 0; i < len(s.Ops); i++ {
@@ -542,6 +556,8 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 		op := &s.Ops[i]
 		b.OpStart = append(b.OpStart, int32(len(b.Instances)))
 		if b.rp.recording {
+			b.rp.curOpRunBase = int32(len(b.rp.runs))
+			b.rp.opRun = append(b.rp.opRun, b.rp.curOpRunBase)
 			b.rp.ops = append(b.rp.ops, opRecord{cores: int32(b.OpaqueCores)})
 		}
 		if b.culled[i] {
@@ -557,12 +573,18 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 				c.maskSlot = b.maskUsed
 				b.maskUsed++
 			}
+			if b.rp.recording {
+				c.clipID = int32(len(b.rp.clips))
+				b.rp.clips = append(b.rp.clips, clipCtx{c.rect, c.radii, c.scissor})
+			}
+			b.curMatchClipID = -1
 			b.clipShapes = append(b.clipShapes, c.shape)
 			b.stack = append(b.stack, c)
 		case scene.OpPopClip:
 			if len(b.stack) > 1 {
 				b.stack = b.stack[:len(b.stack)-1]
 				b.clipShapes = b.clipShapes[:len(b.clipShapes)-1]
+				b.curMatchClipID = -1
 			}
 		case scene.OpFill:
 			if op.Rect.Empty() {
@@ -590,12 +612,13 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 			if op.Paint.HasStops() {
 				c2 = b.addStops(s, op)
 			}
-			b.addFill(s, Instance{
+			in := Instance{
 				Rect: rect(op.Rect), Radii: radii, Inner: inner,
 				Color: wideColor(w, scene.WideColor, op.Color), Color2: c2, Border: wideColor(w, scene.WideBorder, op.BorderColor), Grad: op.Gradient,
 				UV:     bw,
 				Params: [4]float32{0, dashed, float32(op.Paint), opacity(op.Opacity)},
-			}, op)
+			}
+			b.addFill(s, &in, op, i)
 		case scene.OpShadow:
 			if op.Inset {
 				// The box in Rect, the hole in UV and Inner, which an
@@ -614,7 +637,7 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 				if !op.Rect.Empty() {
 					in.UV, in.Inner = rect(op.Rect), scene.Corners(op.Rect, op.Radii, op.Continuous)
 				}
-				b.add(in, 0, op.Transform)
+				b.addPtr(&in, 0, op.Transform)
 				continue
 			}
 			if op.Rect.Empty() {
@@ -631,7 +654,7 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 			if !op.Cast.Empty() {
 				in.UV, in.Inner = rect(op.Cast), scene.Corners(op.Cast, op.CastRadii, op.Continuous)
 			}
-			b.addShadow(in, op, sigma)
+			b.addShadow(&in, op, sigma)
 		case scene.OpGlyphs:
 			grad := op.Paint == scene.PaintLinear || op.Paint == scene.PaintOklab || op.Paint.HasStops()
 			var c1, c2 [4]float32
@@ -642,22 +665,91 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 					c2 = b.addStops(s, op)
 				}
 			}
+			if op.Start >= op.End {
+				continue
+			}
+			maskAtlas, colorAtlas := s.MaskAtlas, s.ColorAtlas
+			var maskAW, maskAH, maskInvW, maskInvH float32
+			var maskPow2 bool
+			if maskAtlas != nil {
+				maskAW, maskAH = float32(maskAtlas.W), float32(maskAtlas.H)
+				if maskAtlas.W > 0 && maskAtlas.H > 0 && maskAtlas.W&(maskAtlas.W-1) == 0 && maskAtlas.H&(maskAtlas.H-1) == 0 {
+					maskPow2 = true
+					maskInvW, maskInvH = 1/maskAW, 1/maskAH
+				}
+			}
+			var colorAW, colorAH, colorInvW, colorInvH float32
+			var colorPow2 bool
+			if colorAtlas != nil {
+				colorAW, colorAH = float32(colorAtlas.W), float32(colorAtlas.H)
+				if colorAtlas.W > 0 && colorAtlas.H > 0 && colorAtlas.W&(colorAtlas.W-1) == 0 && colorAtlas.H&(colorAtlas.H-1) == 0 {
+					colorPow2 = true
+					colorInvW, colorInvH = 1/colorAW, 1/colorAH
+				}
+			}
+			baseText := s.Text
 			// The glyphs without transforms of their own are under the
 			// op's, in the same clip: what prepare finds of those, it
 			// finds once (plain), for each glyph the same.
 			var plain Instance
 			var plainMask uintptr
 			var plainScissor Scissor
+			var maskClass, colorClass, subpixelClass Class
+			var maskCont, colorCont, subpixelCont bool
+			var fixedScissor, clipCanShare bool
 			prepared, plainOK := false, false
+			frame := b.stack[0].scissor
+			var runStart, runCount int
+			var runSc Scissor
+			var runClass Class
+			var runCont bool
+			var runArea float32
+			flushRun := func() {
+				if runCount == 0 {
+					return
+				}
+				b.preparedMask = plainMask
+				fresh, steady, key := b.batchRunArea(runStart, runCount, 0, runSc, runClass, runCont, runArea, true)
+				if b.rp.recording {
+					runIdx := b.recordMetaRun(instMeta{mask: plainMask, sc: runSc, class: runClass, continuous: runCont, opaque: b.opaque}, runCount, runArea, true, fresh)
+					if fresh {
+						b.noteSteady(runIdx, int32(runStart), steady, key)
+					}
+				}
+				runCount = 0
+			}
+			b.Instances = slices.Grow(b.Instances, int(op.End-op.Start))
+			opWide := b.Wide
+			opGrad := op.Gradient
+			opPaint := float32(op.Paint)
+			opAlpha := opacity(op.Opacity)
 			for gi := op.Start; gi < op.End; gi++ {
 				g := &s.Glyphs[gi]
-				text := s.Text.Of(g)
-				a, kind, contrast := s.MaskAtlas, float32(2), text.Contrast
+				var a *scene.Atlas
+				var kind, aw, ah, invW, invH float32
+				var pow2 bool
+				var class Class
+				var cont bool
+				contrast := float32(0)
+				if !g.Shape {
+					contrast = baseText.Contrast
+				}
 				switch {
 				case g.Colored:
-					a, kind = s.ColorAtlas, 3
+					a, kind = colorAtlas, 3
+					aw, ah, invW, invH, pow2 = colorAW, colorAH, colorInvW, colorInvH, colorPow2
+					class, cont = colorClass, colorCont
 				case g.Subpixel:
-					a, kind, contrast = s.ColorAtlas, 5, text.SubpixelContrast
+					a, kind = colorAtlas, 5
+					if !g.Shape {
+						contrast = baseText.SubpixelContrast
+					}
+					aw, ah, invW, invH, pow2 = colorAW, colorAH, colorInvW, colorInvH, colorPow2
+					class, cont = subpixelClass, subpixelCont
+				default:
+					a, kind = maskAtlas, 2
+					aw, ah, invW, invH, pow2 = maskAW, maskAH, maskInvW, maskInvH, maskPow2
+					class, cont = maskClass, maskCont
 				}
 				if a == nil {
 					continue
@@ -666,34 +758,111 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 				if g.Thin && !g.Shape {
 					boost = scene.ThinBoost
 				}
-				aw, ah := float32(a.W), float32(a.H)
 				if g.Transform.Set {
-					in := Instance{}
+					flushRun()
+					var in Instance
 					b.glyphInstance(&in, s, op, g, kind, contrast, boost, aw, ah, grad, c1, c2)
-					b.add(in, 0, op.Transform.Mul(g.Transform))
+					b.addPtr(&in, 0, op.Transform.Mul(g.Transform))
 					continue
 				}
-				cur := &b.stack[len(b.stack)-1]
 				if !prepared {
 					prepared = true
+					cur := &b.stack[len(b.stack)-1]
 					plain.Rect = [4]float32{0, 0, 1, 1}
 					plainOK = b.prepare(&plain, op.Transform, cur)
 					plainMask, plainScissor = b.preparedMask, b.batchScissor(cur)
+					plainCont := plain.Transform1[3] == 0 && continuous(plain.ClipRadii)
+					resolveClass := func(c Class, ct bool) (Class, bool) {
+						if !b.Classes || b.NoClasses || op.Transform.Set || b.GeneralClasses&(1<<c) != 0 {
+							return ClassGeneral, false
+						}
+						return c, ct
+					}
+					if grad {
+						maskClass, maskCont = ClassGeneral, false
+						subpixelClass, subpixelCont = ClassGeneral, false
+					} else {
+						maskClass, maskCont = resolveClass(ClassGlyph, plainCont)
+						subpixelClass, subpixelCont = resolveClass(ClassSubpixel, plainCont)
+					}
+					colorClass, colorCont = resolveClass(ClassImage, plainCont)
+					switch {
+					case g.Colored:
+						class, cont = colorClass, colorCont
+					case g.Subpixel:
+						class, cont = subpixelClass, subpixelCont
+					default:
+						class, cont = maskClass, maskCont
+					}
+					fixedScissor = plainScissor == frame || b.split || b.NoShareClips || plainMask != 0 || plain.Transform1[3] == 1 || plain.Transform1[3] == 2
+					if !fixedScissor && !op.Transform.Set {
+						c := plain.Clip
+						clipCanShare = !continuous(plain.ClipRadii) && c[2] > 0 && c[3] > 0 &&
+							float64(c[0]) >= float64(plainScissor.Left) && float64(c[1]) >= float64(plainScissor.Top) &&
+							float64(c[0])+float64(c[2]) <= float64(plainScissor.Right) && float64(c[1])+float64(c[3]) <= float64(plainScissor.Bottom)
+					}
 				}
 				if !plainOK || g.UW == 0 || g.VH == 0 {
 					continue
 				}
-				// Made in its place, without a copy of its own.
 				n := len(b.Instances)
-				b.Instances = slices.Grow(b.Instances, 1)[:n+1]
+				b.Instances = b.Instances[:n+1]
 				in := &b.Instances[n]
-				b.glyphInstance(in, s, op, g, kind, contrast, boost, aw, ah, grad, c1, c2)
+				rx, ry := round32(g.X), round32(g.Y)
+				uw, vh := float32(g.UW), float32(g.VH)
+				in.Rect = [4]float32{rx, ry, uw, vh}
+				if g.Shape {
+					in.Radii = [4]float32{}
+				} else {
+					in.Radii = baseText.GammaRatios
+				}
+				in.Inner = [4]float32{contrast, boost, 0, 0}
+				if pow2 {
+					in.UV = [4]float32{float32(g.U) * invW, float32(g.V) * invH, float32(g.U+g.UW) * invW, float32(g.V+g.VH) * invH}
+				} else {
+					in.UV = [4]float32{float32(g.U) / aw, float32(g.V) / ah, float32(g.U+g.UW) / aw, float32(g.V+g.VH) / ah}
+				}
+				if grad && !g.Colored {
+					in.Color, in.Color2, in.Border, in.Grad = c1, c2, [4]float32{}, opGrad
+					in.Params = [4]float32{kind, 0, opPaint, opAlpha}
+				} else {
+					if opWide && g.Wide != 0 && int(g.Wide) <= len(s.Wide) {
+						in.Color = s.Wide[g.Wide-1].Color
+					} else {
+						in.Color = straight(g.Color)
+					}
+					in.Color2, in.Border, in.Grad = [4]float32{}, [4]float32{}, [4]float32{}
+					in.Params = [4]float32{kind, 0, 0, 1}
+				}
 				in.Transform0, in.Transform1, in.Transform2 = plain.Transform0, plain.Transform1, plain.Transform2
 				in.Clip, in.ClipRadii = plain.Clip, plain.ClipRadii
-				b.preparedMask = plainMask
-				class, continuous := b.classOf(in)
-				b.batchLast(0, b.sharedScissor(in, op.Transform, plainScissor), class, continuous)
+				sc := plainScissor
+				if !fixedScissor {
+					if !op.Transform.Set && rx >= -1e6 && ry >= -1e6 && rx+uw <= 1e6 && ry+vh <= 1e6 {
+						ix, iy := int32(rx), int32(ry)
+						quad := Scissor{ix, iy, ix + int32(g.UW), iy + int32(g.VH)}.intersect(frame)
+						if quad.intersect(plainScissor) == quad {
+							sc = frame
+						} else if clipCanShare && quad.area()-quad.intersect(plainScissor).area() <= shareMax {
+							sc = frame
+						}
+					} else {
+						b.preparedMask = plainMask
+						sc = b.sharedScissor(in, op.Transform, plainScissor)
+					}
+				}
+				gArea := (uw + 2) * (vh + 2)
+				if runCount > 0 && runSc == sc && runClass == class && runCont == cont {
+					runCount++
+					if runArea <= joinGlyphArea {
+						runArea += gArea
+					}
+				} else {
+					flushRun()
+					runStart, runCount, runSc, runClass, runCont, runArea = n, 1, sc, class, cont, gArea
+				}
 			}
+			flushRun()
 		case scene.OpEffect:
 			if !op.Rect.Empty() && int(op.Start) < len(s.Effects) && s.Effects[op.Start].Effect != nil {
 				b.addEffect(s, op)
@@ -708,7 +877,7 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 				continue
 			}
 			src := op.Src
-			iw, ih := float32(img.W), float32(img.H)
+			iwInt, ihInt := img.W, img.H
 			var tex uintptr
 			// A video frame sampled as its planes draws unblurred: the
 			// passes blurring an image read its texture as RGBA.
@@ -721,7 +890,7 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 					continue
 				}
 				tex = b.BlurredImage(img, bk)
-				src, iw, ih = bk.ImageSrc(op.Src), float32(w), float32(h)
+				src, iwInt, ihInt = bk.ImageSrc(op.Src), w, h
 			} else {
 				tex = image(img)
 			}
@@ -745,14 +914,67 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 			if op.Color != (scene.Color{}) {
 				tint = straight(op.Color)
 			}
-			in := Instance{
-				Rect:   rect(op.Rect),
-				Radii:  scene.Corners(op.Rect, op.Radii, op.Continuous),
-				Color:  tint,
-				UV:     [4]float32{src.X / iw, src.Y / ih, (src.X + src.W) / iw, (src.Y + src.H) / ih},
-				Params: [4]float32{4, gray, nearest, opacity(op.Opacity)},
+			var uv [4]float32
+			iw, ih := float32(iwInt), float32(ihInt)
+			if iwInt > 0 && ihInt > 0 && iwInt&(iwInt-1) == 0 && ihInt&(ihInt-1) == 0 {
+				invW, invH := 1/iw, 1/ih
+				uv = [4]float32{src.X * invW, src.Y * invH, (src.X + src.W) * invW, (src.Y + src.H) * invH}
+			} else {
+				uv = [4]float32{src.X / iw, src.Y / ih, (src.X + src.W) / iw, (src.Y + src.H) / ih}
 			}
-			b.addCut(in, tex, op.Transform)
+			radii := scene.Corners(op.Rect, op.Radii, op.Continuous)
+			cur := &b.stack[len(b.stack)-1]
+			if !op.Transform.Set && !cur.masked && (b.cutCorners == nil || b.NoCornerSplit || !continuous(radii)) {
+				b.preparedMask = 0
+				if !cur.scissor.Empty() && op.Rect.W > 0 && op.Rect.H > 0 {
+					n := len(b.Instances)
+					b.Instances = slices.Grow(b.Instances, 1)[:n+1]
+					in := &b.Instances[n]
+					in.Rect = [4]float32{op.Rect.X, op.Rect.Y, op.Rect.W, op.Rect.H}
+					in.Radii = radii
+					in.Inner = [4]float32{}
+					in.Color = tint
+					in.Color2 = [4]float32{}
+					in.Border = [4]float32{}
+					in.Grad = [4]float32{}
+					in.UV = uv
+					in.Clip = [4]float32{cur.rect.X, cur.rect.Y, cur.rect.W, cur.rect.H}
+					in.ClipRadii = cur.radii
+					in.Params = [4]float32{4, gray, nearest, opacity(op.Opacity)}
+					in.Transform0 = [4]float32{1, 0, 0, 0}
+					in.Transform1 = [4]float32{0, 1, 0, 0}
+					in.Transform2 = [4]float32{}
+					var class Class
+					var cont bool
+					if b.Classes && !b.NoClasses {
+						if b.GeneralClasses&(1<<ClassImage) == 0 {
+							class = ClassImage
+							cont = continuous(cur.radii) || continuous(radii)
+						}
+					}
+					sc := b.batchScissor(cur)
+					if sc != b.stack[0].scissor && !b.split && !b.NoShareClips {
+						sc = b.sharedScissor(in, op.Transform, sc)
+					}
+					area := (op.Rect.W + 2) * (op.Rect.H + 2)
+					fresh, steady, key := b.batchRunArea(n, 1, tex, sc, class, cont, area, true)
+					if b.rp.recording {
+						runIdx := b.recordMetaRun(instMeta{image: tex, chroma: b.chroma, sc: sc, class: class, continuous: cont, opaque: b.opaque}, 1, area, true, fresh)
+						if fresh {
+							b.noteSteady(runIdx, int32(n), steady, key)
+						}
+					}
+				}
+			} else {
+				in := Instance{
+					Rect:   rect(op.Rect),
+					Radii:  radii,
+					Color:  tint,
+					UV:     uv,
+					Params: [4]float32{4, gray, nearest, opacity(op.Opacity)},
+				}
+				b.addCutPtr(&in, tex, op.Transform)
+			}
 			b.chroma = 0
 		}
 	}
@@ -771,7 +993,7 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 // drawn from an atlas aw×ah texels large as kind says, before prepare.
 func (b *Builder) glyphInstance(in *Instance, s *scene.Scene, op *scene.Op, g *scene.Glyph, kind, contrast, boost, aw, ah float32, grad bool, c1, c2 [4]float32) {
 	*in = Instance{
-		Rect:   [4]float32{float32(math.Round(float64(g.X))), float32(math.Round(float64(g.Y))), float32(g.UW), float32(g.VH)},
+		Rect:   [4]float32{round32(g.X), round32(g.Y), float32(g.UW), float32(g.VH)},
 		Radii:  s.Text.Of(g).GammaRatios,
 		Inner:  [4]float32{contrast, boost},
 		UV:     [4]float32{float32(g.U) / aw, float32(g.V) / ah, float32(g.U+g.UW) / aw, float32(g.V+g.VH) / ah},
@@ -795,48 +1017,86 @@ func (b *Builder) glyphInstance(in *Instance, s *scene.Scene, op *scene.Op, g *s
 // pixels, the worst of them costs what the call it saves does.
 const joinArea = 128 * 128
 
+// joinGlyphArea is the most pixels of plain fills joinLast joins with glyphs
+// or subpixel glyphs into their two-class shader (Plain|Glyph or
+// Plain|Subpixel), where glyphs pay nothing extra and plain fills pay about
+// 0.02 ns a pixel (1.2 µs / 0.02 ns ≈ 60,000 px²).
+const joinGlyphArea = 4 * joinArea
+
 // joinLast joins the last batch, which no instance joins any more, into the
 // one before it when they differ only in their class and each batch they
-// were made of covers few pixels (joinArea): one batch of the general
-// class, Joined holding their classes. Scenes that interleave classes op by
-// op (each box a shadow then its fill, each row a fill then its label) would
-// otherwise draw a call per instance, which costs the CPU more than drawing
-// their few pixels with a shader of several classes costs the GPU. Batches
-// covering more keep their class, and their shader specialized for it.
+// were made of covers few pixels (joinArea), or when joining plain fills of
+// at most joinGlyphArea pixels with glyphs or subpixel glyphs into their
+// two-class shader: one batch of the general class, Joined holding their
+// classes. Scenes that interleave classes op by op (each box a shadow then
+// its fill, each row a fill then its label, a transcript of pills and
+// paragraphs) would otherwise draw a call per run, which costs the CPU more
+// than drawing their pixels with a shader of two classes costs the GPU.
+// Batches covering more keep their class, and their shader specialized for it.
 func (b *Builder) joinLast() {
 	n := len(b.Batches)
 	if n == 0 || !b.Classes || b.NoClasses || b.NoJoin {
 		return
 	}
 	bt := &b.Batches[n-1]
-	// The pixels of its quads (as the vertex shader grows them), at most.
-	area := float32(0)
-	for _, in := range b.Instances[bt.Start : bt.Start+bt.Count] {
-		e := float32(1)
-		if in.Params[0] == 1 {
-			e += 3 * in.Params[2]
-		}
-		if area += (in.Rect[2] + 2*e) * (in.Rect[3] + 2*e); area > joinArea {
-			break
+	if bt.Effect != nil || bt.Hole {
+		b.joinSmall, b.joinPlain = false, false
+		return
+	}
+	btClass := bt.Classes()
+	limit := float32(joinArea)
+	if btClass == 1<<ClassPlain {
+		limit = joinGlyphArea
+	}
+	area := b.batchArea
+	needExact := !b.batchAreaValid
+	if !needExact && !b.batchAreaExact {
+		if !(area < joinArea*0.98 || area > joinArea*1.02) ||
+			(btClass == 1<<ClassPlain && !(area < joinGlyphArea*0.98 || area > joinGlyphArea*1.02)) {
+			needExact = true
 		}
 	}
-	fits := area <= joinArea
-	if last := &b.Batches[max(n-2, 0)]; n > 1 && b.joinSmall && fits && last.Scissor == bt.Scissor &&
-		last.ClipMask == bt.ClipMask && last.Opaque == bt.Opaque && last.Effect == nil && bt.Effect == nil && !last.Hole && !bt.Hole &&
-		(last.Image == 0 || bt.Image == 0 || last.Image == bt.Image) {
-		if j := last.Classes() | bt.Classes(); j != 1<<last.Class {
-			last.Class, last.Joined = ClassGeneral, j
-			if j&1 != 0 {
-				last.Joined = 0 // a general batch among them: every path
+	if needExact {
+		// The pixels of its quads (as the vertex shader grows them), at most.
+		area = 0
+		insts := b.Instances[bt.Start : bt.Start+bt.Count]
+		for i := range insts {
+			in := &insts[i]
+			e := float32(1)
+			if in.Params[0] == 1 {
+				e += 3 * in.Params[2]
+			}
+			if area += (in.Rect[2] + 2*e) * (in.Rect[3] + 2*e); area > limit {
+				break
 			}
 		}
-		last.Count += bt.Count
-		last.Continuous = last.Continuous || bt.Continuous
-		last.Image |= bt.Image
-		last.Chroma |= bt.Chroma
-		b.Batches = b.Batches[:n-1]
 	}
-	b.joinSmall = fits
+	small := area <= joinArea
+	plainGlyph := btClass == 1<<ClassGlyph || btClass == 1<<ClassSubpixel || (btClass == 1<<ClassPlain && area <= joinGlyphArea)
+	if last := &b.Batches[max(n-2, 0)]; n > 1 && last.Scissor == bt.Scissor &&
+		last.ClipMask == bt.ClipMask && last.Opaque == bt.Opaque && last.Effect == nil && !last.Hole &&
+		(last.Image == 0 || bt.Image == 0 || last.Image == bt.Image) {
+		j := last.Classes() | btClass
+		isPlainGlyph := j == 1<<ClassPlain|1<<ClassGlyph || j == 1<<ClassPlain|1<<ClassSubpixel
+		if (b.joinSmall && small) || (b.joinPlain && plainGlyph && isPlainGlyph) {
+			if j != 1<<last.Class {
+				last.Class, last.Joined = ClassGeneral, j
+				if j&1 != 0 {
+					last.Joined = 0 // a general batch among them: every path
+				}
+			}
+			last.Count += bt.Count
+			last.Continuous = last.Continuous || bt.Continuous
+			last.Image |= bt.Image
+			last.Chroma |= bt.Chroma
+			b.Batches = b.Batches[:n-1]
+			b.joinSmall = b.joinSmall && small
+			b.joinPlain = b.joinPlain && plainGlyph && isPlainGlyph
+			return
+		}
+	}
+	b.joinSmall = small
+	b.joinPlain = plainGlyph
 }
 
 // Classes returns the classes of the instances of b, a bit (1 << Class) for
@@ -879,20 +1139,34 @@ func (b *Builder) StopsSize() (w, h int) {
 
 // markEnclosing sets b.encloses and b.cuts for the ops of s.
 func (b *Builder) markEnclosing(s *scene.Scene) {
-	b.encloses = slices.Grow(b.encloses[:0], len(s.Ops))[:len(s.Ops)]
-	clear(b.encloses)
-	b.cuts = slices.Grow(b.cuts[:0], len(s.Ops))[:len(s.Ops)]
-	clear(b.cuts)
+	n := len(s.Ops)
+	b.encloses = slices.Grow(b.encloses[:0], n)[:n]
+	b.cuts = slices.Grow(b.cuts[:0], n)[:n]
 	b.pushes = b.pushes[:0]
 	b.corners.Reset()
+	rp := &b.rp
+	recording := rp.recording
+	valid := rp.valid
+	var reshaped, lastReshaped []uint8
+	if recording {
+		reshaped = slices.Grow(rp.reshaped[:0], n)[:n]
+		clear(reshaped)
+		rp.reshaped = reshaped
+		lastReshaped = rp.lastReshaped
+	}
+	differ := b.Differ
 	for i := range s.Ops {
 		op := &s.Ops[i]
 		if op.Kind == scene.OpPopClip {
-			if n := len(b.pushes); n > 0 {
-				b.pushes = b.pushes[:n-1]
+			if np := len(b.pushes); np > 0 {
+				b.pushes = b.pushes[:np-1]
 			}
 			b.corners.Pop()
 			continue
+		}
+		if op.Kind == scene.OpPushClip {
+			b.encloses[i] = false
+			b.cuts[i] = false
 		}
 		// The shaders cut the innermost clip in the frame's coordinates,
 		// whatever transform the drawing has, and the clips around it with
@@ -901,11 +1175,39 @@ func (b *Builder) markEnclosing(s *scene.Scene) {
 		// (zoomed content filling a card). Drawing or a clip only moved,
 		// as a label by a fraction of a pixel, which glyphs are not folded
 		// by, is cut as drawing that is not: no mask around it (#1002).
-		if j := len(b.pushes) - 1; j >= 0 && !b.encloses[b.pushes[j]] && scene.Reshaped(s, op) {
-			// Every clip open around it encloses it, from the innermost out to
-			// the first already marked, whose own are.
-			for ; j >= 0 && !b.encloses[b.pushes[j]]; j-- {
-				b.encloses[b.pushes[j]] = true
+		if j := len(b.pushes) - 1; j >= 0 && !b.encloses[b.pushes[j]] {
+			var isReshaped bool
+			switch op.Kind {
+			case scene.OpFill, scene.OpShadow, scene.OpImage, scene.OpHole:
+				if op.Transform.Set {
+					m := op.Transform
+					isReshaped = !(m.A == 1 && m.B == 0 && m.C == 0 && m.D == 1 && m.G == 0 && m.H == 0)
+				}
+			case scene.OpGlyphs:
+				if valid {
+					if last, ok := differ.Unchanged(i); ok && last < len(lastReshaped) && lastReshaped[last] != 0 {
+						isReshaped = lastReshaped[last] == 2
+						reshaped[i] = lastReshaped[last]
+						break
+					}
+				}
+				isReshaped = scene.Reshaped(s, op)
+				if recording {
+					if isReshaped {
+						reshaped[i] = 2
+					} else {
+						reshaped[i] = 1
+					}
+				}
+			default:
+				isReshaped = scene.Reshaped(s, op)
+			}
+			if isReshaped {
+				// Every clip open around it encloses it, from the innermost out to
+				// the first already marked, whose own are.
+				for ; j >= 0 && !b.encloses[b.pushes[j]]; j-- {
+					b.encloses[b.pushes[j]] = true
+				}
 			}
 		}
 		if op.Kind == scene.OpPushClip {
@@ -944,55 +1246,97 @@ func (b *Builder) ReturnMasks(to *Builder) {
 	b.sharedMasks = false
 }
 
-// add appends an instance within the current clip, starting a batch when
+// addPtr appends an instance within the current clip, starting a batch when
 // the scissor rectangle or the image changes, or after an effect's.
-func (b *Builder) add(in Instance, image uintptr, m scene.Affine) {
+func (b *Builder) addPtr(in *Instance, image uintptr, m scene.Affine) {
 	cur := &b.stack[len(b.stack)-1]
-	if !b.prepare(&in, m, cur) {
+	if !m.Set && !cur.masked {
+		b.preparedMask = 0
+		if cur.scissor.Empty() || in.Rect[2] <= 0 || in.Rect[3] <= 0 {
+			return
+		}
+		in.Transform0 = [4]float32{1, 0, 0, 0}
+		in.Transform1 = [4]float32{0, 1, 0, 0}
+		in.Transform2 = [4]float32{}
+		in.Clip = [4]float32{cur.rect.X, cur.rect.Y, cur.rect.W, cur.rect.H}
+		in.ClipRadii = cur.radii
+	} else if !b.prepare(in, m, cur) {
 		return
 	}
 	if in.Params[0] == 0 {
-		b.markFill(&in, m, cur)
+		b.markFill(in, m, cur)
 	}
-	class, continuous := b.classOf(&in)
-	sc := b.sharedScissor(&in, m, b.batchScissor(cur))
-	b.Instances = append(b.Instances, in)
-	b.batchLast(image, sc, class, continuous)
-}
-
-// batchLast puts the last instance of b.Instances, prepared within the
-// current clip, of class, in a batch scissored to sc: the last batch, or
-// a new one.
-func (b *Builder) batchLast(image uintptr, sc Scissor, class Class, continuous bool) {
+	var class Class
+	var cont bool
+	if b.Classes && !b.NoClasses {
+		class, cont = b.classOf(in)
+	}
+	sc := b.batchScissor(cur)
+	if sc != b.stack[0].scissor && !b.split && !b.NoShareClips && b.preparedMask == 0 && in.Transform1[3] != 1 && in.Transform1[3] != 2 {
+		sc = b.sharedScissor(in, m, sc)
+	}
+	e := float32(1)
+	if in.Params[0] == 1 {
+		e += 3 * in.Params[2]
+	}
+	area := (in.Rect[2] + 2*e) * (in.Rect[3] + 2*e)
+	start := len(b.Instances)
+	b.Instances = append(b.Instances, *in)
+	fresh, steady, key := b.batchRunArea(start, 1, image, sc, class, cont, area, true)
 	if b.rp.recording {
-		b.recordMeta(instMeta{image: image, chroma: b.chroma, mask: b.preparedMask, sc: sc, class: class, continuous: continuous, opaque: b.opaque})
+		runIdx := b.recordMetaRun(instMeta{image: image, chroma: b.chroma, mask: b.preparedMask, sc: sc, class: class, continuous: cont, opaque: b.opaque}, 1, area, true, fresh)
+		if fresh {
+			b.noteSteady(runIdx, int32(start), steady, key)
+		}
 	}
-	b.batchRun(len(b.Instances)-1, 1, image, sc, class, continuous)
 }
 
-// batchRun puts the count instances from start, which batchLast would put
-// in their batch alike (as the instances of an op replayed, replay.go),
-// where it puts them: after the first, each extends the batch the one
-// before is in.
-func (b *Builder) batchRun(start, count int, image uintptr, sc Scissor, class Class, continuous bool) {
+// batchRunArea puts the count instances from start, which share identical batch
+// metadata and have summed quad area, into the tail batch or a new batch.
+func (b *Builder) batchRunArea(start, count int, image uintptr, sc Scissor, class Class, continuous bool, area float32, exact bool) (fresh, steady bool, key steadyKey) {
 	n := len(b.Batches)
-	same := n > 0 && b.Batches[n-1].Scissor == sc && b.Batches[n-1].Effect == nil && !b.Batches[n-1].Hole &&
-		b.Batches[n-1].Opaque == b.opaque && b.Batches[n-1].ClipMask == b.preparedMask && b.Batches[n-1].Class == class &&
-		!(image != 0 && b.Batches[n-1].Image != 0 && b.Batches[n-1].Image != image)
-	if same {
-		// Instances with and without continuous corners share a batch, with the
-		// code of those that need more.
-		b.Batches[n-1].Continuous = b.Batches[n-1].Continuous || continuous
-	} else {
-		b.joinLast()
-		b.Batches = append(b.Batches, Batch{Start: start, Scissor: sc, Image: image, ClipMask: b.preparedMask, Opaque: b.opaque, Class: class, Continuous: continuous})
-		n = len(b.Batches)
+	if n > 0 {
+		last := &b.Batches[n-1]
+		if last.Scissor == sc && last.Effect == nil && !last.Hole &&
+			last.Opaque == b.opaque && last.ClipMask == b.preparedMask && last.Class == class &&
+			!(image != 0 && last.Image != 0 && last.Image != image) &&
+			!(class == ClassGeneral && b.Classes && !b.NoClasses && (image != 0) != (last.Image != 0)) {
+			// Instances with and without continuous corners share a batch, with the
+			// code of those that need more.
+			last.Continuous = last.Continuous || continuous
+			if b.batchAreaValid && b.batchArea <= joinGlyphArea {
+				if count == 1 {
+					b.batchArea += area
+				} else if b.batchArea == 0 {
+					b.batchArea, b.batchAreaExact = area, exact
+				} else {
+					b.batchArea += area
+					b.batchAreaExact = false
+				}
+			}
+			if image != 0 {
+				last.Image = image
+				last.Chroma = b.chroma
+			}
+			last.Count += count
+			return false, false, steadyKey{}
+		}
 	}
-	if image != 0 {
-		b.Batches[n-1].Image = image
-		b.Batches[n-1].Chroma = b.chroma
+	var beforeKey steadyKey
+	hadPrev := b.rp.recording && n >= 2 && b.Batches[n-2].Effect == nil && !b.Batches[n-2].Hole
+	if hadPrev {
+		beforeKey = steadyKeyOf(&b.Batches[n-2], b.joinSmall, b.joinPlain)
 	}
-	b.Batches[n-1].Count += count
+	b.joinLast()
+	if hadPrev && len(b.Batches) == n-1 && steadyKeyOf(&b.Batches[n-2], b.joinSmall, b.joinPlain) == beforeKey {
+		steady, key = true, beforeKey
+	}
+	b.Batches = append(b.Batches, Batch{Start: start, Count: count, Scissor: sc, Image: image, Chroma: b.chroma, ClipMask: b.preparedMask, Opaque: b.opaque, Class: class, Continuous: continuous})
+	if image == 0 {
+		b.Batches[len(b.Batches)-1].Chroma = 0
+	}
+	b.batchArea, b.batchAreaExact, b.batchAreaValid = area, exact, true
+	return true, steady, key
 }
 
 // plainFill is the shaders' second path for fills, for most of the ones a
@@ -1035,9 +1379,14 @@ const shadowSplitMin = 4096
 // there (the coverage of the caster is 1, and the shadow is multiplied by
 // what it leaves).
 func shadowCore(cast scene.Rect, radii [4]float32, continuous bool) Scissor {
-	corner := float32(0)
+	var corner float32
 	for _, r := range radii {
-		corner = max(corner, r, -r)
+		if r < 0 {
+			r = -r
+		}
+		if r > corner {
+			corner = r
+		}
 	}
 	if continuous {
 		corner *= 1.7 // where the curves end, see ContCorner
@@ -1070,10 +1419,10 @@ func (s Scissor) area() int64 {
 // pixels are the same either way. A shadow of a box that fills the window
 // would otherwise shade, with its blur, all of it, once for each layer of
 // an elevation.
-func (b *Builder) addShadow(in Instance, op *scene.Op, sigma float32) {
+func (b *Builder) addShadow(in *Instance, op *scene.Op, sigma float32) {
 	cur := &b.stack[len(b.stack)-1]
 	if b.NoShadowSplit || op.Cast.Empty() || op.Transform.Set || cur.scissor.Empty() {
-		b.addCut(in, 0, op.Transform)
+		b.addCutPtr(in, 0, op.Transform)
 		return
 	}
 	reach := 3*sigma + 1 // what the vertex shader grows the quad by; shadowSupport bounds it
@@ -1085,15 +1434,15 @@ func (b *Builder) addShadow(in Instance, op *scene.Op, sigma float32) {
 		// In bands that follow round corners (bands.go).
 		cast := [1]rounded{{op.Cast, in.Inner}}
 		if !b.planBands(quad, nil, cast[:]) {
-			b.addCut(in, 0, op.Transform)
+			b.addCutPtr(in, 0, op.Transform)
 			return
 		}
-		b.addBands(in, op.Transform)
+		b.addBands(*in, op.Transform)
 		return
 	}
 	core := shadowCore(op.Cast, in.Inner, true)
 	if !worthSplitting(core, quad) {
-		b.addCut(in, 0, op.Transform)
+		b.addCutPtr(in, 0, op.Transform)
 		return
 	}
 	b.addAround(in, op.Transform, core)
@@ -1105,7 +1454,7 @@ func (b *Builder) addShadow(in Instance, op *scene.Op, sigma float32) {
 // the quad). The pixels are the same as drawing it whole, for an instance
 // that leaves the destination as it is within core. Each is cut into corners
 // and their twin (addCut).
-func (b *Builder) addAround(in Instance, m scene.Affine, core Scissor) {
+func (b *Builder) addAround(in *Instance, m scene.Affine, core Scissor) {
 	cur := &b.stack[len(b.stack)-1]
 	whole := cur.scissor
 	hole := core.intersect(whole)
@@ -1121,7 +1470,7 @@ func (b *Builder) addAround(in Instance, m scene.Affine, core Scissor) {
 			continue
 		}
 		b.scissorBatches(st, true)
-		b.addCut(in, 0, m)
+		b.addCutPtr(in, 0, m)
 	}
 }
 
@@ -1164,15 +1513,14 @@ const shareMax = shadowSplitMin
 // shade the fragments of the quad beyond the clip's too, at no coverage:
 // only where they are few (shareMax), as a label's within its row, not a
 // list's content scrolled in its viewport.
+//
+// Whatever the clips, an instance not transformed whose quad lies within
+// sc has nothing of it cut by sc either (#4134): a row's label within the
+// row, which a scrolled list's viewport cuts, so that its clip reaches out
+// of the scissor rectangle the viewport gives it.
 func (b *Builder) sharedScissor(in *Instance, m scene.Affine, sc Scissor) Scissor {
 	frame := b.stack[0].scissor
-	if sc == frame || b.split || b.NoShareClips || b.preparedMask != 0 || in.Transform1[3] == 1 || in.Transform1[3] == 2 ||
-		continuous(in.ClipRadii) {
-		return sc
-	}
-	c := in.Clip
-	if c[2] <= 0 || c[3] <= 0 || float64(c[0]) < float64(sc.Left) || float64(c[1]) < float64(sc.Top) ||
-		float64(c[0])+float64(c[2]) > float64(sc.Right) || float64(c[1])+float64(c[3]) > float64(sc.Bottom) {
+	if sc == frame || b.split || b.NoShareClips || b.preparedMask != 0 || in.Transform1[3] == 1 || in.Transform1[3] == 2 {
 		return sc
 	}
 	// The pixels of the quad, as the vertex shader grows it, and those a
@@ -1189,6 +1537,17 @@ func (b *Builder) sharedScissor(in *Instance, m scene.Affine, sc Scissor) Scisso
 	}
 	quad := Scissor{int32(math.Floor(float64(max(r.X, -1e6)))), int32(math.Floor(float64(max(r.Y, -1e6)))),
 		int32(math.Ceil(float64(min(r.X+r.W, 1e6)))), int32(math.Ceil(float64(min(r.Y+r.H, 1e6))))}.intersect(frame)
+	if !m.Set && quad.intersect(sc) == quad {
+		return frame
+	}
+	if continuous(in.ClipRadii) {
+		return sc
+	}
+	c := in.Clip
+	if c[2] <= 0 || c[3] <= 0 || float64(c[0]) < float64(sc.Left) || float64(c[1]) < float64(sc.Top) ||
+		float64(c[0])+float64(c[2]) > float64(sc.Right) || float64(c[1])+float64(c[3]) > float64(sc.Bottom) {
+		return sc
+	}
 	if quad.area()-quad.intersect(sc).area() > shareMax {
 		return sc
 	}
@@ -1206,10 +1565,10 @@ const opaqueMin = 16384
 // nothing of the destination there, so renderers write the shader's color as
 // it is), and as up to four blended pieces around it, for the antialiased
 // edge and the corners. The pixels are the same as drawing it whole.
-func (b *Builder) addOpaque(in Instance, m scene.Affine, core Scissor) {
+func (b *Builder) addOpaque(in *Instance, m scene.Affine, core Scissor) {
 	b.scissorBatches(core, true)
 	b.opaque = true
-	b.addCut(in, 0, m)
+	b.addCutPtr(in, 0, m)
 	b.scissorBatches(Scissor{}, false)
 	b.opaque = false
 	b.OpaqueCores++
@@ -1238,6 +1597,39 @@ func ringCore(r scene.Rect, radii, bw [4]float32, continuous bool) Scissor {
 	return shadowCore(r, radii, continuous).intersect(shadowCore(inner, innerRadii, continuous))
 }
 
+// singleSideBorderQuad trims quad to the single non-zero side of a border-only
+// fill when only one of bw (top, right, bottom, left) is positive: on the
+// three zero-width sides the outer and inner edges coincide and the inner
+// corner radii are never larger than the outer ones, so outer - inner coverage
+// is 0 there. Without trimming, planBands emits a bandMargin strip along each
+// zero-width side (up to three empty draw calls per header divider).
+func singleSideBorderQuad(quad Scissor, r scene.Rect, radii, bw [4]float32) Scissor {
+	side := -1
+	for i, w := range bw {
+		if w > 0 {
+			if side >= 0 {
+				return quad
+			}
+			side = i
+		}
+	}
+	switch side {
+	case 0: // top
+		reach := max(bw[0], radii[0], radii[1]) + bandMargin
+		quad.Bottom = min(quad.Bottom, int32(math.Ceil(float64(r.Y+reach))))
+	case 1: // right
+		reach := max(bw[1], radii[1], radii[2]) + bandMargin
+		quad.Left = max(quad.Left, int32(math.Floor(float64(r.X+r.W-reach))))
+	case 2: // bottom
+		reach := max(bw[2], radii[2], radii[3]) + bandMargin
+		quad.Top = max(quad.Top, int32(math.Floor(float64(r.Y+r.H-reach))))
+	case 3: // left
+		reach := max(bw[3], radii[0], radii[3]) + bandMargin
+		quad.Right = min(quad.Right, int32(math.Ceil(float64(r.X+reach))))
+	}
+	return quad
+}
+
 // addFill appends the instance of a fill. A fill that draws only its border
 // (a transparent solid color, a border of some width: focus rings, outlines,
 // card borders around window-sized panels, and circles) is drawn as
@@ -1252,10 +1644,16 @@ func ringCore(r scene.Rect, radii, bw [4]float32, continuous bool) Scissor {
 //
 // An opaque fill with a large core is drawn as that core, in a batch
 // renderers draw without blending, and blended pieces around it (addOpaque).
-func (b *Builder) addFill(s *scene.Scene, in Instance, op *scene.Op) {
+func (b *Builder) addFill(s *scene.Scene, in *Instance, op *scene.Op, opIdx int) {
 	cur := &b.stack[len(b.stack)-1]
 	if b.Opaque && in.Color[3] == 1 && !op.Rect.Empty() && !cur.scissor.Empty() {
-		if core := b.occluderOf(s, op, cur); !core.Empty() {
+		var core Scissor
+		if b.havePlan {
+			core = b.plan[opIdx].occ
+		} else {
+			core = b.occluderOf(s, op, cur)
+		}
+		if !core.Empty() {
 			quad := Scissor{
 				Left: int32(math.Floor(float64(op.Rect.X - 1))), Top: int32(math.Floor(float64(op.Rect.Y - 1))),
 				Right: int32(math.Ceil(float64(op.Rect.X + op.Rect.W + 1))), Bottom: int32(math.Ceil(float64(op.Rect.Y + op.Rect.H + 1))),
@@ -1268,7 +1666,7 @@ func (b *Builder) addFill(s *scene.Scene, in Instance, op *scene.Op) {
 	}
 	if b.NoRingSplit || op.Transform.Set || op.Paint != scene.PaintSolid || in.Color[3] != 0 || !scene.HasBorder(in.UV) ||
 		op.Rect.Empty() || cur.scissor.Empty() {
-		b.addCut(in, 0, op.Transform)
+		b.addCutPtr(in, 0, op.Transform)
 		return
 	}
 	// A fill's quad reaches a pixel out of its rectangle (see the vertex shader).
@@ -1279,17 +1677,30 @@ func (b *Builder) addFill(s *scene.Scene, in Instance, op *scene.Op) {
 	if !op.Continuous {
 		// In bands that follow round corners (bands.go).
 		inner, innerRadii := scene.InnerRadii(op.Rect, in.Radii, in.UV)
+		full := quad
+		if inner.W > 0 && inner.H > 0 {
+			quad = singleSideBorderQuad(quad, op.Rect, in.Radii, in.UV)
+			if quad.Empty() {
+				return
+			}
+		}
 		edges := [2]rounded{{op.Rect, in.Radii}, {inner, innerRadii}}
-		if !b.planBands(quad, &edges[0], edges[:]) {
-			b.addCut(in, 0, op.Transform)
+		if b.planBands(quad, &edges[0], edges[:]) {
+			b.addBands(*in, op.Transform)
 			return
 		}
-		b.addBands(in, op.Transform)
+		if quad != full && full.area()-quad.area() > bandCost {
+			b.scissorBatches(quad, true)
+			b.addCutPtr(in, 0, op.Transform)
+			b.scissorBatches(Scissor{}, false)
+			return
+		}
+		b.addCutPtr(in, 0, op.Transform)
 		return
 	}
 	core := ringCore(op.Rect, in.Radii, in.UV, true)
 	if !worthSplitting(core, quad) {
-		b.addCut(in, 0, op.Transform)
+		b.addCutPtr(in, 0, op.Transform)
 		return
 	}
 	b.addAround(in, op.Transform, core)
@@ -1344,6 +1755,8 @@ func (b *Builder) addEffect(s *scene.Scene, op *scene.Op) {
 		in.Params[2] = float32(bk.Down)
 	}
 	b.Batches = append(b.Batches, batch)
+	b.batchAreaValid = false
+	b.rp.lastFreshRun = -1
 	b.Instances = append(b.Instances, in)
 }
 
@@ -1393,6 +1806,8 @@ func (b *Builder) addMaskedEffect(s *scene.Scene, op *scene.Op, fx *scene.Effect
 	}
 	if batch.Count > 0 {
 		b.Batches = append(b.Batches, batch)
+		b.batchAreaValid = false
+		b.rp.lastFreshRun = -1
 	}
 }
 
@@ -1451,6 +1866,8 @@ func (b *Builder) addInstances(op *scene.Op, fx *scene.EffectOp, cur *clip) {
 	}
 	if batch.Count > 0 {
 		b.Batches = append(b.Batches, batch)
+		b.batchAreaValid = false
+		b.rp.lastFreshRun = -1
 	}
 }
 
@@ -1484,6 +1901,8 @@ func (b *Builder) addHole(op *scene.Op) {
 		b.Batches[n-1].Continuous = b.Batches[n-1].Continuous || continuous
 	} else {
 		b.Batches = append(b.Batches, Batch{Start: len(b.Instances), Scissor: cur.scissor, Hole: true, ClipMask: b.preparedMask, Class: class, Continuous: continuous})
+		b.batchAreaValid = false
+		b.rp.lastFreshRun = -1
 	}
 	b.Instances = append(b.Instances, in)
 	b.Batches[len(b.Batches)-1].Count++
@@ -1503,8 +1922,32 @@ func (b *Builder) classOf(in *Instance) (Class, bool) {
 
 func rect(r scene.Rect) [4]float32 { return [4]float32{r.X, r.Y, r.W, r.H} }
 
+var u8Norm [256]float32
+
+func init() {
+	for i := range u8Norm {
+		u8Norm[i] = float32(i) / 255
+	}
+}
+
 func straight(c scene.Color) [4]float32 {
-	return [4]float32{float32(c.R) / 255, float32(c.G) / 255, float32(c.B) / 255, float32(c.A) / 255}
+	return [4]float32{u8Norm[c.R], u8Norm[c.G], u8Norm[c.B], u8Norm[c.A]}
+}
+
+// round32 returns float32(math.Round(float64(x))).
+func round32(x float32) float32 {
+	if x > 0 && x < 1<<23 {
+		return float32(int32(float64(x) + 0.5))
+	}
+	return round32Slow(x)
+}
+
+//go:noinline
+func round32Slow(x float32) float32 {
+	if x == 0 {
+		return x
+	}
+	return float32(math.Round(float64(x)))
 }
 
 // wideOf returns the colors outside the sRGB gamut of an op or a glyph of

@@ -44,6 +44,8 @@ type buildInputs struct {
 	// generated are files the build writes itself, from inputs: the Go
 	// accessors of the catalogs.
 	generated []string
+	// built is when the build that found these inputs began, if one did.
+	built time.Time
 }
 
 // listBuildInputs asks go list for the packages the app is built from,
@@ -51,7 +53,7 @@ type buildInputs struct {
 // change.
 func listBuildInputs(c *Config) (*buildInputs, error) {
 	var out, stderr bytes.Buffer
-	cmd := goCommand(c.root, nil, "list", "-e", "-deps", "-json=Dir,Standard,EmbedPatterns,EmbedFiles,Module", c.Main)
+	cmd := goCommand(c.root, nil, "list", "-e", "-deps", "-json=Dir,ImportPath,Standard,EmbedPatterns,EmbedFiles,Module", c.Main)
 	cmd.Stdout, cmd.Stderr = &out, &stderr
 	if err := cmd.Run(); err != nil {
 		return nil, fmt.Errorf("go list: %v\n%s", err, strings.TrimSpace(stderr.String()))
@@ -123,19 +125,25 @@ func listBuildInputs(c *Config) (*buildInputs, error) {
 		in.fileDirs = append(in.fileDirs, dir)
 		in.generated = append(in.generated, filepath.Join(dir, i18ngen.GoFile))
 	}
+	modules := map[string]string{} // the directories of the modules worked on, by path
+	var missing []string           // imported packages that were not found
 	dec := json.NewDecoder(&out)
 	for {
 		var p struct {
 			Dir           string
+			ImportPath    string
 			Standard      bool
 			EmbedPatterns []string
 			EmbedFiles    []string
-			Module        *struct{ GoMod string }
+			Module        *struct{ Path, Dir, GoMod string }
 		}
 		if err := dec.Decode(&p); errors.Is(err, io.EOF) {
 			break
 		} else if err != nil {
 			return nil, fmt.Errorf("go list: %w", err)
+		}
+		if p.Dir == "" {
+			missing = append(missing, p.ImportPath)
 		}
 		if p.Standard || outside(p.Dir) {
 			continue
@@ -162,7 +170,12 @@ func listBuildInputs(c *Config) (*buildInputs, error) {
 			in.files = append(in.files, path)
 			in.fileDirs = append(in.fileDirs, filepath.Dir(path))
 		}
-		in.embedTrees = append(in.embedTrees, embeddedDirs(p.Dir, p.EmbedPatterns)...)
+		trees, files := embeddedDirs(p.Dir, p.EmbedPatterns)
+		in.embedTrees = append(in.embedTrees, trees...)
+		in.fileDirs = append(in.fileDirs, files...)
+		if p.Module != nil {
+			modules[p.Module.Path] = p.Module.Dir
+		}
 		if p.Module != nil && p.Module.GoMod != "" && !outside(filepath.Dir(p.Module.GoMod)) {
 			in.files = append(in.files, p.Module.GoMod, filepath.Join(filepath.Dir(p.Module.GoMod), "go.sum"))
 		}
@@ -179,6 +192,15 @@ func listBuildInputs(c *Config) (*buildInputs, error) {
 			}
 		}
 	}
+	// A package of these modules that is imported before it is written: its
+	// directory, so that writing it builds the app.
+	for _, path := range missing {
+		for module, dir := range modules {
+			if rel, ok := strings.CutPrefix(path, module+"/"); ok {
+				in.sourceDirs = append(in.sourceDirs, filepath.Join(dir, filepath.FromSlash(rel)))
+			}
+		}
+	}
 	for _, s := range []*[]string{&in.sourceDirs, &in.fileDirs, &in.embedTrees, &in.files, &in.trees, &in.natives} {
 		slices.Sort(*s)
 		*s = slices.Compact(*s)
@@ -187,19 +209,28 @@ func listBuildInputs(c *Config) (*buildInputs, error) {
 }
 
 // embeddedDirs returns the directories of the package in dir that its
-// //go:embed patterns match, which Go embeds with all they hold.
-func embeddedDirs(dir string, patterns []string) []string {
-	var dirs []string
+// //go:embed patterns match, which Go embeds with all they hold. What a
+// pattern that matches nothing names may still be written: it is one of
+// trees too or, with a wildcard, its directory is one of files.
+func embeddedDirs(dir string, patterns []string) (trees, files []string) {
 	fsys := os.DirFS(dir)
 	for _, p := range patterns {
-		matches, _ := fs.Glob(fsys, strings.TrimPrefix(p, "all:"))
+		p = strings.TrimPrefix(p, "all:")
+		matches, _ := fs.Glob(fsys, p)
+		if len(matches) == 0 {
+			if i := strings.IndexAny(p, `*?[\`); i >= 0 {
+				files = append(files, filepath.Join(dir, filepath.FromSlash(p[:strings.LastIndex(p[:i], "/")+1])))
+			} else {
+				trees = append(trees, filepath.Join(dir, filepath.FromSlash(p)))
+			}
+		}
 		for _, m := range matches {
 			if info, err := fs.Stat(fsys, m); err == nil && info.IsDir() {
-				dirs = append(dirs, filepath.Join(dir, filepath.FromSlash(m)))
+				trees = append(trees, filepath.Join(dir, filepath.FromSlash(m)))
 			}
 		}
 	}
-	return dirs
+	return trees, files
 }
 
 var goEnvCache sync.Map
@@ -220,19 +251,57 @@ func goEnv(key string) string {
 // watcher detects changes to the build inputs by polling. Stat'ing a few
 // hundred files a few times a second is cheap and needs no platform APIs.
 type watcher struct {
-	mu     sync.Mutex
-	inputs *buildInputs
-	reset  bool // inputs changed: take a new baseline
+	mu      sync.Mutex
+	inputs  *buildInputs
+	last    map[string]string // the inputs' snapshot at the last look
+	changed []string          // what changed since the last report
 }
 
-// set replaces what is watched. The same inputs keep their baseline, so
-// that edits made during a build still count as changes.
+// set replaces what is watched. Edits made during a build still count as
+// changes, of what was watched before and of what the build found, and so
+// do all from here on: the next look may come after some.
 func (w *watcher) set(in *buildInputs) {
 	w.mu.Lock()
-	if w.inputs == nil || !w.inputs.equal(in) {
-		w.inputs, w.reset = in, true
+	defer w.mu.Unlock()
+	if w.inputs != nil && w.inputs.equal(in) {
+		return
 	}
-	w.mu.Unlock()
+	cur := snapshot(in) // before the look, so that no edit falls between them
+	if w.inputs != nil {
+		w.look()
+	}
+	if !in.built.IsZero() {
+		for p := range cur {
+			if _, ok := w.last[p]; ok {
+				continue
+			}
+			if info, err := os.Stat(p); err == nil && !info.IsDir() && info.ModTime().After(in.built) {
+				w.changed = append(w.changed, p)
+			}
+		}
+	}
+	w.inputs, w.last = in, cur
+}
+
+// look adds the inputs that changed since the last look to changed, and
+// reports whether any did. The caller holds mu.
+func (w *watcher) look() bool {
+	last, cur := w.last, snapshot(w.inputs)
+	w.last = cur
+	if maps.Equal(cur, last) {
+		return false
+	}
+	for p, v := range cur {
+		if last[p] != v {
+			w.changed = append(w.changed, p)
+		}
+	}
+	for p := range last {
+		if _, ok := cur[p]; !ok {
+			w.changed = append(w.changed, p)
+		}
+	}
+	return true
 }
 
 func (in *buildInputs) equal(o *buildInputs) bool {
@@ -376,9 +445,6 @@ func readDir(name string) ([]os.DirEntry, error) {
 func (w *watcher) watch(ctx context.Context, interval time.Duration) <-chan []string {
 	ch := make(chan []string, 1)
 	go func() {
-		var last map[string]string
-		changed := map[string]bool{}
-		settling := false
 		tick := time.NewTicker(interval)
 		defer tick.Stop()
 		for {
@@ -388,42 +454,21 @@ func (w *watcher) watch(ctx context.Context, interval time.Duration) <-chan []st
 			case <-tick.C:
 			}
 			w.mu.Lock()
-			in, reset := w.inputs, w.reset
-			w.reset = false
-			w.mu.Unlock()
-			if in == nil {
+			if w.inputs == nil || w.look() || len(w.changed) == 0 {
+				w.mu.Unlock()
 				continue
 			}
-			cur := snapshot(in)
-			switch {
-			case reset:
-				last, settling = cur, false
-				clear(changed)
-			case !maps.Equal(cur, last):
-				for p, v := range cur {
-					if last[p] != v {
-						changed[p] = true
-					}
-				}
-				for p := range last {
-					if _, ok := cur[p]; !ok {
-						changed[p] = true
-					}
-				}
-				last, settling = cur, true
-			case settling:
-				settling = false
-				// Along with those not taken yet.
-				select {
-				case paths := <-ch:
-					for _, p := range paths {
-						changed[p] = true
-					}
-				default:
-				}
-				ch <- slices.Sorted(maps.Keys(changed))
-				clear(changed)
+			changed := w.changed
+			w.changed = nil
+			w.mu.Unlock()
+			// Along with those not taken yet.
+			select {
+			case paths := <-ch:
+				changed = append(changed, paths...)
+			default:
 			}
+			slices.Sort(changed)
+			ch <- slices.Compact(changed)
 		}
 	}()
 	return ch

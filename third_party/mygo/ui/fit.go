@@ -34,6 +34,8 @@ func (h *windowHost) fitContent() {
 		if h.detached || e.inFrame || h.last == nil || !e.asked && !e.dirty() {
 			return false
 		}
+		h.framing = true
+		defer func() { h.framing = false }()
 		h.size()
 		e.frame(time.Now())
 		return true

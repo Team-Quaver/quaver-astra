@@ -81,7 +81,7 @@ func (c *compiler) text(e *elem, st *style) *textNode {
 	var lists []placed
 	var visit func(el *elem, st *style, preserve bool)
 	visit = func(el *elem, st *style, preserve bool) {
-		if v, ok := el.attrs["xml:space"]; ok {
+		if v, ok := el.lookupAttr("xml:space"); ok {
 			preserve = v == "preserve"
 		}
 		preserve = preserve || st.preserve
@@ -136,13 +136,13 @@ func (c *compiler) text(e *elem, st *style) *textNode {
 			if k%2 == 1 {
 				base = c.vh
 			}
-			for i, v := range c.lengths(p.el.attrs[[4]string{"x", "y", "dx", "dy"}[k]], base) {
+			for i, v := range c.lengths(p.el.attr([4]string{"x", "y", "dx", "dy"}[k]), base) {
 				if p.start+i < n {
 					list[p.start+i] = v
 				}
 			}
 		}
-		if p.el.attrs["rotate"] != "" {
+		if p.el.attr("rotate") != "" {
 			c.rep.add("rotate")
 		}
 	}

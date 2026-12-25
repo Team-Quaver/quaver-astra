@@ -5,10 +5,10 @@ package richtext
 // its cells are laid out as the table's, and an attachment alone in one is
 // shown in its cell, as an image or a drawing is.
 func blockAttachment(para *richPara) *Attachment {
-	if para.n != 1 || len(para.runs) == 0 || para.style.Row != NoRow {
+	if para.n != 1 || para.runs == nil || para.style.Row != NoRow {
 		return nil
 	}
-	r := para.runs[0]
+	r := runFirst(para.runs)
 	if r.n != 1 || r.a.Attachment == nil || r.a.Attachment.Element == nil {
 		return nil
 	}

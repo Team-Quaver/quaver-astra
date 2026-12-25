@@ -21,6 +21,9 @@ type Surface struct {
 	// SurfaceBGRA, opaque or premultiplied as Image's pixels are.
 	Format SurfaceFormat
 	Matrix YUVMatrix
+	// DisplaySize is the size in square pixels for fitting the picture.
+	// Zero uses the image's W and H, which always size the planes.
+	DisplaySize [2]float32
 	// Planes are the frame in memory, for renderers to upload: the luma
 	// and the chroma of NV12, or BGRA's one. Nil for a frame only on the
 	// GPU, as Native has it.
@@ -31,7 +34,7 @@ type Surface struct {
 	// keyed mutex, which Direct3D opens on its device once (NativeID) and
 	// acquires with key 0 around the frames reading it, as the producer
 	// does around writing it; in browsers the number of the video element
-	// playing it (media.AddElement), which WebGL uploads from. 0 for
+	// playing it (AddElement), which WebGL uploads from. 0 for
 	// none. The producer keeps it valid
 	// while the image shows the surface; renderers keep what they made of
 	// it until the GPU read it.
@@ -40,6 +43,43 @@ type Surface struct {
 	// of an app ever share, which renderers open once: a handle's number
 	// may name another texture once closed.
 	NativeID uint64
+	// DMABUF is the frame in DMA-BUFs where a decoder on the GPU left it,
+	// on Linux, which the Vulkan renderer imports rather than uploads:
+	// NV12's planes, with no Planes in memory. Nil for none.
+	DMABUF *DMABUF
+}
+
+// DMABUF is a frame of NV12 in DMA-BUFs: its plane of luma and its plane
+// of chroma, laid out as the DRM format modifier says, which renderers
+// import as images of one and two bytes a pixel, as the planes of NV12 in
+// memory upload.
+type DMABUF struct {
+	Modifier uint64
+	Planes   [2]DMABUFPlane
+	// ID identifies the buffers among all those the producers of an app
+	// ever share. A decoder hands the same few over again and again, each
+	// time with another frame: renderers import each once, by its ID.
+	ID uint64
+	// Holder keeps the decoder from writing the buffers while frames in
+	// flight read them.
+	Holder DMABUFHolder
+}
+
+// DMABUFPlane is a plane of a DMA-BUF frame: the file descriptor of its
+// buffer, which renderers duplicate to import, where in it the plane
+// starts, and the bytes of a row. The producer keeps the descriptor open
+// while the image shows the surface.
+type DMABUFPlane struct {
+	FD             int
+	Offset, Stride uint32
+}
+
+// DMABUFHolder keeps a DMA-BUF frame from its decoder: a renderer calls
+// Hold as a frame reads it, while the image shows it, and Release once the
+// GPU drew that frame. Both may be called from any goroutine.
+type DMABUFHolder interface {
+	Hold()
+	Release()
 }
 
 // SurfaceFormat is the pixel format of a Surface.

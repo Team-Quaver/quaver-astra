@@ -165,6 +165,35 @@ func (v *view) moveRepls(cs []change) {
 	if len(v.repls) == 0 {
 		return
 	}
+	// A single edit between replacements leaves the prefix alone and
+	// shifts the suffix by the same number of bytes. Neither the elements
+	// nor the bytes inside their ranges change.
+	// Keep the simple pass for small sets where the saving is negligible.
+	if len(v.repls) > 256 && len(cs) == 1 && !cs[0].loaded {
+		c := cs[0]
+		i := sort.Search(len(v.repls), func(i int) bool { return v.repls[i].End > c.oldStart })
+		if i == len(v.repls) {
+			// Editing after the last range cannot change any hidden line.
+			v.replVersion++
+			return
+		}
+		if v.repls[i].Start >= c.oldEnd {
+			atEdge := v.repls[i].Start == c.oldEnd
+			if delta := c.newEnd - c.oldEnd; delta != 0 {
+				for ; i < len(v.repls); i++ {
+					v.repls[i].Start += delta
+					v.repls[i].End += delta
+				}
+			}
+			// A range starting at the edit boundary may have moved to
+			// or from the start of a line, changing which lines it hides.
+			v.replVersion++
+			if c.oldLine != c.oldEndLine || c.newLine != c.newEndLine || atEdge {
+				v.replHiddenOK = false
+			}
+			return
+		}
+	}
 	out := v.repls[:0]
 	c := 0
 	for i, r := range v.repls {

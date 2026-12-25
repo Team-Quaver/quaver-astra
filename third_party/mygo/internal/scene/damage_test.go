@@ -374,3 +374,60 @@ func TestDifferSameOpAndGlyphFields(t *testing.T) {
 		t.Errorf("zero-sized glyph inside changed atlas rect: damage=%v, ok=%v, want no damage", damage, ok)
 	}
 }
+
+// TestDifferKeptReshapedMovesIntoClip verifies that kept non-clip ops carry
+// their reshaped bit across frames even when they were unclipped on the frame
+// they were first measured, then kept inside a rounded clip on a later frame.
+func TestDifferKeptReshapedMovesIntoClip(t *testing.T) {
+	atlas := NewAtlas(1, 32, 32)
+	rot := Rotation(15)
+	glyphOp := Op{Kind: OpGlyphs, Start: 0, End: 1}
+	glyph := Glyph{X: 40, Y: 40, W: 10, H: 10, UW: 10, VH: 10, Color: Color{A: 255}, Transform: rot}
+	fillOp := Op{Kind: OpFill, Rect: Rect{X: 40, Y: 40, W: 20, H: 20}, Color: Color{R: 255, A: 255}, Transform: rot}
+	clip := Op{Kind: OpPushClip, Rect: Rect{X: 10, Y: 10, W: 150, H: 150}, Radii: Uniform(8)}
+
+	for _, tc := range []struct {
+		name string
+		op   Op
+	}{{"fill", fillOp}, {"glyphs", glyphOp}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s1 := &Scene{Width: 200, Height: 200, Frame: 1, MaskAtlas: atlas, Glyphs: []Glyph{glyph}, Ops: []Op{tc.op}}
+			s2 := &Scene{Width: 200, Height: 200, Frame: 2, KeptFrom: 1, MaskAtlas: atlas, Glyphs: []Glyph{glyph},
+				Ops:  []Op{clip, tc.op, {Kind: OpPopClip}},
+				Kept: []KeptRun{{At: 1, From: 0, N: 1}}}
+			s3 := &Scene{Width: 200, Height: 200, Frame: 3, KeptFrom: 2, MaskAtlas: atlas, Glyphs: []Glyph{glyph},
+				Ops:  []Op{clip, {Kind: OpPopClip}},
+				Kept: []KeptRun{{At: 0, From: 0, N: 1}}}
+
+			// Kept path
+			dk := Differ{Reach: 2}
+			dk.Diff(s1)
+			dk.Remember(s1)
+			dk.Diff(s2)
+			if !dk.ByKept() {
+				t.Fatal("expected kept mode on frame 2")
+			}
+			dk.Remember(s2)
+			got, ok := dk.Diff(s3)
+			if !ok {
+				t.Fatal("kept Diff returned ok=false")
+			}
+
+			// Cold (non-kept) reference path
+			dc := Differ{Reach: 2}
+			s2Cold := *s2
+			s2Cold.Frame, s2Cold.KeptFrom, s2Cold.Kept = 0, 0, nil
+			s3Cold := *s3
+			s3Cold.Frame, s3Cold.KeptFrom, s3Cold.Kept = 0, 0, nil
+			dc.Diff(&s2Cold)
+			dc.Remember(&s2Cold)
+			want, ok := dc.Diff(&s3Cold)
+			if !ok {
+				t.Fatal("cold Diff returned ok=false")
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("damage = %v, want %v (clip enclosing reshaped kept op must match cold diff)", got, want)
+			}
+		})
+	}
+}

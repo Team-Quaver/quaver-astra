@@ -10,6 +10,7 @@ package push
 import (
 	"context"
 	"encoding/json"
+	"sync"
 
 	"github.com/egoist/mygo"
 )
@@ -64,4 +65,64 @@ func OnOpened(fn func(data []byte)) (off func()) {
 		go mygo.Native(pluginID).Call(context.Background(), "listenOpened", nil, nil)
 	})
 	return off
+}
+
+var (
+	presentMu   sync.Mutex
+	presentFn   func([]byte) bool
+	presentOnce sync.Once
+	// presentSend keeps what the host is told in order: each send tells
+	// the decider set last, so the host ends with it.
+	presentSend sync.Mutex
+)
+
+// SetPresentation decides, on the main thread, whether a notification that
+// arrives while the app is in front shows on iOS: show is given the
+// notification's payload as JSON. Pass nil to show all notifications as usual.
+// Other platforms ignore it.
+func SetPresentation(show func(data []byte) bool) {
+	presentMu.Lock()
+	presentFn = show
+	presentMu.Unlock()
+	native := mygo.Native(pluginID)
+	presentOnce.Do(func() { native.On("present", presentNative) })
+	mygo.App.WhenReady(func() {
+		go func() {
+			presentSend.Lock()
+			defer presentSend.Unlock()
+			presentMu.Lock()
+			on := presentFn != nil
+			presentMu.Unlock()
+			native.Call(context.Background(), "setPresentation", map[string]bool{"on": on}, nil)
+		}()
+	})
+}
+
+func decidePresentation(raw []byte) (key int, show, ok bool) {
+	var m struct {
+		Key  int             `json:"key"`
+		Data json.RawMessage `json:"data"`
+	}
+	if json.Unmarshal(raw, &m) != nil {
+		return 0, true, false
+	}
+	payload := m.Data
+	if len(payload) == 0 || string(payload) == "null" {
+		payload = []byte("{}")
+	}
+	presentMu.Lock()
+	fn := presentFn
+	presentMu.Unlock()
+	if fn == nil {
+		return m.Key, true, true
+	}
+	return m.Key, fn(payload), true
+}
+
+func presentNative(raw []byte) {
+	key, show, ok := decidePresentation(raw)
+	if !ok {
+		return
+	}
+	go mygo.Native(pluginID).Call(context.Background(), "presented", map[string]any{"key": key, "show": show}, nil)
 }

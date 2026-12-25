@@ -481,7 +481,7 @@ func TestScrollbarsHiddenPreservesKeyboardAndAccessibilityReveal(t *testing.T) {
 	tt.Frame()
 	tt.UseScreenReader()
 	tt.Frame()
-	last := accessNode(t, tt.Access(), RoleButton, "Item 11")
+	last := accessNode(t, tt.accessTree(), RoleButton, "Item 11")
 	if last.Actions&platform.ActionScrollIntoView == 0 {
 		t.Fatal("hidden bars took assistive technology's scroll into view")
 	}
@@ -547,7 +547,7 @@ func TestScrollbarsHiddenListKeepsAccessibleRowScrolling(t *testing.T) {
 	}, 160, 120)
 	tt.UseScreenReader()
 	tt.Frame()
-	row := accessNode(t, tt.Access(), RoleListItem, "Row 0")
+	row := accessNode(t, tt.accessTree(), RoleListItem, "Row 0")
 	tt.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: row.ID, Action: platform.AccessFocus})
 	tt.Frame()
 	for range 10 {

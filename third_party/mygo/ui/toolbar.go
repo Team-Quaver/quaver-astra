@@ -423,7 +423,7 @@ func (tb *toolbar) show() {
 // hid too, so that it gets the room for them where there is some.
 func (tb *toolbar) measureContent(maxW, maxH float32) (float32, float32) {
 	e := tb.e
-	s := e.style(tb.id)
+	gap, _ := e.style(tb.id).gaps()
 	more := tb.more.node()
 	var w, h float32
 	n := 0
@@ -431,7 +431,7 @@ func (tb *toolbar) measureContent(maxW, maxH float32) (float32, float32) {
 		if c == more || e.style(c).outOfFlow() {
 			return
 		}
-		cw, ch := e.measure(c, inf, maxH)
+		cw, ch := tb.measure(c, maxH)
 		w += cw
 		h = max(h, ch)
 		n++
@@ -452,9 +452,19 @@ func (tb *toolbar) measureContent(maxW, maxH float32) (float32, float32) {
 		n++
 	}
 	if n > 1 {
-		w += s.Gap * float32(n-1)
+		w += gap * float32(n-1)
 	}
 	return min(w, maxW), h
+}
+
+// measure returns the size of control c, its margins around it.
+func (tb *toolbar) measure(c nodeID, maxH float32) (float32, float32) {
+	w, h := tb.e.measure(c, inf, maxH)
+	if m := &tb.e.style(c).Margin; m.IsSet() {
+		w += noAuto(m.Left) + noAuto(m.Right)
+		h += noAuto(m.Top) + noAuto(m.Bottom)
+	}
+	return w, h
 }
 
 // fit hides the controls that do not fit in iw, from the last, and shows
@@ -480,7 +490,7 @@ func (tb *toolbar) fit(iw, ih float32) {
 			e.mark(tb.id, dirtyPaint|dirtyAccess)
 		}
 	}()
-	s := e.style(tb.id)
+	gap, _ := e.style(tb.id).gaps()
 	var kids []nodeID
 	var widths []float32
 	total := float32(0)
@@ -488,9 +498,9 @@ func (tb *toolbar) fit(iw, ih float32) {
 		if e.style(c).outOfFlow() {
 			continue
 		}
-		w, _ := e.measure(c, inf, ih)
+		w, _ := tb.measure(c, ih)
 		if len(kids) > 0 {
-			total += s.Gap
+			total += gap
 		}
 		total += w
 		kids, widths = append(kids, c), append(widths, w)
@@ -499,13 +509,13 @@ func (tb *toolbar) fit(iw, ih float32) {
 		return
 	}
 	mw, _ := e.measure(more, inf, ih)
-	room := iw - mw - s.Gap
+	room := iw - mw - gap
 	used := float32(0)
 	fits := 0
 	for ; fits < len(kids); fits++ {
 		w := widths[fits]
 		if fits > 0 {
-			w += s.Gap
+			w += gap
 		}
 		if used+w > room+0.5 {
 			break

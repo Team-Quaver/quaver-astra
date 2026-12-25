@@ -35,14 +35,20 @@ var (
 
 // styleOnce gives the display one of MyGo's own sheets, once, at the
 // application's priority, under the app's (SetStyleSheet).
-func styleOnce(css string) {
+func styleOnce(css string) { styleOnceAt(css, priorityApplication) }
+
+// styleOnceAt is styleOnce at another priority. At priorityUser a sheet
+// beats the theme's and the user's gtk.css, which has that priority too but
+// was added first, and still gives way to the app's (SetStyleSheet), which
+// is added after it.
+func styleOnceAt(css string, priority uint32) {
 	if styled[css] {
 		return
 	}
 	styled[css] = true
 	provider := gtkCSSProviderNew()
 	gtkCSSProviderLoadFromString(provider, cs(css))
-	gtkStyleContextAddProviderForDisplay(gdkDisplayGetDefault(), provider, priorityApplication)
+	gtkStyleContextAddProviderForDisplay(gdkDisplayGetDefault(), provider, priority)
 	gObjectUnref(provider)
 }
 

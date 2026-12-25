@@ -42,6 +42,8 @@ ui.Row().Direction(ui.LeftToRight).Children(func() {
 })
 ```
 
+从其内部打开的弹出框、菜单、工具提示和对话框也采用它的方向。
+
 `c.Direction()` 返回正在创建的元素的方向，供你自己绘制沿行方向指向内容的控件使用。
 
 ## 试用

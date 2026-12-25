@@ -152,7 +152,7 @@ func (ed *editor) paintBlock(p *ui.Painter, pv *paraView, r ui.Rect) {
 		}
 		w := lk.QuoteBarWidth
 		for level := range depth {
-			bar := ui.Rect{X: r.X + indent + float32(level)*lk.indent*0.75, Y: top, W: w, H: h}
+			bar := ui.Rect{X: r.X + indent + float32(level)*lk.quoteIndent(), Y: top, W: w, H: h}
 			// Rounded only at the ends of its quotation.
 			radii := [4]float32{w / 2, w / 2, w / 2, w / 2}
 			if ctx.quoteAbove > level {
@@ -179,6 +179,10 @@ func (ed *editor) paintMarker(p *ui.Painter, pv *paraView, x, y float32) {
 	if st.List == Tasks {
 		box := size * 0.95
 		bx := x - lk.indent + (lk.indent-box)/2 - lk.indent*0.1
+		if in := lk.taskInset(); in > 0 {
+			box = lk.size * 0.95
+			bx = x - in + (lk.size-box)/2
+		}
 		by := y + ly + (lh-box)/2
 		r := ui.Rect{X: bx, Y: by, W: box, H: box}
 		if st.Checked {

@@ -361,7 +361,7 @@ func TestTabStopFalse(t *testing.T) {
 		t.Errorf("Shift+Tab from the card went to %q", got[0])
 	}
 	found := false
-	for _, n := range tt.Access().Nodes {
+	for _, n := range tt.accessTree().Nodes {
 		if n.Label == "Card" {
 			found = n.States&platform.AccessFocusable != 0
 		}

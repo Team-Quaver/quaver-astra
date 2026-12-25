@@ -66,14 +66,14 @@ git -C third_party/Liino rev-list --left-right --count HEAD...origin/main
 - 子模块上游的 API 变了导致编译失败：**在新 main 的语义上改 Astra 的适配层**，
   不把子模块退回旧提交。确需上游改动时先提 PR 到对应仓库，再更新指针。
 - **MyGo 不是 submodule，不要按上面的流程“更新”它。** `third_party/mygo` 是
-  随仓库分发的源码（`go.mod` 用 `replace` 钉在 `v1.0.0-beta.12`），并且带着
+  随仓库分发的源码（`go.mod` 用 `replace` 钉在 `v1.0.0-beta.16`），并且带着
   `mygo-team-patches.diff`。升级 MyGo 的流程是：换上游版本 → 重新合并
   `mygo-team-patches.diff` → 更新 `go.mod` 里的版本/commit 注释 → 跑全量测试。
   不要 `go get -u`，也不要删补丁。`third_party/purego-shim` 同理，是 vendored
   源码。`third_party/mygo/benchmarks/dashboard/mygo-old/` 是已知的本地保留
-  例外：它不在上游 beta.12/beta.13，也不在 `mygo-team-patches.diff` 里，属于
-  独立 go module 的 benchmark，不参与主构建；升级时保留原样即可，不要误以为
-  上游有此目录。
+  例外：它不在 `mygo-team-patches.diff` 里，是独立 go module 的 benchmark，
+  不参与主构建；升级时保留仓库内现有版本原样（含 `spec.go` 指向
+  `../mygo/spec.go` 的符号链接），不要删改或按上游版本覆盖。
 
 ## 1. 项目形态
 

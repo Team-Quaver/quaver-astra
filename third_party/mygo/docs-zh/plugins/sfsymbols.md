@@ -30,7 +30,9 @@ sfsymbols.Symbol("sparkles").Fallback(sparklesSVG) // where the system has none
 
 `SymbolElement` 也是 `ui.Element`：`Style`、`Tooltip`、`Label` 等对它都有效（先调用 `.Size` 再调用 `.Style`，因为 `.Size` 会设置元素的基础样式）。系统没有该名称的符号时（在另一个操作系统上，或较旧的 macOS 上），它以相同的大小绘制回退内容，或什么都不画。
 
-与 SwiftUI 不同，它不跟随所在元素的文本颜色（而是使用主题的文本颜色，或 `Color` 指定的颜色），不与旁边的文本按基线对齐，也不支持以多种颜色绘制多色符号和分层符号。
+在按基线对齐的行（`s.Align(s.Baseline)`）中，符号像 SwiftUI 那样坐在文本的基线上：它的中点位于主题字体在该字号下大写字母高度的一半。
+
+与 SwiftUI 不同，它不跟随所在元素的文本颜色（而是使用主题的文本颜色，或 `Color` 指定的颜色），也不支持以多种颜色绘制多色符号和分层符号。
 
 ## 名称
 

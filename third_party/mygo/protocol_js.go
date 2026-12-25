@@ -4,21 +4,12 @@ package mygo
 
 import "github.com/egoist/mygo/internal/platform"
 
-// ProtocolModule registers custom URL schemes served by Go, for web pages,
-// which browsers do not show. Builds for them leave out net/http, and with
-// it Handle, HandleFunc and FileServer: no scheme is handled.
-type ProtocolModule struct{}
+// Builds for browsers serve no custom scheme: web pages, which browsers
+// do not show, are the only pages that would load them.
 
-// Protocol serves custom URL schemes such as app:// from Go.
-var Protocol = &ProtocolModule{}
+func appSchemes() []string { return nil }
 
-// Unhandle removes the handler of scheme.
-func (p *ProtocolModule) Unhandle(scheme string) {}
-
-// IsHandled reports whether scheme has a handler: none has.
-func (p *ProtocolModule) IsHandled(scheme string) bool { return false }
-
-func (p *ProtocolModule) schemes() []string { return nil }
+func isHandled(scheme string) bool { return false }
 
 func (h *windowHandler) SchemeRequest(req *platform.SchemeRequest) {}
 

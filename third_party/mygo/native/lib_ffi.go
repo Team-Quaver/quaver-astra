@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -100,8 +101,39 @@ func readBlock(p uintptr) reply {
 func freeBlock(p uintptr) { purego.SyscallN(libc.free, p) }
 
 func (m *Module) load() (*library, error) {
-	m.once.Do(func() { m.lib, m.err = m.open() })
+	if !m.loaded.Load() {
+		m.loadOnce()
+	}
 	return m.lib, m.err
+}
+
+// loadOnce opens the module, once. On Linux, Swift takes the thread that
+// loads it for the main actor's, and ends the process when a method of the
+// main thread runs on another. A module in Swift alone opens on the main
+// thread there, which must not be waiting for the caller, as for a method of
+// the main thread. Before App.Run or after the app quit, it opens on the
+// caller's.
+func (m *Module) loadOnce() {
+	open := func() {
+		// The modules it uses first, and neither these nor the wait for the
+		// main thread inside once: that thread may be loading the module too.
+		for _, name := range m.Deps {
+			if dep := registered(name); dep != nil {
+				dep.load()
+			}
+		}
+		m.once.Do(func() { m.lib, m.err = m.open() })
+		m.loaded.Store(true)
+	}
+	if runtime.GOOS != "linux" || !m.onlySwift() || mygo.App.IsPackaged() || onMain(MainThread, open) != nil {
+		open()
+	}
+}
+
+// onlySwift reports whether the module has no Rust or Zig, which Linux runs
+// rather than its Swift.
+func (m *Module) onlySwift() bool {
+	return slices.Contains(m.Langs, "swift") && !slices.Contains(m.Langs, "rust") && !slices.Contains(m.Langs, "zig")
 }
 
 func (m *Module) open() (*library, error) {

@@ -3,6 +3,8 @@ package text
 import (
 	"encoding/binary"
 	"strconv"
+	"strings"
+	"unicode/utf16"
 )
 
 // faceDescriptors are the CSS descriptors of the face of a font file, as
@@ -105,6 +107,93 @@ func faceDescriptorsOf(data []byte) faceDescriptors {
 		}
 	}
 	return d
+}
+
+// fontFamilyNames returns the families a font file gives its faces, as
+// the system's text stack knows them: the typographic family of each, or
+// the family, and every language's name for it, each once.
+func fontFamilyNames(data []byte) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(name string) {
+		if name = strings.TrimSpace(name); name != "" && !seen[strings.ToLower(name)] {
+			seen[strings.ToLower(name)] = true
+			out = append(out, name)
+		}
+	}
+	for _, dir := range sfntFaces(data) {
+		tables := int(sfntU16(data, dir+4))
+		for i := range tables {
+			entry := sfntSub(data, dir+12+16*i, 16)
+			if entry == nil || string(entry[:4]) != "name" {
+				continue
+			}
+			table := sfntSub(data, int(binary.BigEndian.Uint32(entry[8:])), int(binary.BigEndian.Uint32(entry[12:])))
+			if table == nil {
+				continue
+			}
+			count, storage := int(sfntU16(table, 2)), int(sfntU16(table, 4))
+			for j := range count {
+				rec := sfntSub(table, 6+12*j, 12)
+				if rec == nil {
+					break
+				}
+				// 1 is the family, 16 the typographic family, which a font
+				// of four faces names so that its styles' names leave it out.
+				if id := sfntU16(rec, 6); id == 1 || id == 16 {
+					add(nameRecord(table, storage, rec))
+				}
+			}
+		}
+	}
+	return out
+}
+
+// nameRecord returns the string of a name table record, or "" when it is
+// in an encoding families' names are not read in.
+func nameRecord(table []byte, storage int, rec []byte) string {
+	b := sfntSub(table, storage+int(sfntU16(rec, 10)), int(sfntU16(rec, 8)))
+	if b == nil {
+		return ""
+	}
+	switch platform, encoding := sfntU16(rec, 0), sfntU16(rec, 2); {
+	case platform == 0 || platform == 3:
+		// Unicode and Windows name tables are UTF-16, big-endian.
+		units := make([]uint16, len(b)/2)
+		for i := range units {
+			units[i] = binary.BigEndian.Uint16(b[2*i:])
+		}
+		return string(utf16.Decode(units))
+	case platform == 1 && encoding == 0:
+		// Macintosh Roman, of which a family's name is ASCII.
+		for i := range len(b) {
+			if b[i] >= 0x80 {
+				return ""
+			}
+		}
+		return string(b)
+	}
+	return ""
+}
+
+// sfntFaces returns the offsets of the table directories of a font file's
+// faces: the file's own, or each of a collection's, whose tables all count
+// from the file's start.
+func sfntFaces(data []byte) []int {
+	if sfntFont(data) == nil {
+		return nil
+	}
+	if string(data[:4]) != "ttcf" {
+		return []int{0}
+	}
+	n := int(sfntU32(data, 8))
+	faces := make([]int, 0, n)
+	for i := range n {
+		if off := int(sfntU32(data, 12+4*i)); off >= 12 && off+12 <= len(data) {
+			faces = append(faces, off)
+		}
+	}
+	return faces
 }
 
 // sfntFont returns data from the table directory of its font, the first

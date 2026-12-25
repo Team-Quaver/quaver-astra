@@ -3,6 +3,7 @@
 package video
 
 import (
+	"errors"
 	"syscall"
 	"time"
 	"unsafe"
@@ -180,6 +181,7 @@ func (r *mfReader) readKeyframeAt(targetTS int64, dw, dh int) (*ui.YUVImage, int
 	var bestTS int64
 	defer free(&best)
 
+	emptyReads := 0
 	for {
 		var stream, flags uint32
 		var ts int64
@@ -197,8 +199,13 @@ func (r *mfReader) readKeyframeAt(targetTS int64, dw, dh int) (*ui.YUVImage, int
 			break
 		}
 		if sample == 0 {
+			emptyReads++
+			if emptyReads > maxEmptyReads {
+				return nil, 0, errors.New("video: the decoder produced no pictures")
+			}
 			continue
 		}
+		emptyReads = 0
 		free(&best)
 		best, bestTS = sample, ts
 		if ts+1000 >= targetTS {

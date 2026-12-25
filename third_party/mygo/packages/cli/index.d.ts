@@ -170,6 +170,8 @@ export interface FileAssociation {
   mimeType?: string;
   /** The app's role for the files on macOS and iOS (default: `"Editor"`). */
   role?: "Editor" | "Viewer";
+  /** The platforms that register the files (default: all), using `darwin`, `windows`, `linux`, `ios` or `android`. */
+  platforms?: ("darwin" | "windows" | "linux" | "ios" | "android")[];
 }
 
 /** Signed updates: `publicKey` and one of `github` and `url` are required. */
@@ -277,16 +279,18 @@ export interface MacOSConfig {
   /** Notarizes the app and the disk image of production builds. */
   notarize?: NotarizeConfig;
   /**
-   * App extensions built apart, as a share extension built with Xcode, which
-   * the app carries in `Contents/PlugIns`, each signed with the app's identity
-   * before the app, keeping its entitlements. `mygo dev` leaves them out.
+   * App extensions and system extensions built apart, as a share extension
+   * or a Network Extension's content filter built with Xcode, which the app
+   * carries in `Contents/PlugIns` and `Contents/Library/SystemExtensions`,
+   * each signed with the app's identity before the app, keeping its
+   * entitlements. `mygo dev` leaves them out.
    */
   extensions?: MacOSExtension[];
 }
 
-/** A prebuilt app extension of the macOS app. */
+/** A prebuilt app extension or system extension of the macOS app. */
 export interface MacOSExtension {
-  /** The `.appex`, signed with its own entitlements, which hold the App Sandbox, and whose identifier starts with the app's and a dot, as `com.example.app.share`. */
+  /** The `.appex` or the `.systemextension`, signed with its own entitlements (an app extension's hold the App Sandbox, a system extension's are those its embedded provisioning profile grants), and whose identifier starts with the app's and a dot, as `com.example.app.share`. */
   path: string;
 }
 
@@ -546,11 +550,12 @@ export interface LinuxConfig {
    */
   command?: string | string[];
   /**
-   * The packages `mygo build` writes (default: all three). The archive with
+   * The packages `mygo build` writes (default: all but `appimage`, whose
+   * runtime `mygo build` downloads). The archive with
    * install.sh is always written, as install.sh updates the app from it and
    * the PKGBUILD packages it; `[]` writes it alone.
    */
-  formats?: ("deb" | "rpm" | "pkgbuild")[];
+  formats?: ("deb" | "rpm" | "pkgbuild" | "appimage")[];
 }
 
 /**

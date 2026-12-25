@@ -14,6 +14,7 @@ import (
 
 	"github.com/egoist/mygo/internal/bridge"
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/protocol"
 )
 
 // TestIPCConfig checks that the bridge posts with fetch where fetchIPC
@@ -37,10 +38,10 @@ func TestIPCConfig(t *testing.T) {
 	if ipc := ipcOf(false); ipc != nil {
 		t.Errorf("ipc = %+v without fetchIPC", ipc)
 	}
-	if err := Protocol.Handle("ipctest", http.NotFoundHandler()); err != nil {
+	if err := protocol.Handle("ipctest", http.NotFoundHandler()); err != nil {
 		t.Fatal(err)
 	}
-	defer Protocol.Unhandle("ipctest")
+	defer protocol.Unhandle("ipctest")
 	ipc := ipcOf(true)
 	if ipc == nil || ipc.Path != bridge.IPCPath || ipc.Origin != "mygo://localhost" ||
 		!strings.Contains(","+strings.Join(ipc.Schemes, ",")+",", ",ipctest,") || !strings.Contains(","+strings.Join(ipc.Schemes, ",")+",", ",mygo,") {
@@ -55,14 +56,14 @@ func TestIPCRequest(t *testing.T) {
 	svc := &testService{}
 	bindForTest(t, "Svc", svc)
 	var got []string
-	if err := Protocol.HandleFunc("ipctest", func(w http.ResponseWriter, r *http.Request) {
+	if err := protocol.HandleFunc("ipctest", func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		got = append(got, r.Method+" "+r.URL.Path+" "+string(b))
 		w.WriteHeader(http.StatusTeapot)
 	}); err != nil {
 		t.Fatal(err)
 	}
-	defer Protocol.Unhandle("ipctest")
+	defer protocol.Unhandle("ipctest")
 	_, fw := readyWindow(t, WindowOptions{})
 	s := secret(fw)
 

@@ -12,6 +12,20 @@ import (
 	"github.com/egoist/mygo/apptest"
 )
 
+// mainHelper, when set by a test file, handles subprocess helper modes
+// before TestMain enters apptest.Run.
+var mainHelper func() (int, bool)
+
+// TestMain runs the tests inside the app, on the fake desktop.
+func TestMain(m *testing.M) {
+	if mainHelper != nil {
+		if code, ok := mainHelper(); ok {
+			os.Exit(code)
+		}
+	}
+	os.Exit(apptest.Run(m))
+}
+
 // start resets what the fake desktop recorded and opens the app's inbox,
 // which the test leaves behind closed.
 func start(t *testing.T) *mail {
@@ -152,6 +166,38 @@ func TestNotifications(t *testing.T) {
 	}
 }
 
+// TestClickNotificationAction: an action tapped on a notification reaches
+// the app, and the notification is gone.
+func TestClickNotificationAction(t *testing.T) {
+	apptest.Reset()
+	mygo.ClearNotifications()
+	n := mygo.NewNotification(mygo.NotificationOptions{ID: "msg/3", Title: "Grace", Actions: []mygo.NotificationAction{
+		{ID: "read", Title: "Mark as read"},
+		{ID: "open", Title: "Open", Foreground: true},
+	}})
+	var got []string
+	n.OnAction(func(action string) { got = append(got, "notification "+action) })
+	off := mygo.App.OnNotificationAction(func(id, action string) { got = append(got, "app "+id+" "+action) })
+	defer off()
+	if err := n.Show(); err != nil {
+		t.Fatal(err)
+	}
+	shown := apptest.Notifications()
+	if len(shown) != 1 || !slices.Equal(shown[0].Actions, []mygo.NotificationAction{
+		{ID: "read", Title: "Mark as read"},
+		{ID: "open", Title: "Open", Foreground: true},
+	}) {
+		t.Fatalf("notifications %+v", shown)
+	}
+	apptest.ClickNotificationAction("msg/3", "read")
+	if want := []string{"notification read", "app msg/3 read"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if shown := apptest.Notifications(); len(shown) != 0 {
+		t.Errorf("notifications after the action %+v", shown)
+	}
+}
+
 // TestFailNotifications: the app sees notifications refused.
 func TestFailNotifications(t *testing.T) {
 	a := start(t)
@@ -259,4 +305,10 @@ func TestWindowsClosed(t *testing.T) {
 	if got := apptest.Windows(); len(got) != 2 || got[1] != b.inbox {
 		t.Errorf("windows %v after the last closed", got)
 	}
+}
+
+// TestInstallIdempotent verifies Install is a no-op once the fake desktop
+// is already installed.
+func TestInstallIdempotent(t *testing.T) {
+	apptest.Install()
 }

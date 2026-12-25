@@ -16,6 +16,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	_ "image/gif"  // pictures
@@ -23,6 +24,7 @@ import (
 	_ "image/png"  // pictures
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -256,16 +258,18 @@ type entry struct {
 }
 
 type cache struct {
-	mu      sync.Mutex
-	entries map[key]*entry
-	queue   []*entry
-	running int
-	held    int64
-	client  *http.Client
-	dir     string
-	pruned  bool
-	once    sync.Once
-	now     func() time.Time
+	mu        sync.Mutex
+	entries   map[key]*entry
+	queue     []*entry
+	running   int
+	held      int64
+	client    *http.Client
+	dir       string
+	pruned    bool
+	tmpSeq    uint64
+	activeTmp map[string]struct{}
+	once      sync.Once
+	now       func() time.Time
 	// disk is held while files are put where they're read, and while what's
 	// forgotten is removed: before mu, and not by what the views wait for.
 	disk sync.Mutex
@@ -407,10 +411,12 @@ func (m *cache) bring(e *entry) {
 			r.store = nil
 		} else if err != nil && r.fromDisk {
 			// Spoiled: the next time asks the server.
+			m.disk.Lock()
 			if body, meta := m.paths(e.key.url); body != "" {
 				os.Remove(body)
 				os.Remove(meta)
 			}
+			m.disk.Unlock()
 		}
 	} else if err == nil && r.store != nil && !isPicture(r.data) {
 		r.store = nil
@@ -702,7 +708,12 @@ func cacheControl(res *http.Response) string {
 }
 
 func noStore(res *http.Response) bool {
-	return strings.Contains(cacheControl(res), "no-store")
+	for part := range strings.SplitSeq(cacheControl(res), ",") {
+		if strings.TrimSpace(part) == "no-store" {
+			return true
+		}
+	}
+	return false
 }
 
 // metadataOf reads Cache-Control's max-age and no-cache, then Expires, which
@@ -722,8 +733,16 @@ func (m *cache) metadataOf(res *http.Response) metadata {
 			break
 		}
 		if v, ok := strings.CutPrefix(part, "max-age="); ok {
-			if n, err := strconv.Atoi(v); err == nil {
-				fresh, found = time.Duration(n)*time.Second, true
+			const maxSeconds = uint64(math.MaxInt64 / time.Second)
+			if n, err := strconv.ParseUint(v, 10, 64); err == nil {
+				if n > maxSeconds {
+					fresh = time.Duration(math.MaxInt64)
+				} else {
+					fresh = time.Duration(n) * time.Second
+				}
+				found = true
+			} else if errors.Is(err, strconv.ErrRange) {
+				fresh, found = time.Duration(math.MaxInt64), true
 			}
 		}
 	}
@@ -756,7 +775,20 @@ func (m *cache) store(e *entry, body, metaPath string, data []byte, meta metadat
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return
 	}
-	tmp, err := os.CreateTemp(dir, "tmp-")
+	m.mu.Lock()
+	m.tmpSeq++
+	prefix := fmt.Sprintf("tmp-%d-", m.tmpSeq)
+	if m.activeTmp == nil {
+		m.activeTmp = map[string]struct{}{}
+	}
+	m.activeTmp[prefix] = struct{}{}
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		delete(m.activeTmp, prefix)
+		m.mu.Unlock()
+	}()
+	tmp, err := os.CreateTemp(dir, prefix)
 	if err != nil {
 		return
 	}
@@ -795,9 +827,25 @@ func (m *cache) writeMeta(path string, meta metadata) {
 // prune removes what was written longest ago, once a run: a cache may not grow
 // without end on a phone.
 func (m *cache) prune(dir string, limit int64) {
+	m.disk.Lock()
+	defer m.disk.Unlock()
 	files, err := os.ReadDir(dir)
 	if err != nil {
 		return
+	}
+	m.mu.Lock()
+	active := make([]string, 0, len(m.activeTmp))
+	for prefix := range m.activeTmp {
+		active = append(active, prefix)
+	}
+	m.mu.Unlock()
+	isActive := func(name string) bool {
+		for _, prefix := range active {
+			if strings.HasPrefix(name, prefix) {
+				return true
+			}
+		}
+		return false
 	}
 	type file struct {
 		path string
@@ -812,7 +860,9 @@ func (m *cache) prune(dir string, limit int64) {
 			continue
 		}
 		if strings.HasPrefix(f.Name(), "tmp-") {
-			os.Remove(filepath.Join(dir, f.Name())) // of a run that ended early
+			if !isActive(f.Name()) {
+				os.Remove(filepath.Join(dir, f.Name())) // of a run that ended early
+			}
 			continue
 		}
 		all = append(all, file{filepath.Join(dir, f.Name()), info.Size(), info.ModTime()})

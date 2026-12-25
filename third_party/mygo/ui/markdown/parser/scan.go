@@ -363,14 +363,29 @@ func (m *htmlMemo) until(s string, i, skip int, end string, none *int) int {
 	return skip + k + len(end)
 }
 
-// scanDelimiterRow reads a table's delimiter row: cells of dashes, with
-// a colon at either end for alignment, between pipes.
-func scanDelimiterRow(line string) ([]Align, bool) {
+// scanDelimiterRowAppend reads a table's delimiter row into dst: cells
+// of dashes, with a colon at either end for alignment, between pipes.
+func scanDelimiterRowAppend(line string, dst []Align) ([]Align, bool) {
 	line = strings.TrimRight(line, " \t")
 	if line == "" {
 		return nil, false
 	}
-	pipes := strings.Count(line, "|")
+	pipes := 0
+	hasDash := false
+	for i := range len(line) {
+		switch line[i] {
+		case '-':
+			hasDash = true
+		case '|':
+			pipes++
+		case ':', ' ', '\t':
+		default:
+			return nil, false
+		}
+	}
+	if !hasDash {
+		return nil, false
+	}
 	s := line
 	if s[0] == '|' {
 		s = s[1:]
@@ -380,8 +395,15 @@ func scanDelimiterRow(line string) ([]Align, bool) {
 			s = s[:len(s)-1]
 		}
 	}
-	var aligns []Align
-	for part := range strings.SplitSeq(s, "|") {
+	aligns := dst[:0]
+	for {
+		var part string
+		cut := strings.IndexByte(s, '|')
+		if cut >= 0 {
+			part, s = s[:cut], s[cut+1:]
+		} else {
+			part = s
+		}
 		part = strings.Trim(part, " \t")
 		left := strings.HasPrefix(part, ":")
 		right := strings.HasSuffix(part, ":") && len(part) > 1
@@ -404,6 +426,9 @@ func scanDelimiterRow(line string) ([]Align, bool) {
 			a = AlignRight
 		}
 		aligns = append(aligns, a)
+		if cut < 0 {
+			break
+		}
 	}
 	if len(aligns) == 0 {
 		return nil, false

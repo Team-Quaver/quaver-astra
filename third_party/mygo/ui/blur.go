@@ -19,8 +19,9 @@ func (p *Painter) paintBlur(id nodeID, x, y float32) bool {
 	st = p.copyLayer(st)
 	if !p.paintLayer(id, st, x, y) {
 		if own.blur <= 0 && !p.copying {
-			// Blurred no more: paintLayer had what painted into it paint
-			// anew, and the layer goes.
+			// Blurred no more: forget what painted into the layer (st.drawn
+			// may have been cleared while moving below), and the layer goes.
+			e.forgetPaint(id)
 			m.blur = nil
 		}
 		return false

@@ -215,3 +215,213 @@ func TestSkippedFrameWaitsForRefresh(t *testing.T) {
 		t.Fatal("woken twice")
 	}
 }
+
+func TestFrameCostAfterStall(t *testing.T) {
+	for _, hz := range []int{60, 144} {
+		p := time.Second / time.Duration(hz)
+		// Single main-thread stall during light work (< 45%).
+		c := frameCost{period: p}
+		c.sample(p/4, p/10)
+		c.sample(45*time.Millisecond, p/10)
+		if !c.fits() || c.estimate >= c.pacingThreshold() {
+			t.Fatalf("%d Hz: one stall changed how light frames are paced: est=%v", hz, c.estimate)
+		}
+		// Single main-thread stall during clock-paced medium work (45%..75%).
+		c = frameCost{period: p}
+		c.sample(p/2, p/10)
+		c.sample(45*time.Millisecond, p/10)
+		if !c.fits() {
+			t.Fatalf("%d Hz: one stall pushed fitting medium frames into Sync 1: est=%v", hz, c.estimate)
+		}
+		// GPU stall is still counted, but capped at one refresh so recovery is bounded.
+		c.sample(p/4, p/10)
+		c.sample(366*time.Millisecond, 5*p)
+		if c.estimate != p {
+			t.Fatalf("%d Hz: GPU cost after a stall = %v, want %v", hz, c.estimate, p)
+		}
+		// Consecutive main-thread stalls enter Sync 1 and recover within 6 light frames.
+		c = frameCost{period: p, estimate: p / 4}
+		c.sample(2*p+1, p/10)
+		c.sample(3*p, p/10)
+		if c.fits() || c.estimate != p {
+			t.Fatalf("%d Hz: consecutive stalls est=%v, want %v (!fits)", hz, c.estimate, p)
+		}
+		frames := 0
+		for ; !c.fits(); frames++ {
+			c.sample(p/4, p/10)
+		}
+		if frames != 6 {
+			t.Fatalf("%d Hz: recovered in %d frames after capped stall, want 6", hz, frames)
+		}
+	}
+}
+
+func TestFrameCostCountsFullSample(t *testing.T) {
+	const p = 10 * time.Millisecond
+	for _, c := range []frameCost{
+		{estimate: p / 4}, // Unknown display period.
+		{period: p},       // No prior measurement.
+		{period: p, estimate: p},
+	} {
+		c.sample(3*p, p/10)
+		if c.estimate != c.refreshPeriod() {
+			t.Fatalf("expected capped full sample %v, got %v", c.refreshPeriod(), c.estimate)
+		}
+	}
+	c := frameCost{period: p, estimate: p / 4}
+	c.sample(2*p, p/10)
+	if c.estimate != p {
+		t.Fatalf("expected capped sample at two-refresh boundary %v, got %v", p, c.estimate)
+	}
+}
+
+// TestNextFrameStart uses synthetic times, including delayed wakes and a rest.
+func TestNextFrameStart(t *testing.T) {
+	base := time.Unix(1, 0)
+	for _, hz := range []int{60, 90, 120, 144, 240} {
+		p := time.Second / time.Duration(hz)
+		c := frameCost{period: p}
+		first := base.Add(p)
+		if got := c.nextStart(base); got != first {
+			t.Fatalf("%d Hz: first target %v", hz, got)
+		}
+		if got := c.nextStart(first.Add(p / 2)); got != first.Add(p) {
+			t.Fatalf("%d Hz: wake delay accumulated", hz)
+		}
+		for _, start := range []time.Time{base.Add(time.Second), base, first.Add(p/2 + 1)} {
+			if got := c.nextStart(start); got != start.Add(p) {
+				t.Fatalf("%d Hz: failed to restart at %v", hz, start)
+			}
+		}
+	}
+}
+
+func TestFramePacingRange(t *testing.T) {
+	const p = 10 * time.Millisecond
+	start := time.Unix(1, 0)
+	var r Renderer
+	r.cost.period = p
+	r.cost.estimate = p * 9 / 20
+	r.paceNext(start)
+	if !r.cost.deadline.IsZero() {
+		t.Fatal("timed a frame without a waitable swap chain")
+	}
+	r.lat.handle = 1 // No calls to DXGI: this renderer has no post function.
+	r.cost.period = 0
+	r.cost.estimate = minRefresh / 2
+	r.paceNext(start)
+	if !r.cost.deadline.IsZero() {
+		t.Fatal("timed a frame without a measured refresh period")
+	}
+	r.cost.period, r.cost.estimate = p, p*9/20
+	r.paceNext(start)
+	if r.cost.deadline != start.Add(p) {
+		t.Fatal("frame at lower bound did not use the clock")
+	}
+	r.paceNext(time.Time{})
+	if !r.cost.deadline.IsZero() {
+		t.Fatal("timed a frame without Ready")
+	}
+	r.paceNext(start)
+	r.cost.estimate--
+	r.paceNext(start)
+	if !r.cost.deadline.IsZero() {
+		t.Fatal("light frame kept the target")
+	}
+	r.cost.estimate = p * 3 / 4
+	if r.cost.fits() {
+		t.Fatal("heavy frame entered light path")
+	}
+	defer func(old func() time.Duration) { dwmPeriod = old }(dwmPeriod)
+	dwmPeriod = func() time.Duration { return p / 2 }
+	r.cost.nextStart(start)
+	r.cost.stalled = true
+	r.cost.readPeriod()
+	if !r.cost.deadline.IsZero() || r.cost.stalled {
+		t.Fatal("refresh rate changed without resetting pacing history")
+	}
+	r.cost.nextStart(start)
+	r.cost.stalled = true
+	r.cost.release()
+	if !r.cost.deadline.IsZero() || r.cost.stalled {
+		t.Fatal("release did not clear pacing history")
+	}
+}
+
+// TestFrameCostAfterFirstStall checks that sync-0 GPU timing (gpuAfterFirst),
+// single-stall filtering (sample), hysteresis (heavy), and refresh-rate
+// changes (setPeriod) work together without holding fitting frames in sync 1.
+func TestFrameCostAfterFirstStall(t *testing.T) {
+	const p = 10 * time.Millisecond
+	c := frameCost{period: p}
+	c.add(3 * time.Millisecond)
+
+	// Single main-thread stall on an afterFirst frame: main is ignored, only
+	// gpuAfterFirst counts, so fitting frames stay in the light path.
+	gpu := c.gpuAfterFirst(2*time.Millisecond, true)
+	c.sample(3*p, gpu)
+	if !c.fits() {
+		t.Fatal("single stall on afterFirst frame pushed fitting frames out of light path")
+	}
+
+	// Consecutive stall counts in full (capped at p) and marks heavy, and
+	// still recovers within six light frames as #4127 requires.
+	c.sample(3*p, gpu)
+	if c.fits() || !c.heavy {
+		t.Fatal("consecutive stall did not mark frameCost heavy")
+	}
+	frames := 0
+	for ; !c.fits(); frames++ {
+		if frames > 6 {
+			t.Fatal("did not recover within 6 light frames after bounded stall")
+		}
+		c.sample(2*time.Millisecond, time.Millisecond)
+	}
+	if frames != 6 {
+		t.Fatalf("recovered in %d light frames after bounded stall, want 6", frames)
+	}
+
+	// Moving to a slower refresh rate clears stale heavy state when the
+	// existing estimate fits comfortably under the new period.
+	c.add(8 * time.Millisecond)
+	if !c.heavy {
+		t.Fatal("8 ms of 10 ms did not mark heavy")
+	}
+	c.setPeriod(20 * time.Millisecond)
+	if c.heavy || !c.fits() {
+		t.Fatal("setPeriod to slower refresh kept stale heavy state")
+	}
+}
+
+// TestWaitRefreshUsesDisplayPeriod checks that waitRefresh (and SkipFrame)
+// paces at the display's measured refresh period rather than a fixed 60 Hz
+// interval, so high-refresh displays do not drop to 60 Hz or trigger afterRest
+// after a single unchanged frame.
+func TestWaitRefreshUsesDisplayPeriod(t *testing.T) {
+	defer func(f func(_, _ time.Duration)) { awaitRefresh = f }(awaitRefresh)
+	bounds := make(chan [2]time.Duration, 1)
+	awaitRefresh = func(least, most time.Duration) {
+		bounds <- [2]time.Duration{least, most}
+	}
+
+	posted := make(chan func(), 2)
+	var r Renderer
+	r.post = func(f func()) { posted <- f }
+	r.refreshedLater = func() { r.post(r.refreshed) }
+	r.awaitLater = r.refresher.await
+	defer r.refresher.stop()
+
+	for _, p := range []time.Duration{0, time.Second / 75, time.Second / 144} {
+		r.cost.period = p
+		want := p
+		if want == 0 {
+			want = minRefresh
+		}
+		r.SkipFrame()
+		got := wait.For(t, "the wait bounds", bounds)
+		wait.For(t, "the refresh callback", posted)()
+		if got != [2]time.Duration{want / 2, 4 * want} {
+			t.Fatalf("period %v: awaitRefresh bounds %v, want %v", p, got, [2]time.Duration{want / 2, 4 * want})
+		}
+	}
+}

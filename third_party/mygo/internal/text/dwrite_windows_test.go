@@ -50,9 +50,9 @@ func TestDWriteRegisterKeepsFontDataInPlace(t *testing.T) {
 		}
 		systems = append(systems, s)
 	}
-	fontData.mu.Lock()
-	pinned := fontData.pinned[&data[0]]
-	fontData.mu.Unlock()
+	pinnedFonts.mu.Lock()
+	pinned := pinnedFonts.pinned[&data[0]]
+	pinnedFonts.mu.Unlock()
 	if !pinned {
 		t.Error("the font's data is not pinned")
 	}

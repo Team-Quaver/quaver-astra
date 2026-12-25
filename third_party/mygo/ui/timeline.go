@@ -29,7 +29,9 @@ import (
 // While the desktop asks for less motion (Preferences.ReduceMotion), a
 // timeline that would play is at once where it would come to rest, unless
 // its NonMotion says it moves nothing; Seek still puts its playhead, as a
-// scrubber still moves.
+// scrubber still moves. One that repeats for ever, with no end to come to
+// rest at, holds at its end and plays on from where it was once the
+// desktop asks no more.
 type Timeline struct {
 	e    *engine
 	loop *FrameLoop
@@ -49,6 +51,9 @@ type Timeline struct {
 	// over says that less motion put it at once where it rests: at its
 	// start when atStart, else at its end.
 	over, atStart bool
+	// sought says that Seek put the playhead, which shows the end where
+	// the next play starts, until it plays forward.
+	sought bool
 	// head is where the playhead is, within the duration, which the
 	// tweens read; done says it rests at its end or start.
 	head *Signal[time.Duration]
@@ -94,7 +99,8 @@ func NewTimeline(o TimelineOptions) *Timeline {
 		panic("ui.NewTimeline called outside a window: make timelines while a view is made or while the window's handlers and effects run")
 	}
 	t := &Timeline{e: c.e, o: o, paused: o.Paused, head: NewSignal(time.Duration(0)).OwnedWrite(), done: NewSignal(false).OwnedWrite()}
-	t.loop = newFrameLoop(c.e, t.step)
+	t.loop = newRepeatLoop(c, t.step)
+	t.loop.repeats = o.Repeat == RepeatForever
 	reactive.OnCleanup(t.loop.dispose)
 	t.cue()
 	return t
@@ -168,16 +174,16 @@ func (t *Timeline) Playing() bool { return t.loop.Running() }
 // Play plays the timeline forward from where the playhead is, or from its
 // start when it rests at its end.
 func (t *Timeline) Play() {
-	if t.done.Peek() && !t.reverse {
+	if end, ok := t.end(); t.done.Peek() && !t.reverse || ok && t.raw >= t.o.Delay+end {
 		t.raw = 0
 	}
-	t.paused, t.reverse, t.over = false, false, false
+	t.paused, t.reverse, t.over, t.sought = false, false, false, false
 	t.cue()
 }
 
 // Restart plays the timeline from its start, Delay included.
 func (t *Timeline) Restart() {
-	t.raw, t.paused, t.reverse, t.over = 0, false, false, false
+	t.raw, t.paused, t.reverse, t.over, t.sought = 0, false, false, false, false
 	t.cue()
 }
 
@@ -204,7 +210,7 @@ func (t *Timeline) Pause() {
 // Seek puts the playhead at d from the timeline's start, and holds it
 // there, for a scrubber or a jump: Play or Reverse go on from there.
 func (t *Timeline) Seek(d time.Duration) {
-	t.raw, t.paused, t.over = t.o.Delay+max(d, 0), true, false
+	t.raw, t.paused, t.over, t.sought = t.o.Delay+max(d, 0), true, false, true
 	t.cue()
 }
 
@@ -245,6 +251,16 @@ func (t *Timeline) cue() {
 		t.head.Set(h)
 		t.done.Set(true)
 		t.loop.Stop()
+		if t.o.Repeat == RepeatForever && !t.atStart {
+			// Playing for ever, it has no end to rest at: it plays on from
+			// where it was once the desktop asks for less motion no more.
+			t.loop.hold(func() {
+				if t.over && !t.paused && !t.reverse {
+					t.over = false
+					t.cue()
+				}
+			})
+		}
 		return
 	}
 	t.atStart = false
@@ -259,6 +275,9 @@ func (t *Timeline) cue() {
 	t.raw = max(t.raw, 0)
 	raw := t.raw - t.o.Delay
 	h, _, done := playhead(raw, t.duration, t.o.Repeat, t.o.Alternate, t.o.RepeatDelay)
+	if t.sought && raw == t.duration {
+		h = t.duration
+	}
 	if t.duration <= 0 {
 		// A timeline whose tweens take no time is over once it played.
 		done = played

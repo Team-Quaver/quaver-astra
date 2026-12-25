@@ -457,3 +457,130 @@ func TestFlingIntoEndWithReduceMotion(t *testing.T) {
 		})
 	}
 }
+
+// OnScroll hears how far a finger pans what scrolls itself, and its
+// fling, as it hears a touchpad, whatever a wheel last turned.
+func TestTouchPansOnScroll(t *testing.T) {
+	var heard []ScrollEvent
+	tt := NewTester(func() {
+		Box().Style(style.Width(200), style.Height(200)).OnScroll(func(ev ScrollEvent) bool {
+			heard = append(heard, ev)
+			return true
+		})
+	}, 200, 200)
+	tt.Wheel(Point{20, 20}, 0, 40, false, 0)
+	heard = nil
+	tt.FingerDown(Point{100, 180})
+	for y := float32(160); y >= 60; y -= 20 {
+		tt.Advance(16 * time.Millisecond)
+		tt.FingerMove(Point{100, y})
+	}
+	var dy float32
+	for _, ev := range heard {
+		if !ev.Precise || ev.Momentum || ev.X != 100 || ev.Y != 180 {
+			t.Fatalf("a finger's scroll came as %+v", ev)
+		}
+		dy += ev.DY
+	}
+	// The first move only starts the pan, past the slop.
+	if dy != 100 {
+		t.Errorf("a finger going up 120 scrolled %v, want 100", dy)
+	}
+	heard = nil
+	tt.FingerUp(Point{100, 60})
+	for range 10 {
+		tt.Advance(16 * time.Millisecond)
+	}
+	dy = 0
+	for _, ev := range heard {
+		if !ev.Momentum {
+			t.Fatalf("a fling's scroll came as %+v", ev)
+		}
+		dy += ev.DY
+	}
+	if dy <= 0 {
+		t.Errorf("the fling scrolled %v, want on down", dy)
+	}
+}
+
+// An OnScroll container without OnPointer reports SurfaceScrollsAt, delays
+// presses on its children until pressDelay, and lets a crosswise OnPointer
+// child yield vertical drags; an element with both OnPointer and OnScroll
+// (without TextInputClient, as a zoomable canvas) still presses at once.
+func TestTouchOnScrollClaimsDragsAndDelaysPress(t *testing.T) {
+	t.Run("scroll container without OnPointer", func(t *testing.T) {
+		var scrolled float32
+		var pressed, clicked int
+		tt := NewTester(func() {
+			Box().Style(style.Width(200), style.Height(200)).OnScroll(func(ev ScrollEvent) bool {
+				scrolled += ev.DY
+				return true
+			}).Children(func() {
+				Box().Style(style.Width(200), style.Height(40)).OnPress(func(down bool) {
+					if down {
+						pressed++
+					}
+				}).OnClick(func() { clicked++ })
+				Box().Style(style.Width(200), style.Height(40)).OnPointer(func(PointerEvent) {})
+			})
+		}, 200, 200)
+		tt.Frame()
+
+		if !tt.SurfaceScrollsAt(Point{100, 20}, -20) {
+			t.Error("SurfaceScrollsAt over OnScroll container = false, want true")
+		}
+		// Touch down on child button and swipe immediately: press is delayed and canceled.
+		tt.FingerDown(Point{100, 20})
+		if pressed != 0 {
+			t.Errorf("button pressed immediately on FingerDown over OnScroll container (%d)", pressed)
+		}
+		for i := float32(1); i <= 6; i++ {
+			tt.Advance(16 * time.Millisecond)
+			tt.FingerMove(Point{100, 20 + i*15})
+		}
+		tt.FingerUp(Point{100, 110})
+		tt.Frame()
+		if pressed != 0 || clicked != 0 {
+			t.Errorf("swiping over button inside OnScroll pressed=%d clicked=%d, want 0, 0", pressed, clicked)
+		}
+		if scrolled == 0 {
+			t.Error("swiping over button inside OnScroll did not scroll")
+		}
+
+		// Vertical swipe starting on a wide (crosswise) OnPointer child still scrolls.
+		scrolled = 0
+		tt.FingerDown(Point{100, 60})
+		for i := float32(1); i <= 6; i++ {
+			tt.Advance(16 * time.Millisecond)
+			tt.FingerMove(Point{100, 60 + i*15})
+		}
+		tt.FingerUp(Point{100, 150})
+		tt.Frame()
+		if scrolled == 0 {
+			t.Error("vertical swipe on crosswise OnPointer child inside OnScroll did not scroll")
+		}
+	})
+
+	t.Run("canvas with OnPointer and OnScroll presses immediately", func(t *testing.T) {
+		var pressed int
+		tt := NewTester(func() {
+			Box().Style(style.Width(200), style.Height(100)).
+				OnPointer(func(ev PointerEvent) {
+					if ev.Kind == PointerPress {
+						pressed++
+					}
+				}).
+				OnScroll(func(ScrollEvent) bool { return true })
+		}, 200, 100)
+		tt.Frame()
+
+		if tt.SurfaceScrollsAt(Point{100, 50}, -20) {
+			t.Error("wide OnPointer+OnScroll element claimed vertical drag")
+		}
+		tt.FingerDown(Point{100, 50})
+		if pressed != 1 {
+			t.Errorf("OnPointer+OnScroll element did not press immediately (pressed=%d)", pressed)
+		}
+		tt.FingerUp(Point{100, 50})
+	})
+}

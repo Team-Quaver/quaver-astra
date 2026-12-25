@@ -28,6 +28,7 @@ func (b *Backend) NewTabs(tabs []platform.Tab, h platform.TabsHandler) (platform
 		b.unshow(w)
 		b.shown = append(b.shown, w)
 		b.call(&wire.AddTab{ID: t.id, Window: w.id, Title: tab.Title, Symbol: tab.Symbol, Icon: tab.Icon}, nil)
+		w.place()
 	}
 	// The first tab is in front.
 	first := tabs[0].Window.(*window)
@@ -84,6 +85,7 @@ func (b *Backend) PushWindow(parent, child platform.Window, animated bool) {
 	b.unshow(c)
 	b.shown = append(b.shown, c)
 	b.call(&wire.PushWindow{Parent: p.id, Child: c.id, Title: c.title, Animated: animated, HideTabs: c.opts.HideTabsWhenPushed}, nil)
+	c.place()
 	b.refocus(old)
 }
 
@@ -106,6 +108,7 @@ func (b *Backend) PresentSheet(parent, child platform.Window, opts platform.Shee
 		CornerRadius: opts.CornerRadius, UndimmedUpTo: opts.UndimmedUpTo,
 		Animated: animated,
 	}, nil)
+	c.place()
 	b.refocus(old)
 }
 

@@ -172,6 +172,10 @@ and paints it and its ancestors. The inspector's own work is left out.
   as the component is made and never again: the issue says where. Read it
   in a function given to the element, or with `Peek` or `ui.Untrack` on
   purpose. Windows with developer tools log each place once.
+- A signal read or written on a goroutine: signals belong to the main
+  thread, and the app may panic later, in code that did nothing wrong. The
+  issue says where. Read it before the goroutine starts, and write it in
+  `Context.Post`. Windows with developer tools log each place once.
 - A `ui.Watch` or `ui.Effect` whose first run read no signal depends on
   nothing, and never runs again: the issue says where it was made. It is
   what a compute returning on a plain Go value before reading a signal

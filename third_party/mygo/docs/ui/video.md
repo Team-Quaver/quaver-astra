@@ -20,6 +20,10 @@ A player comes from one of two places:
   GIFs and PNGs on every system, without sound, as backgrounds that should
   never depend on the system; a `ui.VideoDecoder` of your own plays another
   format.
+- An engine of your own: `ui.NewEngineVideoPlayer` takes a
+  `ui.VideoEngine`, a player that decodes, plays its sound and keeps its
+  clock itself, as a plugin's libmpv or FFmpeg player does (see
+  [Engines](#engines)).
 
 ```go
 import (
@@ -193,7 +197,7 @@ not import it link none of it.
 | -------- | ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | macOS    | AVFoundation (`AVPlayer`), decoding with VideoToolbox          | `CVPixelBuffer`s in NV12 backed by IOSurfaces, which Metal wraps as textures: no copy                                  |
 | Windows  | Media Foundation (`IMFMediaEngine`), decoding with DXVA        | textures in BGRA the engine converts into on its own Direct3D device and shares with the window's: a copy on the GPU   |
-| Linux    | GStreamer 1.x (`playbin`), decoding with VA-API where installed | NV12 planes, 1.5 bytes a pixel, which OpenGL uploads as they are and the shader converts                               |
+| Linux    | GStreamer 1.x (`playbin`), decoding with VA-API where installed | DMA-BUFs in NV12 from a decoder on the GPU (GStreamer 1.24 and later), which Vulkan imports: no copy; otherwise NV12 planes, 1.5 bytes a pixel, which the renderer uploads as they are and the shader converts |
 | Browsers | the video element                                             | the element, which WebGL uploads GPU to GPU                                                                            |
 
 `video.Open` opens a file, `video.OpenURL` a `file:`, `http:` or `https:`
@@ -300,6 +304,106 @@ It returns 0 in browsers, for a decoder's video, and once the player is
 closed. The object is borrowed: `Close` releases it. Route and observe the
 video with it, but play, pause and seek with the `VideoPlayer`, which
 keeps its own state. Call it on the main thread.
+
+## Engines
+
+`ui.VideoPlayer` shows the pictures of a `ui.VideoEngine`: a player that
+decodes, plays the sound and keeps the clock, and hands each picture where
+its decoder left it, on the GPU or in planes. Package `ui/video` makes the
+system's engines; a plugin's own player of a format MyGo does not ship
+implements one, and then shows through `ui.Video` with all a system
+video's behavior: it starts paused until a `Video` shows it, holds still
+out of sight or while the desktop asks for less motion, wakes the window as
+each picture comes due, and runs in a `Tester`.
+
+Implement `ui.VideoEngine` for a player that keeps its own clock and sound
+and hands pictures where its decoder left them. Implement `ui.VideoDecoder`
+for frames of premultiplied RGBA on the CPU, timed by `ui`, as a GIF's or a
+pure-Go decoder's: they have no sound of their own.
+
+```go
+type mpvPlayer struct {
+	// The libmpv handle, its wake function, and the picture of the frame
+	// it returns last.
+}
+
+var _ ui.VideoEngine = (*mpvPlayer)(nil)
+
+// In the view:
+ui.Video(ui.NewEngineVideoPlayer(&mpvPlayer{})).Fit(ui.Contain)
+```
+
+The methods run on the main thread, one at a time, except `Close`, which
+may run from any goroutine once nothing else is:
+
+- **Paused until shown.** An engine starts paused, and the player calls
+  `Play` only once a `Video` shows it, unless the app paused it. It calls
+  `Pause` again while a muted video is out of sight or less motion holds it
+  still, and `Play` when that ends. An engine does not play by itself.
+- **Wake.** `SetWake`'s function may be called from any goroutine when the
+  window should build a frame: the first picture came, the state changed, a
+  seek landed. The first picture needs its wake even where `Frame` is what
+  takes it, since only a frame of the window calls `Frame` (#1830). A
+  change `Frame` itself makes needs none: the player reads the state again
+  after it. A nil function stops it.
+- **Frame.** Its time is when the frame being built shows, on the monotonic
+  clock. Return the picture due then, `changed` true only for another
+  picture than last time (the renderers' partial redraws leave an unchanged
+  one alone), and `ok` false until there is a first picture.
+- **Interval.** How long a picture shows at the video's nominal rate at rate
+  1, for the window to ask for the next one; 0 for an engine that wakes the
+  window as each picture comes due.
+- **State.** `ui.VideoLoading` until the first picture and the size are
+  known, then `ui.VideoReady`; `ui.VideoBuffering` while a stream waits for
+  data; `ui.VideoEnded` past the end unless looping. `ui.VideoFailed` stays
+  failed, with its error, and `Play` and `SetRate` do not restart it.
+- **Size and Duration.** The size is 0×0 until known. The duration is 0
+  until known, and for a live stream.
+
+### Pictures
+
+Package `ui/video` makes the pictures an engine returns, and each comes
+with the CPU path a `Bitmap` asks for: premultiplied RGBA for the CPU
+renderer, a GPU renderer that lost its textures, the smaller levels of a
+scaled-down bitmap, and captures.
+
+| Constructor | Platform | |
+| --- | --- | --- |
+| `PictureNV12(y, uv []byte, yStride, uvStride, w, h int, m ui.YUVMatrix)` | any | planes in memory, as GStreamer and hardware decoders leave them |
+| `PictureBGRA(pix []byte, stride, w, h int)` | any | BGRA in memory, as a decoder on the CPU gives them |
+| `PicturePixelBuffer(buf uintptr)` | macOS, iOS | a `CVPixelBuffer` in NV12 or BGRA on an IOSurface, which Metal draws without a copy |
+| `PictureD3D11(t *SharedTexture, w, h int, rgba func(dst []byte) []byte)` | Windows | a texture in BGRA that its producer shares with the window's Direct3D 11 renderer, by `ShareTexture(handle)` |
+
+Who keeps each picture's memory alive:
+
+- **Slices in memory** are borrowed. The engine keeps them alive and
+  unchanged from the `Frame` call that returns the picture until `Frame`
+  returns another, or the engine closes, as converting them to RGBA may run
+  at any moment then, on the main thread: decode the next picture into
+  other memory, as GStreamer's engine does with its ring.
+- **A `CVPixelBuffer` is retained**, so the engine may release its own
+  reference right away. The picture's is released once no renderer draws
+  the surface any more.
+- **A shared texture is borrowed for the engine's life.** `ShareTexture`
+  gives it an id unique among all the textures the app's producers ever
+  share, which renderers open it once by, since a handle's number may name
+  another texture once closed. The texture and its handle stay valid until
+  the engine closes. The engine holds the keyed mutex on key 0 only while it
+  writes a picture, never across a decode: the renderer waits at most 100 ms
+  for it and gives up on the picture for that frame.
+
+`PicturePixelBuffer` binds CoreVideo alone, not AVFoundation, and
+`PictureD3D11` reads the texture back through the function its caller
+gives, since only the producer's device reads it: with nil the picture
+shows on the GPU alone, and the CPU renderer, captures and smaller levels
+get no pixels.
+
+### Adding to it later
+
+Once public, the 15 methods are fixed: a new one would break every engine a
+plugin implements. New capabilities come as optional interfaces the player
+type-asserts, such as tracks to choose from or a sound clock to report to.
+Sound stays the engine's own business until then.
 
 ## Reading frames
 

@@ -204,7 +204,7 @@ Android 16, as iOS does without an exception in `infoPlist`.
 `android.cleartextLocalhost` allows it to `localhost`, `127.0.0.1` and `::1`
 only, for a server of the app's own on the loopback, as a sidecar's; every
 other host stays https only. For what the app's Go code serves, a
-[`Protocol.Handle`](../frontend.md#custom-protocols) is the better route: same origin, no
+[`protocol.Handle`](../frontend.md#custom-protocols) is the better route: same origin, no
 port. `mygo dev -platform android` builds always allow the loopback and the
 dev server's host, and release builds don't unless the app asks.
 
@@ -232,6 +232,45 @@ later, for an app whose first screen shows its own logo.
 
 **Background modes**: `ios.backgroundModes` are the app's
 `UIBackgroundModes`, with those its plugins ask for.
+
+## Background audio and lock-screen controls
+
+Import `github.com/egoist/mygo/plugins/backgroundaudio` to opt an app into
+background playback and system media controls. The plugin adds iOS's audio
+background mode and media frameworks. On Android it adds a media playback
+foreground service and its required permissions.
+
+With an `*audio.Player`, connect the player once and publish the current track
+when playback starts:
+
+```go
+release := mygo.NowPlaying.Control(player)
+off := backgroundaudio.OnEvent(func(e backgroundaudio.Event) {
+    switch e.Kind {
+    case backgroundaudio.Interrupted, backgroundaudio.FocusLost,
+        backgroundaudio.FocusLostTransient, backgroundaudio.OutputRemoved:
+        player.Pause()
+        mygo.NowPlaying.Sync()
+    }
+})
+player.Play()
+mygo.NowPlaying.Set(mygo.NowPlayingInfo{
+    Title: "Spring", Artist: "Vivaldi", Artwork: coverPNG,
+})
+```
+
+`Control` handles play, pause, stop and seek. Register `OnCommand` and include
+`MediaNext` or `MediaPrevious` in `NowPlayingInfo.Commands` for a queue. Call
+`Sync` after playback changes made by the app. `OnEvent` reports interruptions,
+audio focus changes and output changes. The app decides whether an interrupted
+player should resume. Call `NowPlaying.Clear`, `off` and `release` when the
+player is done.
+
+The `examples/background-audio` app demonstrates the complete flow. Run
+`mygo dev -platform android examples/background-audio` on a connected phone,
+tap **Play tone**, then switch apps or lock the screen. The notification and
+lock-screen controls should follow the player. The same example runs on an iOS
+device with `mygo dev -platform ios examples/background-audio`.
 
 ## Executables
 

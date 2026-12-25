@@ -219,3 +219,96 @@ func TestUnchangedFramesDrawNothing(t *testing.T) {
 		})
 	}
 }
+
+// TestPartialDisabledAtRuntimeKeepsUnchanged checks that setting
+// MYGO_PARTIAL=0 after package init (as on Android after syncEnviron or in
+// main, #4426) disables partial redraws on a new Renderer while keeping
+// Unchanged active: alternating buffers without preservation match whole
+// renders byte-for-byte, and identical frames still draw nothing.
+func TestPartialDisabledAtRuntimeKeepsUnchanged(t *testing.T) {
+	t.Setenv("MYGO_PARTIAL", "0")
+	for _, api := range apis {
+		t.Run(api.name, func(t *testing.T) {
+			read := offscreen(t, api.es, 160, 120)
+			// Two alternating backbuffers (unpreserved swapchain, as on Adreno
+			// 730 in #4426) and a third framebuffer for the reference render.
+			var fbs [3]uint32
+			var texs [3]uint32
+			glGenFramebuffers(3, &fbs[0])
+			for i := range 3 {
+				texs[i] = newTexture(glRGBA8, glRGBA, 160, 120, nil, 0)
+				glBindFramebuffer(glFramebuffer, fbs[i])
+				glFramebufferTexture2D(glFramebuffer, glColorAttachment0, glTexture2D, texs[i], 0)
+				glClearColor(0, 0, 0, 1)
+				glClear(glColorBufferBit)
+			}
+			defer func() {
+				glDeleteFramebuffers(3, &fbs[0])
+				glDeleteTextures(3, &texs[0])
+			}()
+
+			r, err := New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Release()
+			r.Partial = true
+			r.Unchanged = true
+
+			whole, err := New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer whole.Release()
+
+			bgColors := []scene.Color{
+				{R: 198, G: 40, B: 40, A: 255},
+				{R: 46, G: 125, B: 50, A: 255},
+				{R: 21, G: 101, B: 192, A: 255},
+				{R: 249, G: 168, B: 37, A: 255},
+			}
+			s := &scene.Scene{
+				Width:  160,
+				Height: 120,
+				Ops: []scene.Op{
+					{Kind: scene.OpFill, Rect: scene.Rect{X: 0, Y: 0, W: 160, H: 120}, Color: bgColors[0]},
+					{Kind: scene.OpFill, Rect: scene.Rect{X: 60, Y: 40, W: 40, H: 40}, Color: scene.Color{R: 255, G: 255, B: 255, A: 255}},
+				},
+			}
+
+			var shown []byte
+			buf := 0
+			unchangedSkipped := 0
+			for step := range 12 {
+				unchanged := step == 3 || step == 7
+				if !unchanged {
+					s.Ops[0].Color = bgColors[step/4%len(bgColors)]
+					s.Ops[1].Color = scene.Color{R: uint8(40 + step*15), G: uint8(200 - step*10), B: 255, A: 255}
+				}
+				glBindFramebuffer(glFramebuffer, fbs[buf])
+				if err := r.Render(s); err != nil {
+					t.Fatal(err)
+				}
+				if r.Drew() {
+					shown = read()
+					buf = 1 - buf
+				} else {
+					unchangedSkipped++
+				}
+				if unchanged && r.Drew() {
+					t.Fatalf("step %d: unchanged frame redrew with MYGO_PARTIAL=0 and Unchanged=true", step)
+				}
+				glBindFramebuffer(glFramebuffer, fbs[2])
+				if err := whole.Render(s); err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(shown, read()) {
+					t.Fatalf("step %d: displayed buffer differs from whole render (stale unpreserved buffer)", step)
+				}
+			}
+			if unchangedSkipped != 2 {
+				t.Fatalf("unchangedSkipped = %d, want 2", unchangedSkipped)
+			}
+		})
+	}
+}

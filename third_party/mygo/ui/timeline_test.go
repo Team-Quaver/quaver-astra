@@ -206,6 +206,50 @@ func TestTimelineSeekHoldsThePlayhead(t *testing.T) {
 	closeFloat(t, x.Peek(), 50)
 }
 
+// A seek to the end shows the end, also of a timeline that repeats, whose
+// next play starts at that time; Play and Reverse go on from there.
+func TestTimelineSeekToTheEnd(t *testing.T) {
+	for _, o := range []TimelineOptions{
+		{Repeat: 1},
+		{Repeat: RepeatForever},
+		{Repeat: RepeatForever, Delay: 50 * time.Millisecond},
+		{Repeat: 1, Alternate: true},
+		{Repeat: 1, RepeatDelay: 100 * time.Millisecond},
+	} {
+		var x *Memo[float32]
+		tt, tl := timelineTester(o, func(tl *Timeline) {
+			x = tl.Tween(linearTween(0, 100, 400*time.Millisecond))
+		})
+		tl.SeekProgress(1)
+		tl.Pause()
+		tt.Frame()
+		if x.Peek() != 100 || tl.Progress() != 1 || tl.Settled() {
+			t.Errorf("%+v sought to its end: %v, progress %v, settled %v; want 100, 1, false", o, x.Peek(), tl.Progress(), tl.Settled())
+		}
+		tl.Reverse()
+		closeFloat(t, x.Peek(), 100)
+		advance(tt, 100*time.Millisecond)
+		closeFloat(t, x.Peek(), 75)
+		if o.Alternate || o.RepeatDelay != 0 {
+			continue
+		}
+		tl.Seek(tl.Duration())
+		tl.Play()
+		advance(tt, 100*time.Millisecond)
+		closeFloat(t, x.Peek(), 25)
+	}
+	// Play plays again from the end, also one that played back before.
+	var x *Memo[float32]
+	tt, tl := timelineTester(TimelineOptions{}, func(tl *Timeline) {
+		x = tl.Tween(linearTween(0, 100, 400*time.Millisecond))
+	})
+	tl.Reverse()
+	tl.Seek(tl.Duration())
+	tl.Play()
+	advance(tt, 100*time.Millisecond)
+	closeFloat(t, x.Peek(), 25)
+}
+
 func TestTimelineReverse(t *testing.T) {
 	var x *Memo[float32]
 	tt, tl := timelineTester(TimelineOptions{}, func(tl *Timeline) {

@@ -21,11 +21,13 @@ import (
 
 const nativeBuildUsage = `Usage: mygo native build [flags] [dir]
 
-Builds the native libraries that the packages in dir (default ".") name
-in their mygo-plugin.json from their sources (a Rust crate with cargo, a
-Zig package with zig build) for every platform, and writes the published
-builds into mygo-plugin.json: their names, SHA-256 and URLs under the
-library's release. The files to publish go into .mygo/native/release of
+Builds the native modules in dir (default "."), each in the language of
+each platform, and the native libraries that the packages in dir name in
+their mygo-plugin.json, from their sources (a Swift package with swift
+build, a Rust crate with cargo, a Zig package with zig build) for every
+platform, and writes the published builds into mygo-plugin.json: their
+names, SHA-256 and URLs under the library's release. The files to
+publish go into .mygo/native/release of
 the module, named after their SHA-256 so that a release never replaces a
 file that published versions point at; -upload publishes them as the
 assets of a GitHub release, before writing mygo-plugin.json.
@@ -33,7 +35,11 @@ assets of a GitHub release, before writing mygo-plugin.json.
 Platforms that do not build here are reported, and left as they are in
 mygo-plugin.json: Rust libraries for macOS build on a Mac only, so build
 them there with -target darwin-arm64,darwin-amd64, and the others
-elsewhere; each run adds its platforms to the manifest.
+elsewhere; each run adds its platforms to the manifest. Swift builds on
+a Mac, one library for both of its architectures (darwin-universal),
+which needs Xcode: the Command Line Tools build this Mac's alone, with
+-target host. MYGO_SWIFT_FLAGS adds flags to swift build, as
+--disable-sandbox where SwiftPM runs inside another sandbox.
 
 Each file records the hash of the sources it was built from: platforms
 whose files were built from the sources as they are are skipped (-force
@@ -42,7 +48,7 @@ building the library, which they do once its sources changed.
 
 mygo dev and mygo build build the libraries of the app's own packages
 themselves; apps that use a package from the module cache download its
-published builds instead, so they need neither Rust nor Zig.
+published builds instead, so they need none of these tools.
 
 With -target host, it builds this machine's library only, for go run and
 go test, which find it in .mygo/native/<goos>-<goarch> of the module, and

@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/i18n"
+	"github.com/egoist/mygo/internal/civil"
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/style"
 )
@@ -106,7 +107,7 @@ func TimeInput(tm *Signal[time.Time]) Element {
 	set := func(h, m int) {
 		t := tm.Peek()
 		y, mo, d := t.Date()
-		next := time.Date(y, mo, d, h, m, t.Second(), t.Nanosecond(), t.Location())
+		next := civil.Time(y, mo, d, h, m, t.Second(), t.Nanosecond(), t.Location())
 		if !next.Equal(t) {
 			tm.Set(next)
 			e.userChanged(group.id)

@@ -93,3 +93,75 @@ func TestTextAreaLinesRevealsInScrollView(t *testing.T) {
 		t.Errorf("the app's text scrolled the view: the text at %v, was %v", r, start)
 	}
 }
+
+// A text area past its most lines scrolls itself to its caret: text that
+// takes it past them at once, and the caret going back to its start, leave
+// the scroll view around it showing the area, scrolled only as far as the
+// area takes, not to where the caret would be in its text unscrolled.
+func TestTextAreaLinesPastTheirMostScrollTheViewToTheArea(t *testing.T) {
+	for _, top := range []float32{150, 250, 1000} {
+		draft := NewSignal("")
+		sc := NewScrollState()
+		tt := NewTester(func() {
+			ScrollView().TrackScroll(sc).Style(style.Height(300)).Children(func() {
+				Column().Children(func() {
+					Box().Style(style.Height(top), style.NoShrink(true))
+					TextArea(draft).Lines(2, 5).Label("Message").Style(style.NoShrink(true)).Focus()
+					Box().Style(style.Height(2000), style.NoShrink(true))
+				})
+			})
+		}, 400, 300)
+		tt.Frame()
+		// The caret shows in the area and in the view; the padding under
+		// it may not.
+		check := func(what string, most float32) {
+			t.Helper()
+			r := box(t, tt, "Message")
+			if c, ok := tt.TextCaret(); !ok || c.Y < max(r.Y, 0) || c.Y+c.H > min(r.Y+r.H, 300) || sc.Y() > most+0.5 {
+				t.Errorf("an area at %v, %s: the caret at %v (%v), the area at %v, the view scrolled to %v; want the caret in the area "+
+					"and in view, the view at most at %v", top, what, c, ok, r, sc.Y(), most)
+			}
+		}
+		tt.Type(strings.Repeat("a line\n", 60) + "last")
+		tt.Frame()
+		end := box(t, tt, "Message")
+		check("61 lines typed at once", max(0, top+end.H-300))
+		tt.Key(Ctrl, KeyHome) // the start of the text, on every platform
+		tt.Frame()
+		check("then the caret at its start", float32(math.Inf(1)))
+		// Its last 20 DIPs at the view's top: the caret going to the end
+		// shows in its text's box, not in the padding under it.
+		sc.ScrollTo(0, top+end.H-20)
+		tt.Frame()
+		tt.Key(Ctrl, KeyEnd)
+		tt.Frame()
+		if c, _ := tt.TextCaret(); c.Y < 0 || c.Y+c.H > 300 {
+			t.Errorf("an area at %v showing its last 20 DIPs, then the caret at its end: the caret at %v; want it in the view", top, c)
+		}
+	}
+}
+
+// So it does sideways: a text area that does not wrap scrolls itself to its
+// caret, and a line typed at once past its width leaves the scroll view
+// around it showing the area.
+func TestTextAreaLinesPastTheirWidthScrollTheViewToTheArea(t *testing.T) {
+	draft := NewSignal("")
+	sc := NewScrollState()
+	tt := NewTester(func() {
+		ScrollView().TrackScroll(sc).Style(style.Width(300), style.Height(200), style.Overflow(style.ScrollX)).Children(func() {
+			Row().Children(func() {
+				Box().Style(style.Width(600), style.NoShrink(true))
+				TextArea(draft).Lines(1, 3).Label("Message").Style(style.Width(200), style.NoShrink(true), style.NoWrap(true)).Focus()
+				Box().Style(style.Width(3000), style.NoShrink(true))
+			})
+		})
+	}, 400, 300)
+	tt.Frame()
+	tt.Type(strings.Repeat("word ", 120))
+	tt.Frame()
+	r := box(t, tt, "Message")
+	if c, ok := tt.TextCaret(); !ok || c.X < max(r.X, 0) || c.X > min(r.X+r.W, 300) || sc.X() > 600+200-300+0.5 {
+		t.Errorf("a line typed at once past the area's width: the caret at %v (%v), the area at %v, the view scrolled to %v; want the "+
+			"caret in the area and in view, the view at most at its end", c, ok, r, sc.X())
+	}
+}

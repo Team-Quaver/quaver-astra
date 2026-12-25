@@ -20,10 +20,15 @@ describe("ipcURL", () => {
 
 /** A fetch whose requests the test settles one by one. */
 function fakeFetch() {
-  const requests: { url: string; body: string; settle: (ok: boolean) => void }[] = [];
+  const requests: { url: string; body: string; keepalive: boolean; settle: (ok: boolean) => void }[] = [];
   const doFetch = (url: string, init: RequestInit) =>
     new Promise<unknown>((resolve, reject) => {
-      requests.push({ url, body: String(init.body), settle: (ok) => (ok ? resolve(undefined) : reject(new TypeError("blocked"))) });
+      requests.push({
+        url,
+        body: String(init.body),
+        keepalive: init.keepalive === true,
+        settle: (ok) => (ok ? resolve(undefined) : reject(new TypeError("blocked"))),
+      });
     });
   return { requests, doFetch };
 }
@@ -91,5 +96,44 @@ describe("fetchTransport", () => {
     t.post("d");
     t.post("e");
     expect(requests.map((r) => r.body)).toEqual(["a", "b", "c", "d"]);
+    // WebKit takes only requests with keepalive from a page being left.
+    expect(requests.map((r) => r.keepalive)).toEqual([false, true, true, false]);
+  });
+
+  test("what a page being left posts beyond the 64 KB of keepalive falls back", () => {
+    const { requests, doFetch } = fakeFetch();
+    const fallback: string[] = [];
+    const t = fetchTransport("u", (m) => fallback.push(m), doFetch);
+    t.hide();
+    const half = "é".repeat(16 << 10); // 32 KB in UTF-8
+    t.post(half);
+    t.post(half + "!");
+    t.post(half);
+    expect(requests.map((r) => r.body)).toEqual([half, half]);
+    expect(fallback).toEqual([half + "!"]);
+    t.show();
+    t.hide();
+    t.post(half);
+    expect(requests.length).toBe(3);
+    expect(fallback.length).toBe(1);
+  });
+
+  test("posts with the browser's fetch, whatever the page puts in its place", () => {
+    const { requests, doFetch } = fakeFetch();
+    const own = globalThis.fetch;
+    let wrapped = 0;
+    try {
+      globalThis.fetch = doFetch as typeof fetch;
+      const t = fetchTransport("u", () => {});
+      globalThis.fetch = (() => {
+        wrapped++;
+        return new Promise(() => {});
+      }) as unknown as typeof fetch;
+      t.post("a");
+    } finally {
+      globalThis.fetch = own;
+    }
+    expect(requests.map((r) => r.body)).toEqual(["a"]);
+    expect(wrapped).toBe(0);
   });
 });

@@ -99,3 +99,69 @@ func TestTextAreaNoWrapScrollbarDrag(t *testing.T) {
 		t.Errorf("dragging the thumb selected %d-%d, focused %v", a, b, tt.e.focused)
 	}
 }
+
+// TestTextAreaScrollbarsHidden hides a text area's bars, both or one, as
+// a scroll container's: it paints none, a press where one was goes to the
+// text, and the wheel still scrolls it. Shown again, they are back.
+func TestTextAreaScrollbarsHidden(t *testing.T) {
+	line := strings.Repeat("a long line ", 20) + "\n"
+	value := NewSignal(strings.Repeat(line, 60))
+	visible, horizontal, vertical := NewSignal(true), NewSignal(true), NewSignal(true)
+	thumb := style.RGB(240, 20, 30)
+	tt := NewTester(func() {
+		th := *LightTheme()
+		th.Scrollbar = thumb
+		Current().SetTheme(&th)
+		area := TextArea(value).Label("area").Style(style.Width(300), style.Height(200), style.NoWrap(true))
+		Effect(func() { area.Scrollbars(visible.Get()) })
+		Effect(func() { area.ScrollbarAxes(horizontal.Get(), vertical.Get()) })
+	}, 400, 300)
+	defer tt.Close()
+	ed := editOf(t, tt, "area")
+	r := box(t, tt, "area")
+	g := ed.ownBarGeometry(r)
+	if !g.vertical || !g.horizontal {
+		t.Fatalf("the bars are %+v", g)
+	}
+	v := Point{g.v.X + g.v.W/2, g.v.Y + g.v.H/2}
+	h := Point{g.h.X + g.h.W/2, g.h.Y + g.h.H/2}
+	for _, c := range []struct {
+		name                          string
+		visible, horizontal, vertical bool
+	}{
+		{"shown", true, true, true},
+		{"hidden", false, true, true},
+		{"no horizontal", true, false, true},
+		{"no vertical", true, true, false},
+		{"shown again", true, true, true},
+	} {
+		visible.Set(c.visible)
+		horizontal.Set(c.horizontal)
+		vertical.Set(c.vertical)
+		tt.Frame()
+		img := tt.Image()
+		for _, b := range []struct {
+			name string
+			at   Point
+			want bool
+		}{{"vertical", v, c.visible && c.vertical}, {"horizontal", h, c.visible && c.horizontal}} {
+			px := img.RGBAAt(int(b.at.X), int(b.at.Y))
+			if got := px.R == thumb.R && px.G == thumb.G && px.B == thumb.B; got != b.want {
+				t.Errorf("%s: the %s bar paints: %v, want %v", c.name, b.name, got, b.want)
+			}
+			tt.MoveTo(b.at)
+			tt.PressButton(b.at, 0, 1)
+			if got := tt.e.barDrag.id == ed.id; got != b.want {
+				t.Errorf("%s: a press on the %s bar drags it: %v, want %v", c.name, b.name, got, b.want)
+			}
+			tt.ReleaseButton(b.at, 0)
+		}
+	}
+	visible.Set(false)
+	tt.Frame()
+	was := ed.scrollY
+	tt.Scroll(Point{r.X + 50, r.Y + 50}, 0, 100)
+	if ed.scrollY <= was {
+		t.Errorf("with its bars hidden the wheel scrolled from %v to %v", was, ed.scrollY)
+	}
+}

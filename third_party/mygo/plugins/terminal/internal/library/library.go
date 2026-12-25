@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -68,12 +69,27 @@ func Find(manifest []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if runtime.GOOS == "android" {
+		// On Android, native libraries are packaged into jniLibs/<abi>/ and
+		// resolved directly by soname through the dynamic linker.
+		return f.Name, nil
+	}
 	var dirs []string
 	if dir, err := mygo.App.Path(mygo.PathResources); err == nil {
 		dirs = append(dirs, dir)
 	}
 	if exe, err := os.Executable(); err == nil {
-		dirs = append(dirs, filepath.Dir(exe))
+		exeDir := filepath.Dir(exe)
+		if runtime.GOOS == "ios" {
+			// App Store builds ship dynamic libraries wrapped as .framework
+			// bundles inside Frameworks/ (e.g. Frameworks/libghostty-vt.framework/libghostty-vt).
+			stem := strings.TrimSuffix(f.Name, ".dylib")
+			fwBin := filepath.Join(exeDir, "Frameworks", stem+".framework", stem)
+			if _, err := os.Stat(fwBin); err == nil {
+				return fwBin, nil
+			}
+		}
+		dirs = append(dirs, exeDir)
 	}
 	cached, err := cachePath(f)
 	if err == nil {

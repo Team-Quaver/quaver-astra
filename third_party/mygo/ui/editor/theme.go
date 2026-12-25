@@ -1,6 +1,8 @@
 package editor
 
 import (
+	"math"
+
 	"github.com/egoist/mygo/internal/gamut"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -11,7 +13,14 @@ import (
 // its Theme.
 type Theme struct {
 	Background style.Color
-	Text       style.Color
+	// Transparent leaves Background unpainted, so that what the app draws
+	// behind the editor shows through: a picture, an animation, the
+	// window's material. Background is then the color to expect there, which
+	// the tints of a diff's lines are made for: they show as they do over
+	// it, and let through what differs from it. What covers scrolled text,
+	// as the pinned scope headers, stays filled with Background.
+	Transparent bool
+	Text        style.Color
 	// LineNumber colors the numbers of the gutter, ActiveLineNumber those
 	// of the lines with a caret.
 	LineNumber       style.Color
@@ -51,7 +60,8 @@ type Theme struct {
 	ActiveIndentGuide style.Color
 	WrapGuide         style.Color
 	Whitespace        style.Color
-	// Error, Warning, Info and Hint color diagnostics of each severity.
+	// Error, Warning, Info and Hint color diagnostics of each severity;
+	// Warning boxes invisible characters too (State.NoInvisibleCharacters).
 	Error, Warning, Info, Hint style.Color
 	// Added, Deleted and Modified are the colors of changes, which tint
 	// the lines of diffs, their gutters and the words changed in them.
@@ -243,6 +253,45 @@ func mixLab(a, b style.Color, t float32) style.Color {
 	return style.RGBA(enc(r), enc(g), enc(bb), (float32(a.A)*(1-t)+float32(b.A)*t)/255)
 }
 
+// baseBackground returns Background, or white when it is clear, as the
+// background diff tints and separators mix against.
+func (ct *Theme) baseBackground() style.Color {
+	if ct.Background.A == 0 {
+		return style.RGB(255, 255, 255)
+	}
+	return ct.Background
+}
+
+// tint returns c, an opaque color to fill a part of the background with, as
+// the editor paints it: when Transparent, the least opaque color that is c
+// over Background.
+func (ct *Theme) tint(c style.Color) style.Color {
+	bg := ct.baseBackground()
+	if !ct.Transparent || bg.A < 255 || c.A < 255 {
+		return c
+	}
+	var a float32
+	from, to := [3]uint8{bg.R, bg.G, bg.B}, [3]uint8{c.R, c.G, c.B}
+	for i := range from {
+		// The share of the way to black or white that the channel goes.
+		b, d := float32(from[i]), float32(to[i])-float32(from[i])
+		if d > 0 {
+			a = max(a, d/(255-b))
+		} else if d < 0 {
+			a = max(a, -d/b)
+		}
+	}
+	if a == 0 {
+		return style.Transparent
+	}
+	a = min(float32(math.Ceil(float64(a*255)))/255, 1)
+	at := func(i int) uint8 {
+		b := float32(from[i])
+		return uint8(max(0, min(b+(float32(to[i])-b)/a, 255)) + 0.5)
+	}
+	return style.RGBA(at(0), at(1), at(2), a)
+}
+
 // diffColors are the tints of changes over a background.
 type diffColors struct {
 	addedLine, deletedLine     style.Color // the background of changed lines
@@ -256,13 +305,10 @@ func (ct *Theme) diff(dark bool) diffColors {
 	if dark {
 		line, gutter, word = 0.2, 0.15, 0.2
 	}
-	bg := ct.Background
-	if bg.A == 0 {
-		bg = style.RGB(255, 255, 255)
-	}
+	bg := ct.baseBackground()
 	return diffColors{
-		addedLine: mixLab(bg, ct.Added, line), deletedLine: mixLab(bg, ct.Deleted, line),
-		addedGutter: mixLab(bg, ct.Added, gutter), deletedGutter: mixLab(bg, ct.Deleted, gutter),
+		addedLine: ct.tint(mixLab(bg, ct.Added, line)), deletedLine: ct.tint(mixLab(bg, ct.Deleted, line)),
+		addedGutter: ct.tint(mixLab(bg, ct.Added, gutter)), deletedGutter: ct.tint(mixLab(bg, ct.Deleted, gutter)),
 		addedWord: ct.Added.Alpha(word), deletedWord: ct.Deleted.Alpha(word),
 		added: ct.Added, deleted: ct.Deleted, modified: ct.Modified,
 	}

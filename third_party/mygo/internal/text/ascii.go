@@ -58,6 +58,10 @@ type asciiFont struct {
 	pairs          [asciiCount]*[asciiCount]numberPair
 	lines, checked uint64
 	disagreed      bool
+	// spaceApart tells that the system draws a space ending a text as a run
+	// of its own (DirectWrite does), so a pair ending with a space is shaped
+	// before a character to be one run.
+	spaceApart bool
 }
 
 func mayBeASCII(text []rune, style Style, spans []Span, rtl bool) bool {
@@ -162,7 +166,17 @@ func (f *asciiFont) pair(a, b uint8, style Style, shape shapeOne) *numberPair {
 	if !first.usable || !second.usable {
 		return p
 	}
-	run := oneRun(shape([]rune{rune(asciiFirst + a), rune(asciiFirst + b)}, style))
+	var run *shapedRun
+	if b == 0 && f.spaceApart {
+		// DirectWrite draws a space ending a text as a run of its own, so
+		// the pair is not one run. Shape it before a character, where it
+		// is part of the run, and read the first two glyphs.
+		if r := oneRun(shape([]rune{rune(asciiFirst + a), asciiFirst, '0'}, style)); r != nil && len(r.glyphs) == 3 {
+			run = &shapedRun{glyphs: r.glyphs[:2]}
+		}
+	} else {
+		run = oneRun(shape([]rune{rune(asciiFirst + a), rune(asciiFirst + b)}, style))
+	}
 	if run == nil || len(run.glyphs) != 2 {
 		return p
 	}

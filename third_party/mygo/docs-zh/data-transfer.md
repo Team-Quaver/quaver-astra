@@ -23,6 +23,39 @@ row.DragData(data) // the same model, with an independent provider cache
 
 `Bytes` 会复制传入的内容。`Data.Items` 和格式列表返回独立的切片，读取操作返回独立的字节数据。空字节数据也是有效值。`Text`、`HTML`、`PNG`、`URIList` 和 `FileList` 是常见表示形式的名称。`TextData`、`URLData` 和 `FileData` 用于构造常见的待传输数据。文件以绝对路径表示，并编码为经过转义的文件 URL；`Data.Files` 只接受本地路径，忽略指向远程主机的 URL 和非文件 URL。不会读取文件，也不会删除文件。每个路径使用一个项（`FileData` 会自动这样做）。
 
+## 拖到 Finder 或资源管理器
+
+从原生 UI 窗口拖出需要下载或生成的文件时，按住鼠标主键，等指针移动超过拖动阈值后调用 `mygo.StartFileDrag`。
+
+```go
+func dragDownload(win *mygo.Window, name string, size int64) (context.CancelFunc, error) {
+    ctx, cancel := context.WithCancel(context.Background())
+    err := mygo.StartFileDrag(ctx, win, []transfer.FilePromise{
+        {Name: name, Size: size, Write: download},
+    }, mygo.FileDragOptions{OnRelease: cancel})
+    if err != nil {
+        cancel()
+        return nil, err
+    }
+    return cancel, nil
+}
+```
+
+macOS 的 Finder 和 Windows 的资源管理器可以接收一个或多个普通文件，操作为复制。其他平台可以用 `errors.Is(err, errors.ErrUnsupported)` 判断是否需要显示下载按钮。
+
+悬停或在放下前取消时不会调用 `Write`。接收方请求文件内容时，MyGo 才会在后台调用 `Write`。不同文件可以并发写入。
+
+`mygo.FileDragOptions` 提供两个回调。
+
+- 在 `Done` 中更新拖拽界面。手势成功结束后，接收方仍可能首次请求文件。下载错误应在 `Write` 中处理。资源管理器在放下过程中读取文件，因此 Windows 上的 `Done` 通常在下载完成后才执行，在此之前不能开始新的拖拽，目标文件夹窗口也可能一直等待。
+- 在 `OnRelease` 中释放整批文件共用的资源。它在 `Done` 返回后于主线程执行一次。此时不会再启动写入，所有已启动的 `Write` 都已返回。接收方可能跳过部分文件，也可能重复请求同一文件。这个通知只报告源端工作结束，目标端是否保存成功由接收方决定。
+
+如果启动时直接返回错误，两个回调都不会执行。示例在启动出错时和 `OnRelease` 中调用 `cancel`。将返回的 `cancel` 保存在下载任务中，放下后也能用它提前取消整批下载。`win.CancelDataDrag()` 只取消当前手势及其写入。
+
+`download` 的签名为 `func(context.Context, io.Writer) error`。将收到的 context 传给网络请求。如果读取可能阻塞，请在取消时中断读取，例如关闭该任务独占的连接。应用正常退出时，MyGo 会取消未完成的写入并等待清理部分写入的文件。如果下载函数在退出时仍然阻塞，`OnRelease` 可能来不及执行。
+
+在 macOS 上，MyGo 会先将下载内容暂存在目标卷中。exFAT 等不支持硬链接的卷在最后复制时可能需要额外容纳一份文件的空间。若此时复制失败或被取消，目标目录中可能留下不完整的文件。为避免误删用户刚保存的同名文件，MyGo 只清理自己的暂存文件。
+
 ## 剪贴板格式发现与读取
 
 `Clipboard.Formats` 返回可移植的名称，而不请求表示形式。`transfer.PreferredFormat` 和 `Offer.Preferred` 按接收方的偏好顺序协商。较旧的 `AvailableFormats` 保留各平台的惯例：macOS 上是原生 UTI，Linux 上是 GTK 目标，Windows 上是规范名称（现在也包括自定义格式和文件列表）。
@@ -93,6 +126,6 @@ Windows 使用 `AddClipboardFormatListener`；Linux 使用 GTK 的 `owner-change
 | Linux | GtkClipboard 选择目标、共享的拖放格式映射、get/clear 回调、所有者变更跟踪；GTK 剪贴板管理器存储 | 在拥有它的 MyGo 进程内，所有项都保留。原生选择会合并文本和 URI/文件列表；自定义格式使用第一个匹配的项。HTML 以 `text/html` 提供。持久化取决于桌面的剪贴板管理器。 |
 | Windows | 与拖放所用相同的延迟渲染 IDataObject，配合 OleSetClipboard/OleFlushClipboard；加锁的 Win32 读取 | 在拥有它的进程内，执行 `Flush` 之前所有项都保留。原生读取会合并文本/URI/文件列表，并使用第一个自定义项。Unicode 文本、CF_HTML、PNG/DIB、CF_HDROP、URL 和注册的 MIME 格式可与系统应用互操作。可选的私有长度提示在 HGLOBAL 持久化后保留 MyGo 的空/二进制载荷；实际的原生格式仍是未包装的字节。 |
 
-来自其他应用的剪贴板表示形式每个限制为 64 MiB。没有字节长度约定的其他 Windows HGLOBAL 自定义数据可能包含分配器填充；与这类源互操作时，请使用自带长度的编码。虚拟文件和延迟提供文件内容不在当前模型的范围内。`Drag(value)` 使用的 Go 值是进程本地的；它们的临时拖放注册表令牌会被剪贴板写入拒绝，也会从剪贴板发现中省略。
+来自其他应用的剪贴板表示形式每个限制为 64 MiB。没有字节长度约定的其他 Windows HGLOBAL 自定义数据可能包含分配器填充；与这类源互操作时，请使用自带长度的编码。按需生成文件的功能只用于拖放。`Drag(value)` 使用的 Go 值是进程本地的；它们的临时拖放注册表令牌会被剪贴板写入拒绝，也会从剪贴板发现中省略。
 
 [剪贴板示例](../examples/clipboard)把一条笔记作为文本、HTML 和惰性 JSON 复制并拖放，显示提供方调用/释放的计数，粘贴文件列表，并执行 `Flush` 写出剪贴板数据。

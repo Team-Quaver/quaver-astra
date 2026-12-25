@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -296,5 +297,85 @@ func TestThemedDimsWithoutTheWindow(t *testing.T) {
 	b := inside.Bounds()
 	if got, want := themePixel(tt, b.X+10, b.Y+10), light.Resolve(light.InactiveAccent); got != want {
 		t.Errorf("inactive, the scope's accent paints %v, want %v", got, want)
+	}
+}
+
+// TestWidgetsFollowTheFontSize checks that the widgets sized by the
+// theme's font size follow it as the texts around them do: as the app
+// sets another theme, the desktop another text size, or a Themed another
+// theme. They are then as big as ones made at that size, and those in a
+// Themed keep to its theme as the window's changes.
+func TestWidgetsFollowTheFontSize(t *testing.T) {
+	sized := func(size float32) *Theme {
+		th := *LightTheme()
+		th.FontSize = size
+		return &th
+	}
+	type look struct {
+		window, themed *Theme
+		prefs          Preferences
+	}
+	names := []string{"spin", "Ada Love", "AL", "stars", "42", "Section", "2"}
+	view := func(looks ...look) []Rect {
+		l := looks[0]
+		window, themed, shown := NewSignal(l.window), NewSignal(l.themed), NewSignal(false)
+		widgets := func() {
+			Spinner().Label("spin")
+			Avatar("Ada Love", nil)
+			Rating(NewSignal(2), 5).Label("stars")
+			Badge("42")
+			SidebarSection("Section", nil, func() {})
+			by := NewSignalFunc([]SortOrder{{Column: "A"}, {Column: "B"}}, slices.Equal[[]SortOrder])
+			cols := []TableColumn{{Title: "A", Width: 80, Sortable: true}, {Title: "B", Width: 80, Sortable: true}}
+			Table([]int{1}, func(i int) int { return i }, cols, func(int, int) { Text("cell") }).
+				SortBy(by).Style(style.Width(200), style.Height(100))
+		}
+		tt := NewTester(func() {
+			c := Current()
+			Effect(func() { c.SetTheme(window.Get()) })
+			Show(shown, func() {
+				if l.themed != nil {
+					Themed(themed).Style(style.Align(style.Start)).Children(widgets)
+				} else {
+					Column().Style(style.Align(style.Start)).Children(widgets)
+				}
+			})
+		}, 600, 900)
+		defer tt.Close()
+		for i, l := range looks {
+			window.Set(l.window)
+			themed.Set(l.themed)
+			tt.SetPreferences(l.prefs)
+			shown.Set(true)
+			tt.Frame()
+			if i == 0 && len(looks) > 1 {
+				tt.Image()
+			}
+		}
+		var rects []Rect
+		for _, n := range names {
+			r, ok := tt.Find(n)
+			if !ok {
+				t.Fatalf("no %q in %q", n, tt.Texts())
+			}
+			rects = append(rects, r)
+		}
+		return rects
+	}
+	for _, c := range []struct {
+		name     string
+		from, to look
+	}{
+		{"the app's theme", look{window: sized(13)}, look{window: sized(26)}},
+		{"the desktop's text size", look{}, look{prefs: Preferences{TextScale: 2}}},
+		{"a Themed's theme", look{window: sized(13), themed: sized(13)}, look{window: sized(13), themed: sized(26)}},
+		{"the window's theme around a Themed", look{window: sized(13), themed: sized(20)}, look{window: sized(26), themed: sized(20)}},
+	} {
+		got, want := view(c.from, c.to), view(c.to)
+		for i, n := range names {
+			if got[i] != want[i] {
+				t.Errorf("%s: %q is at %v, want %v as when made so", c.name, n, got[i], want[i])
+			}
+		}
 	}
 }

@@ -17,9 +17,11 @@ ui.Combobox(font, fonts).Label("Font").Style(s.Width(240))
 ```
 
 `options` is a `[]string`, or a function, `*ui.Signal[[]string]` or
-`*ui.Memo[[]string]` giving one, read as the options open or filter. The
-field keeps the keyboard focus while the user types and chooses, and
-updates if the app sets `selected` to another value.
+`*ui.Memo[[]string]` giving one, read as the options open or filter.
+Long option lists (more than 50 options) virtualize their popup rows
+automatically, making only the options in view. The field keeps the
+keyboard focus while the user types and chooses, and updates if the app
+sets `selected` to another value.
 
 `ui.Combobox` returns a `*ui.TextInputElement`, so `Placeholder`,
 `ReadOnly`, `OnSubmit`, `Disabled`, `Label` and `Style` work on it as on a
@@ -80,7 +82,25 @@ cb.Popup(func(panel ui.Element) {
 ```
 
 `Open`, `SetOpen`, `Close`, `Filtering` and `Highlighted` read and
-change its state. Other widgets that keep the focus in a field while
+change its state. For long option lists, use `cb.Items(options, row)` in
+`Popup` or `Inline` instead of `ui.For` + `cb.Item`: only the options in
+view are made, while keyboard navigation, `Empty`, `Highlighted` and
+`ActiveDescendant` work across all options. Leave `s.Overflow(s.Scroll)`
+off the panel when using `Items`, as the option list scrolls itself:
+
+```go
+cb.Popup(func(panel ui.Element) {
+	panel.Style(panelStyle, s.MaxHeight(280))
+	matches := func() []string { return match(fonts, cb.Filter()) }
+	cb.Items(matches, func(f string, item ui.Element) {
+		item.Style(optionStyle).OnClick(func() { app.font.Set(f) }).
+			Children(func() { ui.Text(f) })
+	}).RowHeight(28)
+	cb.Empty(func() { ui.Text("No fonts match") })
+})
+```
+
+Other widgets that keep the focus in a field while
 the user moves among options, as a command palette, tell assistive
 technology the option highlighted with `Element.ActiveDescendant`.
 

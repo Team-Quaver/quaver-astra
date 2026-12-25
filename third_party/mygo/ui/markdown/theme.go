@@ -36,6 +36,8 @@ type Theme struct {
 	// LinkWeight is the smallest weight of link text, so links stand out
 	// among prose without lifting strong text down to it: 0 for no floor.
 	LinkWeight style.Weight
+	// LinkUnderline underlines links even when the pointer is away.
+	LinkUnderline bool
 
 	// Code colors code spans, with CodeBackground behind them; CodeSize is
 	// the size of code blocks in ems: 0.875. InlineCodeSize is that of code
@@ -47,8 +49,14 @@ type Theme struct {
 	// and the text beside it on its line, in ems: 0.125, as CSS's
 	// text-autospace puts between ideographs and Latin letters, and
 	// negative for none, where the background reaches over what is
-	// beside it. A line starting or ending with code has none there.
+	// beside it. A line starting or ending with code has none there, nor
+	// has code beside a space, Latin punctuation, or the blank half of
+	// full-width punctuation's cell (as after "、" or before "（"), which
+	// is room of their own; only its background's reach keeps it off them.
 	InlineCodeMargin float32
+	// InlineCodePadding is the room inside the background at each end
+	// of inline code, in ems. Zero keeps the background hugging the glyphs.
+	InlineCodePadding float32
 
 	// BlockSpacing is the space between blocks, in ems: 0.75. ItemSpacing
 	// is that between the items of a tight list: 0.25.

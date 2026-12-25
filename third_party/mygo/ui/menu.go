@@ -634,7 +634,7 @@ func (el Element) menuTriggerWith(build func(m *Menu), drawn, button bool, open 
 	}
 	el.OnKey(func(k KeyEvent) bool {
 		switch {
-		case k.Mods != 0:
+		case k.Mods != 0 || e.clicksInside(id, k):
 			return false
 		case k.Key == KeyEnter || k.Key == KeySpace || k.Key == KeyDown:
 			t.toggle(true)
@@ -827,14 +827,22 @@ func (t *menuTrigger) close() {
 	}
 }
 
-// menuStyle is the look of a menu drawn in the window, menuRowStyle of
-// its items, and menuHiStyle of the item highlighted.
-func menuStyle() style.Attr {
+// menuPanelStyle is the look of a menu's panel without scrolling of its
+// own, for panels whose inner list scrolls (virtualized select/combobox
+// popups). menuStyle adds Overflow Scroll for panels whose rows are all
+// direct children.
+func menuPanelStyle() style.Attr {
 	return style.Of(
-		style.Padding(4), themedRadius(8), style.MinWidth(160), style.Overflow(style.Scroll),
+		style.Padding(4), themedRadius(8), style.MinWidth(160),
 		style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border),
 		style.Shadow(style.BoxShadow{Y: 6, Blur: 20, Color: style.RGBA(0, 0, 0, 0.16)}),
 	)
+}
+
+// menuStyle is the look of a menu drawn in the window, menuRowStyle of
+// its items, and menuHiStyle of the item highlighted.
+func menuStyle() style.Attr {
+	return style.Of(menuPanelStyle(), style.Overflow(style.Scroll))
 }
 
 // menuRowStyle is the look of a menu's item. One that cannot be chosen
@@ -906,6 +914,10 @@ type drawnMenu struct {
 	last      Point
 	aimed     int
 	aimCancel func()
+	// rest is where the pointer was as the menu opened, updated or a key
+	// last moved the highlight, which it takes back once it moves from
+	// there, rather than as the menu scrolls or changes under it.
+	rest stillPointer
 }
 
 // menuAimGrace is how long the pointer heading for a submenu across the
@@ -925,6 +937,7 @@ func (dm *drawnMenu) show(keys bool) {
 	}
 	dm.l.dismiss = dm.close
 	dm.aimed = -1
+	dm.rest.hold(c.e.pointer)
 	c.pushLayer(&dm.l, func(panel Element) {
 		dm.panel = panel
 		dm.build()
@@ -951,7 +964,7 @@ func (dm *drawnMenu) build() {
 	panel.Role(RoleMenu).Focusable()
 	if name := dm.name; name != "" {
 		// A submenu is named by its item.
-		panel.Access(func(n *platform.AccessNode) {
+		panel.access(func(n *platform.AccessNode) {
 			if n.Label == "" {
 				n.Label = name
 			}
@@ -959,7 +972,7 @@ func (dm *drawnMenu) build() {
 	} else if t := dm.trigger; t != 0 {
 		// A menu button's menu is named by the button.
 		e, gen := dm.c.e, dm.c.e.n(t).gen
-		panel.Access(func(n *platform.AccessNode) {
+		panel.access(func(n *platform.AccessNode) {
 			if n.Label == "" && e.n(t).gen == gen {
 				n.Label = e.accessName(t)
 			}
@@ -1001,6 +1014,7 @@ func (dm *drawnMenu) setMenu(m *Menu, hi int) {
 	}
 	dm.tell(dm.hi.Peek(), false)
 	dm.m = m
+	dm.rest.hold(dm.c.e.pointer)
 	dm.hi.Set(hi)
 	dm.tell(hi, true)
 	dm.buildRows(0)
@@ -1062,6 +1076,9 @@ func (dm *drawnMenu) update(m *Menu) {
 	}
 	if to != hi {
 		dm.tell(hi, false)
+	}
+	if k < len(old.items) || k < len(m.items) {
+		dm.rest.hold(e.pointer)
 	}
 	dm.removeRows(k)
 	dm.m = m
@@ -1172,7 +1189,7 @@ func (dm *drawnMenu) rowIn(i int, it *MenuItem) nodeID {
 		// one that cannot be chosen too, to say why.
 		row.Tooltip(it.tooltip)
 		if desc != it.tooltip {
-			row.Access(func(n *platform.AccessNode) { n.Description = desc })
+			row.access(func(n *platform.AccessNode) { n.Description = desc })
 		}
 	} else {
 		x.desc = desc
@@ -1227,7 +1244,7 @@ func (dm *drawnMenu) rowIn(i int, it *MenuItem) nodeID {
 		return mutedStyle()
 	}
 	row.OnHover(func(in bool) {
-		if in {
+		if in && dm.rest.moved(c.e.pointer) {
 			dm.pointerAt(i)
 		}
 	})
@@ -1425,6 +1442,7 @@ func (dm *drawnMenu) setHi(i int, keys bool) {
 	// is its ring.
 	e.setFocus(dm.rows[i], keys)
 	if keys {
+		dm.rest.hold(e.pointer)
 		e.reveal(dm.rows[i])
 	}
 }

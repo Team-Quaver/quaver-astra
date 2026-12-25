@@ -3,7 +3,10 @@ package text
 import (
 	"encoding/binary"
 	"math/rand/v2"
+	"slices"
 	"testing"
+
+	"golang.org/x/image/font/gofont/gomono"
 )
 
 // sfntOf builds a font file of tables, by tag, sorted as given.
@@ -168,5 +171,111 @@ func TestFaceDescriptorsMalformed(t *testing.T) {
 			b[r.IntN(len(b))] = byte(r.Uint32())
 		}
 		faceDescriptorsOf(b)
+	}
+}
+
+// nameSpec is a record of a name table: a name, its ID, and the platform
+// and encoding it is in.
+type nameSpec struct {
+	platform, encoding, id uint16
+	name                   string
+}
+
+// nameTableOf returns a name table (format 0) of records, in order.
+func nameTableOf(specs ...nameSpec) []byte {
+	be := binary.BigEndian
+	var storage []byte
+	var offsets []int
+	for _, sp := range specs {
+		offsets = append(offsets, len(storage))
+		if sp.platform == 1 {
+			storage = append(storage, sp.name...)
+			continue
+		}
+		for _, r := range sp.name {
+			storage = be.AppendUint16(storage, uint16(r))
+		}
+	}
+	t := be.AppendUint16(nil, 0)
+	t = be.AppendUint16(t, uint16(len(specs)))
+	t = be.AppendUint16(t, uint16(6+12*len(specs)))
+	for i, sp := range specs {
+		n := len(sp.name)
+		if sp.platform != 1 {
+			n *= 2
+		}
+		t = be.AppendUint16(t, sp.platform)
+		t = be.AppendUint16(t, sp.encoding)
+		t = be.AppendUint16(t, 0x409) // English (United States)
+		t = be.AppendUint16(t, sp.id)
+		t = be.AppendUint16(t, uint16(n))
+		t = be.AppendUint16(t, uint16(offsets[i]))
+	}
+	return append(t, storage...)
+}
+
+// collectionOf joins fonts as a font collection holds them: a header, the
+// table directories of its faces, then their tables, all counted from the
+// collection's start.
+func collectionOf(fonts ...[]byte) []byte {
+	be := binary.BigEndian
+	start := 12 + 4*len(fonts)
+	counts := make([]int, len(fonts))
+	for i, f := range fonts {
+		counts[i] = int(be.Uint16(f[4:]))
+		start += 12 + 16*counts[i]
+	}
+	var dirs, data []byte
+	for _, f := range fonts {
+		dirs = append(dirs, f[:12]...)
+		for i := range int(be.Uint16(f[4:])) {
+			rec := slices.Clone(f[12+16*i : 28+16*i])
+			tab := f[int(be.Uint32(rec[8:])):][:int(be.Uint32(rec[12:]))]
+			be.PutUint32(rec[8:], uint32(start+len(data)))
+			dirs = append(dirs, rec...)
+			data = append(data, tab...)
+		}
+	}
+	out := be.AppendUint32(nil, 0x74746366) // ttcf
+	out = be.AppendUint32(out, 1)
+	out = be.AppendUint32(out, uint32(len(fonts)))
+	face := 12 + 4*len(fonts)
+	for _, n := range counts {
+		out = be.AppendUint32(out, uint32(face))
+		face += 12 + 16*n
+	}
+	return append(append(out, dirs...), data...)
+}
+
+// A font's family names are the typographic family, or the family, of each
+// of its faces, in every language: what a system's text stack finds faces
+// under, which a registration tells apart from the families of others.
+func TestFontFamilyNames(t *testing.T) {
+	name := func(specs ...nameSpec) []byte {
+		return sfntOf([]string{"name"}, map[string][]byte{"name": nameTableOf(specs...)})
+	}
+	for _, tc := range []struct {
+		name string
+		data []byte
+		want []string
+	}{
+		{"typographic", name(
+			nameSpec{3, 1, 1, "Test Family"},
+			nameSpec{3, 1, 16, "Test Family Typographic"},
+			nameSpec{3, 1, 2, "Regular"},
+		), []string{"Test Family", "Test Family Typographic"}},
+		{"macintosh", name(nameSpec{1, 0, 1, "Test Mac Family"}), []string{"Test Mac Family"}},
+		{"not UTF-16", name(nameSpec{3, 0, 1, "Test"}), []string{"Test"}},
+		{"no names", name(nameSpec{3, 1, 3, "1.000"}), nil},
+		{"no name table", sfntOf([]string{"head"}, map[string][]byte{"head": headOf(0)}), nil},
+		{"collection", collectionOf(name(nameSpec{3, 1, 1, "First Family"}), name(nameSpec{3, 1, 1, "Second Family"})),
+			[]string{"First Family", "Second Family"}},
+	} {
+		if got := fontFamilyNames(tc.data); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: fontFamilyNames = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	if got := fontFamilyNames(gomono.TTF); !slices.Contains(got, "Go Mono") {
+		t.Errorf("Go Mono's families = %q", got)
 	}
 }

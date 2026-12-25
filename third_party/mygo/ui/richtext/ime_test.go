@@ -524,3 +524,24 @@ func TestRichTextComposeDropped(t *testing.T) {
 		t.Fatalf("text %q", got)
 	}
 }
+
+// A keyboard that sets the selection it already has while composing, as
+// WeType's voice input does between its partial results on Android, keeps
+// the composition: the next result replaces it rather than following it.
+func TestSetSelectionKeepsComposition(t *testing.T) {
+	doc := NewDocument(NewText(""))
+	tt, _ := richTester(t, doc)
+	c := client(t, tt)
+	set := c.(platform.TextSelectionSetter)
+	for _, s := range []string{"语", "语音", "语音输入", "语音输入。"} {
+		n := len([]rune(s))
+		c.SetMarkedText(nil, s, platform.TextRange{Start: n, End: n})
+		set.SetTextSelection(c.Selection().Range)
+		tt.Frame()
+	}
+	c.ReplaceText(nil, "语音输入。")
+	tt.Frame()
+	if got := doc.Text().String(); got != "语音输入。" {
+		t.Fatalf("voice input left %q", got)
+	}
+}

@@ -97,6 +97,43 @@ func TestTrayRefused(t *testing.T) {
 	tr.Destroy()
 }
 
+// TestTrayNotificationIcon keeps a notification's temporary icon hidden on
+// Windows 11 23H2+ (where the XAML tray still shows its balloon) and visible
+// on earlier builds (where classic TrayNotify drops balloons for hidden
+// icons), both when adding the icon and when showing the balloon.
+func TestTrayNotificationIcon(t *testing.T) {
+	orig := windowsBuild
+	t.Cleanup(func() { windowsBuild = orig })
+	b := &Backend{}
+	for _, tc := range []struct {
+		name   string
+		build  uint32
+		hidden bool
+	}{
+		{"Windows 10", 19045, false},
+		{"Windows Server 2022", 20348, false},
+		{"Windows 11 21H2", 22000, false},
+		{"Windows 11 22H2 base", 22621, false},
+		{"Windows 11 23H2", 22631, true},
+		{"Windows 11 24H2", 26100, true},
+	} {
+		windowsBuild = func() uint32 { return tc.build }
+		for _, flags := range []uint32{0, nifInfo} {
+			d := (&tray{b: b, temporary: true}).data(flags)
+			if tc.hidden {
+				if d.Flags&nifState == 0 || d.State != nisHidden || d.StateMask != nisHidden {
+					t.Errorf("%s flags %#x: the temporary icon is not hidden", tc.name, flags)
+				}
+			} else if d.Flags&nifState != 0 || d.State != 0 || d.StateMask != 0 {
+				t.Errorf("%s flags %#x: the temporary icon sets visibility state (%#x/%#x/%#x)", tc.name, flags, d.Flags, d.State, d.StateMask)
+			}
+			if d := (&tray{b: b}).data(flags); d.Flags&nifState != 0 {
+				t.Errorf("%s flags %#x: a tray icon sets its visibility", tc.name, flags)
+			}
+		}
+	}
+}
+
 // TestTraysAppearanceTemporary turns the taskbar dark or light while a
 // notification's temporary icon shows: it has no handler to tell.
 func TestTraysAppearanceTemporary(t *testing.T) {

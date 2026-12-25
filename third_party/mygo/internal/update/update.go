@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -41,6 +42,9 @@ type Manifest struct {
 	// Signatures sign the archive's Statement too, with the post-quantum
 	// algorithms of updates.publicKeys (package pq).
 	Signatures []Signature `json:"signatures,omitempty"`
+	// AppImage is the app as an AppImage, on Linux, which an app running
+	// as one replaces itself with, when the release has one.
+	AppImage *Image `json:"appImage,omitempty"`
 	// Deltas update earlier versions with smaller downloads (delta.go).
 	Deltas []Delta `json:"deltas,omitempty"`
 	// Previous are the archives of the versions before, newest first,
@@ -75,6 +79,17 @@ type Archive struct {
 type Signature struct {
 	Algorithm string `json:"algorithm"`
 	Signature string `json:"signature"`
+}
+
+// Image is a file that replaces the app whole, as an AppImage does: its
+// URL, its size in bytes and its signatures, as the manifest's archive
+// has them.
+type Image struct {
+	URL        string      `json:"url"`
+	Size       int64       `json:"size"`
+	Signature  string      `json:"signature"`
+	Signature2 string      `json:"signature2,omitempty"`
+	Signatures []Signature `json:"signatures,omitempty"`
 }
 
 // MissingSignature returns the first algorithm of keys, the post-quantum
@@ -156,7 +171,7 @@ type File struct {
 	// App is the identifier of the app (mygo.config.ts' identifier): a
 	// developer may sign the updates of several apps with one key.
 	App string
-	// Kind is "archive" or "delta".
+	// Kind is "archive", "delta" or "appimage".
 	Kind string
 	// Target is the platform of the app, as darwin-arm64 or
 	// darwin-universal, the name of its manifest has.
@@ -194,9 +209,28 @@ func VerifyFile(key ed25519.PublicKey, f File, digest []byte, signature string) 
 // versioning does: numbers numerically, a pre-release before its release.
 func Compare(a, b string) int { return version.Compare(a, b) }
 
+// archiveFileMode returns the permissions of a regular file in an archive or
+// delta: 0755 for the named executables, 0644 for other files built on
+// Windows (whose FileInfo carries 0666, which extracted files would keep),
+// and mode as on disk otherwise.
+func archiveFileMode(rel string, mode fs.FileMode, executables []string) fs.FileMode {
+	if len(executables) == 0 {
+		return mode
+	}
+	if slices.Contains(executables, rel) {
+		return 0o755
+	}
+	if runtime.GOOS == "windows" {
+		return 0o644
+	}
+	return mode
+}
+
 // WriteArchive writes the entries of dir (files, directories and symbolic
-// links, with their permissions) as a gzip compressed tar archive.
-func WriteArchive(w io.Writer, dir string, entries []string) error {
+// links, with their permissions) as a gzip compressed tar archive. The
+// names in executables are regular files that get mode 0755 whatever their
+// mode on disk: a build on Windows leaves no executable bit on its files.
+func WriteArchive(w io.Writer, dir string, entries []string, executables ...string) error {
 	gz, err := gzip.NewWriterLevel(w, gzip.BestCompression)
 	if err != nil {
 		return err
@@ -228,6 +262,16 @@ func WriteArchive(w io.Writer, dir string, entries []string) error {
 			hdr.Name = filepath.ToSlash(rel)
 			if d.IsDir() {
 				hdr.Name += "/"
+			}
+			if len(executables) > 0 {
+				switch {
+				case info.Mode().IsRegular():
+					if m := archiveFileMode(filepath.ToSlash(rel), info.Mode().Perm(), executables); m != info.Mode().Perm() {
+						hdr.Mode = int64(m)
+					}
+				case runtime.GOOS == "windows" && d.IsDir():
+					hdr.Mode = 0o755
+				}
 			}
 			hdr.Uid, hdr.Gid, hdr.Uname, hdr.Gname = 0, 0, "", ""
 			if err := tw.WriteHeader(hdr); err != nil {
@@ -323,8 +367,7 @@ func ExtractArchive(r io.Reader, dir string) error {
 				return err
 			}
 		case tar.TypeSymlink:
-			resolved := path.Join(path.Dir(name), hdr.Linkname)
-			if path.IsAbs(hdr.Linkname) || !fs.ValidPath(resolved) {
+			if !safeLinkTarget(name, hdr.Linkname) {
 				return fmt.Errorf("update archive link %q points outside the app", hdr.Name)
 			}
 			if err := root.MkdirAll(filepath.Dir(target), 0o755); err != nil {
@@ -337,4 +380,16 @@ func ExtractArchive(r io.Reader, dir string) error {
 			return fmt.Errorf("unsupported entry in update archive: %q", hdr.Name)
 		}
 	}
+}
+
+// safeLinkTarget reports whether a symlink at entryPath pointing to target
+// stays within the app directory on both Unix and Windows.
+func safeLinkTarget(entryPath, target string) bool {
+	if target == "" || strings.Contains(target, "\\") || path.IsAbs(target) {
+		return false
+	}
+	if len(target) >= 2 && target[1] == ':' && (target[0] >= 'a' && target[0] <= 'z' || target[0] >= 'A' && target[0] <= 'Z') {
+		return false
+	}
+	return fs.ValidPath(path.Join(path.Dir(entryPath), target))
 }

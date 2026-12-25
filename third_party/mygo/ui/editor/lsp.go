@@ -102,6 +102,9 @@ type Inlay struct {
 	// Ellipsis shortens trailing text to the room left on its last display
 	// row rather than wrapping it onto another row. Empty disables elision.
 	Ellipsis string
+	// Color paints the text instead of the muted default, as a diagnostic
+	// message shows in its severity's color. The zero color keeps the default.
+	Color style.Color
 }
 
 // completions is the list of completions the editor shows.
@@ -297,6 +300,7 @@ func fuzzyScore(text, query string) (int, bool) {
 // acceptCompletion inserts the completion chosen in place of the word
 // typed, at every caret.
 func (ed *editor) acceptCompletion() bool {
+	defer ed.naming("completion")()
 	cc := &ed.complete
 	if !cc.open() {
 		return false
@@ -430,6 +434,7 @@ func (ct *Theme) SeverityColor(s Severity) style.Color {
 
 // acceptSuggestion inserts the suggestion shown at the caret.
 func (ed *editor) acceptSuggestion() bool {
+	defer ed.naming("completion")()
 	for i, in := range ed.view.inlays {
 		if in.kind == 1 && len(ed.sels) == 1 && ed.sels[0].empty() && ed.sels[0].head == in.at {
 			text := ed.suggestion
@@ -480,9 +485,9 @@ func (v *view) keepInlays() []inlay {
 	return v.inlayScratch
 }
 
-// inlaysChanged forgets the widths of the lines whose inlays differ from
-// old's, both sorted by offset: an app may set the same inlays every
-// frame, which leaves the widths of lines out of view as they are.
+// inlaysChanged forgets the widths and wraps of the lines whose inlays
+// differ from old's, both sorted by offset: an app may set the same inlays
+// every frame, which leaves those of lines out of view as they are.
 func (v *view) inlaysChanged(old []inlay) {
 	a, b := old, v.inlays
 	for len(a) > 0 || len(b) > 0 {
@@ -501,8 +506,7 @@ func (v *view) inlaysChanged(old []inlay) {
 			j++
 		}
 		if !slices.Equal(a[:i], b[:j]) {
-			line := v.text.LineOf(at)
-			v.measured.forget(line, line)
+			v.forgetLines(at, at)
 		}
 		a, b = a[i:], b[j:]
 	}
@@ -517,7 +521,7 @@ func (ed *editor) setInlays(hints []Inlay) {
 		if h.Trailing {
 			kind = inlayTrailing
 		}
-		ed.view.inlays = append(ed.view.inlays, inlay{at: h.Offset, text: h.Text, kind: kind, suffix: h.Suffix, ellipsis: h.Ellipsis})
+		ed.view.inlays = append(ed.view.inlays, inlay{at: h.Offset, text: h.Text, kind: kind, suffix: h.Suffix, ellipsis: h.Ellipsis, color: h.Color})
 	}
 	sortInlays(ed.view.inlays)
 	ed.view.inlaysChanged(old)

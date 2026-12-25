@@ -46,7 +46,7 @@ type keyframe struct {
 func parseSheets(root *elem, rep *report) *sheet {
 	sh := &sheet{}
 	walk(root, func(e *elem) {
-		if t := e.attrs["type"]; e.name == "style" && (t == "" || t == "text/css") {
+		if t := e.attr("type"); e.name == "style" && (t == "" || t == "text/css") {
 			sh.parse(e.text, mediaAll, rep)
 		}
 	})
@@ -64,7 +64,7 @@ func cascade(root *elem, sh *sheet, dark bool, rep *report) {
 	// Rules are filed under the id, first class or type of the element
 	// they select, so that an element is matched against the rules it
 	// may match only.
-	byID, byClass, byTag := map[string][]int{}, map[string][]int{}, map[string][]int{}
+	var byID, byClass, byTag map[string][]int
 	var anyElem []int
 	for i := range sh.rules {
 		r := &sh.rules[i]
@@ -73,15 +73,25 @@ func cascade(root *elem, sh *sheet, dark bool, rep *report) {
 		}
 		switch s := r.sel.subject(); {
 		case s.id != "":
+			if byID == nil {
+				byID = map[string][]int{}
+			}
 			byID[s.id] = append(byID[s.id], i)
 		case len(s.classes) > 0:
+			if byClass == nil {
+				byClass = map[string][]int{}
+			}
 			byClass[s.classes[0]] = append(byClass[s.classes[0]], i)
 		case s.tag != "":
+			if byTag == nil {
+				byTag = map[string][]int{}
+			}
 			byTag[s.tag] = append(byTag[s.tag], i)
 		default:
 			anyElem = append(anyElem, i)
 		}
 	}
+	hasRules := len(anyElem) > 0 || len(byTag) > 0 || len(byID) > 0 || len(byClass) > 0
 	var kfByName map[string]*keyframe
 	for i := range sh.keyframes {
 		kf := &sh.keyframes[i]
@@ -106,43 +116,50 @@ func cascade(root *elem, sh *sheet, dark bool, rep *report) {
 		}
 		// Attributes, the marker shorthand before the properties it sets.
 		decls = decls[:0]
-		if v, ok := e.attrs["marker"]; ok {
+		if v, ok := e.lookupAttr("marker"); ok {
 			decls = append(decls, decl{"marker", strings.TrimSpace(v)})
 		}
-		for name, v := range e.attrs {
-			if properties[name] && name != "marker" {
-				decls = append(decls, decl{name, strings.TrimSpace(v)})
-			} else if unsupportedProps[name] {
-				reportProp(name, v, rep)
+		for _, a := range e.attrs {
+			if properties[a.name] && a.name != "marker" {
+				decls = append(decls, decl{a.name, strings.TrimSpace(a.value)})
+			} else if unsupportedProps[a.name] {
+				reportProp(a.name, a.value, rep)
 			}
 		}
-		matched = matched[:0]
-		match := func(candidates []int) {
-			for _, i := range candidates {
-				if sh.rules[i].sel.match(e) {
-					matched = append(matched, i)
+		if hasRules {
+			matched = matched[:0]
+			match := func(candidates []int) {
+				for _, i := range candidates {
+					if sh.rules[i].sel.match(e) {
+						matched = append(matched, i)
+					}
 				}
 			}
-		}
-		match(anyElem)
-		match(byTag[e.name])
-		if id := e.attrs["id"]; id != "" {
-			match(byID[id])
-		}
-		for c := range strings.FieldsSeq(e.attrs["class"]) {
-			match(byClass[c])
-		}
-		// By specificity, then in order.
-		slices.SortFunc(matched, func(a, b int) int {
-			if d := sh.rules[a].sel.spec - sh.rules[b].sel.spec; d != 0 {
-				return d
+			match(anyElem)
+			match(byTag[e.name])
+			if id := e.attr("id"); id != "" {
+				match(byID[id])
 			}
-			return a - b
-		})
-		for _, i := range slices.Compact(matched) {
-			decls = append(decls, sh.rules[i].decls...)
+			if cls := e.attr("class"); cls != "" {
+				for c := range strings.FieldsSeq(cls) {
+					match(byClass[c])
+				}
+			}
+			if len(matched) > 1 {
+				// By specificity, then in order.
+				slices.SortFunc(matched, func(a, b int) int {
+					if d := sh.rules[a].sel.spec - sh.rules[b].sel.spec; d != 0 {
+						return d
+					}
+					return a - b
+				})
+				matched = slices.Compact(matched)
+			}
+			for _, i := range matched {
+				decls = append(decls, sh.rules[i].decls...)
+			}
 		}
-		if s, ok := e.attrs["style"]; ok {
+		if s, ok := e.lookupAttr("style"); ok {
 			decls = append(decls, parseDecls(s, rep)...)
 		}
 		e.vars = customProps(e.vars, decls)
@@ -150,7 +167,7 @@ func cascade(root *elem, sh *sheet, dark bool, rep *report) {
 			decls = append(decls, kfDecls...)
 			e.vars = customProps(e.vars, decls)
 		}
-		for _, d := range decls {
+		for i, d := range decls {
 			if strings.HasPrefix(d.name, "--") || isAnimationProp(d.name) {
 				continue
 			}
@@ -161,6 +178,9 @@ func cascade(root *elem, sh *sheet, dark bool, rep *report) {
 					v = "unset"
 				}
 				d.value = strings.TrimSpace(v)
+			}
+			if e.props == nil {
+				e.props = make([]decl, 0, len(decls)-i)
 			}
 			e.props = append(e.props, d)
 		}
@@ -298,11 +318,11 @@ type selector struct {
 func (s *selector) subject() *compound { return &s.parts[len(s.parts)-1] }
 
 func (c *compound) match(e *elem) bool {
-	if c.tag != "" && c.tag != e.name || c.id != "" && e.attrs["id"] != c.id || c.root && e.parent != nil {
+	if c.tag != "" && c.tag != e.name || c.id != "" && e.attr("id") != c.id || c.root && e.parent != nil {
 		return false
 	}
 	if len(c.classes) > 0 {
-		have := strings.Fields(e.attrs["class"])
+		have := strings.Fields(e.attr("class"))
 		for _, cl := range c.classes {
 			if !slices.Contains(have, cl) {
 				return false
@@ -620,7 +640,7 @@ func parseDecls(s string, rep *report) []decl {
 		}
 		name = strings.TrimSpace(name)
 		value = strings.TrimSpace(value)
-		if i := strings.Index(strings.ToLower(value), "!important"); i >= 0 {
+		if i := indexImportant(value); i >= 0 {
 			value = strings.TrimSpace(value[:i])
 		}
 		if strings.HasPrefix(name, "--") {
@@ -639,6 +659,32 @@ func parseDecls(s string, rep *report) []decl {
 		}
 	}
 	return out
+}
+
+// indexImportant returns the byte offset of ASCII case-insensitive "!important"
+// in s without altering UTF-8 byte offsets.
+func indexImportant(s string) int {
+	const target = "!important"
+	for i := 0; i+len(target) <= len(s); i++ {
+		if s[i] != '!' {
+			continue
+		}
+		match := true
+		for j := 1; j < len(target); j++ {
+			c := s[i+j]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != target[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return i
+		}
+	}
+	return -1
 }
 
 // splitDecls splits declarations at the semicolons outside parentheses,

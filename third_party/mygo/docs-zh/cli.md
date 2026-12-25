@@ -19,13 +19,13 @@ bunx mygo doctor       # any command, in the project
 CLI 是一个 Go 程序，Go 也能直接运行它，无需安装：
 
 ```sh
-go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.14 init my-app
+go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.16 init my-app
 ```
 
 `go install` 会把 `mygo` 放进你的 `PATH`：
 
 ```sh
-go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.14
+go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.16
 ```
 
 无论用哪种方式，构建应用都需要 Go，因为应用由 Go 编译。
@@ -173,7 +173,7 @@ mygo i18n check [-generated] [dir]
 mygo native build [flags] [dir]
 ```
 
-构建 `dir` 中的[原生模块](native-modules.md)，每个模块用各平台对应的语言构建：模块有 Swift 实现时，在 macOS 上用 Swift，否则用 Rust，再不行用 Zig。也构建 `dir` 中的包在各自 `mygo-plugin.json` 中命名的库，用 swift、cargo 或 zig 从源代码为每个平台构建。要发布的文件写到该模块的 `.mygo/native/release`，以文件的 SHA-256 命名；它们的名称、URL 和 SHA-256 写入 `mygo-plugin.json`。Swift 在 Mac 上以通用架构构建，打包成 `.tar.gz`，内含它引入的框架（`darwin-universal`）。无法在这里构建的平台（在非 Mac 机器上构建 Rust 和 Swift 的 macOS 库）列在末尾，并保持原样。标志放在目录之前。`mygo dev` 和 `mygo build` 会自行构建应用自己的各个包中的模块和库；这个命令则把某个包的模块和库发布给其他人的应用，以及没有这些语言工具的机器。
+构建 `dir` 中的[原生模块](native-modules.md)，每个模块用各平台对应的语言构建：模块有 Swift 实现时，在 macOS 上用 Swift，否则用 Rust，再不行用 Zig。也构建 `dir` 中的包在各自 `mygo-plugin.json` 中命名的库，用 swift、cargo 或 zig 从源代码为每个平台构建。要发布的文件写到该模块的 `.mygo/native/release`，以文件的 SHA-256 命名；它们的名称、URL 和 SHA-256 写入 `mygo-plugin.json`。Swift 在 Mac 上以通用架构构建，打包成 `.tar.gz`，内含它引入的框架（`darwin-universal`），这需要 Xcode：只有 Command Line Tools 时，用 `-target host` 只构建本机的架构。无法在这里构建的平台（在非 Mac 机器上构建 Rust 和 Swift 的 macOS 库）列在末尾，并保持原样。标志放在目录之前。`mygo dev` 和 `mygo build` 会自行构建应用自己的各个包中的模块和库；这个命令则把某个包的模块和库发布给其他人的应用，以及没有这些语言工具的机器。
 
 | 标志 | |
 |---|---|
@@ -260,6 +260,7 @@ mygo doctor [--json]
 |---|---|
 | `CGO_ENABLED` | 未设置或为空时默认为 `0`；对于需要 cgo 的应用依赖，设为 `1`，包括在 `mygo dev`、`mygo build` 和 `mygo generate` 中 |
 | `MYGO_LDFLAGS` | `mygo build` 的构建所用的额外 `-ldflags`，加在它自己使用的 `-ldflags` 之后，例如 `-X example.com/app/internal/crash.DSN=…` 或 `-buildid=`；按引号外的空格拆分，和 `go build -ldflags` 的拆分方式一样 |
+| `MYGO_SWIFT_FLAGS` | CLI 为原生模块和库运行的 `swift build` 与 `swift package` 所用的额外标志，加在它自己的标志之后，例如在另一个沙盒（agent 的或 CI 的）里运行 SwiftPM 时用 `--disable-sandbox`，因为 SwiftPM 无法在其中给自己的构建加沙盒；按空格拆分 |
 | `GOFLAGS` | Go 的参数；`mygo build` 会把其中 `-tags=…` 的标签加到它自己的标签里，例如用 `-tags=mygo_nowebview` 构建[不含 WebView2](ui/windows.md#不使用-webview) 的 Windows 应用 |
 | `MYGO_INSPECTOR` | `1` 让 `mygo build` 的生产构建保留[原生 UI 的检查器](ui/inspector.md)，默认的生产构建不含它 |
 | `MYGO_UPDATER_PRIVATE_KEY` | 用于为更新签名的私钥，供 `mygo build` 使用 |

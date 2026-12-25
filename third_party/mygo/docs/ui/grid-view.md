@@ -20,7 +20,7 @@ ui.GridView(photos, func(p Photo) int { return p.ID }, func(p Photo, r ui.ListRo
 `items` is a slice, or a signal, memo, or function returning one. `key` returns
 a unique comparable key for each item, and `cell` builds each item's content
 receiving the item and a `ui.ListRow` (`r.Index()`, `r.Selected()`,
-`r.Element()`).
+`r.Focused()`, `r.Element()`).
 
 ## Sizing and scrolling
 

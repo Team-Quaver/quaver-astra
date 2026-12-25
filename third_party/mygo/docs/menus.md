@@ -442,6 +442,24 @@ The items of a tray's menu can show [icons](#icons), as a country's flag
 beside each server, and change as the items of any menu do: the menu
 shows their state the next time it opens.
 
+A menu that shows live state, as the latency of each server or a list
+sorted by use, is best made as it opens rather than pushed with `SetMenu`
+while it is closed: `OnMenuWillOpen` runs on the main thread as the menu
+opens, and the menu it sets is the one that shows.
+
+```go
+tray.OnMenuWillOpen(func() {
+	tray.SetMenu(buildMenu()) // items with the same IDs each time
+})
+```
+
+On macOS (as AppKit is about to show the menu) and Windows the menu waits
+for it. On Linux the panel shows the menu it has and asks the app as it
+opens it (dbusmenu's `AboutToShow`), then shows the changes: give the
+items made again the same `MenuItem.ID`, so that they keep their places
+and an open menu stays open. It isn't called for an icon without a menu;
+build a menu with `PopUpMenu` in `OnRightClick` for that.
+
 A title that shows a changing number, such as a network speed, should
 keep its width, or the item grows and shrinks and the icon and the items
 beside it move. On macOS the title's digits all have the same width, so a

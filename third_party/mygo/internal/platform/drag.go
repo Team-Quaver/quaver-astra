@@ -35,4 +35,7 @@ type DataDragEvent struct {
 	Resolved              bool // the core substituted its process-local data
 	Refused               bool // a typed target explicitly refused Local; skip file-drop fallback
 	NativeLocalOperations bool // Offer.Operations already reflects LocalOperations (macOS)
+	// TrackHover asks the backend to keep sending motion and leave to an
+	// observer even when there is no negotiated drop operation.
+	TrackHover bool
 }

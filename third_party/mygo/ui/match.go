@@ -502,6 +502,7 @@ func (e *engine) endMatch(id nodeID, m *motionState, ms *matchState) {
 	}
 	if e.n(id).lifted {
 		e.n(id).lifted = false
+		e.n(id).painted = false
 		e.markTree(id, dirtyPaint)
 	}
 }
@@ -559,6 +560,7 @@ func (e *engine) matchStart(id nodeID, m *motionState, tr *Transition, w, h floa
 				fs.hide = true
 				if e.alive(ms.src.id, ms.src.gen) {
 					e.n(ms.src.id).lifted = false
+					e.n(ms.src.id).painted = false
 					e.ext[ms.src.id].motion.show(e.style(ms.src.id))
 					e.markTree(ms.src.id, dirtyPaint)
 				}

@@ -120,3 +120,51 @@ func TestTransparentRunCastsNoShadow(t *testing.T) {
 		t.Errorf("%d shadow glyphs, want the 2 of the run that is not made transparent", n)
 	}
 }
+
+// TestGlyphShadowAndStrokeSettle moves the shadow and the stroke of
+// glyphs a Painter draws with them, frame by frame, as a pose scales
+// them: their baselines settle together (glyphSpace.settle), as an
+// element's text's, shadows' and strokes' do.
+func TestGlyphShadowAndStrokeSettle(t *testing.T) {
+	black, red, blue := style.RGB(0, 0, 0), style.RGB(255, 0, 0), style.RGB(0, 0, 255)
+	font := Font{Size: 18}
+	glyphs := Shape("Word by word", font)
+	grown := NewSignal(false)
+	tt := newScaleTester(func() {
+		Box().Style(style.Dynamic(func() style.Attr {
+			p := fromCorner(1)
+			if grown.Get() {
+				p = fromCorner(1.6)
+			}
+			return style.Of(style.Position(style.Absolute), style.Left(40), style.Top(40), style.Pose(p), Animate(growAnimation))
+		})).Children(func() {
+			Box().Style(style.Width(200), style.Height(40)).Draw(func(p *Painter, r Rect) {
+				x, y := r.X+3.3, r.Y+5.4+font.Metrics().Ascent
+				p.GlyphShadow(glyphs, x, y, black, 0, 0, 0, red)
+				p.GlyphStroke(glyphs, x, y, black, 2, blue)
+				p.Glyphs(glyphs, x, y, black)
+			})
+		})
+	}, 300, 140, 1)
+	grown.Set(true)
+	for frame, more := 0, true; more; frame++ {
+		if frame > 60 {
+			t.Fatal("the animation does not end")
+		}
+		more = step(tt)
+		var shadow, stroke, fill []scene.Affine
+		for _, op := range glyphOps(tt.scene()) {
+			switch tt.scene().Glyphs[op.Start].Color {
+			case sceneColor(red):
+				shadow = append(shadow, op.Transform)
+			case sceneColor(blue):
+				stroke = append(stroke, op.Transform)
+			case sceneColor(black):
+				fill = append(fill, op.Transform)
+			}
+		}
+		if len(shadow) != 1 || len(stroke) != 1 || len(fill) != 1 || shadow[0] != fill[0] || stroke[0] != fill[0] {
+			t.Errorf("frame %d: the shadow drawn under %+v, the stroke under %+v, their glyphs under %+v", frame, shadow, stroke, fill)
+		}
+	}
+}

@@ -1,0 +1,16 @@
+{
+  "protection": "System & App Protection Override",
+  "plus": "Click + below the app list.",
+  "screenPlus": "Click + below Screen & System Audio Recording.",
+  "diskPlus": "Open Full Disk Access in Privacy & Security, then click + below the app list.",
+  "recent": "Choose {app} under Recently Requested. If it’s missing, click Choose App…",
+  "override": "For full control, click Override System Protections.",
+  "review": "Read each warning. If you agree, click OK for each one, then Allow System & App Protection Override.",
+  "authenticate": "If asked, confirm in System Settings with Touch ID or your password.",
+  "drag": "Drag {app} into the file list in the dialog.",
+  "add": "Click Add.",
+  "later": "If asked to restart, click Later to return to setup.",
+  "diskLater": "If prompted, click Quit Later. Quit and reopen the app when you’re ready.",
+  "disk": "Review the access requested. For full access, choose Bypass System Protections and follow the prompts.",
+  "switch": "Turn on {app} if it’s off."
+}

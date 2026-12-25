@@ -60,11 +60,16 @@ type dragDataObject struct {
 	clipboard bool
 	concealed bool
 	onRelease func()
+	// Promised files set fileData, which renders the contents format. A
+	// nil medium only asks whether it could, for QueryGetData.
+	contents formatEtc
+	fileData func(formatEtc, *stgMedium) uintptr
 }
 type oleDragSource struct {
 	vtbl     *[5]uintptr
 	refs     int32
 	canceled bool
+	dropped  bool // QueryContinueDrag accepted the button release
 	escaped  bool // Escape or CancelDataDrag ended the drag
 }
 type formatEnum struct {
@@ -108,6 +113,9 @@ func initDataSource() {
 			d := dragObjects[this]
 			f := *(*formatEtc)(native(format))
 			*(*stgMedium)(native(medium)) = stgMedium{}
+			if d.fileData != nil && f.Format == d.contents.Format {
+				return d.fileData(f, (*stgMedium)(native(medium)))
+			}
 			if f.Format == cfBitmap && d.providers[cfBitmap] != nil {
 				return d.renderBitmap(f, (*stgMedium)(native(medium)))
 			}
@@ -160,6 +168,9 @@ func initDataSource() {
 		syscall.NewCallback(func(this, format uintptr) uintptr {
 			d := dragObjects[this]
 			f := *(*formatEtc)(native(format))
+			if d.fileData != nil && f.Format == d.contents.Format {
+				return d.fileData(f, nil)
+			}
 			if f.Format == cfBitmap && d.providers[cfBitmap] != nil {
 				if bitmapFormat(f) {
 					return sOK
@@ -213,6 +224,9 @@ func initDataSource() {
 				}
 				formats = append(formats, format)
 			}
+			if d := dragObjects[this]; d.fileData != nil {
+				formats = append(formats, d.contents)
+			}
 			*(*uintptr)(native(out)) = newFormatEnum(formats, 0)
 			return sOK
 		}),
@@ -236,6 +250,7 @@ func initDataSource() {
 				return dragDropCancel
 			}
 			if keys&1 == 0 {
+				dragSources[this].dropped = true
 				return dragDropDrop
 			}
 			return sOK
@@ -449,12 +464,14 @@ func setTransferProviders(d *dragDataObject, data transfer.Data, session string)
 func (s *surface) SetDropFormats([]transfer.Format) {} // OLE enumerates the offered IDataObject.
 func (s *surface) StartDataDrag(r platform.DragRequest) {
 	dropOnce.Do(initDropTarget)
-	data := newDragData(r)
-	source := &oleDragSource{vtbl: &dragSourceVtbl, refs: 1}
+	s.runDataDrag(r, newDragData(r), &oleDragSource{})
+}
+
+func (s *surface) runDataDrag(r platform.DragRequest, data uintptr, source *oleDragSource) {
+	source.vtbl, source.refs = &dragSourceVtbl, 1
 	p := uintptr(unsafe.Pointer(source))
 	dragSources[p] = source
 	s.dragSource = source
-	defer func() { s.dragSource = nil; release(p); release(data) }()
 	if len(r.Preview) > 0 {
 		s.dragImage(r, data)
 	}
@@ -465,6 +482,7 @@ func (s *surface) StartDataDrag(r platform.DragRequest) {
 	end := screen{}.CursorPoint()
 	result := transfer.Result{Operation: transfer.Operation(effect) & (transfer.Copy | transfer.Move), Point: image.Point{X: end.X, Y: end.Y}}
 	if hr != dragDropDrop {
+		source.dropped = false
 		result.Operation = transfer.None
 		result.Canceled = hr == dragDropCancel || hr == sOK
 		result.Escaped = result.Canceled && source.escaped
@@ -475,6 +493,12 @@ func (s *surface) StartDataDrag(r platform.DragRequest) {
 	if err := dragObjects[data].err; err != nil {
 		result.Operation, result.Canceled, result.Escaped, result.Err = transfer.None, false, false, err
 	}
+	// Done can start another drag in a nested event loop.
+	if s.dragSource == source {
+		s.dragSource = nil
+	}
+	release(p)
+	release(data)
 	r.Done(result)
 }
 func (s *surface) CancelDataDrag() {

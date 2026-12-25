@@ -8,7 +8,6 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/internal/linux"
-	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -24,9 +23,7 @@ func TestAccessAutoComplete(t *testing.T) {
 	view := func() {
 		ui.Column().Style(style.Padding(20), style.Gap(10)).Draw(countFrames(&frames)).Children(func() {
 			ui.Combobox(city, []string{"Paris", "Prague"}).Label("City")
-			ui.TextInput(word).Label("Word").Access(func(n *platform.AccessNode) {
-				n.Role, n.AutoComplete = platform.RoleComboBox, platform.AutoCompleteBoth
-			})
+			ui.TextInput(word).AutoComplete(ui.AutoCompleteBoth).Label("Word").Role(ui.RoleComboBox)
 			ui.TextInput(note).Label("Note")
 		})
 	}

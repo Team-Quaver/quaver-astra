@@ -114,3 +114,63 @@ func TestSplitCollapsedSideways(t *testing.T) {
 		t.Errorf("the second pane is at %v, want all of it", r)
 	}
 }
+
+// TestSplitCollapsedWhileDragged: collapsing a split while its divider is
+// held ends the drag, so the moves of the press still held leave the size
+// as it is, and the held divider's line is not drawn over the pane left.
+func TestSplitCollapsedWhileDragged(t *testing.T) {
+	for _, second := range []bool{false, true} {
+		size := NewSignal[float32](100)
+		hidden := NewSignal(false)
+		tt := splitLimitsTester(400, 300, Split, size, func(sp *SplitElement) {
+			if second {
+				sp.Second()
+			}
+			sp.Gap(8).Collapsed(hidden)
+		})
+		tt.Frame()
+		at := float32(104) // the middle of the gap
+		if second {
+			at = 400 - 104
+		}
+		tt.Press(Point{at, 150}, 0)
+		hidden.Set(true)
+		tt.Frame()
+		if cur := tt.Cursor(); cur == style.CursorResizeEW {
+			t.Errorf("second %v: collapsed while held, cursor is still %v", second, cur)
+		}
+		tt.MoveTo(Point{at + 100, 150})
+		tt.Frame()
+		img := tt.Image()
+		if c, bg := img.RGBAAt(int(at), 150), img.RGBAAt(10, 150); c != bg {
+			t.Errorf("second %v: collapsed while held, the divider's line shows at x=%v: %v, background %v", second, at, c, bg)
+		}
+		if cur := tt.Cursor(); cur == style.CursorResizeEW {
+			t.Errorf("second %v: collapsed while held and moved, cursor is still %v", second, cur)
+		}
+		// Uncollapsing while the button is still held away from the divider
+		// does not light up the divider's line either.
+		hidden.Set(false)
+		tt.Frame()
+		img2 := tt.Image()
+		if c, bg := img2.RGBAAt(int(at), 150), img2.RGBAAt(10, 150); c != bg {
+			t.Errorf("second %v: uncollapsed while held away from divider, the divider's line shows at x=%v: %v, background %v", second, at, c, bg)
+		}
+		tt.Release(Point{at + 100, 150})
+		tt.Frame()
+		if size.Peek() != 100 {
+			t.Errorf("second %v: a drag of the hidden divider changed the size to %v, want 100", second, size.Peek())
+		}
+		// A new drag after uncollapsing resizes normally.
+		tt.Press(Point{at, 150}, 0)
+		tt.MoveTo(Point{at + 20, 150})
+		tt.Release(Point{at + 20, 150})
+		want := float32(120)
+		if second {
+			want = 80
+		}
+		if size.Peek() != want {
+			t.Errorf("second %v: dragging after uncollapsing gave %v, want %v", second, size.Peek(), want)
+		}
+	}
+}

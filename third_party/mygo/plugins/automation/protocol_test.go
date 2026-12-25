@@ -18,24 +18,34 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/internal/automationdiscovery"
 	"github.com/egoist/mygo/internal/platform"
 )
 
 // fakeDriver records what requests ask of the app.
 type fakeDriver struct {
-	access *platform.AccessTree
-	keys   map[uint64]any
-	acted  []platform.SurfaceEvent
-	sent   []platform.SurfaceEvent
-	menus  [][]string
-	png    []byte
-	evalFn func(string) (any, error)
-	waited time.Duration
+	access    *platform.AccessTree
+	keys      map[uint64]any
+	beforeAct func()
+	acted     []platform.SurfaceEvent
+	sent      []platform.SurfaceEvent
+	menus     [][]string
+	png       []byte
+	evalFn    func(string) (any, error)
+	waited    time.Duration
 }
+
+func (d *fakeDriver) instance() automationdiscovery.Identity { return automationdiscovery.Identity{} }
 
 func (d *fakeDriver) windows() ([]windowInfo, error) {
 	return []windowInfo{{ID: 1, Title: "Counter", Kind: "content", Bounds: rect{10, 20, 300, 200}, Focused: true, Visible: true}}, nil
 }
+
+func (d *fakeDriver) traysList() ([]trayInfo, error) { return nil, nil }
+
+func (d *fakeDriver) trayMenu(trayParams) (trayMenuResult, error) { return trayMenuResult{}, nil }
+
+func (d *fakeDriver) trayInvoke(trayParams) error { return nil }
 
 func (d *fakeDriver) tree(window int) (int, *platform.AccessTree, map[uint64]any, error) {
 	if window > 1 {
@@ -44,7 +54,16 @@ func (d *fakeDriver) tree(window int) (int, *platform.AccessTree, map[uint64]any
 	return 1, d.access, d.keys, nil
 }
 
-func (d *fakeDriver) act(window int, ev platform.SurfaceEvent) error {
+func (d *fakeDriver) act(window int, ev platform.SurfaceEvent, key []byte) error {
+	if d.beforeAct != nil {
+		d.beforeAct()
+	}
+	if err := resolveAction(&ev, key, d.access, d.keys); err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(d.access.Nodes, func(n platform.AccessNode) bool { return n.ID == ev.ID }) {
+		return errorf(codeNoElement, "window %d shows no element %d", window, ev.ID)
+	}
 	d.acted = append(d.acted, ev)
 	return nil
 }
@@ -126,6 +145,134 @@ func TestWindowsRequest(t *testing.T) {
 	w := ws[0].(map[string]any)
 	if w["id"] != 1.0 || w["kind"] != "content" || w["focused"] != true || w["bounds"].(map[string]any)["width"] != 300.0 {
 		t.Errorf("windows: %v", ws)
+	}
+}
+
+func TestTrayRequests(t *testing.T) {
+	d := &trayDriver{items: []trayMenuItem{
+		{ID: 1, Type: "normal", Label: "Play", Enabled: true},
+		{ID: 2, Type: "submenu", Label: "Playback", Enabled: true, Submenu: []trayMenuItem{{ID: 3, Type: "normal", Label: "Next", Enabled: true}}},
+	}}
+	if m := do(t, d, `{"id":1,"method":"trays"}`); m["error"] != nil {
+		t.Fatalf("trays: %v", m)
+	}
+	if m := do(t, d, `{"id":2,"method":"trayMenu"}`); m["error"] != nil {
+		t.Fatalf("trayMenu: %v", m)
+	}
+	if m := do(t, d, `{"id":3,"method":"tray","params":{"path":["Playback","Next"]}}`); m["error"] != nil || d.invoked != 3 {
+		t.Fatalf("tray nested invoke: %v, id %d", m, d.invoked)
+	}
+}
+
+func TestFindTrayMenuItemContinuesPastDuplicateLabels(t *testing.T) {
+	want := &platform.MenuItem{ID: 4, Type: platform.MenuItemNormal, Label: "Next", Enabled: true}
+	menu := &platform.Menu{Items: []*platform.MenuItem{
+		{ID: 1, Type: platform.MenuItemSubmenu, Label: "Playback", Enabled: true, Submenu: &platform.Menu{
+			Items: []*platform.MenuItem{{ID: 2, Type: platform.MenuItemNormal, Label: "Previous", Enabled: true}},
+		}},
+		{ID: 3, Type: platform.MenuItemSubmenu, Label: "Playback", Enabled: true, Submenu: &platform.Menu{Items: []*platform.MenuItem{want}}},
+	}}
+	if got := findTrayMenuItem(menu, []string{"Playback", "Next"}); got != want {
+		t.Fatalf("findTrayMenuItem returned %v, want %v", got, want)
+	}
+}
+
+func TestFindTrayMenuItemReturnsDisabledMatches(t *testing.T) {
+	disabledLeaf := &platform.MenuItem{ID: 1, Type: platform.MenuItemNormal, Label: "Disabled", Enabled: false}
+	disabledParent := &platform.MenuItem{ID: 2, Type: platform.MenuItemSubmenu, Label: "Playback", Enabled: false, Submenu: &platform.Menu{
+		Items: []*platform.MenuItem{{ID: 3, Type: platform.MenuItemNormal, Label: "Next", Enabled: true}},
+	}}
+	menu := &platform.Menu{Items: []*platform.MenuItem{disabledLeaf, disabledParent}}
+	if got := findTrayMenuItem(menu, []string{"Disabled"}); got != disabledLeaf {
+		t.Fatalf("findTrayMenuItem returned %v for disabled leaf, want %v", got, disabledLeaf)
+	}
+	if got := findTrayMenuItem(menu, []string{"Playback", "Next"}); got != disabledParent {
+		t.Fatalf("findTrayMenuItem returned %v for disabled parent, want %v", got, disabledParent)
+	}
+}
+
+type trayDriver struct {
+	fakeDriver
+	items     []trayMenuItem
+	menuTree  *platform.Menu
+	invoked   int
+	listErr   error
+	menuErr   error
+	invokeErr error
+}
+
+func (d *trayDriver) traysList() ([]trayInfo, error) {
+	if d.listErr != nil {
+		return nil, d.listErr
+	}
+	return []trayInfo{{Index: 0, ID: "player", Title: "Player", HasMenu: true}}, nil
+}
+
+func (d *trayDriver) trayMenu(trayParams) (trayMenuResult, error) {
+	if d.menuErr != nil {
+		return trayMenuResult{}, d.menuErr
+	}
+	if d.menuTree != nil {
+		return trayMenuResult{Tray: trayInfo{Index: 0, ID: "player"}, Items: trayMenuItems(d.menuTree.Items)}, nil
+	}
+	return trayMenuResult{Tray: trayInfo{Index: 0, ID: "player"}, Items: d.items}, nil
+}
+
+func (d *trayDriver) trayInvoke(p trayParams) error {
+	if d.invokeErr != nil {
+		return d.invokeErr
+	}
+	if d.menuTree != nil {
+		item := findTrayMenuItem(d.menuTree, p.Path)
+		if item == nil {
+			return errors.New("the tray has no menu item")
+		}
+		if !item.Enabled {
+			return errors.New("the tray menu item is disabled")
+		}
+	}
+	if len(p.Path) == 2 && p.Path[0] == "Playback" && p.Path[1] == "Next" {
+		d.invoked = 3
+	}
+	return nil
+}
+
+func TestTrayRequestErrorCodes(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		line string
+		d    driver
+		code string
+	}{
+		{name: "trays preserves no_tray", line: `{"id":1,"method":"trays"}`, d: &trayDriver{listErr: errorf(codeNoTray, "no active trays")}, code: codeNoTray},
+		{name: "trayMenu preserves no_tray_menu", line: `{"id":1,"method":"trayMenu"}`, d: &trayDriver{menuErr: errorf(codeNoTrayMenu, "the tray has no menu")}, code: codeNoTrayMenu},
+		{name: "tray preserves no_tray", line: `{"id":1,"method":"tray"}`, d: &trayDriver{invokeErr: errorf(codeNoTray, "no active tray")}, code: codeNoTray},
+		{name: "tray preserves no_tray_item", line: `{"id":1,"method":"tray","params":{"path":["Missing"]}}`, d: &trayDriver{invokeErr: errorf(codeNoTrayItem, "the tray has no menu item")}, code: codeNoTrayItem},
+		{name: "tray wraps plain failure", line: `{"id":1,"method":"tray"}`, d: &trayDriver{invokeErr: errors.New("the tray menu item is disabled")}, code: codeFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := errCode(do(t, tc.d, tc.line)); got != tc.code {
+				t.Fatalf("error code %q, want %q", got, tc.code)
+			}
+		})
+	}
+}
+
+func TestTrayRequestDisabledItem(t *testing.T) {
+	d := &trayDriver{menuTree: &platform.Menu{Items: []*platform.MenuItem{
+		{ID: 1, Type: platform.MenuItemNormal, Label: "Disabled", Enabled: false},
+	}}}
+	m := do(t, d, `{"id":1,"method":"tray","params":{"path":["Disabled"]}}`)
+	if got := errCode(m); got != codeFailed {
+		t.Fatalf("disabled tray item error code %q, want %q: %v", got, codeFailed, m)
+	}
+	err, ok := m["error"].(map[string]any)
+	message, _ := err["message"].(string)
+	if !ok || !strings.Contains(message, "disabled") {
+		t.Fatalf("disabled tray item: %v", m)
+	}
+	if strings.Contains(message, codeNoTrayItem) {
+		t.Fatalf("disabled tray item was reported as missing: %v", m)
 	}
 }
 
@@ -268,6 +415,22 @@ func TestActKeysAnyEscape(t *testing.T) {
 		if m["error"] != nil || len(d.acted) != 1 || d.acted[0].ID != 7 {
 			t.Errorf("act on the key %s: error %v, acted %+v", c.json, m["error"], d.acted)
 		}
+	}
+}
+
+func TestActByKeyAfterRebuild(t *testing.T) {
+	tree, keys := testTree()
+	d := &fakeDriver{access: tree, keys: keys}
+	d.beforeAct = func() {
+		d.access = &platform.AccessTree{Nodes: []platform.AccessNode{{ID: 12, Role: platform.RoleButton}}}
+		d.keys = map[uint64]any{12: "add"}
+	}
+	m := do(t, d, `{"id": 1, "method": "act", "params": {"window": 1, "key": "add", "action": "press"}}`)
+	if m["error"] != nil {
+		t.Fatalf("act by key after rebuild: %v", m["error"])
+	}
+	if len(d.acted) != 1 || d.acted[0].ID != 12 || d.acted[0].Action != platform.AccessPress {
+		t.Fatalf("actions = %+v, want one press on node 12", d.acted)
 	}
 }
 

@@ -35,9 +35,13 @@ const usage = `usage: mygo-automation <command> [arguments] [--session name]
 
 Run "mygo-automation skills" for the guide: commands, selectors, refs, --settle.
 
-  open [--socket path]       attach a session to an app (default: $MYGO_AUTOMATION)
+  list [--json]              list running desktop apps with automation
+  open [--pid pid | --socket path]  attach a session (default: $MYGO_AUTOMATION)
   close                      end the session (the app keeps running)
   windows | window <w>       list windows | pick the one commands target
+  trays                      list active tray icons
+  tray-menu                  inspect a tray icon's menu
+  tray <label>...            click a tray icon or one of its menu items
   snapshot [-i] [--full] [--json]
   diff                       what changed since the last snapshot or diff
   press | focus <sel>        fill <sel> <text>     act <sel> <action> [args]
@@ -97,10 +101,15 @@ func Commands() []string {
 
 func init() {
 	pointerFlags := flagSpec{"button": true, "clicks": true, "mods": true}
+	trayFlags := flagSpec{"tray": true, "index": true, "id": true, "title": true, "tooltip": true}
 	commands = map[string]*command{
-		"open":       {flags: flagSpec{"socket": true}, noSession: true, run: (*cmd).open},
+		"list":       {flags: flagSpec{"json": false}, noSession: true, run: (*cmd).list},
+		"open":       {flags: flagSpec{"socket": true, "pid": true}, noSession: true, run: (*cmd).open},
 		"close":      {noSession: true, run: (*cmd).close},
 		"windows":    {flags: flagSpec{"json": false}, run: (*cmd).windows},
+		"trays":      {flags: flagSpec{"json": false}, run: (*cmd).trays},
+		"tray-menu":  {flags: with(trayFlags, flagSpec{"json": false}), run: (*cmd).trayMenu},
+		"tray":       {flags: with(trayFlags, flagSpec{"settle": false}), run: (*cmd).tray},
 		"window":     {run: (*cmd).window},
 		"snapshot":   {flags: with(windowFlag, flagSpec{"interactive": false, "full": false, "json": false}), run: (*cmd).snapshot},
 		"diff":       {flags: windowFlag, run: (*cmd).diff},
@@ -247,25 +256,8 @@ func (c *cmd) ok() error {
 
 // open attaches a session to the app listening on the socket.
 func (c *cmd) open() error {
-	if err := c.a.want(0, 0, "open [--socket path] [--session name]"); err != nil {
+	if err := c.a.want(0, 0, "open [--pid pid | --socket path] [--session name]"); err != nil {
 		return err
-	}
-	path := c.a.vals["socket"]
-	if path == "" {
-		path = os.Getenv("MYGO_AUTOMATION")
-	}
-	if path == "" {
-		return usagef("open needs --socket <path>: the path the app's MYGO_AUTOMATION names")
-	}
-	// A file's path is made absolute, as sessions may run elsewhere; an
-	// address (tcp:host:port) or a name in Linux's abstract namespace
-	// (@name) is no file.
-	if !strings.HasPrefix(path, "tcp:") && !strings.HasPrefix(path, "@") {
-		abs, err := filepath.Abs(path)
-		if err != nil {
-			return err
-		}
-		path = abs
 	}
 	dir, err := c.dir()
 	if err != nil {
@@ -276,7 +268,7 @@ func (c *cmd) open() error {
 	if err != nil {
 		return usagef("%v", err)
 	}
-	cl, err := dial(path, time.Now().Add(time.Minute))
+	path, cl, err := c.connect()
 	if err != nil {
 		return err
 	}
@@ -299,6 +291,38 @@ func (c *cmd) open() error {
 		fmt.Fprintln(c.stdout, windowLine(w, false))
 	}
 	return nil
+}
+
+// connect prefers an explicit selection over the environment.
+func (c *cmd) connect() (string, *client, error) {
+	path, explicit := c.a.vals["socket"]
+	if v, ok := c.a.vals["pid"]; ok {
+		if explicit {
+			return "", nil, usagef("open takes either --pid or --socket")
+		}
+		pid, err := strconv.Atoi(v)
+		if err != nil || pid <= 0 {
+			return "", nil, usagef("--pid needs a positive process ID")
+		}
+		return connectPID(pid)
+	}
+	if path == "" {
+		path = os.Getenv("MYGO_AUTOMATION")
+	}
+	if path == "" {
+		return "", nil, usagef("open needs --socket <path> or --pid <pid>: run mygo-automation list")
+	}
+	// Sessions may run elsewhere. A TCP address or an abstract socket
+	// name is already independent of the working directory.
+	if !strings.HasPrefix(path, "tcp:") && !strings.HasPrefix(path, "@") {
+		abs, err := filepath.Abs(path)
+		if err != nil {
+			return "", nil, err
+		}
+		path = abs
+	}
+	cl, err := dial(path, time.Now().Add(time.Minute))
+	return path, cl, err
 }
 
 // close ends the session, leaving the app running.
@@ -347,6 +371,169 @@ func (c *cmd) windows() error {
 		fmt.Fprintln(c.stdout, windowLine(w, w.ID == c.s.Window))
 	}
 	return nil
+}
+
+func (c *cmd) trays() error {
+	if err := c.a.want(0, 0, "trays [--json]"); err != nil {
+		return err
+	}
+	raw, err := c.c.callRaw("trays", nil)
+	if err != nil {
+		return err
+	}
+	if c.a.bools["json"] {
+		return c.printJSON(raw)
+	}
+	var res struct {
+		Trays []trayInfo `json:"trays"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return err
+	}
+	if len(res.Trays) == 0 {
+		fmt.Fprintln(c.stdout, "(no trays)")
+	}
+	for _, t := range res.Trays {
+		fmt.Fprintln(c.stdout, trayLine(t))
+	}
+	return nil
+}
+
+func (c *cmd) traySelector() (map[string]any, error) {
+	p := map[string]any{}
+	for _, name := range []string{"tray", "index", "id", "title", "tooltip"} {
+		if value, ok := c.a.vals[name]; ok {
+			if name == "index" {
+				n, err := strconv.Atoi(value)
+				if err != nil || n < 0 {
+					return nil, usagef("--index %s: write a non-negative integer", value)
+				}
+				p[name] = n
+			} else {
+				p[name] = value
+			}
+		}
+	}
+	return p, nil
+}
+
+func (c *cmd) trayArgs() (map[string]any, []string, error) {
+	params, err := c.traySelector()
+	if err != nil {
+		return nil, nil, err
+	}
+	pos := append([]string(nil), c.a.pos...)
+	if len(params) != 0 || len(pos) == 0 {
+		return params, pos, nil
+	}
+	first := pos[0]
+	if after, ok := strings.CutPrefix(first, "id="); ok {
+		params["id"], pos = after, pos[1:]
+	} else if after, ok := strings.CutPrefix(first, "title="); ok {
+		params["title"], pos = after, pos[1:]
+	} else if after, ok := strings.CutPrefix(first, "tooltip="); ok {
+		params["tooltip"], pos = after, pos[1:]
+	} else {
+		indexText := strings.TrimPrefix(first, "t")
+		if index, err := strconv.Atoi(indexText); err == nil && index >= 0 {
+			if strings.HasPrefix(first, "t") {
+				index--
+			}
+			if index >= 0 {
+				params["index"], pos = index, pos[1:]
+			}
+		}
+	}
+	return params, pos, nil
+}
+
+func (c *cmd) trayMenu() error {
+	if err := c.a.want(0, 1, "tray-menu [tray|index] [--tray n|--index n|--id id|--title title|--tooltip text] [--json]"); err != nil {
+		return err
+	}
+	params, pos, err := c.trayArgs()
+	if err != nil {
+		return err
+	}
+	if len(pos) != 0 {
+		return usagef("tray-menu takes a tray selector, not a menu path")
+	}
+	raw, err := c.c.callRaw("trayMenu", params)
+	if err != nil {
+		return err
+	}
+	if c.a.bools["json"] {
+		return c.printJSON(raw)
+	}
+	var res trayMenuResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return err
+	}
+	for _, item := range res.Items {
+		writeTrayMenuItem(c.stdout, item, 0)
+	}
+	return nil
+}
+
+func (c *cmd) tray() error {
+	if err := c.a.want(0, -1, "tray <label>... [--tray n|--index n|--id id|--title title|--tooltip text]"); err != nil {
+		return err
+	}
+	params, pos, err := c.trayArgs()
+	if err != nil {
+		return err
+	}
+	if len(pos) > 0 {
+		params["path"] = pos
+		params["action"] = "menu"
+	} else {
+		params["action"] = "click"
+	}
+	if err := c.c.call("tray", params, nil); err != nil {
+		return err
+	}
+	return c.ok()
+}
+
+func trayLine(t trayInfo) string {
+	label := t.Title
+	if label == "" {
+		label = t.ToolTip
+	}
+	if label == "" {
+		label = "(untitled)"
+	}
+	s := fmt.Sprintf("t%d [tray] %q", t.Index+1, label)
+	if t.ID != "" {
+		s += " id=" + t.ID
+	}
+	if t.ToolTip != "" && t.ToolTip != label {
+		s += " tooltip=" + strconv.Quote(t.ToolTip)
+	}
+	if t.HasMenu {
+		s += " menu"
+	}
+	if t.HasClick {
+		s += " clickable"
+	}
+	return s
+}
+
+func writeTrayMenuItem(w io.Writer, item trayMenuItem, depth int) {
+	fmt.Fprintf(w, "%s[%s] %q", strings.Repeat("  ", depth), item.Type, item.Label)
+	if item.Role != "" {
+		fmt.Fprintf(w, " role=%s", item.Role)
+	}
+	if !item.Enabled {
+		fmt.Fprint(w, " disabled")
+	}
+	if item.Checked {
+		fmt.Fprint(w, " checked")
+	}
+	fmt.Fprintln(w)
+	for _, child := range item.Submenu {
+		writeTrayMenuItem(w, child, depth+1)
+	}
 }
 
 // window picks the window that commands target unless they name one.

@@ -79,10 +79,14 @@ class ScreenController: UIViewController, UIScrollViewDelegate {
         if t.contentSize.height < needH || t.contentSize.width != view.bounds.width {
             t.contentSize = CGSize(width: view.bounds.width, height: max(t.contentSize.height, needH))
         }
-        let base = expandedTopInset > 0 ? expandedTopInset : t.adjustedContentInset.top
-        if expandedTopInset == 0 && base > 0 { expandedTopInset = base }
+        if expandedTopInset == 0 { expandedTopInset = t.adjustedContentInset.top }
         titleScrollY = CGFloat(y)
-        let target = -base + CGFloat(y)
+        placeTitle(t)
+    }
+
+    /// placeTitle scrolls the title as far as the page is.
+    private func placeTitle(_ t: UIScrollView) {
+        let target = titleScrollY - expandedTopInset
         if abs(t.contentOffset.y - target) >= 0.25 {
             t.contentOffset = CGPoint(x: 0, y: target)
         }
@@ -97,6 +101,10 @@ class ScreenController: UIViewController, UIScrollViewDelegate {
             view.setNeedsLayout()
         }
         window.reportSize()
+        // As a large title grows or collapses, UIKit moves what is in the
+        // scroll view by as much, though the page stays: after a jump to its
+        // top, the title would lie over the first row.
+        if expandedTopInset > 0 { placeTitle(s) }
     }
 
     override func viewWillTransition(to size: CGSize, with coordinator: any UIViewControllerTransitionCoordinator) {
@@ -113,6 +121,27 @@ class ScreenController: UIViewController, UIScrollViewDelegate {
             }
         }
         if window.superview === view { window.reportSize() }
+    }
+
+    // While no view is the first responder, as native UI's is only to edit
+    // text, UIKit gives a hardware keyboard's keys to the view controller in
+    // front: they are the window's, as shortcuts are.
+
+    private func keys(_ presses: Set<UIPress>, with e: UIPressesEvent?, down: Bool) -> Set<UIPress> {
+        // Not those that come up from the window's views, which have been
+        // there, or from an alert or a sheet over it.
+        guard let s = window as? SurfaceWindow, !s.passing, presentedViewController == nil else { return presses }
+        return s.keys(presses, with: e, down: down)
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with e: UIPressesEvent?) {
+        let rest = keys(presses, with: e, down: true)
+        if !rest.isEmpty { super.pressesBegan(rest, with: e) }
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with e: UIPressesEvent?) {
+        let rest = keys(presses, with: e, down: false)
+        if !rest.isEmpty { super.pressesEnded(rest, with: e) }
     }
 }
 

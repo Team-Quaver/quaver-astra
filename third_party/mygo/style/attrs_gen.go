@@ -550,6 +550,42 @@ func evalLine(d unsafe.Pointer, x Attr) {
 	sa.Put(d, op.Off, uint(op.Unit), v)
 }
 
+// TextTrimValue is what an attribute of a textTrim takes: a TextTrim, or a function, signal or memo
+// giving one, which the element follows.
+type TextTrimValue interface {
+	TextTrim | func() TextTrim | *reactive.Signal[TextTrim] | *reactive.Memo[TextTrim]
+}
+
+func trimConst(op *sa.Op, v TextTrim) Attr {
+	if v == 0 {
+		return Attr{}
+	}
+	var a, b uint64
+	var p unsafe.Pointer
+	a = uint64(v)
+	return sa.Make(op, a, b, p)
+}
+
+// trimOf returns the attribute of op for the constant at p, of the type t
+// points to, if it is one.
+func trimOf(op *sa.Op, t any, p unsafe.Pointer) (Attr, bool) {
+	switch t.(type) {
+	case *TextTrim:
+		return trimConst(op, *(*TextTrim)(p)), true
+	}
+	return Attr{}, false
+}
+
+func evalTrim(d unsafe.Pointer, x Attr) {
+	op := sa.OpOf(&x)
+	a, _, p := sa.Words(x)
+	v := sa.Read[TextTrim](sa.Src(a), p)
+	if v == 0 {
+		return
+	}
+	sa.Put(d, op.Off, uint(op.Unit), v)
+}
+
 // WeightValue is what an attribute of a weight takes: a Weight or a number, or a function, signal or memo
 // giving one, which the element follows.
 type WeightValue interface {
@@ -750,7 +786,10 @@ var heightEval = sa.Op{Name: "Height", Kind: sa.KindReactive, Bind: sa.BindEval,
 
 // MinWidth bounds the element's width from below. In a row, an
 // element shrinks no further than the Width it sets or its widest word,
-// or its MinWidth when set (CSS's min-width: auto).
+// or its MinWidth when set (CSS's min-width: auto). In a parent that
+// scrolls sideways, a percentage is of what the parent shows:
+// s.MinWidth(s.Fill) makes the element at least as wide as the
+// scrollport, and wider as its content needs, as CSS's min-width: 100%.
 func MinWidth[V LengthValue](v V) Attr {
 	if x, ok := lenOf(&minWidthOp, any((*V)(nil)), unsafe.Pointer(&v)); ok {
 		return x
@@ -768,7 +807,9 @@ var minWidthOp = sa.Op{Name: "MinWidth", Unit: sa.UMinWidth, WordSize: uint8(uns
 
 var minWidthEval = sa.Op{Name: "MinWidth", Kind: sa.KindReactive, Bind: sa.BindEval, Unit: sa.UMinWidth, Off: sa.OffMinWidth, Eval: evalLen}
 
-// MinHeight bounds the element's height from below.
+// MinHeight bounds the element's height from below. In a parent
+// that scrolls down, a percentage is of what the parent shows, as
+// MinWidth's.
 func MinHeight[V LengthValue](v V) Attr {
 	if x, ok := lenOf(&minHeightOp, any((*V)(nil)), unsafe.Pointer(&v)); ok {
 		return x
@@ -786,7 +827,9 @@ var minHeightOp = sa.Op{Name: "MinHeight", Unit: sa.UMinHeight, WordSize: uint8(
 
 var minHeightEval = sa.Op{Name: "MinHeight", Kind: sa.KindReactive, Bind: sa.BindEval, Unit: sa.UMinHeight, Off: sa.OffMinHeight, Eval: evalLen}
 
-// MaxWidth bounds the element's width from above.
+// MaxWidth bounds the element's width from above. In a parent
+// that scrolls sideways, a percentage is of what the parent shows, as
+// MinWidth's.
 func MaxWidth[V LengthValue](v V) Attr {
 	if x, ok := lenOf(&maxWidthOp, any((*V)(nil)), unsafe.Pointer(&v)); ok {
 		return x
@@ -804,7 +847,9 @@ var maxWidthOp = sa.Op{Name: "MaxWidth", Unit: sa.UMaxWidth, WordSize: uint8(uns
 
 var maxWidthEval = sa.Op{Name: "MaxWidth", Kind: sa.KindReactive, Bind: sa.BindEval, Unit: sa.UMaxWidth, Off: sa.OffMaxWidth, Eval: evalLen}
 
-// MaxHeight bounds the element's height from above.
+// MaxHeight bounds the element's height from above. In a parent
+// that scrolls down, a percentage is of what the parent shows, as
+// MinHeight's.
 func MaxHeight[V LengthValue](v V) Attr {
 	if x, ok := lenOf(&maxHeightOp, any((*V)(nil)), unsafe.Pointer(&v)); ok {
 		return x
@@ -3040,6 +3085,34 @@ var breakAllOp = sa.Op{Name: "BreakAll", Unit: sa.UBreakAll, Off: sa.OffBreakAll
 var breakAllEval = sa.Op{Name: "BreakAll", Kind: sa.KindReactive, Bind: sa.BindEval, Unit: sa.UBreakAll, Off: sa.OffBreakAll, Eval: func(d unsafe.Pointer, x Attr) {
 	a, _, p := sa.Words(x)
 	putBreakAll(d, sa.Read[bool](sa.Src(a), p))
+}}
+
+// TextBoxTrim trims the top of the element's text's first line,
+// the bottom of its last, or both (TrimStart, TrimEnd, TrimBoth) to the
+// edges of its fonts that TextBoxEdge gives, as CSS's text-box-trim:
+// s.TextBoxEdge(s.EdgeCap, s.EdgeAlphabetic) from the top of its capitals
+// to its baseline, so that the element's padding is the room around them,
+// whatever the font. The lines move up with the first, and their ink may
+// reach past the box. Text inputs don't trim theirs. It is not inherited.
+func TextBoxTrim[V TextTrimValue](v V) Attr {
+	if x, ok := trimOf(&textBoxTrimOp, any((*V)(nil)), unsafe.Pointer(&v)); ok {
+		return x
+	}
+	switch x := any(v).(type) {
+	case func() TextTrim, *reactive.Signal[TextTrim], *reactive.Memo[TextTrim]:
+		return reactiveOf[TextTrim](&textBoxTrimEval, x)
+	}
+	panic("unreachable")
+}
+
+var textBoxTrimOp = sa.Op{Name: "TextBoxTrim", Unit: sa.UTextBoxTrim, Off: sa.OffTextBoxTrim, Decode: func(d unsafe.Pointer, x Attr) {
+	a, _, _ := sa.Words(x)
+	putTextBoxTrim(d, TextTrim(a))
+}}
+
+var textBoxTrimEval = sa.Op{Name: "TextBoxTrim", Kind: sa.KindReactive, Bind: sa.BindEval, Unit: sa.UTextBoxTrim, Off: sa.OffTextBoxTrim, Eval: func(d unsafe.Pointer, x Attr) {
+	a, _, p := sa.Words(x)
+	putTextBoxTrim(d, sa.Read[TextTrim](sa.Src(a), p))
 }}
 
 // Direction returns the value the attributes give Direction, zero for none.

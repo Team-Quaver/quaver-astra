@@ -65,6 +65,7 @@ var (
 const (
 	menuItemHeight      = 32
 	menuSeparatorHeight = 9
+	menuMinWidth        = 96 // WinUI's FlyoutThemeMinWidth, so menus of short labels aren't narrow strips
 	menuInset           = 4  // the highlight from the menu's sides
 	menuItemMargin      = 2  // the highlight from the item's top and bottom
 	menuEdge            = 2  // the menu's padding above its first item and below its last
@@ -576,7 +577,7 @@ func (b *Backend) measureItem(hwnd uintptr, l *menuLook, mis *measureItemStruct)
 	// shown at the DPI by, as they drew (learnMenuExtra), and for all they
 	// need before one showed: the first menu is wider than it needs, none
 	// narrower.
-	w := b.itemWidth(l, dpi)
+	w := max(b.itemWidth(l, dpi), toPx(menuMinWidth, dpi))
 	if extra, ok := b.menuExtra[dpi]; ok {
 		w = max(w-extra, 0)
 	}

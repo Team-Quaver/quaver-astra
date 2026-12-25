@@ -464,6 +464,9 @@ func (ed *editor) manipulateLines(cmd Command) bool {
 	r := &ed.view.text
 	spans := ed.selLines()
 	if len(spans) == 1 && spans[0].from == spans[0].to {
+		if len(ed.sels) != 1 || !ed.sels[0].empty() {
+			return false
+		}
 		spans = []lineSpan{{0, r.LineCount() - 1}}
 	}
 	var edits []Edit
