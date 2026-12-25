@@ -3,6 +3,7 @@ package ui
 import (
 	"strconv"
 
+	"github.com/egoist/mygo/internal/l10n"
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/style"
 )
@@ -68,6 +69,7 @@ type splitState struct {
 	second                bool
 	gap                   float32
 	gapSet                bool
+	handle                float32
 	collapsed             bool
 	lim                   SplitLimits
 	limFn                 func(room float32) SplitLimits
@@ -81,8 +83,8 @@ type splitState struct {
 	room float32
 }
 
-// The room every pane keeps, the handle's thickness, and how far an
-// arrow moves the divider.
+// The room every pane keeps, the handle's thickness unless Handle sets
+// another, and how far an arrow moves the divider.
 const (
 	splitMinPane = 40
 	splitGrip    = 6
@@ -159,6 +161,15 @@ func (sp *SplitElement) Collapsed[V BoolValue](v V) *SplitElement {
 			return
 		}
 		s.collapsed = on
+		if on {
+			// A drag of the divider ends with it: cancel the press on its
+			// handle so held moves leave the size as it is, and the pointer
+			// leaves the hidden handle (its hover and resize cursor with it).
+			s.dragging = false
+			if s.e.pressed == s.grip {
+				s.e.cancelPress(s.e.pointer)
+			}
+		}
 		s.hide(sp.c)
 		s.layout()
 	})
@@ -186,6 +197,27 @@ func (sp *SplitElement) Gap(v float32) *SplitElement {
 	sp.s.gap, sp.s.gapSet = max(v, 0), true
 	sp.s.layout()
 	return sp
+}
+
+// Handle sets how thick the divider's handle is, in DIPs: the band the
+// pointer drags it by, centered on it, over either pane. It is 6 DIPs
+// when zero, or the gap when that is thicker; the panes keep their room.
+// Assistive technology reads the divider where its handle is.
+//
+//	ui.Split(width, sidebar, content).Handle(12)
+func (sp *SplitElement) Handle(v float32) *SplitElement {
+	sp.s.handle = max(v, 0)
+	sp.s.layout()
+	return sp
+}
+
+// gripSize returns how thick the divider's handle is.
+func (s *splitState) gripSize() float32 {
+	g := float32(splitGrip)
+	if s.handle > 0 {
+		g = s.handle
+	}
+	return max(g, s.gap)
 }
 
 // Limits gives the panes a minimum and a maximum size, in DIPs: the
@@ -216,6 +248,19 @@ func (sp *SplitElement) LimitsFunc(fn func(room float32) SplitLimits) *SplitElem
 	return sp
 }
 
+// Label names the split's divider for assistive technology, and for
+// Tester's lookups, in place of the default "Divider" in the window's
+// language, as Element.Label does. It takes a string, or a function,
+// signal or memo giving one, which it follows.
+//
+//	ui.Split(app.sidebarWidth, app.files, app.editor).Label("Sidebar width")
+func (sp *SplitElement) Label[V StringValue](v V) *SplitElement {
+	if sp.node() != 0 {
+		Element{c: sp.c, id: sp.s.div, gen: sp.s.e.n(sp.s.div).gen}.Label(v)
+	}
+	return sp
+}
+
 func split(c *Context, size *Signal[float32], first, second func(), vertical, percent bool) *SplitElement {
 	e := c.e
 	dir := style.Horizontal
@@ -242,7 +287,9 @@ func split(c *Context, size *Signal[float32], first, second func(), vertical, pe
 	})
 	el.Children(func() {
 		s.a = c.add(kindBox).baseStyle(style.Overflow(style.Clip)).Children(first).id
-		div := c.add(kindBox).Focusable().Role(RoleSplitter).Label("Divider")
+		div := c.add(kindBox).Focusable().Role(RoleSplitter).Label(func() string {
+			return l10n.In(c.Locale()).Divider()
+		})
 		s.div = div.id
 		// The handle the pointer drags is the divider's own, a few DIPs
 		// over either pane, so that it is where the divider is from the
@@ -261,7 +308,7 @@ func split(c *Context, size *Signal[float32], first, second func(), vertical, pe
 		})
 		s.b = c.add(kindBox).baseStyle(style.Overflow(style.Clip)).Children(second).id
 		div.OnKey(s.key)
-		div.Access(s.access)
+		div.access(s.access)
 		div.Draw(func(p *Painter, r Rect) {
 			if room := s.total(); room != s.room {
 				// The range assistive technology reads is the room's.
@@ -298,7 +345,7 @@ func (s *splitState) access(n *platform.AccessNode) {
 	n.Min, n.Max, n.Now, n.Step = float64(lo), float64(hi), float64(at), splitStep
 	n.Value = strconv.FormatFloat(float64(at), 'f', 0, 64)
 	// It is where the pointer drags it, its handle, as thin as it is.
-	if grip := float64(max(splitGrip, gap)); s.vertical && n.Bounds.H < grip {
+	if grip := float64(s.gripSize()); s.vertical && n.Bounds.H < grip {
 		n.Bounds.Y -= (grip - n.Bounds.H) / 2
 		n.Bounds.H = grip
 	} else if !s.vertical && n.Bounds.W < grip {
@@ -308,15 +355,18 @@ func (s *splitState) access(n *platform.AccessNode) {
 }
 
 // lineShown reports whether the divider of a split with a gap shows its
-// line: while the pointer holds or rests on it.
-func (s *splitState) lineShown() bool { return s.dragging || s.hovered.Peek() }
+// line: while the pointer holds or rests on it, and it shows.
+func (s *splitState) lineShown() bool { return !s.collapsed && (s.dragging || s.hovered.Peek()) }
 
 // limits returns the split's limits with the pane its size measures
 // first, in the room it has where they depend on it (LimitsFunc).
-func (s *splitState) limits() SplitLimits {
+func (s *splitState) limits() SplitLimits { return s.limitsIn(s.total()) }
+
+// limitsIn is limits in total DIPs of room.
+func (s *splitState) limitsIn(total float32) SplitLimits {
 	l := s.lim
 	if s.limFn != nil {
-		l = s.limFn(max(s.total(), 0)).clamped()
+		l = s.limFn(max(total, 0)).clamped()
 	}
 	if s.second {
 		return l.swapped()
@@ -352,6 +402,62 @@ func (s *splitState) layout() {
 	e.mark(s.div, dirtyAccess)
 	s.placeGrip()
 	e.mark(s.box, dirtyLayout)
+}
+
+// measureContent sizes a split by its panes' content: side by side it is
+// as high as the taller one at the width fit gives it in maxW, which the
+// panes do not have yet as the split is measured.
+func (s *splitState) measureContent(maxW, maxH float32) (float32, float32) {
+	e := s.e
+	sized, rest := s.a, s.b
+	if s.second {
+		sized, rest = s.b, s.a
+	}
+	w, _ := e.contentWidths(rest)
+	if s.collapsed {
+		room := maxW
+		if room >= inf {
+			room = w
+		}
+		return min(w, maxW), e.contentHeight(rest, e.style(rest), room)
+	}
+	sw, _ := e.contentWidths(sized)
+	if s.vertical {
+		w = max(w, sw)
+	} else {
+		w += s.gap + sw
+	}
+	room := maxW
+	if room >= inf {
+		room = w
+	}
+	at, left := room, room
+	if !s.vertical {
+		at = s.shownIn(room)
+		left = s.rest(at, room)
+	}
+	h, sh := e.contentHeight(rest, e.style(rest), left), e.contentHeight(sized, e.style(sized), at)
+	if s.vertical {
+		h += s.gap + sh
+	} else {
+		h = max(h, sh)
+	}
+	return min(w, maxW), h
+}
+
+// firstBaseline is the baseline of the first pane that shows, where the
+// split is aligned by its baseline.
+func (s *splitState) firstBaseline() (float32, bool) {
+	pane := s.a
+	if s.collapsed && !s.second {
+		pane = s.b
+	}
+	n := s.e.n(pane)
+	b, ok := s.e.baselineOf(pane)
+	if !ok {
+		b = n.h
+	}
+	return n.y + b, true
 }
 
 // fit sizes the panes in the room the split is given, inside its
@@ -404,7 +510,7 @@ func (s *splitState) size1(pane nodeID, along [2]style.Attr) {
 // other at DIPs, in room: what the other and the gap leave, within its
 // limits, a minimum winning over the room.
 func (s *splitState) rest(at, room float32) float32 {
-	l := s.limits()
+	l := s.limitsIn(room)
 	lo := max(l.SecondMin, splitMinPane)
 	v := max(room-s.gap-at, lo)
 	if l.SecondMax > 0 {
@@ -430,7 +536,7 @@ func (s *splitState) shownIn(total float32) float32 {
 	if total <= 0 {
 		return v
 	}
-	return s.limits().fit(v, total, s.gap, splitMinPane)
+	return s.limitsIn(total).fit(v, total, s.gap, splitMinPane)
 }
 
 // set sets the size of the pane the size measures to v DIPs, within the
@@ -528,7 +634,7 @@ func (s *splitState) pointer(ev PointerEvent) {
 // back by half the DIPs it is thicker than the divider, which a length
 // can't be.
 func (s *splitState) placeGrip() {
-	grip := max(float32(splitGrip), s.gap)
+	grip := s.gripSize()
 	back := (s.gap - grip) / 2
 	st := style.Of(style.Position(style.Absolute), style.Left(0), style.Width(grip), style.Top(0), style.Bottom(0), style.X(back), style.Cursor(style.CursorResizeEW))
 	if s.vertical {

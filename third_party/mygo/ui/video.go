@@ -12,7 +12,6 @@ import (
 	"time"
 	"weak"
 
-	"github.com/egoist/mygo/internal/media"
 	"github.com/egoist/mygo/internal/reactive"
 	"github.com/egoist/mygo/internal/scene"
 )
@@ -99,7 +98,7 @@ type VideoPlayer struct {
 
 	// eng, unless nil, plays the video with the system's framework; the
 	// fields after it are a decoder's.
-	eng        media.Engine
+	eng        VideoEngine
 	engCleanup runtime.Cleanup
 	wakeMu     sync.Mutex
 	wake       func()
@@ -108,7 +107,7 @@ type VideoPlayer struct {
 	// seen says a Video showed it, which lets it play.
 	seen  bool
 	ready bool
-	state media.State
+	state VideoState
 	// seekUntil is till when a seek's picture may come, which a paused
 	// engine may give with no wake: the player looks for it each frame
 	// till then, as seeks back to back give more than one, and on till
@@ -230,12 +229,13 @@ func NewVideoPlayer(d VideoDecoder) (*VideoPlayer, error) {
 	return p, nil
 }
 
-// NewEngineVideoPlayer returns a player of a video that e, an engine of
-// the system's media framework, plays: package ui/video's Open makes
-// them. The player holds the engine paused until a Video shows it, then
-// plays it, unless paused. It is exported for ui/video only, as media is
-// internal: apps open videos with ui/video.
-func NewEngineVideoPlayer(e media.Engine) *VideoPlayer {
+// NewEngineVideoPlayer returns a player of a video that e plays: package
+// ui/video's Open makes the system's engines, and a plugin's own player
+// of a format MyGo does not ship implements VideoEngine. The player holds
+// the engine paused until a Video shows it, then plays it, unless paused,
+// and pauses it again while it is out of sight or less motion holds it
+// still.
+func NewEngineVideoPlayer(e VideoEngine) *VideoPlayer {
 	p := newVideoPlayer(&Bitmap{img: scene.NewImageRGBA(0, 0, nil)})
 	p.eng, p.held = e, true
 	w := weak.Make(p)
@@ -244,7 +244,7 @@ func NewEngineVideoPlayer(e media.Engine) *VideoPlayer {
 			p.wakeEngine()
 		}
 	})
-	p.engCleanup = runtime.AddCleanup(p, func(e media.Engine) { go e.Close() }, e)
+	p.engCleanup = runtime.AddCleanup(p, func(e VideoEngine) { go e.Close() }, e)
 	p.publish()
 	return p
 }
@@ -481,15 +481,15 @@ func (p *VideoPlayer) tick() {
 // tickEngine shows the picture the system's engine has due.
 func (p *VideoPlayer) tickEngine() {
 	v := p.eng
-	if f, ok := v.(media.Follower); ok {
+	if f, ok := v.(videoFollower); ok {
 		// The system played or paused it.
 		if playing, changed := f.Followed(); changed {
 			p.paused = !playing
 		}
 	}
 	state, err := v.State()
-	if state == media.Ended && p.loop {
-		state = media.Ready
+	if state == VideoEnded && p.loop {
+		state = VideoReady
 	}
 	p.state, p.err = state, err
 	if pic, changed, ok := v.Frame(time.Now()); ok {
@@ -498,11 +498,11 @@ func (p *VideoPlayer) tickEngine() {
 			p.bmp.showPicture(pic)
 			p.sought = true
 		}
-		if p.state == media.Loading {
+		if p.state == VideoLoading {
 			// The first picture makes the engine ready: it plays on from
 			// here, with no wake to come for it.
-			if p.state, p.err = v.State(); p.state == media.Ended && p.loop {
-				p.state = media.Ready
+			if p.state, p.err = v.State(); p.state == VideoEnded && p.loop {
+				p.state = VideoReady
 			}
 		}
 	}
@@ -511,7 +511,7 @@ func (p *VideoPlayer) tickEngine() {
 	now := time.Now()
 	seeking := now.Before(p.seekUntil) || !p.sought && p.err == nil && now.Before(p.seekLast)
 	switch {
-	case p.Playing() && !p.held && p.state != media.Loading:
+	case p.Playing() && !p.held && p.state != VideoLoading:
 		if d := v.Interval(); d > 0 {
 			p.schedule(time.Duration(float64(d) / p.rate))
 		} else if seeking {
@@ -592,8 +592,8 @@ func (p *VideoPlayer) publish() {
 	w, h := p.bmp.Size()
 	s := videoStatus{playing: p.Playing(), ready: p.ready, ended: p.ended, err: p.err, w: w, h: h, dur: p.duration()}
 	if p.eng != nil {
-		s.ended = !p.closed && p.state == media.Ended
-		s.buffering = p.state == media.Buffering
+		s.ended = !p.closed && p.state == VideoEnded
+		s.buffering = p.state == VideoBuffering
 	}
 	p.status.Set(s)
 	p.pos.Set(p.position().Truncate(250 * time.Millisecond))
@@ -636,7 +636,7 @@ func (p *VideoPlayer) Play() {
 	}
 	p.paused = false
 	if p.eng != nil {
-		if p.state == media.Ended {
+		if p.state == VideoEnded {
 			p.seekEngine(0)
 		}
 		if !p.held {
@@ -682,7 +682,7 @@ func (p *VideoPlayer) Playing() bool {
 		return false
 	}
 	if p.eng != nil {
-		return p.state != media.Ended && p.state != media.Failed
+		return p.state != VideoEnded && p.state != VideoFailed
 	}
 	return !p.ended
 }
@@ -755,7 +755,7 @@ func (p *VideoPlayer) Position() time.Duration {
 // but play, pause and seek with the VideoPlayer, which keeps its own state.
 // Call it on the main thread.
 func (p *VideoPlayer) NativePlayer() uintptr {
-	if np, ok := p.eng.(media.NativePlayer); ok && !p.closed {
+	if np, ok := p.eng.(videoNativePlayer); ok && !p.closed {
 		return np.NativePlayer()
 	}
 	return 0
@@ -801,8 +801,8 @@ func (p *VideoPlayer) seekEngine(d time.Duration) {
 	p.eng.Seek(d)
 	now := time.Now()
 	p.seekUntil, p.seekLast, p.sought = now.Add(time.Second), now.Add(10*time.Second), false
-	if p.state == media.Ended {
-		p.state = media.Ready
+	if p.state == VideoEnded {
+		p.state = VideoReady
 	}
 }
 
@@ -867,7 +867,7 @@ func (p *VideoPlayer) Close() {
 		p.releasePiP()
 		p.eng.SetWake(nil)
 		p.eng.Close()
-		p.state = media.Ended
+		p.state = VideoEnded
 	} else {
 		p.dec.halt()
 		done := p.done
@@ -1204,27 +1204,31 @@ func (b *Bitmap) Update(img image.Image) {
 	b.repaint()
 }
 
-// showPicture shows a frame of video where a system's decoder left it, in
-// place of the bitmap's picture: renderers sample its surface, and those
-// that need pixels convert it (Picture.RGBA), into a buffer the bitmap
-// keeps for the next frame.
-func (b *Bitmap) showPicture(pic media.Picture) {
-	b.keepPixels()
-	img := b.img
-	if img.W != pic.W || img.H != pic.H || img.Surface == nil {
-		resized := b.w != pic.W || b.h != pic.H
-		img = scene.NewImageRGBA(pic.W, pic.H, nil)
-		b.img, b.w, b.h, b.levels = img, pic.W, pic.H, nil
-		if resized {
-			b.resized()
-		}
+// showPicture shows a frame of video where an engine left it, in place of
+// the bitmap's picture: renderers sample its surface, and those that need
+// pixels convert it (VideoPicture's RGBA), into a buffer the bitmap keeps
+// for the next frame.
+func (b *Bitmap) showPicture(pic VideoPicture) {
+	p := pic.picture()
+	if p == nil {
+		return
 	}
-	img.Surface = pic.Surface
+	b.keepPixels()
+	before := b.displaySize()
+	img := b.img
+	if img.W != p.W || img.H != p.H || img.Surface == nil {
+		img = scene.NewImageRGBA(p.W, p.H, nil)
+		b.img, b.w, b.h, b.levels = img, p.W, p.H, nil
+	}
+	img.Surface = p.Surface
+	if b.displaySize() != before {
+		b.resized()
+	}
 	if img.Pix != nil {
 		b.videoPix = img.Pix
 	}
 	img.Pix, img.Dropped = nil, nil
-	convert := pic.RGBA
+	convert := p.RGBA
 	img.Restore = func() []byte {
 		if convert == nil {
 			return nil

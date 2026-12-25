@@ -47,6 +47,7 @@ func TestWinProxy(t *testing.T) {
 		{"http=h:80;socks=k:1080", "https", "socks5://k:1080"},
 		{"ftp=f:21", "https", ""},
 		{"HTTPS=s:443 http=h:80", "https", "http://s:443"},
+		{"http=h:80;https=s:443", "HTTPS", "http://s:443"},
 		{"https=https://s:443", "https", "https://s:443"},
 		// WinHTTP's answer from a setup script: proxies to try in turn.
 		{"a:8080; b:8080", "https", "http://a:8080"},
@@ -79,6 +80,8 @@ func TestWinBypassed(t *testing.T) {
 		{"10.0.0.0/8", "10.9.9.9", true},
 		{"10.0.0.0/8", "example.com", false},
 		{"fe80::/10", "fe80::1", true},
+		{"fe80::/10", "fe80::1%en0", true},
+		{"corp.com.", "corp.com", true},
 		{"foo.com:8080", "foo.com", true},
 		{"*.a.com <local>\t*.b.com", "x.b.com", true},
 		{"<-loopback>;*.a.com", "b.com", false},
@@ -88,6 +91,12 @@ func TestWinBypassed(t *testing.T) {
 		if got := winBypassed(tc.list, tc.host); got != tc.want {
 			t.Errorf("winBypassed(%q, %q) = %v, want %v", tc.list, tc.host, got, tc.want)
 		}
+	}
+	// Many wildcards must not trigger exponential backtracking.
+	pattern := "*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*b"
+	host := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	if winBypassed(pattern, host) {
+		t.Errorf("winBypassed(%q, %q) = true, want false", pattern, host)
 	}
 }
 
@@ -151,8 +160,8 @@ func TestProxyLoopbackIsDirect(t *testing.T) {
 	clearEnv(t)
 	asked, _ := fakeSystem(t, "http://proxy:3128")
 	for _, u := range []string{
-		"http://localhost:5173/", "http://LocalHost/", "http://app.localhost/",
-		"http://127.0.0.1:8080/", "http://127.4.5.6/", "http://[::1]:3000/",
+		"http://localhost:5173/", "http://LocalHost/", "http://localhost./", "http://app.localhost/", "http://app.localhost./",
+		"http://127.0.0.1:8080/", "http://127.4.5.6/", "http://[::1]:3000/", "http://[::1%25lo0]:3000/", "http://[::ffff:127.0.0.1]/",
 	} {
 		if got := proxyFor(t, u); got != "" {
 			t.Errorf("Proxy(%s) = %q, want direct", u, got)

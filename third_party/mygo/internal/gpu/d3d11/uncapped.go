@@ -387,9 +387,7 @@ func (r *Renderer) readPeriodAside() {
 		p := dwmPeriod()
 		post(func() {
 			r.readingPeriod = false
-			if p != 0 {
-				r.cost.period = p
-			}
+			r.cost.setPeriod(p)
 		})
 	}()
 }

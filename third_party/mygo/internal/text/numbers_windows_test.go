@@ -90,3 +90,73 @@ func TestDWriteNumbersLeftOut(t *testing.T) {
 		t.Error("a font that disagreed still has numbers put together")
 	}
 }
+
+// Short texts with spaces are put together too, as DirectWrite shapes them,
+// but one ending with a space, which DirectWrite draws apart, is not.
+func TestDWriteASCIISpaces(t *testing.T) {
+	texts := []string{"Row 12", "Row 1234", "Hello world", "a b c d", " a", "a  b", "1094 requests, 3 errors", "#10200 Paid"}
+	styles := []Style{{Size: 13}, {Size: 14, Weight: 700}, {Size: 14, Italic: true}, {Size: 14, Family: "Consolas"}, {Size: 16, Family: "Arial"}}
+	s := newSystem()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e := s.engine().(*dwrite)
+	for _, style := range styles {
+		for _, text := range texts {
+			runes := []rune(text)
+			e.resetScratch()
+			lines := e.shapeASCII(runes, style, nil, 0, false)
+			if lines == nil {
+				t.Errorf("%q in %+v was not put together", text, style)
+				continue
+			}
+			if !sameNumber(lines, e.shapeText(runes, style, nil, 0, false, false)) {
+				t.Errorf("%q in %+v put together is not what DirectWrite shapes", text, style)
+			}
+		}
+		for _, text := range []string{"a ", "Row 1 ", " "} {
+			e.resetScratch()
+			if e.shapeASCII([]rune(text), style, nil, 0, false) != nil {
+				t.Errorf("%q in %+v ends with a space and was put together", text, style)
+			}
+		}
+	}
+	for _, f := range e.ascii {
+		if f.disagreed {
+			t.Error("a font disagreed with DirectWrite")
+		}
+	}
+}
+
+// Every character before and after a space, put together without the check
+// that samples strings, is what DirectWrite shapes: the strings the check
+// skips are drawn as they are put together.
+func TestDWriteASCIIAroundSpaces(t *testing.T) {
+	s := newSystem()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e := s.engine().(*dwrite)
+	for _, style := range []Style{{Size: 13}, {Size: 15, Family: "Calibri", Weight: 700}, {Size: 14, Family: "Georgia", Italic: true}} {
+		f := &asciiFont{spaceApart: true}
+		put := 0
+		for c := asciiFirst + 1; c <= asciiLast; c++ {
+			for d := asciiFirst + 1; d <= asciiLast; d++ {
+				text := []rune{rune(c), ' ', rune(d)}
+				e.resetScratch()
+				one, ok := f.measure(text, style, 0, e.shapeOne)
+				if !ok {
+					continue
+				}
+				put++
+				glyphs := make([]Glyph, len(text))
+				f.put(text, glyphs)
+				got := []shapedLine{{end: len(text), runs: []shapedRun{{font: one, end: len(text), glyphs: glyphs}}}}
+				if !sameNumber(got, e.shapeText(text, style, nil, 0, false, false)) {
+					t.Errorf("%q in %+v put together is not what DirectWrite shapes", string(text), style)
+				}
+			}
+		}
+		if put == 0 {
+			t.Errorf("nothing with a space was put together in %+v", style)
+		}
+	}
+}

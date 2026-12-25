@@ -128,7 +128,7 @@ func (e *engine) settleGroups(id nodeID) {
 	for c := e.n(id).first; c != 0; c = e.n(c).next {
 		if n := e.n(c); n.kind == kindGroup {
 			n.painted = false
-			n.dirty &^= dirtyPaint | dirtyPaint<<16
+			e.unmarkPaint(c)
 			e.settleGroups(c)
 		}
 	}

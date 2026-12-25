@@ -175,6 +175,17 @@ type FileAssociation struct {
 	MimeType string `json:"mimeType"`
 	// Role is "Editor" (default) or "Viewer" (macOS and iOS).
 	Role string `json:"role"`
+	// Platforms limits the association to these build platforms (default all):
+	// "darwin", "windows", "linux", "ios" or "android".
+	Platforms []string `json:"platforms,omitempty"`
+}
+
+var fileAssociationPlatforms = []string{"darwin", "windows", "linux", "ios", "android"}
+
+// appliesTo reports whether the association belongs to platform. An empty
+// platform means that the caller is asking for all associations.
+func (f FileAssociation) appliesTo(platform string) bool {
+	return len(f.Platforms) == 0 || platform == "" || slices.Contains(f.Platforms, platform)
 }
 
 // mimeType returns the MIME type of an association, and whether the app
@@ -263,18 +274,23 @@ type MacOS struct {
 	// notary service and staples the tickets to both. It needs a Developer
 	// ID signing identity.
 	Notarize *Notarize `json:"notarize"`
-	// Extensions are app extensions built apart, as a share extension built
-	// with Xcode, which the app carries in Contents/PlugIns, each signed
-	// with the app's identity before the app, keeping its entitlements.
-	// mygo dev leaves them out.
+	// Extensions are app extensions and system extensions built apart, as
+	// a share extension or a Network Extension's content filter built with
+	// Xcode, which the app carries in Contents/PlugIns and
+	// Contents/Library/SystemExtensions, each signed with the app's
+	// identity before the app, keeping its entitlements. mygo dev leaves
+	// them out.
 	Extensions []MacOSExtension `json:"extensions"`
 }
 
-// MacOSExtension is a prebuilt app extension of the macOS app.
+// MacOSExtension is a prebuilt app extension or system extension of the
+// macOS app.
 type MacOSExtension struct {
-	// Path is the .appex, signed with its own entitlements, which hold the
-	// App Sandbox: macOS loads an app extension only in it. Its identifier
-	// starts with the app's and a dot, as com.example.app.share.
+	// Path is the .appex or the .systemextension, signed with its own
+	// entitlements: an app extension's hold the App Sandbox, as macOS loads
+	// one only in it, and a system extension's are those its embedded
+	// provisioning profile grants. Its identifier starts with the app's and
+	// a dot, as com.example.app.share.
 	Path string `json:"path"`
 }
 
@@ -597,6 +613,19 @@ func (c *Config) validate() error {
 		if fa.Role != "" && fa.Role != "Editor" && fa.Role != "Viewer" {
 			return fmt.Errorf("fileAssociations[%d].role is Editor or Viewer", i)
 		}
+		seenPlatforms := map[string]bool{}
+		for j, platform := range fa.Platforms {
+			if platform == "" {
+				return fmt.Errorf("fileAssociations[%d].platforms[%d] is empty, want one of %s", i, j, strings.Join(fileAssociationPlatforms, ", "))
+			}
+			if !slices.Contains(fileAssociationPlatforms, platform) {
+				return fmt.Errorf("fileAssociations[%d].platforms[%d] %q is unknown, want one of %s", i, j, platform, strings.Join(fileAssociationPlatforms, ", "))
+			}
+			if seenPlatforms[platform] {
+				return fmt.Errorf("fileAssociations[%d].platforms[%d] repeats %q", i, j, platform)
+			}
+			seenPlatforms[platform] = true
+		}
 	}
 	if icon := c.Windows.Icon; icon != "" && !strings.EqualFold(filepath.Ext(icon), ".ico") {
 		return fmt.Errorf("windows.icon %s must be an .ico file", icon)
@@ -611,12 +640,13 @@ func (c *Config) validate() error {
 	}
 	extensions := map[string]bool{}
 	for i, e := range c.MacOS.Extensions {
-		if !strings.HasSuffix(strings.TrimRight(e.Path, `/\`), ".appex") {
-			return fmt.Errorf("macos.extensions[%d].path: %q is not an app extension, as build/ShareExtension.appex", i, e.Path)
+		ext, _ := macOSExtensionKind(e.Path)
+		if ext == "" {
+			return fmt.Errorf("macos.extensions[%d].path: %q is not an app extension or a system extension, as build/ShareExtension.appex or build/com.example.app.filter.systemextension", i, e.Path)
 		}
 		name := filepath.Base(e.Path)
 		if extensions[name] {
-			return fmt.Errorf("macos.extensions[%d].path: another extension is %s, which Contents/PlugIns holds one of", i, name)
+			return fmt.Errorf("macos.extensions[%d].path: another extension is %s, which Contents/%s holds one of", i, name, filepath.ToSlash(macOSExtensionDirs[ext]))
 		}
 		extensions[name] = true
 	}

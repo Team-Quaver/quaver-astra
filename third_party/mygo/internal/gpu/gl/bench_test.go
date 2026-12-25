@@ -28,6 +28,51 @@ func BenchmarkRenderEmpty(b *testing.B) {
 // the general shader on a scrollable list-row scene at phone resolution.
 func BenchmarkRenderRows(b *testing.B) {
 	s := gputest.RowsScene(1080, 2160, 40)
+	benchSpecializedVsGeneral(b, s)
+}
+
+// BenchmarkRenderStretchLayer compares the specialized blit shader with the
+// general shader when compositing a cached 746×1916 overscroll stretch layer
+// inside a 768×1920 canvas on a 1080×2160 phone framebuffer.
+func BenchmarkRenderStretchLayer(b *testing.B) {
+	const (
+		fw, fh = 1080, 2160
+		vw, vh = 746, 1916
+		cw, ch = 768, 1920
+	)
+	canvas := scene.NewCanvas(cw, ch)
+	cs := canvas.Scene
+	cs.Reset(cw, ch, scene.Color{R: 245, G: 246, B: 248, A: 255})
+	for i := range 20 {
+		cs.Ops = append(cs.Ops, scene.Op{
+			Kind:  scene.OpFill,
+			Rect:  scene.Rect{X: 24, Y: float32(24 + i*94), W: vw - 48, H: 78},
+			Radii: scene.Uniform(18),
+			Color: scene.Color{R: byte(60 + i*8), G: byte(100 + i*5), B: 210, A: 255},
+		})
+	}
+	canvas.Changed()
+	s := &scene.Scene{
+		Width:    fw,
+		Height:   fh,
+		Clear:    scene.Color{R: 20, G: 22, B: 26, A: 255},
+		Canvases: []*scene.Image{canvas},
+		Ops: []scene.Op{
+			{Kind: scene.OpPushClip, Rect: scene.Rect{W: vw, H: vh}},
+			{
+				Kind:      scene.OpImage,
+				Rect:      scene.Rect{W: vw, H: vh},
+				Image:     canvas,
+				Src:       scene.Rect{W: vw, H: vh},
+				Transform: scene.Scaling(1, 1.08),
+			},
+			{Kind: scene.OpPopClip},
+		},
+	}
+	benchSpecializedVsGeneral(b, s)
+}
+
+func benchSpecializedVsGeneral(b *testing.B, s *scene.Scene) {
 	for _, tc := range []struct {
 		name      string
 		noClasses bool

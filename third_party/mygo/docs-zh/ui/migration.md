@@ -322,7 +322,7 @@ ui.List(files, func(f File) string { return f.Path }, func(f File, r ui.ListRow)
 }).SelectMany(chosen)
 ```
 
-`ListRow` 有 `Index()`、`Selected()` 和 `Element()`；在绑定中读取 `Index()` 和 `Selected()`。它的 `Hovered`、`Pressed`、`Emphasized`、`ListFocused` 和 `PointerPosition` 已移除：用列表的 `.RowStyle(s.Hover(…))` 设置行的样式。选中的行使用强调色，列表没有焦点时为灰色（`.SelectionColor` 可以改变它；`ListState.KeepAccent` 变成 `.KeepAccent()`）。`RowClicked` 和 `RowDoubleClicked` 变成 `.OnActivate(func(item T))`，用于 Enter 和双击，或者在行的元素上加处理器。
+`ListRow` 有 `Index()`、`Selected()`、`Focused()` 和 `Element()`；在绑定中读取 `Index()`、`Selected()` 和 `Focused()`。它的 `Hovered`、`Pressed`、`Emphasized`、`ListFocused` 和 `PointerPosition` 已移除：用列表的 `.RowStyle(s.Hover(…))` 设置行的样式。选中的行使用强调色，列表没有焦点时为灰色（`.SelectionColor` 可以改变它；`ListState.KeepAccent` 变成 `.KeepAccent()`）。`RowClicked` 和 `RowDoubleClicked` 变成 `.OnActivate(func(item T))`，用于 Enter 和双击，或者在行的元素上加处理器。
 
 `ui.Table(c, &state, cols, n, func(row, col int))` 变成 `ui.Table(items, key, cols, func(item T, col int))`。`ui.OutlineTable` 和 `ui.Tree` 在键之后接收 `children func(T) []T`。由元素构建的树（`ui.Tree(c, fn)` 配合 `ui.TreeItem(c, label, &open, fn)`）和带 `OutlineState` 的 `ui.Outline` 都变成数据驱动的 `ui.Tree`；哪些条目展开由键的 `*ui.Set[K]` 表示（`.Expanded(set)`），默认是树自己的。`ui.TreeBase` 接收与 `ui.Tree` 相同的参数，但没有它的外观。
 
@@ -466,7 +466,8 @@ ui.TextInput(query).Placeholder("Search").OnSubmit(search).Style(field)
 | `el.WindowDoubleClicked()` | `el.OnWindowDoubleClick(fn)` |
 | `el.OnChange(fn)`、`el.SetChanged()` | 不变，只针对用户的编辑；对信号使用 `ui.Watch` 或 `ui.Effect`，也会跟随应用的写入 |
 | `el.Highlighted()` | `MenuItem.OnHighlight(fn)`、`ComboboxParts.Highlighted()` |
-| `el.HandleInput(fn)`、`HandleTextInput(client)`、`TextCaret(r)`、`TextAnchorCaret`、`InputMethod(on)` | `OnPointer`、`OnKey`、`OnScroll`、`OnPinch`、`OnTouch`；`el.TextInputClient(client)`、`el.TextClient(tc)` |
+| `el.HandleInput(fn)`、`HandleTextInput(client)`、`TextCaret(r)`、`TextAnchorCaret` | `OnPointer`、`OnKey`、`OnScroll`、`OnPinch`、`OnTouch`；`el.TextInputClient(client)`、`el.TextClient(tc)` |
+| `el.InputMethod(on)` | `TextInput(v).InputMethod(on)`、`TextArea(v).InputMethod(on)`；自绘编辑器：在其 `TextInputClient` 上实现 `ui.TextInputOptions` 的 `NoInputMethod()` |
 | `InputEvent` 的 `DX`、`DY`、`Momentum`、`Precise`、`Scale`、`Rotation`、`PhysicalKey`、`Start`、`End`、`Time`；`InputPointerMove`、`InputScroll`、`InputSelect`、`InputZoom` | `ui.ScrollEvent`（`OnScroll`）、`ui.Pinch`（`OnPinch`）、`KeyEvent.Physical` 与 `InputEvent.Physical`（用 `OnPointer`、`OnScroll`、`OnPinch` 取代已移除的 `InputKind` 常量） |
 
 ```go
@@ -628,7 +629,7 @@ ui.Box().Draw(func(p *ui.Painter, r ui.Rect) {
 | 1.0 之前 | 1.0 |
 |---|---|
 | `ui.NewTester(view, 400, 300)`，尺寸为 `int` | `ui.NewTester(view, 400, 300)`，尺寸为 `float32`，`view` 是 `func()` |
-| `tt.Access("Save")` | `tt.AccessNamed("Save")`；`Access()` 是整棵树 |
+| `tt.Access("Save")` | `tt.AccessNamed("Save")`；`AccessAll()` 是整棵树 |
 | `tt.ClickAt(x, y)`、`RightClickAt`、`Release`、`FingerDown`、`FingerMove`、`FingerUp`、`WebViewAt`、`DragFiles`、`DropFiles` | 不变，改用 `ui.Point{X: x, Y: y}` |
 | `tt.Press(x, y)`、`PressButton(b, x, y)`、`ReleaseButton(b, x, y)` | `tt.Press(p, mods)`、`PressButton(p, button, clicks)`、`ReleaseButton(p, button)` |
 | `tt.Move(x, y)` | `tt.MoveTo(p)`，或 `tt.Hover("text")` |
@@ -681,7 +682,9 @@ app.md.Code = map[string]func(b *markdown.CodeBlockView){
 }
 ```
 
-`Resolve`、`LinkColor` 和 `CodeLink` 在段落显示或变化时被询问，而不是每帧都被询问。没有 `OnLink` 时，http、https 和 mailto 链接在浏览器中打开，`#anchor` 链接会滚动，其他链接什么也不做：指向路径的链接不再经过外围的 `ui.Router`，请在 `OnLink` 中处理它。`Theme.CodeColors` 是 `*markdown.CodeColors`（`markdown.DefaultCodeColors()`，GitHub 的颜色），不再是 `*editor.Theme`。字重是 `style.Weight`。图片按 PNG、JPEG、GIF 和 SVG 解码。
+`Options.OnLink` 的签名从 `func(url string)` 改为 `func(url string) bool`。要保留原有行为，请在所有分支中返回 `true`，包括忽略链接时。返回 `false` 则交给视图处理，效果与未设置 `OnLink` 相同。视图在浏览器中打开 http、https 和 mailto 链接，滚动到 `#anchor` 指向的位置，忽略其他链接。指向路径的链接不再经过外围的 `ui.Router`，请在 `OnLink` 中处理。
+
+`Resolve`、`LinkColor` 和 `CodeLink` 在段落显示或变化时被询问，而不是每帧都被询问。`Theme.CodeColors` 是 `*markdown.CodeColors`（`markdown.DefaultCodeColors()`，GitHub 的颜色），不再是 `*editor.Theme`。字重是 `style.Weight`。图片按 PNG、JPEG、GIF 和 SVG 解码。
 
 #### 代码编辑器（`ui/editor`）
 

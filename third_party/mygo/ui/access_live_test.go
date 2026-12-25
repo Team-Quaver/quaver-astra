@@ -107,12 +107,12 @@ func TestAnnounceAndStatus(t *testing.T) {
 		text.Set("B")
 		c.Announce("Hello")
 	})
-	tt.Access()
+	tt.accessTree()
 	tt.Frame()
 	got := tt.Announcements()
 	slices.Sort(got)
 	wantTold(t, "Announcements", got, "B", "Hello")
-	tt.Access()
+	tt.accessTree()
 	tt.Frame()
 	wantTold(t, "Announcements later", tt.Announcements())
 }
@@ -209,8 +209,8 @@ func TestLiveRegions(t *testing.T) {
 		}
 	}
 	check("as it came", nil, nil)
-	accessNode(t, tt.Access(), RoleLog, "Messages")
-	accessNode(t, tt.Access(), RoleTimer, "Time left")
+	accessNode(t, tt.accessTree(), RoleLog, "Messages")
+	accessNode(t, tt.accessTree(), RoleTimer, "Time left")
 
 	messages.Set([]string{"Hi", "How are you?"})
 	clock.Set("4:59")
@@ -335,7 +335,7 @@ func TestRegionSeparatorRowHeader(t *testing.T) {
 			})
 		})
 	}, 400, 300)
-	tree := tt.Access()
+	tree := tt.accessTree()
 	activity := accessNode(t, tree, RoleRegion, "Activity")
 	if text := accessNode(t, tree, RoleText, "Ann joined"); !inside(tree, text, activity.ID) {
 		t.Errorf("the text is not in the region")
@@ -402,7 +402,7 @@ func TestRowHeaderKeepsChildren(t *testing.T) {
 			})
 		})
 	}, 400, 300)
-	tree := tt.Access()
+	tree := tt.accessTree()
 	header := accessNode(t, tree, RoleRowHeader, "Apples Pin")
 	pin := accessNode(t, tree, RoleButton, "Pin")
 	if !inside(tree, pin, header.ID) {
@@ -431,7 +431,7 @@ func TestTableRowHeaders(t *testing.T) {
 			Textf("file %d", row)
 		}).Style(style.Width(style.Fill), style.Height(style.Fill))
 	}, 400, 300)
-	tree := tt.Access()
+	tree := tt.accessTree()
 	accessNode(t, tree, RoleRowHeader, "2")
 	for _, n := range tree.Nodes {
 		if n.Role == RoleRowHeader && n.Label != "1" && n.Label != "2" {
@@ -447,9 +447,9 @@ func TestTableRowHeaders(t *testing.T) {
 func TestRuleToldItsOrientationByAccess(t *testing.T) {
 	tt := NewTester(func() {
 		Box().Style(style.Width(2), style.Height(40)).Role(RoleSeparator).Label("Rule").
-			Access(func(n *platform.AccessNode) { n.States |= platform.AccessHorizontal })
+			access(func(n *platform.AccessNode) { n.States |= platform.AccessHorizontal })
 	}, 100, 100)
-	rule := accessNode(t, tt.Access(), RoleSeparator, "Rule")
+	rule := accessNode(t, tt.accessTree(), RoleSeparator, "Rule")
 	if rule.States&platform.AccessHorizontal == 0 || rule.States&platform.AccessVertical != 0 {
 		t.Errorf("the rule told it runs across: %+v", rule)
 	}

@@ -27,7 +27,9 @@ its decimals, `,` between groups of three digits, and an optional `+` or
 focus. Amounts as strings convert cleanly to whatever decimal type the app
 uses (`shopspring/decimal`, `apd`, `big.Rat`) and fit a database's `TEXT`
 columns. To react to a change, read the signal in a binding, `ui.Watch` or
-`ui.Effect`.
+`ui.Effect`. Like `ui.NumberInput`, it returns a
+`*ui.NumberInputElement`, exposing `Input()`, `Decrease()`, `Increase()`,
+`Focus`, and `AutoFocus`.
 
 ## Nothing is rounded
 

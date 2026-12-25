@@ -4,11 +4,15 @@
 // it crosses, and a running sum along each row gives the coverage.
 package vec
 
-import "math"
+import (
+	"encoding/binary"
+	"math"
+	"unsafe"
+)
 
 // Rasterizer accumulates the area of a path's edges. Reuse it with Reset.
 type Rasterizer struct {
-	w, h           int
+	w, h, stride   int
 	acc            []float32
 	penX, penY     float32
 	firstX, firstY float32
@@ -23,18 +27,29 @@ type Rasterizer struct {
 
 // Reset prepares the rasterizer for a w×h mask.
 func (z *Rasterizer) Reset(w, h int) {
-	// Only the spans edges added to hold anything but zeros.
-	for y, s := range z.span[:z.h] {
-		if s[0] <= s[1] {
-			clear(z.acc[y*z.w+int(s[0]) : y*z.w+int(s[1])+1])
-		}
+	stride := w
+	// Pad widths near power-of-two cache-line multiples by one cache line
+	// (16 float32s) so tall vertical edges avoid L1D cache-set and 4K aliasing.
+	if w >= 256 && w&16 == 0 {
+		stride = w + 16
 	}
-	z.w, z.h = w, h
-	if cap(z.acc) < w*h {
-		z.acc = make([]float32, w*h)
+	size := stride * h
+	if cap(z.acc) < size {
+		z.acc = make([]float32, size)
 	} else {
-		z.acc = z.acc[:w*h]
+		// Only the spans edges added to hold anything but zeros.
+		acc := z.acc
+		os := z.stride
+		rowOff := 0
+		for _, s := range z.span[:z.h] {
+			if s[0] <= s[1] {
+				clear(acc[rowOff+int(s[0]) : rowOff+int(s[1])+1])
+			}
+			rowOff += os
+		}
+		z.acc = acc[:size]
 	}
+	z.w, z.h, z.stride = w, h, stride
 	if cap(z.span) < h {
 		z.span = make([][2]int32, h)
 	}
@@ -104,10 +119,16 @@ func (z *Rasterizer) CubeTo(bx, by, cx, cy, dx, dy float32) {
 	}
 }
 
+// finite reports whether v is neither NaN nor infinite.
+func finite(v float32) bool { return v-v == 0 }
+
 // LineTo draws a line from the pen.
 func (z *Rasterizer) LineTo(bx, by float32) {
 	ax, ay := z.penX, z.penY
 	z.penX, z.penY = bx, by
+	if z.w <= 0 {
+		return
+	}
 	dir := float32(1)
 	if ay > by {
 		dir = -1
@@ -116,12 +137,20 @@ func (z *Rasterizer) LineTo(bx, by float32) {
 	if !(by-ay > 0) || by <= 0 || ay >= float32(z.h) {
 		return
 	}
+	// An endpoint that is NaN or infinite makes dxdy, or x below, NaN or
+	// infinite: such an edge is dropped, not let poison the rows.
 	dxdy := (bx - ax) / (by - ay)
+	if !finite(dxdy) {
+		return
+	}
 	x := ax
 	var y0 int
 	if ay < 0 {
 		// Skip the rows above the mask.
 		x += dxdy * (0 - ay)
+		if !finite(x) {
+			return
+		}
 		ay = 0
 		y0 = 0
 	} else {
@@ -137,59 +166,117 @@ func (z *Rasterizer) LineTo(bx, by float32) {
 		}
 	}
 	w := z.w
+	st := z.stride
 	wLimit := float32(w - 2)
+	wMax := float32(w - 1)
 	acc := z.acc
 	span := z.span
 	y := y0
-	if x >= 1 && bx >= 1 && x < wLimit && bx < wLimit {
-		for ; y < y1; y++ {
-			var dy float32
-			if y > y0 && y < y1-1 {
-				dy = 1
-			} else {
-				fy := float32(y)
-				dy = min(fy+1, by) - max(fy, ay)
+	if y >= y1 {
+		return
+	}
+	if x >= 1 && bx >= 1 && x < wLimit && bx < wLimit && w < 1<<24 {
+		spSlice := span[y:y1]
+		_ = acc[(y1-1)*st+w-1]
+		accBase := unsafe.Pointer(&acc[0])
+		rowOff := uintptr(y*st) * 4
+		rowBytes := uintptr(st) * 4
+		last := len(spSlice) - 1
+		if dxdy == 0 {
+			x0i := int(x)
+			x1i := x0i + 1
+			x0i32, x1i32 := int32(x0i), int32(x1i)
+			xmf := x - float32(x0i)
+			v0, v1 := dir*(1-xmf), dir*xmf
+			colOff := rowOff + uintptr(x0i)*4
+			for i := range spSlice {
+				a0, a1 := v0, v1
+				if i == 0 || i == last {
+					fy := float32(y + i)
+					dy := min(fy+1, by) - max(fy, ay)
+					a0, a1 = dy*v0, dy*v1
+				}
+				sp := &spSlice[i]
+				if x0i32 < sp[0] {
+					sp[0] = x0i32
+				}
+				if x1i32 > sp[1] {
+					sp[1] = x1i32
+				}
+				*(*float32)(unsafe.Add(accBase, colOff)) += a0
+				*(*float32)(unsafe.Add(accBase, colOff+4)) += a1
+				colOff += rowBytes
 			}
-			xNext := x + dy*dxdy
-			d := dy * dir
+			return
+		}
+		neg := dxdy < 0
+		for i := range spSlice {
+			var d, xNext float32
+			if i > 0 && i < last {
+				d = dir
+				xNext = x + dxdy
+			} else {
+				fy := float32(y + i)
+				dy := min(fy+1, by) - max(fy, ay)
+				d = dy * dir
+				xNext = x + dy*dxdy
+			}
 			x0, x1 := x, xNext
-			if dxdy < 0 {
+			if neg {
 				x0, x1 = xNext, x
+			}
+			if x0 < 0 {
+				y += i
+				goto fallback
 			}
 			x0i := int(x0)
 			x0f := float32(x0i)
-			x1i := int(x1)
-			if float32(x1i) < x1 {
-				x1i++
-			}
-			hi := max(x1i, x0i+1)
-			if x0 < 0 || hi >= w {
-				// An edge from far away strays past bx, by the rounding
-				// of its x, and out of the row: the loop below takes the
-				// rest of it.
-				break
-			}
-			row := acc[y*w : y*w+w]
-			sp := &span[y]
-			if int32(x0i) < sp[0] {
-				sp[0] = int32(x0i)
-			}
-			if int32(hi) > sp[1] {
-				sp[1] = int32(hi)
-			}
-			_ = row[hi]
-			if x1i <= x0i+1 {
+			if x1 <= x0f+1 {
+				hi := x0i + 1
+				if hi >= w {
+					y += i
+					goto fallback
+				}
+				sp := &spSlice[i]
+				if int32(x0i) < sp[0] {
+					sp[0] = int32(x0i)
+				}
+				if int32(hi) > sp[1] {
+					sp[1] = int32(hi)
+				}
 				xmf := 0.5*(x+xNext) - x0f
 				dm := d * xmf
-				row[x0i] += d - dm
-				row[x0i+1] += dm
+				cellOff := rowOff + uintptr(x0i)*4
+				*(*float32)(unsafe.Add(accBase, cellOff)) += d - dm
+				*(*float32)(unsafe.Add(accBase, cellOff+4)) += dm
 			} else {
-				x1c := float32(x1i)
+				if x1 > wMax {
+					y += i
+					goto fallback
+				}
+				var x1i int
+				if x1 <= x0f+2 {
+					x1i = x0i + 2
+				} else {
+					x1i = int(x1)
+					if float32(x1i) < x1 {
+						x1i++
+					}
+				}
+				sp := &spSlice[i]
+				if int32(x0i) < sp[0] {
+					sp[0] = int32(x0i)
+				}
+				if int32(x1i) > sp[1] {
+					sp[1] = int32(x1i)
+				}
+				row := unsafe.Slice((*float32)(unsafe.Add(accBase, rowOff)), w)
+				_ = row[x1i]
 				s := 1 / (x1 - x0)
 				x0fr := x0 - x0f
 				omx := 1 - x0fr
 				a0 := 0.5 * s * omx * omx
-				x1fr := x1 - x1c + 1
+				x1fr := x1 - float32(x1i) + 1
 				am := 0.5 * s * x1fr * x1fr
 				row[x0i] += d * a0
 				if x1i == x0i+2 {
@@ -198,8 +285,17 @@ func (z *Rasterizer) LineTo(bx, by float32) {
 					a1 := s * (1.5 - x0fr)
 					row[x0i+1] += d * (a1 - a0)
 					ds := d * s
-					for xi := x0i + 2; xi < x1i-1; xi++ {
-						row[xi] += ds
+					mid := row[x0i+2 : x1i-1]
+					for len(mid) >= 4 {
+						m := mid[:4:4]
+						m[0] += ds
+						m[1] += ds
+						m[2] += ds
+						m[3] += ds
+						mid = mid[4:]
+					}
+					for k := range mid {
+						mid[k] += ds
 					}
 					a2 := a1 + s*float32(x1i-x0i-3)
 					row[x1i-1] += d * (1 - a2 - am)
@@ -207,14 +303,17 @@ func (z *Rasterizer) LineTo(bx, by float32) {
 				row[x1i] += d * am
 			}
 			x = xNext
+			rowOff += rowBytes
 		}
+		return
 	}
+fallback:
 	for ; y < y1; y++ {
 		fy := float32(y)
 		dy := min(fy+1, by) - max(fy, ay)
 		xNext := x + dy*dxdy
 		d := dy * dir
-		row := acc[y*w : y*w+w]
+		row := acc[y*st : y*st+w]
 		x0, x1 := x, xNext
 		if x0 > x1 {
 			x0, x1 = x1, x0
@@ -276,61 +375,103 @@ func add(row []float32, x int, v float32) {
 // one byte per pixel into dst, rows of stride bytes.
 func (z *Rasterizer) Mask(dst []byte, stride int) {
 	z.ClosePath()
-	for y := 0; y < z.h; y++ {
-		out := dst[y*stride : y*stride+z.w]
-		row, from := z.row(y, out)
+	w, h, st := z.w, z.h, z.stride
+	if w <= 0 || h <= 0 {
+		return
+	}
+	accBuf := z.acc
+	spans := z.span[:h]
+	dstOff, accOff := 0, 0
+	for y := range h {
+		out := dst[dstOff : dstOff+w]
+		s := spans[y]
+		if s[0] > s[1] {
+			clear(out)
+			dstOff += stride
+			accOff += st
+			continue
+		}
+		x0, x1 := int(s[0]), int(s[1])
+		if x0 > 0 {
+			clear(out[:x0])
+		}
+		row := accBuf[accOff+x0 : accOff+x1+1]
+		outSpan := out[x0 : x1+1]
+		n := len(row)
+		accP := unsafe.Pointer(&row[0])
+		outP := unsafe.Pointer(&outSpan[0])
 		var acc float32
 		var cur uint8
-		if len(row) > 0 {
-			outSpan := out[from : from+len(row)]
-			for x, v := range row {
-				if v != 0 {
-					acc += v
-					cur = nonZero(acc)
+		x := 0
+		for x+3 < n {
+			off := uintptr(x) * 4
+			if *(*uint32)(unsafe.Add(accP, off))|*(*uint32)(unsafe.Add(accP, off+4))|
+				*(*uint32)(unsafe.Add(accP, off+8))|*(*uint32)(unsafe.Add(accP, off+12)) == 0 {
+				v32 := uint32(cur) * 0x01010101
+				binary.LittleEndian.PutUint32(unsafe.Slice((*byte)(unsafe.Add(outP, uintptr(x))), 4), v32)
+				x += 4
+				if x+7 < n {
+					v64 := uint64(v32) | uint64(v32)<<32
+					for x+7 < n {
+						o8 := uintptr(x) * 4
+						if (*(*uint32)(unsafe.Add(accP, o8))|*(*uint32)(unsafe.Add(accP, o8+4))|
+							*(*uint32)(unsafe.Add(accP, o8+8))|*(*uint32)(unsafe.Add(accP, o8+12)))|
+							(*(*uint32)(unsafe.Add(accP, o8+16))|*(*uint32)(unsafe.Add(accP, o8+20))|
+								*(*uint32)(unsafe.Add(accP, o8+24))|*(*uint32)(unsafe.Add(accP, o8+28))) != 0 {
+							break
+						}
+						binary.LittleEndian.PutUint64(unsafe.Slice((*byte)(unsafe.Add(outP, uintptr(x))), 8), v64)
+						x += 8
+					}
 				}
-				outSpan[x] = cur
+				continue
 			}
+			o := unsafe.Slice((*byte)(unsafe.Add(outP, uintptr(x))), 4)
+			acc += *(*float32)(unsafe.Add(accP, off))
+			o[0] = nonZero(acc)
+			acc += *(*float32)(unsafe.Add(accP, off+4))
+			o[1] = nonZero(acc)
+			acc += *(*float32)(unsafe.Add(accP, off+8))
+			o[2] = nonZero(acc)
+			acc += *(*float32)(unsafe.Add(accP, off+12))
+			cur = nonZero(acc)
+			o[3] = cur
+			x += 4
 		}
-		z.fillPast(y, out, cur)
+		for ; x < n; x++ {
+			acc += row[x]
+			cur = nonZero(acc)
+			outSpan[x] = cur
+		}
+		if rest := out[x1+1:]; len(rest) > 0 {
+			fillByte(rest, cur)
+		}
+		dstOff += stride
+		accOff += st
 	}
 }
 
 // nonZero returns the coverage of a running sum by the non-zero rule.
 func nonZero(a float32) uint8 {
-	if a < 0 {
-		a = -a
-	}
-	if a > 1 {
-		a = 1
-	}
-	return uint8(a*255 + 0.5)
+	v := int32(a * 510)
+	m := v >> 31
+	u := uint32((v ^ m) - m)
+	return uint8(min((u+1)>>1, 255))
 }
 
-// row returns the cells of row y of acc that edges added to, and the
-// first's index, and zeroes out before it.
-func (z *Rasterizer) row(y int, out []byte) ([]float32, int) {
-	s := z.span[y]
-	if s[0] > s[1] {
-		return nil, 0
-	}
-	clear(out[:s[0]])
-	return z.acc[y*z.w+int(s[0]) : y*z.w+int(s[1])+1], int(s[0])
-}
-
-// fillPast sets the cells of out past row y's span to v, the coverage of
-// the running sum there: all of them for a row edges added nothing to.
-func (z *Rasterizer) fillPast(y int, out []byte, v uint8) {
-	from := 0
-	if s := z.span[y]; s[0] <= s[1] {
-		from = int(s[1]) + 1
-	}
-	rest := out[from:]
+// fillByte sets every byte of b to v.
+func fillByte(b []byte, v uint8) {
 	if v == 0 {
-		clear(rest)
+		clear(b)
 		return
 	}
-	for i := range rest {
-		rest[i] = v
+	v64 := uint64(v) * 0x0101010101010101
+	for len(b) >= 8 {
+		binary.LittleEndian.PutUint64(b, v64)
+		b = b[8:]
+	}
+	for i := range b {
+		b[i] = v
 	}
 }
 
@@ -338,33 +479,104 @@ func (z *Rasterizer) fillPast(y int, out []byte, v uint8) {
 // cover an odd number of times is inside it.
 func (z *Rasterizer) MaskEvenOdd(dst []byte, stride int) {
 	z.ClosePath()
-	for y := 0; y < z.h; y++ {
-		out := dst[y*stride : y*stride+z.w]
-		row, from := z.row(y, out)
+	w, h, st := z.w, z.h, z.stride
+	if w <= 0 || h <= 0 {
+		return
+	}
+	accBuf := z.acc
+	spans := z.span[:h]
+	dstOff, accOff := 0, 0
+	for y := range h {
+		out := dst[dstOff : dstOff+w]
+		s := spans[y]
+		if s[0] > s[1] {
+			clear(out)
+			dstOff += stride
+			accOff += st
+			continue
+		}
+		x0, x1 := int(s[0]), int(s[1])
+		if x0 > 0 {
+			clear(out[:x0])
+		}
+		row := accBuf[accOff+x0 : accOff+x1+1]
+		outSpan := out[x0 : x1+1]
+		n := len(row)
+		accP := unsafe.Pointer(&row[0])
+		outP := unsafe.Pointer(&outSpan[0])
 		var acc float32
 		var cur uint8
-		if len(row) > 0 {
-			outSpan := out[from : from+len(row)]
-			for x, v := range row {
-				if v != 0 {
-					acc += v
-					cur = evenOdd(acc)
+		x := 0
+		for x+3 < n {
+			off := uintptr(x) * 4
+			b0 := *(*uint32)(unsafe.Add(accP, off))
+			b1 := *(*uint32)(unsafe.Add(accP, off+4))
+			b2 := *(*uint32)(unsafe.Add(accP, off+8))
+			b3 := *(*uint32)(unsafe.Add(accP, off+12))
+			if b0|b1|b2|b3 == 0 {
+				v32 := uint32(cur) * 0x01010101
+				binary.LittleEndian.PutUint32(unsafe.Slice((*byte)(unsafe.Add(outP, uintptr(x))), 4), v32)
+				x += 4
+				if x+7 < n {
+					v64 := uint64(v32) | uint64(v32)<<32
+					for x+7 < n {
+						o8 := uintptr(x) * 4
+						if (*(*uint32)(unsafe.Add(accP, o8))|*(*uint32)(unsafe.Add(accP, o8+4))|
+							*(*uint32)(unsafe.Add(accP, o8+8))|*(*uint32)(unsafe.Add(accP, o8+12)))|
+							(*(*uint32)(unsafe.Add(accP, o8+16))|*(*uint32)(unsafe.Add(accP, o8+20))|
+								*(*uint32)(unsafe.Add(accP, o8+24))|*(*uint32)(unsafe.Add(accP, o8+28))) != 0 {
+							break
+						}
+						binary.LittleEndian.PutUint64(unsafe.Slice((*byte)(unsafe.Add(outP, uintptr(x))), 8), v64)
+						x += 8
+					}
 				}
-				outSpan[x] = cur
+				continue
 			}
+			o := unsafe.Slice((*byte)(unsafe.Add(outP, uintptr(x))), 4)
+			if b0 != 0 {
+				acc += *(*float32)(unsafe.Add(accP, off))
+				cur = evenOdd(acc)
+			}
+			o[0] = cur
+			if b1 != 0 {
+				acc += *(*float32)(unsafe.Add(accP, off+4))
+				cur = evenOdd(acc)
+			}
+			o[1] = cur
+			if b2 != 0 {
+				acc += *(*float32)(unsafe.Add(accP, off+8))
+				cur = evenOdd(acc)
+			}
+			o[2] = cur
+			if b3 != 0 {
+				acc += *(*float32)(unsafe.Add(accP, off+12))
+				cur = evenOdd(acc)
+			}
+			o[3] = cur
+			x += 4
 		}
-		z.fillPast(y, out, cur)
+		for ; x < n; x++ {
+			if v := row[x]; v != 0 {
+				acc += v
+				cur = evenOdd(acc)
+			}
+			outSpan[x] = cur
+		}
+		if rest := out[x1+1:]; len(rest) > 0 {
+			fillByte(rest, cur)
+		}
+		dstOff += stride
+		accOff += st
 	}
 }
 
 // evenOdd returns the coverage of a running sum by the even-odd rule.
 func evenOdd(a float32) uint8 {
-	if a < 0 {
-		a = -a
-	}
+	a = math.Float32frombits(math.Float32bits(a) & 0x7fffffff)
 	// Fold the winding number: 0, 2, 4… are outside, 1, 3, 5… inside,
 	// and coverage in between ramps.
-	a -= 2 * float32(int(a/2))
+	a -= 2 * float32(int(a*0.5))
 	if a > 1 {
 		a = 2 - a
 	}

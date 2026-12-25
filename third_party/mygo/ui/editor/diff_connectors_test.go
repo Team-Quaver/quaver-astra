@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/internal/uihook"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -101,7 +102,7 @@ func TestDiffViewerConnectorsSeparators(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 	expanding := 0
-	for _, n := range tt.Access().Nodes {
+	for _, n := range uihook.AccessTree(tt.Tester).Nodes {
 		if n.Label == "Expand 27 unmodified lines" {
 			expanding++
 			if float32(n.Bounds.X) > d.eds[0].r.W {
@@ -173,7 +174,7 @@ func TestDiffViewerConnectorsDividerAndSeparators(t *testing.T) {
 		t.Fatalf("built %d blank halves of separators and %d full ones, want a blank one for each", blanks, full)
 	}
 	groups := 0
-	for _, n := range tt.Access().Nodes {
+	for _, n := range uihook.AccessTree(tt.Tester).Nodes {
 		if n.Role == ui.RoleGroup && strings.HasSuffix(n.Label, " unmodified lines") && !strings.HasPrefix(n.Label, "Expand") {
 			groups++
 			if n.Bounds.X >= float64(ws[0]) {

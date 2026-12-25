@@ -326,7 +326,7 @@ func TestMenuAimsAtSubmenu(t *testing.T) {
 	}, 600, 400)
 	highlighted := func() []string {
 		var out []string
-		for _, n := range tt.Access().Nodes {
+		for _, n := range tt.accessTree().Nodes {
 			if n.Role == platform.RoleMenuItem && tt.e.ext[nodeID(n.ID)] != nil && tt.e.style(nodeID(n.ID)).Background.IsSet() {
 				out = append(out, n.Label)
 			}

@@ -382,16 +382,23 @@ const areaBarWidth, areaBarInset = 6, 2
 // scroll bars (ownBars): the one at its right as high as its view, and a
 // NoWrap one's along its bottom as wide, each of a thumb's width and the
 // room around it, which a press takes, and whose thumb moves along all of
-// it.
+// it; none that Scrollbars or ScrollbarAxes hides.
 func (ed *textEdit) ownBarGeometry(box Rect) scrollGeometry {
 	g := scrollGeometry{style: ScrollbarStyle{Flush: true}}
 	if !ed.multi {
 		return g
 	}
+	var hide uint8
+	if xe := ed.e.ext[ed.id]; xe != nil && xe.bars != nil {
+		hide = xe.bars.hide
+	}
+	if hide&barHideAll != 0 {
+		return g
+	}
 	l, t, rr, b := ed.e.style(ed.id).edges()
 	w, h := max(box.W-l-rr, 0), max(box.H-t-b, 0)
 	const sw, inset = areaBarWidth, areaBarInset
-	if total := ed.height(); total > h+0.5 && h > 0 {
+	if total := ed.height(); hide&barHideY == 0 && total > h+0.5 && h > 0 {
 		g.vertical = true
 		g.viewH, g.contentH, g.offY = h, total, ed.scrollY
 		x := box.X + box.W - sw - inset
@@ -399,7 +406,7 @@ func (ed *textEdit) ownBarGeometry(box Rect) scrollGeometry {
 		at, length := scrollThumb(box.Y+t, h, h, total, ed.scrollY, 24, 0, 0)
 		g.v = Rect{x, at, sw, length}
 	}
-	if ed.noWrap {
+	if ed.noWrap && hide&barHideX == 0 {
 		if lo, hi := ed.extentX(w); hi-lo > w+0.5 && w > 0 {
 			// Sideways, along the bottom.
 			g.horizontal = true

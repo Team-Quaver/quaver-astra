@@ -18,9 +18,14 @@ import (
 // each frame a copy of the whole window into memory malloc'd anew, whose
 // churn grew the heap of C while a window drew.
 //
-// A buffer GTK lets go of goes back to the pool, two at most, whose
-// spares Idle frees, as do the buffers GTK holds as the pool closes once
-// GTK lets go of them.
+// A buffer GTK lets go of goes back to the pool, two at most. A spare no
+// frame took for spareAge frames is freed as a frame is presented, as
+// Mesa's Wayland EGL frees the buffers of a swapchain a window no longer
+// cycles through: GTK holding one more frame once, as when two frames come
+// before it draws, would otherwise leave a spare for good while frames
+// keep coming, each taking the newest spare and giving back the one
+// before (#4211). Idle frees the spares left as the window rests, as do
+// the buffers GTK holds as the pool closes once GTK lets go of them.
 type framePool struct {
 	// alloc and free get and give back the memory of buffers: g_malloc
 	// and g_free, but in tests.
@@ -51,13 +56,17 @@ type frameDamage struct {
 	whole         bool
 }
 
+// spareAge is how many frames a spare can go untaken before it is freed.
+const spareAge = 20
+
 // frameBuf is a buffer of a frame: stride×height bytes at mem, which
-// hold the pixels of frame (0 for none) of its pool.
+// hold the pixels of frame (0 for none) of its pool, and was a spare since
+// the pool's frame spareSince.
 type frameBuf struct {
 	pool                  *framePool
 	mem                   unsafe.Pointer
 	stride, width, height int
-	frame                 uint64
+	frame, spareSince     uint64
 	key                   ptr
 }
 
@@ -79,17 +88,21 @@ func (p *framePool) present(pix []byte, stride, width, height int, damage []imag
 	framesMu.Lock()
 	p.frame++
 	p.damage[p.frame%frameHistory] = frameDamage{width: width, height: height, rects: slices.Clone(damage), whole: damage == nil}
+	// The newest spare of the size, which takes the least copying.
 	var b *frameBuf
+	for _, s := range p.spare {
+		if s.stride == stride && s.width == width && s.height == height && (b == nil || s.frame > b.frame) {
+			b = s
+		}
+	}
 	kept := p.spare[:0]
 	for _, s := range p.spare {
 		switch {
+		case s == b:
 		case s.stride != stride || s.width != width || s.height != height:
 			p.drop(s) // of a size the window had
-		case b == nil || s.frame > b.frame:
-			if b != nil {
-				kept = append(kept, b)
-			}
-			b = s
+		case p.frame-s.spareSince > spareAge:
+			p.drop(s) // no frame took it for long: newer spares served
 		default:
 			kept = append(kept, s)
 		}
@@ -152,6 +165,7 @@ func releaseFrame(key ptr) {
 		p.drop(b)
 		return
 	}
+	b.spareSince = p.frame
 	p.spare = append(p.spare, b)
 	if len(p.spare) > 2 {
 		// Keep the spares of the latest frames, which take the least.

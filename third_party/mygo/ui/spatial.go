@@ -302,7 +302,7 @@ func (s *spatialNav) items() []spatialItem {
 		takes := n.flags&(flagFocusable|flagTextInput) != 0 && (x == nil || !x.noTab) ||
 			n.flags&flagClickable != 0 && x != nil && x.onClick != nil && !x.pointerOnly
 		if takes {
-			r := e.shownBox(id).Intersect(e.clipOf(id))
+			r := e.shownBox(id).Intersect(e.shownClip(id))
 			if r.W > 0 && r.H > 0 && r.W*r.H < spatialBackdrop*area {
 				at[id] = len(items)
 				items = append(items, spatialItem{id, r})

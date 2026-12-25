@@ -121,9 +121,13 @@ func (m *Mirror) frame(out *bytes.Buffer) {
 	cols, rows := term.Size()
 	alt := term.AltScreen()
 	scrollback := term.ScrollbackRows()
+	// The frame reads the screen, and the scrollback, through the
+	// viewport: it leaves it where the user scrolled the view to.
 	if !term.AtBottom() {
+		defer term.ScrollToRow(int(term.Scrollbar().Offset))
 		term.ScrollToBottom()
 	}
+	t.shareDirty()
 	// A render state of its own, each time, copies the terminal whole: one
 	// kept would copy the rows the terminal marked changed, and the marks
 	// go to whatever render state reads them first, another Mirror's.
@@ -298,37 +302,37 @@ func (m *Mirror) lines(from, to int) []line { return readLines(m.t.term, from, t
 
 // readLines reads rows from up to to, counted from the top of the
 // scrollback, a screen's worth at a time, through the viewport, which it
-// leaves at the bottom; each with a render state of its own (see frame).
+// leaves at the bottom. One private render state suffices for the walk:
+// each move of the viewport makes it copy all the rows.
 func readLines(term *vt.Terminal, from, to int) []line {
-	out := make([]line, 0, max(0, to-from))
+	out := make([]line, max(0, to-from)) // rows left unread draw empty
 	if to <= from {
 		return out
 	}
+	defer term.ScrollToBottom()
+	rs, err := vt.NewRenderState()
+	if err != nil {
+		return out
+	}
+	defer rs.Free()
 	_, rows := term.Size()
 	for y := from; y < to; {
 		term.ScrollToRow(y)
-		rs, err := vt.NewRenderState()
-		if err != nil {
+		if err := rs.Update(term); err != nil {
 			break
 		}
-		rs.Update(term)
 		off := int(term.Scrollbar().Offset)
 		rs.Rows()
 		for i := 0; rs.NextRow(); i++ {
-			if r := off + i; r == from+len(out) && r < to {
-				out = append(out, readLine(term, rs, i))
+			if r := off + i; r >= y && r < to {
+				out[r-from] = readLine(term, rs, i)
 			}
 		}
-		rs.Free()
 		next := off + rows
 		if next <= y {
 			break
 		}
 		y = next
-	}
-	term.ScrollToBottom()
-	for len(out) < to-from {
-		out = append(out, line{}) // not to be read: drawn empty
 	}
 	return out
 }
@@ -544,7 +548,8 @@ func readLine(term *vt.Terminal, rs *vt.RenderState, y int) line {
 	cells := rs.RowCells()
 	l := line{wrap: rs.RowWrapped(), prompt: rs.RowPrompt()}
 	for x, c := range cells {
-		if c.Codepoint != 0 || c.Grapheme || c.HasBackground || c.Style != 0 || c.Wide == vt.SpacerTail {
+		// The spacer of a wide character that wrapped is not drawn (row).
+		if c.Wide != vt.SpacerHead && (c.Codepoint != 0 || c.Grapheme || c.HasBackground || c.Style != 0 || c.Wide == vt.SpacerTail) {
 			l.end = x + 1
 		}
 	}
@@ -777,21 +782,13 @@ func (m *Mirror) state(out *bytes.Buffer, c vt.Cursor) {
 			fmt.Fprintf(&modes, "\x1b[?%dl", md)
 		}
 	}
-	on, off := mouseLast(term, on)
-	for _, md := range on {
-		fmt.Fprintf(&modes, "\x1b[?%dh", md)
-	}
-	if off != 0 {
-		fmt.Fprintf(&modes, "\x1b[?%dl", off)
-	}
+	setModes(&modes, term, on)
 	mok := 1
 	if term.ModifyOtherKeys() {
 		mok = 2
 	}
 	fmt.Fprintf(&modes, "\x1b[=%d;1u\x1b[>4;%dm", term.KittyKeyboardFlags(), mok)
-	if shape := term.MouseShape(); shape >= 0 && shape < len(shapeNames) {
-		fmt.Fprintf(&modes, "\x1b]22;%s\x1b\\", shapeNames[shape])
-	}
+	modes.WriteString(pointerShape(term))
 	if s := modes.String(); s != m.modes {
 		out.WriteString(s)
 		m.modes = s
@@ -818,9 +815,34 @@ func (m *Mirror) state(out *bytes.Buffer, c vt.Cursor) {
 	t.clipForward = nil
 	x, y := term.Cursor()
 	var cur bytes.Buffer
-	// A cursor as this terminal's options make it, which programs left
-	// alone or reset, is the default of the other terminal too (DECSCUSR
-	// 0), which takes its own options': a client's Cursor shows.
+	visible := "l"
+	if c.Visible {
+		visible = "h"
+	}
+	fmt.Fprintf(&cur, "\x1b[0m\x1b[%d;%dH\x1b[?25%s%s", y+1, x+1, visible, t.cursorShape(c))
+	// After rows, the cursor goes back, though it did not move.
+	if s := cur.String(); s != m.cursor || out.Len() > 0 {
+		out.WriteString(s)
+		m.cursor = s
+	}
+}
+
+// setModes turns the modes on on, the mouse's as mouseLast orders them.
+func setModes(out *bytes.Buffer, term *vt.Terminal, on []vt.Mode) {
+	on, off := mouseLast(term, on)
+	for _, md := range on {
+		fmt.Fprintf(out, "\x1b[?%dh", md)
+	}
+	if off != 0 {
+		fmt.Fprintf(out, "\x1b[?%dl", off)
+	}
+}
+
+// cursorShape returns the sequence that gives the cursor its shape
+// (DECSCUSR). A cursor as this terminal's options make it, which programs
+// left alone or reset, is the default of the other terminal too (0), which
+// takes its own options': a client's Cursor shows.
+func (t *Terminal) cursorShape(c vt.Cursor) string {
 	shape := 0
 	if c.Style != vtCursor(t.opts.Cursor) || c.Blinking == t.opts.NoBlink {
 		shape = map[vt.CursorStyle]int{vt.CursorBlock: 2, vt.CursorUnderline: 4, vt.CursorBar: 6}[c.Style]
@@ -831,16 +853,17 @@ func (m *Mirror) state(out *bytes.Buffer, c vt.Cursor) {
 			shape--
 		}
 	}
-	visible := "l"
-	if c.Visible {
-		visible = "h"
+	return fmt.Sprintf("\x1b[%d q", shape)
+}
+
+// pointerShape returns the sequence that sets the pointer's shape as
+// programs set it (OSC 22).
+func pointerShape(term *vt.Terminal) string {
+	shape := term.MouseShape()
+	if shape < 0 || shape >= len(shapeNames) {
+		return ""
 	}
-	fmt.Fprintf(&cur, "\x1b[0m\x1b[%d;%dH\x1b[?25%s\x1b[%d q", y+1, x+1, visible, shape)
-	// After rows, the cursor goes back, though it did not move.
-	if s := cur.String(); s != m.cursor || out.Len() > 0 {
-		out.WriteString(s)
-		m.cursor = s
-	}
+	return "\x1b]22;" + shapeNames[shape] + "\x1b\\"
 }
 
 // shapeNames are the pointer shapes of OSC 22, in Ghostty's order.
@@ -849,6 +872,59 @@ var shapeNames = []string{"default", "context-menu", "help", "pointer", "progres
 	"col-resize", "row-resize", "n-resize", "e-resize", "s-resize", "w-resize", "ne-resize", "nw-resize",
 	"se-resize", "sw-resize", "ew-resize", "ns-resize", "nesw-resize", "nwse-resize", "zoom-in", "zoom-out"}
 
+// snapshot is Snapshot, with t.mu held. It draws the rows as a Mirror's
+// frames do, and only takes the state from the library's formatter, which
+// leaves out links, soft wraps and rows that only show a background.
+func (t *Terminal) snapshot() []byte {
+	term := t.term
+	_, rows := term.Size()
+	top := 0
+	if !term.AltScreen() {
+		top = term.ScrollbackRows()
+	}
+	if !term.AtBottom() {
+		defer term.ScrollToRow(int(term.Scrollbar().Offset))
+		term.ScrollToBottom()
+	}
+	t.shareDirty()
+	rs, err := vt.NewRenderState()
+	if err != nil {
+		return nil
+	}
+	defer rs.Free()
+	rs.Update(term)
+	lines := readLines(term, 0, top+rows)
+	before, after := term.State()
+
+	var out bytes.Buffer
+	out.Write(before)
+	// Soft wraps need it, whether or not the program turned it off since.
+	out.WriteString("\x1b[?7h")
+	(&Mirror{t: t, sent: make([][]byte, rows)}).write(&out, lines)
+	if !term.Mode(vt.ModeAutowrap) {
+		out.WriteString("\x1b[?7l")
+	}
+	// In a prompt's row, the shell's input goes on in the prompt.
+	_, y := term.Cursor()
+	switch lines[top+y].prompt {
+	case vt.PromptStart:
+		fmt.Fprintf(&out, "\x1b[%dH%s", y+1, markPrompt)
+	case vt.PromptContinuation:
+		fmt.Fprintf(&out, "\x1b[%dH%s", y+1, markContinuation)
+	}
+	var mouse []vt.Mode
+	for _, md := range slices.Concat(mouseEvents, mouseFormats) {
+		if term.Mode(md) {
+			mouse = append(mouse, md)
+		}
+	}
+	setModes(&out, term, mouse)
+	out.WriteString(pointerShape(term))
+	out.Write(after)
+	out.WriteString(t.cursorShape(rs.Cursor()))
+	return out.Bytes()
+}
+
 // History returns what the terminal shows as rows of VT sequences, for a
 // terminal that takes the session over, as after the program that wrote
 // them ended: the scrollback and the screen down to the cursor's row, or
@@ -856,7 +932,8 @@ var shapeNames = []string{"default", "context-menu", "help", "pointer", "progres
 // cursor and the modes. Fed to a terminal of the same width, it leaves the
 // cursor below what it shows, for the next program to start under it, not
 // over it. A full-screen program's screen has no history: History returns
-// nothing while the alternate screen shows.
+// nothing while the alternate screen shows. Reading history leaves the
+// viewport where it was.
 func (t *Terminal) History() []byte {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -866,6 +943,10 @@ func (t *Terminal) History() []byte {
 	}
 	cols, rows := term.Size()
 	sb := term.ScrollbackRows()
+	if !term.AtBottom() {
+		defer term.ScrollToRow(int(term.Scrollbar().Offset))
+	}
+	t.shareDirty()
 	lines := readLines(term, 0, sb+rows)
 	_, y := term.Cursor()
 	end := min(sb+y, len(lines)-1) // the last line, down to the cursor's
@@ -873,6 +954,11 @@ func (t *Terminal) History() []byte {
 		end--
 	}
 	var out bytes.Buffer
+	n := 0
+	for _, l := range lines[:end+1] {
+		n += len(l.vt) + len("\x1b[0m\r\n")
+	}
+	out.Grow(n)
 	for i, l := range lines[:end+1] {
 		out.Write(l.vt)
 		out.WriteString("\x1b[0m")

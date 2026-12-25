@@ -95,9 +95,33 @@
   "@saturation": {
     "description": "Labels the area of a color picker that sets the saturation and the brightness."
   },
+  "hue": "Hue",
+  "@hue": {
+    "description": "Labels the slider of a color picker that sets the hue."
+  },
+  "opacity": "Opacity",
+  "@opacity": {
+    "description": "Labels the slider of a color picker that sets how opaque the color is."
+  },
   "hex": "Hex",
   "@hex": {
     "description": "Labels the field of a color picker that holds the color as hexadecimal."
+  },
+  "decrease": "Decrease",
+  "@decrease": {
+    "description": "Labels the button of a number field, shown as a minus sign, that steps its value down."
+  },
+  "increase": "Increase",
+  "@increase": {
+    "description": "Labels the button of a number field, shown as a plus sign, that steps its value up."
+  },
+  "decrement": "Decrement",
+  "@decrement": {
+    "description": "Labels the down arrow of a stepper, the pair of small arrows beside a field, which steps its value down."
+  },
+  "increment": "Increment",
+  "@increment": {
+    "description": "Labels the up arrow of a stepper, the pair of small arrows beside a field, which steps its value up."
   },
   "divider": "Divider",
   "@divider": {
@@ -737,6 +761,10 @@
   "@copyAsMarkdown": {
     "description": "An item of the menu of a view of Markdown."
   },
+  "footnoteBack": "Return to footnote reference",
+  "@footnoteBack": {
+    "description": "Names the link in a Markdown footnote that returns to the place the reader followed it from."
+  },
   "image": "Image",
   "@image": {
     "description": "Names an image of Markdown without a description to assistive technology."
@@ -966,6 +994,10 @@
   "@notAFolder": {
     "description": "What the dialog that chooses a folder says on Windows, staying open, when the user chooses a place that is not a folder of a disk or a network share, as This PC."
   },
+  "terminal": "Terminal",
+  "@terminal": {
+    "description": "Names a terminal to assistive technology when the app gives it no label."
+  },
   "clearTerminal": "Clear",
   "@clearTerminal": {
     "description": "An item of a terminal's menu, which clears the lines scrolled out of view and the screen above the prompt, as Command-K does."
@@ -1043,6 +1075,24 @@
   "@desktopShortcut": {
     "description": "Labels the check box on the finish page of an app's Windows installer, which puts a shortcut to the app on the desktop."
   },
+  "installerAppRunning": "{app} is running. Close it to continue?",
+  "@installerAppRunning": {
+    "description": "Asks the user whether the Windows installer or uninstaller may close the running app before replacing or removing its files.",
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "installerAppStillRunning": "{app} is still running. Quit it, then try again.",
+  "@installerAppStillRunning": {
+    "description": "Shown by the Windows installer or uninstaller when the running app did not close.",
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
   "selected": "selected",
   "@selected": {
     "description": "What VoiceOver reads after the name of a cell of a grid that is chosen, as a calendar's day picked, where it reads no chosen state of cells itself."
@@ -1118,5 +1168,14 @@
   "guideDragHint": "Drag",
   "@guideDragHint": {
     "description": "The small hint label on the app card of the permissionflow Guide panel, next to the hand icon, telling the user to drag the app."
+  },
+  "undoStep": "{step, select, typing {Typing} paste {Paste} cut {Cut} deleteLines {Delete Lines} moveLines {Move Lines} duplicate {Duplicate} indent {Indent} comment {Comment} joinLines {Join Lines} transpose {Transpose} sortLines {Sort Lines} changeCase {Change Case} trimWhitespace {Trim Whitespace} replace {Replace} replaceAll {Replace All} revert {Revert} completion {Completion} snippet {Snippet} format {Format} link {Link} other {}}",
+  "@undoStep": {
+    "description": "What a step of undo in a code editor did, as an Edit menu shows it after \"Undo\" or \"Redo\" (\"Undo Typing\"), like NSUndoManager's action names: typing, pasting, moving lines, replacing found text, accepting a completion, formatting rich text, setting a link, and so on.",
+    "placeholders": {
+      "step": {
+        "type": "String"
+      }
+    }
   }
 }

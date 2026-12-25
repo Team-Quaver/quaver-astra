@@ -67,7 +67,7 @@ func TestZIndexAvatars(t *testing.T) {
 		t.Errorf("clicks where the avatars overlap: %v, want [1 1 0]", clicks)
 	}
 	var read []string
-	for _, n := range tt.Access().Nodes {
+	for _, n := range tt.accessTree().Nodes {
 		if slices.Contains(names, n.Label) {
 			read = append(read, n.Label)
 		}
@@ -252,7 +252,7 @@ func TestStickyTimeline(t *testing.T) {
 		t.Errorf("a click below the heading: %d on headings, %d on events", headClicks, bodyClicks)
 	}
 	var order []string
-	for _, n := range tt.Access().Nodes {
+	for _, n := range tt.accessTree().Nodes {
 		if n.Label == "Mon" || n.Label == "events" && len(order) < 2 {
 			order = append(order, n.Label)
 		}
@@ -432,7 +432,7 @@ func TestInvisible(t *testing.T) {
 	if clicks != 0 || tt.Focused("inside") {
 		t.Errorf("the button in it took %d clicks, the focus: %v", clicks, tt.Focused("inside"))
 	}
-	for _, n := range tt.Access().Nodes {
+	for _, n := range tt.accessTree().Nodes {
 		if n.Label == "inside" {
 			t.Error("assistive technology reads the button in it")
 		}

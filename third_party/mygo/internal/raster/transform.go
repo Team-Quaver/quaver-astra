@@ -159,31 +159,115 @@ func newLinearImage(op *scene.Op, inv scene.Affine) linearImage {
 	return l
 }
 
-// blend composites into p the image at (lx, ly) of the operation's
-// coordinates, a pixel the shape and the clips cover whole, as the general
-// path would, and reports whether it could: not where a sample would be
-// clamped to the source.
-func (l *linearImage) blend(p []byte, op *scene.Op, lx, ly, sx, sy float32) bool {
-	u, v := op.Src.X+(lx-op.Rect.X)*sx, op.Src.Y+(ly-op.Rect.Y)*sy
-	u, v = u-0.5, v-0.5
-	x0, y0 := int(math.Floor(float64(u))), int(math.Floor(float64(v)))
-	if x0 < l.minX || x0 >= l.maxX || y0 < l.minY || y0 >= l.maxY {
-		return false
+// prepareColumns precomputes the horizontal sample coordinates and weights
+// for [x0, x1) once per operation, returning the contiguous [colLo, colHi)
+// range of columns whose centers fall inside outer.inner and whose horizontal
+// bilinear samples need no clamping.
+func (l *linearImage) prepareColumns(r *renderer, op *scene.Op, inv scene.Affine, outer *transformedCover, x0, x1 int, sx float32) (cols []imageColumn, colLo, colHi int) {
+	n := x1 - x0
+	if n <= 0 || outer.inner.W <= 0 || outer.inner.H <= 0 {
+		return nil, x0, x0
 	}
-	tx, ty := u-float32(x0), v-float32(y0)
-	i := (y0*l.w + x0) * 4
-	p00, p10 := l.pix[i:i+8:i+8], l.pix[i+4:i+8:i+8]
-	j := i + 4*l.w
-	p01, p11 := l.pix[j:j+8:j+8], l.pix[j+4:j+8:j+8]
-	var c [4]float32
-	for i := range 4 {
-		top := float32(p00[i])*(1-tx) + float32(p10[i])*tx
-		bot := float32(p01[i])*(1-tx) + float32(p11[i])*tx
-		c[i] = (top*(1-ty) + bot*ty) / 255
+	if r.imageScale == nil {
+		r.imageScale = &imageScaleScratch{}
 	}
-	cov, clip := float32(1), float32(1)
-	blend(p, c, cov*clip*l.opacity)
-	return true
+	if cap(r.imageScale.columns) < n {
+		r.imageScale.columns = make([]imageColumn, n)
+	}
+	all := r.imageScale.columns[:n]
+	inX0, inX1 := outer.inner.X, outer.inner.X+outer.inner.W
+	colLo, colHi = x1, x0
+	seen := false
+	contiguous := true
+	for i := range n {
+		wx := float32(x0+i) + 0.5
+		lx := wx
+		if inv.Set {
+			// Match inv.Point(wx, wy) where inv.C == 0: keep the explicit
+			// float32 rounding before +inv.X so FMA targets (arm64, GOAMD64=v3)
+			// do not fuse inv.A*wx+inv.X.
+			lx = float32(inv.A*wx) + inv.X
+		}
+		if !(lx > inX0 && lx < inX1) {
+			all[i].left = -1
+			continue
+		}
+		u := op.Src.X + (lx-op.Rect.X)*sx - 0.5
+		ix := int(math.Floor(float64(u)))
+		if ix < l.minX || ix >= l.maxX {
+			all[i].left = -1
+			continue
+		}
+		if !seen {
+			colLo = x0 + i
+			seen = true
+		} else if colHi != x0+i {
+			contiguous = false
+			break
+		}
+		colHi = x0 + i + 1
+		all[i] = imageColumn{left: int32(4 * ix), weight: u - float32(ix)}
+	}
+	if !seen || !contiguous {
+		return nil, x0, x0
+	}
+	return all[colLo-x0 : colHi-x0], colLo, colHi
+}
+
+// blendRow composites a solid-clipped horizontal span of interior pixels on
+// row y using precomputed column offsets and weights, keeping the exact
+// float32 arithmetic of sample and blend.
+func (l *linearImage) blendRow(dst []byte, y0 int, ty float32, cols []imageColumn) {
+	stride := 4 * l.w
+	row0 := l.pix[y0*stride:][:stride]
+	opacity := l.opacity
+	if ty == 0 {
+		for i, col := range cols {
+			p00 := row0[col.left : col.left+8 : col.left+8]
+			if p00[3]|p00[7] == 0 {
+				continue
+			}
+			tx := col.weight
+			itx := 1 - tx
+			c := [4]float32{
+				(float32(float32(p00[0])*itx) + float32(p00[4])*tx) / 255,
+				(float32(float32(p00[1])*itx) + float32(p00[5])*tx) / 255,
+				(float32(float32(p00[2])*itx) + float32(p00[6])*tx) / 255,
+				(float32(float32(p00[3])*itx) + float32(p00[7])*tx) / 255,
+			}
+			p := dst[4*i : 4*i+4 : 4*i+4]
+			if c[3]*opacity == 1 {
+				p[0], p[1], p[2], p[3] = to8(c[2]*opacity), to8(c[1]*opacity), to8(c[0]*opacity), 255
+			} else {
+				blend(p, c, opacity)
+			}
+		}
+		return
+	}
+	ity := 1 - ty
+	row1 := l.pix[(y0+1)*stride:][:stride]
+	for i, col := range cols {
+		off := col.left
+		p00 := row0[off : off+8 : off+8]
+		p01 := row1[off : off+8 : off+8]
+		if p00[3]|p00[7]|p01[3]|p01[7] == 0 {
+			continue
+		}
+		tx := col.weight
+		itx := 1 - tx
+		c := [4]float32{
+			scaleChannel(p00[0], p00[4], p01[0], p01[4], tx, itx, ty, ity),
+			scaleChannel(p00[1], p00[5], p01[1], p01[5], tx, itx, ty, ity),
+			scaleChannel(p00[2], p00[6], p01[2], p01[6], tx, itx, ty, ity),
+			scaleChannel(p00[3], p00[7], p01[3], p01[7], tx, itx, ty, ity),
+		}
+		p := dst[4*i : 4*i+4 : 4*i+4]
+		if c[3]*opacity == 1 {
+			p[0], p[1], p[2], p[3] = to8(c[2]*opacity), to8(c[1]*opacity), to8(c[0]*opacity), 255
+		} else {
+			blend(p, c, opacity)
+		}
+	}
 }
 
 // transformed inverse maps pixels into the operation's coordinates.
@@ -256,22 +340,42 @@ func (r *renderer) transformed(op *scene.Op, px scene.EffectPixels, b *scene.Bac
 	// inside the source, it is sampled inline, with the same arithmetic as
 	// sample, rather than through the general per-pixel path.
 	var lin linearImage
+	var linCols []imageColumn
+	var linColLo, linColHi int
 	if image != nil && affine && !generalTransforms {
 		lin = newLinearImage(op, inv)
+		if lin.ok {
+			linCols, linColLo, linColHi = lin.prepareColumns(r, op, inv, &outerCover, x0, x1, sx)
+		}
 	}
 	for y := y0; y < y1; y++ {
-		lo, hi := x0, x0
-		if lin.ok {
-			lo, hi = r.clipSolid(y)
-			lo, hi = max(lo, x0), min(hi, x1)
+		fastLo, fastHi := x0, x0
+		var fastY0 int
+		var fastTy float32
+		if len(linCols) > 0 {
+			lo, hi := r.clipSolid(y)
+			lo, hi = max(lo, linColLo), min(hi, linColHi)
+			if lo < hi {
+				wy := float32(y) + 0.5
+				ly := wy
+				if inv.Set {
+					// Match inv.Point(wx, wy) where inv.B == 0 without fusing inv.D*wy+inv.Y.
+					ly = float32(inv.D*wy) + inv.Y
+				}
+				if ly > outerCover.inner.Y && ly < outerCover.inner.Y+outerCover.inner.H {
+					v := op.Src.Y + (ly-op.Rect.Y)*sy - 0.5
+					if iy := int(math.Floor(float64(v))); iy >= lin.minY && iy < lin.maxY {
+						fastLo, fastHi = lo, hi
+						fastY0, fastTy = iy, v-float32(iy)
+					}
+				}
+			}
 		}
 		for x := x0; x < x1; x++ {
-			if x >= lo && x < hi {
-				wx, wy := float32(x)+0.5, float32(y)+0.5
-				lx, ly := inv.Point(wx, wy)
-				if outerCover.covers(lx, ly) && lin.blend(r.dst.Pix[y*r.dst.Stride+4*x:][:4], op, lx, ly, sx, sy) {
-					continue
-				}
+			if x == fastLo && fastLo < fastHi {
+				lin.blendRow(r.dst.Pix[y*r.dst.Stride+4*fastLo:y*r.dst.Stride+4*fastHi], fastY0, fastTy, linCols[fastLo-linColLo:fastHi-linColLo])
+				x = fastHi - 1
+				continue
 			}
 			clip := r.clipCoverage(x, y)
 			if clip <= 0 {

@@ -90,3 +90,32 @@ func TestALayerMadeInADynamicOnThatRanAgain(t *testing.T) {
 		t.Errorf("the overlay is from node %d, which went", l.from)
 	}
 }
+
+// TestRouterArrowKeysDirection checks that Alt and the arrow pointing
+// back go back, also once the app's language turned the window under the
+// router: Left, or Right right to left.
+func TestRouterArrowKeysDirection(t *testing.T) {
+	if platform.MacKeys {
+		t.Skip("Macs have Cmd+[ and Cmd+], whatever the direction")
+	}
+	r := NewRouter("/")
+	tt := NewTester(func() { r.View(func(route *Route) { Text(route.Path()) }) }, 200, 200)
+	defer tt.Close()
+	r.Push("/a")
+	tt.Frame()
+	for _, dir := range []Direction{LeftToRight, RightToLeft, LeftToRight} {
+		tt.SetDirection(dir)
+		back, forward := KeyLeft, KeyRight
+		if dir == RightToLeft {
+			back, forward = forward, back
+		}
+		tt.Key(Alt, back)
+		if got := r.Path(); got != "/" {
+			t.Fatalf("direction %v: Alt and the arrow pointing back lead to %q, want /", dir, got)
+		}
+		tt.Key(Alt, forward)
+		if got := r.Path(); got != "/a" {
+			t.Fatalf("direction %v: Alt and the arrow pointing forward lead to %q, want /a", dir, got)
+		}
+	}
+}

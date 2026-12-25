@@ -367,3 +367,23 @@ func TestOneTimeCodeEdges(t *testing.T) {
 	}
 	tt.Image() // paints every state without trouble
 }
+
+func TestOneTimeCodeAutofill(t *testing.T) {
+	v := NewSignal("")
+	tt, _, _ := codeTester(t, v, nil)
+	if got := tt.TextInputState().Traits.Autofill; got != AutofillOneTimeCode {
+		t.Fatalf("default Autofill = %v, want AutofillOneTimeCode", got)
+	}
+	for _, masked := range []bool{false, true} {
+		v := NewSignal("")
+		tt, _, _ := codeTester(t, v, func(el *OneTimeCodeElement) {
+			el.Autofill(AutofillNone)
+			if masked {
+				el.Masked(true)
+			}
+		})
+		if got := tt.TextInputState().Traits.Autofill; got != AutofillNone {
+			t.Fatalf("masked=%v: Autofill = %v, want AutofillNone", masked, got)
+		}
+	}
+}

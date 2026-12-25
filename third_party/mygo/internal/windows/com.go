@@ -4,11 +4,13 @@ package windows
 
 import (
 	"fmt"
+	"io"
 	"sync"
 	"syscall"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
+	"github.com/egoist/mygo/internal/platform"
 )
 
 // comCall calls method i of the COM interface obj. Pointers converted to
@@ -103,6 +105,9 @@ type handler struct {
 	vtbl *[4]uintptr
 	refs int32
 	fn   func(a, b uintptr)
+	// agile tells that the handler says it is IAgileObject, as WinRT
+	// event sources want of their delegates (newAgileHandler).
+	agile bool
 }
 
 var (
@@ -115,7 +120,7 @@ func init() {
 	handlerVtbl = [4]uintptr{
 		syscall.NewCallback(func(this, riid, out uintptr) uintptr {
 			iid := *(*GUID)(native(riid))
-			if iid == iidIMarshal || iid == iidIAgileObject || iid == iidINoMarshal {
+			if iid == iidIMarshal || iid == iidINoMarshal || iid == iidIAgileObject && !handlerAgile(this) {
 				*(*uintptr)(native(out)) = 0
 				return eNoInterface
 			}
@@ -135,6 +140,13 @@ func init() {
 			return sOK
 		}),
 	}
+}
+
+func handlerAgile(this uintptr) bool {
+	handlersMu.Lock()
+	defer handlersMu.Unlock()
+	h := handlers[this]
+	return h != nil && h.agile
 }
 
 func handlerRef(this uintptr, delta int32) int32 {
@@ -163,6 +175,17 @@ func newHandler(fn func(a, b uintptr)) uintptr {
 	return p
 }
 
+// newAgileHandler is newHandler for a WinRT delegate, which says it is
+// agile as WinRT's own delegates do (WRL's and C++/WinRT's): an event
+// source could otherwise try to marshal it, which it cannot be.
+func newAgileHandler(fn func(a, b uintptr)) uintptr {
+	p := newHandler(fn)
+	handlersMu.Lock()
+	handlers[p].agile = true
+	handlersMu.Unlock()
+	return p
+}
+
 // withHandler passes a new handler to call, which takes its own
 // reference if it keeps the handler, and drops ours.
 func withHandler(fn func(a, b uintptr), call func(h uintptr) uintptr) uintptr {
@@ -174,17 +197,15 @@ func withHandler(fn func(a, b uintptr), call func(h uintptr) uintptr) uintptr {
 // IStream helpers.
 
 // readStream reads an IStream to its end.
-func readStream(stream uintptr) []byte {
-	var out []byte
-	buf := make([]byte, 64<<10)
-	for {
+func readStream(stream uintptr, budget *platform.SchemeBodyReservation) (io.ReadCloser, int) {
+	return budget.Read(func(buf []byte) (int, bool, error) {
 		var n uint32
-		hr := comCall(stream, 3, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), uintptr(unsafe.Pointer(&n))) // ISequentialStream::Read
-		out = append(out, buf[:n]...)
-		if failed(hr) || n == 0 || hr == 1 { // S_FALSE: end of stream
-			return out
+		hr := comCall(stream, 3, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), uintptr(unsafe.Pointer(&n)))
+		if failed(hr) {
+			return 0, false, hresultError("reading request body", hr)
 		}
-	}
+		return int(n), n == 0 || hr == 1, nil
+	})
 }
 
 // memStream returns a new IStream holding a copy of data.

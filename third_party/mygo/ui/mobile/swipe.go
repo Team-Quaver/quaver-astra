@@ -29,7 +29,7 @@ type SwipeOptions struct {
 // SwipeState is how a SwipeRow rests, for the app to close it: its zero
 // value is a closed row.
 type SwipeState struct {
-	rest *ui.Signal[float32]
+	rest *ui.Signal[float32] // how far toward its end: over 0, Leading shows
 }
 
 func (s *SwipeState) offset() *ui.Signal[float32] {
@@ -52,8 +52,9 @@ const swipeTileInset = 6
 
 // SwipeRow shows content that a finger swipes aside to reveal actions
 // behind it, as UITableView's swipe actions: Trailing as it goes left,
-// Leading as it goes right. A finger going down the list scrolls the list
-// instead. s keeps how it rests, nil for the row's own.
+// Leading as it goes right, and the other way around right to left. A
+// finger going down the list scrolls the list instead. s keeps how it
+// rests, nil for the row's own.
 //
 //	mobile.SwipeRow(nil, mobile.SwipeOptions{
 //		Trailing: []mobile.SwipeAction{{Label: "Delete", Destructive: true, OnTap: func() { app.remove(id) }}},
@@ -86,85 +87,106 @@ func SwipeRow(s *SwipeState, o SwipeOptions, content func()) ui.Element {
 	// building its actions in every frame.
 	off := ui.NewMemo(func() bool { return d.dragging.Get() || rest.Get() != 0 })
 	box.Children(func() {
-		ui.Show(off, func() {
-			actions := func(list []SwipeAction, end bool) {
-				if len(list) == 0 {
-					return
-				}
-				// Closing, they leave as the face slides back over them:
-				// clipped away toward the row's edge with the face's
-				// spring, so they stay under it until it is back.
-				st := style.Of(style.Direction(style.Horizontal), style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Align(style.Stretch))
-				if end {
-					st = style.Of(st, style.Right(0), style.Exit(style.ClipInset(style.Inset{Left: 100, Percent: true})))
-				} else {
-					st = style.Of(st, style.Left(0), style.Exit(style.ClipInset(style.Inset{Right: 100, Percent: true})))
-				}
-				if o.Rounded {
-					st = style.Of(st, style.Padding(swipeTileInset, swipeTileInset/2))
-				}
-				ui.Row().Style(st, ui.Animate(coverTransition())).Children(func() {
-					for _, a := range list {
-						bg := a.Color
-						if !bg.IsSet() {
-							bg = style.Palette.Accent
-							if a.Destructive {
-								bg = style.Palette.Danger
-							}
-						}
-						dir, size := style.Horizontal, float32(14)
-						if a.Icon != nil {
-							dir, size = style.Vertical, 12.5
-						}
-						shape := style.Of(style.Width(swipeActionWidth))
-						if o.Rounded {
-							shape = style.Of(style.Width(swipeActionWidth-swipeTileInset), style.Margin(0, swipeTileInset/2), style.Radius(14))
-						}
-						ui.Row().Style(style.Direction(dir), style.Gap(4), shape, style.Align(style.Center), style.Justify(style.Center), style.Background(bg)).
-							Role(ui.RoleButton).Label(a.Label).OnClick(func() {
-							s.Close()
-							if a.OnTap != nil {
-								a.OnTap()
-							}
-						}).Children(func() {
-							if a.Icon != nil {
-								ui.Icon(a.Icon).Style(style.Width(22), style.Height(22), style.TextColor(style.RGB(255, 255, 255)))
-							}
-							ui.Text(a.Label).Style(style.TextColor(style.RGB(255, 255, 255)), style.FontSize(size), style.TextAlign(style.Center))
-						})
+		// Made anew as the direction turns, as a PageView's pages.
+		ui.Dynamic(func() {
+			// side is which way the row's end is: 1 for the right, -1 for the
+			// left right to left.
+			side := float32(1)
+			if c.Direction() == ui.RightToLeft {
+				side = -1
+			}
+			ui.Show(off, func() {
+				actions := func(list []SwipeAction, end bool) {
+					if len(list) == 0 {
+						return
 					}
-				})
+					// Closing, they leave as the face slides back over them:
+					// clipped away toward the row's edge with the face's
+					// spring, so they stay under it until it is back.
+					st := style.Of(style.Direction(style.Horizontal), style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Align(style.Stretch))
+					if end {
+						st = style.Of(st, style.InsetEnd(0))
+					} else {
+						st = style.Of(st, style.InsetStart(0))
+					}
+					if end == (side > 0) { // at the right
+						st = style.Of(st, style.Exit(style.ClipInset(style.Inset{Left: 100, Percent: true})))
+					} else {
+						st = style.Of(st, style.Exit(style.ClipInset(style.Inset{Right: 100, Percent: true})))
+					}
+					if o.Rounded {
+						st = style.Of(st, style.Padding(swipeTileInset, swipeTileInset/2))
+					}
+					ui.Row().Style(st, ui.Animate(coverTransition())).Children(func() {
+						for _, a := range list {
+							bg := a.Color
+							if !bg.IsSet() {
+								bg = style.Palette.Accent
+								if a.Destructive {
+									bg = style.Palette.Danger
+								}
+							}
+							dir, size := style.Horizontal, float32(14)
+							if a.Icon != nil {
+								dir, size = style.Vertical, 12.5
+							}
+							shape := style.Of(style.Width(swipeActionWidth))
+							if o.Rounded {
+								shape = style.Of(style.Width(swipeActionWidth-swipeTileInset), style.Margin(0, swipeTileInset/2), style.Radius(14))
+							}
+							ui.Row().Style(style.Direction(dir), style.Gap(4), shape, style.Align(style.Center), style.Justify(style.Center), style.Background(bg)).
+								Role(ui.RoleButton).Label(a.Label).OnClick(func() {
+								s.Close()
+								if a.OnTap != nil {
+									a.OnTap()
+								}
+							}).Children(func() {
+								if a.Icon != nil {
+									ui.Icon(a.Icon).Style(style.Width(22), style.Height(22), style.TextColor(style.RGB(255, 255, 255)))
+								}
+								ui.Text(a.Label).Style(style.TextColor(style.RGB(255, 255, 255)), style.FontSize(size), style.TextAlign(style.Center))
+							})
+						}
+					})
+				}
+				actions(o.Leading, false)
+				actions(o.Trailing, true)
+			})
+			// The content, over them.
+			face := ui.Box().Style(style.Dynamic(func() style.Attr {
+				return style.Of(style.Width(style.Fill), style.Background(style.Palette.Background),
+					style.X(side*rest.Get()+d.at.Get()), style.Scale(1), ui.Animate(d.transition()))
+			}))
+			d.on(face).OnClick(func() {
+				// A tap on the content of an open row closes it.
+				if !d.moved && rest.Peek() != 0 {
+					s.Close()
+				}
+			})
+			d.bounds = func() (float32, float32) {
+				before, after := trailing+rest.Peek(), leading-rest.Peek()
+				if side < 0 {
+					return -after, before
+				}
+				return -before, after
 			}
-			actions(o.Leading, false)
-			actions(o.Trailing, true)
+			d.release = func(pos, velocity float32) {
+				to := rest.Peek() + side*(pos+throw(velocity))
+				points := []float32{0}
+				if trailing > 0 {
+					points = append(points, -trailing)
+				}
+				if leading > 0 {
+					points = append(points, leading)
+				}
+				rest.Set(points[nearest(to, points)])
+			}
+			face.Children(func() {
+				// Untrack so theme or signal reads inside content do not
+				// remake the row; only its own direction does.
+				ui.Untrack(func() struct{} { content(); return struct{}{} })
+			})
 		})
-		// The content, over them.
-		face := ui.Box().Style(style.Dynamic(func() style.Attr {
-			return style.Of(style.Width(style.Fill), style.Background(style.Palette.Background),
-				style.X(rest.Get()+d.at.Get()), style.Scale(1), ui.Animate(d.transition()))
-		}))
-		d.on(face).OnClick(func() {
-			// A tap on the content of an open row closes it.
-			if !d.moved && rest.Peek() != 0 {
-				s.Close()
-			}
-		})
-		d.bounds = func() (float32, float32) {
-			r := rest.Peek()
-			return -trailing - r, leading - r
-		}
-		d.release = func(pos, velocity float32) {
-			to := rest.Peek() + pos + throw(velocity)
-			points := []float32{0}
-			if trailing > 0 {
-				points = append(points, -trailing)
-			}
-			if leading > 0 {
-				points = append(points, leading)
-			}
-			rest.Set(points[nearest(to, points)])
-		}
-		face.Children(content)
 	})
 	return box
 }

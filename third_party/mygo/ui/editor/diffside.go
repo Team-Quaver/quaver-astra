@@ -22,6 +22,7 @@ type diffSide struct {
 	hideV        int
 	palette      diffColors
 	background   style.Color
+	transparent  bool
 	paletteReady bool
 }
 
@@ -59,8 +60,8 @@ func (s *diffSide) empty() bool {
 func (s *diffSide) colors(ed *editor) diffColors {
 	t := ed.theme
 	p := &s.palette
-	if !s.paletteReady || s.background != t.Background || p.added != t.Added || p.deleted != t.Deleted || p.modified != t.Modified {
-		s.background = t.Background
+	if !s.paletteReady || s.background != t.Background || s.transparent != t.Transparent || p.added != t.Added || p.deleted != t.Deleted || p.modified != t.Modified {
+		s.background, s.transparent = t.Background, t.Transparent
 		*p = t.diff(isDark(t.Background))
 		s.paletteReady = true
 	}
@@ -129,11 +130,13 @@ func (s *diffSide) flaggedLook(ed *editor, st lineLook) lineLook {
 	return st
 }
 
-// hashDeleted hashes which of the deleted lines of b are flagged or
-// selected by their numbers: the row they are painted with paints again as
-// that changes.
+// hashDeleted hashes the texts and tokens the deleted lines of b show, and
+// which of them are flagged or selected by their numbers: the row they are
+// painted with paints again as that changes.
 func (s *diffSide) hashDeleted(h *hasher, b *block) {
 	d := s.d
+	h.int(int(d.model.version))
+	h.int(d.oldView.hlGen)
 	add := func(kind int, side DiffSide, first, last int) {
 		if first, last = max(first, b.from), min(last, b.to-1); side == DiffOld && first <= last {
 			h.int(kind)
@@ -150,6 +153,14 @@ func (s *diffSide) hashDeleted(h *hasher, b *block) {
 	for _, f := range d.Flagged {
 		add(2, f.Side, f.First, f.Last)
 	}
+	for _, m := range d.GutterMarks {
+		if m.Side == DiffOld && m.Line >= b.from && m.Line < b.to {
+			h.int(3)
+			h.int(m.Line - b.from)
+			h.color(m.Color)
+			h.int(int(m.Icon))
+		}
+	}
 }
 
 // selectedLook returns st tinted as a line selected by its number
@@ -161,16 +172,21 @@ func (s *diffSide) selectedLook(ed *editor, side DiffSide, line int, st lineLook
 		return st
 	}
 	m := ed.theme.Modified
+	base := ed.theme.baseBackground()
 	bg := st.bg
 	if bg.A == 0 {
-		bg = ed.theme.Background
+		bg = base
+	} else if bg.A < 255 {
+		bg = bg.Over(base)
 	}
-	st.bg = mixLab(bg, m, 0.18)
+	st.bg = ed.theme.tint(mixLab(bg, m, 0.18))
 	g := st.gutter
 	if g.A == 0 {
-		g = ed.theme.Background
+		g = base
+	} else if g.A < 255 {
+		g = g.Over(base)
 	}
-	st.gutter = mixLab(g, m, 0.3)
+	st.gutter = ed.theme.tint(mixLab(g, m, 0.3))
 	st.number = m
 	return st
 }
@@ -266,7 +282,7 @@ func fillerStripes(v ui.Rect, corner [2]float64, fn func(a, b [2]float32)) {
 }
 
 // paintDeleted paints the lines a unified view shows deleted: the old
-// text's, tinted, with their numbers in the gutter.
+// text's, tinted, with their numbers and marks in the gutter.
 func (s *diffSide) paintDeleted(p *ui.Painter, ed *editor, b *block, r ui.Rect, top float64) {
 	d := s.d
 	ov := &d.oldView
@@ -333,6 +349,8 @@ func (s *diffSide) paintDeleted(p *ui.Painter, ed *editor, b *block, r ui.Rect, 
 			col := look.number
 			ed.view.paintRow(p, &lineLayout{disp: num}, &nr, r.X+ed.gutterW-4-ed.view.charWidth*0.5-lay.Width, pl.y, -1e9, 2e9, &nc, func(int, style.Color) style.Color { return col })
 		}
+		// The old side's marks are the rest of the new side's (sideMarks).
+		ed.paintLineMarks(p, ed.o.outerMarks, pl.line, r.X+ed.markLeft(), pl.y)
 		if d.Indicators == DiffBars {
 			ed.paintBar(p, ui.Rect{X: r.X, Y: pl.y, W: 4, H: pl.h}, float64(pl.y-r.Y)+top, look)
 		}
@@ -366,6 +384,7 @@ func (s *diffSide) paintDeleted(p *ui.Painter, ed *editor, b *block, r ui.Rect, 
 					}
 				}
 				ov.paintRow(p, l, row, ox, ry, -1e9, 2e9, &cc, nil)
+				ov.paintInvisibles(p, l, row, ox, ry, -1e9, 2e9, ed.theme.Warning)
 			}
 		}
 	})
@@ -452,4 +471,22 @@ func (s *diffSide) dragLine(ed *editor, y float64) {
 		side = DiffOld
 	}
 	d.dragLine(side, ed.view.heights.lineAt(y))
+}
+
+// deletedLineAt returns the deleted line of a unified view at height cy
+// of the content, and where its top shows in the editor, when cy is on
+// that line's rows rather than an annotation under it.
+func (s *diffSide) deletedLineAt(ed *editor, cy float64) (int, float32, bool) {
+	b, r, ok := ed.blockAt(cy)
+	if !ok || b.kind != blockDeleted {
+		return 0, 0, false
+	}
+	d := s.d
+	y := cy - (float64(r.Y) + ed.scrollY)
+	line := d.deletedLineAt(b, y)
+	top := d.deletedTops[b.hunk][line-b.from]
+	if y < top || y >= top+float64(len(d.oldView.line(line).rows))*float64(ed.view.lineHeight) {
+		return 0, 0, false
+	}
+	return line, r.Y + float32(top), true
 }

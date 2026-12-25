@@ -30,9 +30,14 @@ var ErrNoReply = errors.New("fake: no reply")
 type Backend struct {
 	h      platform.AppHandler
 	mainID atomic.Uint64 // set by Init, read from any goroutine
-	signal chan struct{}
-	wake   chan struct{}
-	quit   chan struct{}
+	signal   chan struct{}
+	wake     chan struct{}
+	quit     chan struct{}
+	frameReq chan struct{}
+	// FrameRate, when positive, makes Run draw frames for open surfaces
+	// that called RequestFrame, paced to at most FrameRate frames per
+	// second and idle when no surface asked for one.
+	FrameRate float64
 	// IgnoresQuit makes Quit leave the event loop running, as AppKit's
 	// has been seen to; Quits counts the calls.
 	IgnoresQuit bool
@@ -209,10 +214,11 @@ type storedSecret struct {
 // New creates a fake backend.
 func New() *Backend {
 	return &Backend{
-		signal:  make(chan struct{}, 1),
-		wake:    make(chan struct{}, 1),
-		quit:    make(chan struct{}),
-		hotkeys: map[int]string{},
+		signal:   make(chan struct{}, 1),
+		wake:     make(chan struct{}, 1),
+		quit:     make(chan struct{}),
+		frameReq: make(chan struct{}, 1),
+		hotkeys:  map[int]string{},
 	}
 }
 
@@ -234,16 +240,110 @@ func (b *Backend) Init(h platform.AppHandler, _ platform.AppOptions) error {
 }
 
 func (b *Backend) Run() error {
+	var interval time.Duration
+	if b.FrameRate > 0 {
+		interval = time.Duration(float64(time.Second) / b.FrameRate)
+	}
+	var (
+		timer     *time.Timer
+		timerC    <-chan time.Time
+		lastFrame time.Time
+	)
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+	scheduleFrame := func() {
+		if interval <= 0 || timer != nil {
+			return
+		}
+		var wait time.Duration
+		if !lastFrame.IsZero() {
+			if rem := interval - time.Since(lastFrame); rem > 0 {
+				wait = rem
+			}
+		}
+		timer = time.NewTimer(wait)
+		timerC = timer.C
+	}
+	drawFrames := func() {
+		timer = nil
+		timerC = nil
+		// Drain frameReq before ticking; any request made during a frame
+		// is caught by tickFrames returning true and arms the next tick.
+		select {
+		case <-b.frameReq:
+		default:
+		}
+		lastFrame = time.Now()
+		if b.tickFrames() {
+			scheduleFrame()
+		}
+	}
+
 	b.h.Ready()
 	for {
+		// Check quit first so continuous frames or signals cannot starve it.
+		if b.isQuit() {
+			return nil
+		}
 		select {
 		case <-b.quit:
 			return nil
 		case <-b.signal:
 			b.h.Dispatch()
 		case <-b.wake:
+		case <-b.frameReq:
+			if interval > 0 {
+				scheduleFrame()
+			}
+		case <-timerC:
+			drawFrames()
 		}
 	}
+}
+
+func (b *Backend) isQuit() bool {
+	select {
+	case <-b.quit:
+		return true
+	default:
+		return false
+	}
+}
+
+func (b *Backend) requestFrame() {
+	if b.frameReq == nil {
+		return
+	}
+	select {
+	case b.frameReq <- struct{}{}:
+	default:
+	}
+}
+
+// tickFrames draws one frame for each open window whose surface asked for
+// one, and reports whether any open surface still has a frame requested.
+func (b *Backend) tickFrames() bool {
+	for _, w := range b.Windows() {
+		if b.isQuit() {
+			return false
+		}
+		if w.IsClosed() || w.surface == nil {
+			continue
+		}
+		w.surface.Frame()
+	}
+	if b.isQuit() {
+		return false
+	}
+	for _, w := range b.Windows() {
+		if !w.IsClosed() && w.surface != nil && w.surface.FrameRequested() {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *Backend) Quit() {
@@ -570,6 +670,7 @@ func (b *Backend) ShowNotification(n *platform.Notification, done func(error)) {
 	}
 	// A copy, as a real backend keeps its own.
 	c := *n
+	c.Actions = slices.Clone(n.Actions)
 	b.notifications = append(b.removeNotification(n.ID), &c)
 	b.mu.Unlock()
 	done(nil)
@@ -620,6 +721,14 @@ func (b *Backend) Notification(id string) *platform.Notification {
 // ClickNotification reports a click on a notification, as the platform
 // does. It runs on the main thread, like the backends report it.
 func (b *Backend) ClickNotification(id string) { b.h.NotificationClicked(id) }
+
+// ClickNotificationAction reports the user's tap of an action of a
+// notification, as the platform does: the notification is gone first. It
+// runs on the main thread, like the backends report it.
+func (b *Backend) ClickNotificationAction(id, action string) {
+	b.RemoveNotification(id)
+	b.h.NotificationAction(id, action)
+}
 
 // Window is a fake native window. Scripts evaluated in it are recorded.
 type Window struct {
@@ -702,6 +811,13 @@ type Window struct {
 	InputRegion []platform.Rect
 	// ThumbBar is what SetThumbBar set last.
 	ThumbBar []platform.ThumbButton
+	// fileChooserIntercept is what SetFileChooserIntercept set last, and
+	// fileChooserIntercepts records each value passed to it.
+	// OnFileChooserIntercept, when set, handles SetFileChooserIntercept on
+	// the main thread so tests can model asynchronous CDP acknowledgements.
+	fileChooserIntercept   bool
+	fileChooserIntercepts  []bool
+	OnFileChooserIntercept func(enabled bool, done func())
 	// DownloadControls records the ControlDownload calls, as
 	// "pause <url> <path>", "resume …", "cancel …" and "watch …".
 	DownloadControls []string
@@ -716,8 +832,18 @@ type Window struct {
 	// OnEval, when set, receives the scripts passed to Eval instead of
 	// recording them.
 	OnEval func(js string)
+	// Shares are the share sheets shown, with the anchor each pointed at;
+	// ShareError, when set, is what showing one fails with.
+	Shares     []Share
+	ShareError error
 
 	surface *Surface
+}
+
+// Share is a share sheet a window showed.
+type Share struct {
+	Items  platform.ShareItems
+	Anchor platform.Rect
 }
 
 // Surface returns the window's surface, nil unless it was created with
@@ -780,6 +906,19 @@ func (w *Window) SetIcon(png []byte) error {
 	w.Icon = png
 	w.mu.Unlock()
 	return nil
+}
+
+// Share records the share sheet, as a platform with one shows it.
+func (w *Window) Share(items *platform.ShareItems, anchor platform.Rect, done func(error)) {
+	w.mu.Lock()
+	err := w.ShareError
+	if err == nil {
+		c := *items
+		c.Files = slices.Clone(items.Files)
+		w.Shares = append(w.Shares, Share{c, anchor})
+	}
+	w.mu.Unlock()
+	done(err)
 }
 
 func (w *Window) PrintToPDF(o platform.PDFOptions, cb func([]byte, error)) {
@@ -950,6 +1089,36 @@ func (w *Window) SetThumbBar(buttons []platform.ThumbButton) error {
 	w.ThumbBar = append([]platform.ThumbButton(nil), buttons...)
 	w.mu.Unlock()
 	return nil
+}
+
+func (w *Window) SetFileChooserIntercept(enabled bool, done func()) {
+	w.mu.Lock()
+	w.fileChooserIntercept = enabled
+	w.fileChooserIntercepts = append(w.fileChooserIntercepts, enabled)
+	hook := w.OnFileChooserIntercept
+	w.mu.Unlock()
+	if hook != nil {
+		hook(enabled, done)
+		return
+	}
+	if done != nil {
+		done()
+	}
+}
+
+// FileChooserIntercept reports what SetFileChooserIntercept set last.
+func (w *Window) FileChooserIntercept() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.fileChooserIntercept
+}
+
+// FileChooserIntercepts returns the sequence of values passed to
+// SetFileChooserIntercept.
+func (w *Window) FileChooserIntercepts() []bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.fileChooserIntercepts)
 }
 
 // ActiveAppearance reports what SetActiveAppearance set last.
@@ -1927,6 +2096,20 @@ func (b *Backend) RightClickTray(i int) {
 	}
 }
 
+// OpenTrayMenu simulates the user opening the i-th tray icon's menu: its
+// MenuWillOpen, when it has one.
+func (b *Backend) OpenTrayMenu(i int) {
+	b.mu.Lock()
+	var h platform.TrayHandler
+	if i >= 0 && i < len(b.trayOrder) && b.trayOrder[i].menu != nil && !b.trayOrder[i].destroyed {
+		h = b.trayOrder[i].h
+	}
+	b.mu.Unlock()
+	if h != nil {
+		h.MenuWillOpen()
+	}
+}
+
 func (b *Backend) DragFilesOverTray(i int, over bool) {
 	b.mu.Lock()
 	var h platform.TrayHandler
@@ -2050,6 +2233,17 @@ func (s *Surface) RequestFrame() {
 	s.mu.Lock()
 	s.requests++
 	s.mu.Unlock()
+	if s.w != nil && s.w.b != nil {
+		s.w.b.requestFrame()
+	}
+}
+
+// FrameRequested reports whether the content asked for a frame that has not
+// been drawn yet.
+func (s *Surface) FrameRequested() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.requests > 0
 }
 
 func (s *Surface) PresentPixels(pix []byte, stride, width, height int) {
@@ -2120,6 +2314,13 @@ func (s *Surface) Frames() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.frames
+}
+
+// FrameSize returns the size of the last frame presented, in pixels.
+func (s *Surface) FrameSize() (int, int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.pixW, s.pixH
 }
 
 // Pixel returns the color of a pixel of the last frame, as BGRA.

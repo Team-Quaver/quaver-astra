@@ -25,6 +25,8 @@ func linkMenuIcons() { win.LinkMenuIcons() }
 
 func linkContextMenus() { win.LinkContextMenus() }
 
+func linkFileChoosers() { win.LinkFileChoosers() }
+
 func linkThumbBars() { win.LinkThumbBars() }
 
 func linkBadges() { win.LinkBadges() }
@@ -36,3 +38,5 @@ func launchExecutable(path string, options platform.LaunchOptions, done func(err
 }
 
 func supportsSessionProxy() bool { return win.SessionProxySupported() }
+
+var fileDragStarter = win.FileDragStarter

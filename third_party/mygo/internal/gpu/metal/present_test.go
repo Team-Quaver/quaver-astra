@@ -415,7 +415,10 @@ func TestStalePost(t *testing.T) {
 	gate := make(chan struct{})
 	next := nextDrawable
 	nextDrawable = func(l id) id { <-gate; return next(l) }
-	defer func() { nextDrawable = next }()
+	defer func() {
+		r.pre.wait() // the last fetch, whose thread reads nextDrawable
+		nextDrawable = next
+	}()
 	defer close(gate)
 	frame := func(i int) {
 		t.Helper()

@@ -583,14 +583,20 @@ func (p *Player) SetLoop(loop bool) *Player {
 // intro, plays once, and playing past end goes on from start. It sets the
 // player looping; SetLoop(false) plays on past end, as far as the end.
 func (p *Player) SetLoopRange(start, end time.Duration) *Player {
+	return p.SetLoopFrames(int64(math.Round(start.Seconds()*p.v.rate)), int64(math.Round(end.Seconds()*p.v.rate)))
+}
+
+// SetLoopFrames is SetLoopRange in frames of the source audio. It plays
+// through end-1 and then resumes at start. An end of 0 means the end of
+// the audio. Use ReadWAVLoop to read a range authored in a WAV file.
+func (p *Player) SetLoopFrames(start, end int64) *Player {
 	mu.Lock()
 	defer mu.Unlock()
 	v := p.v
 	if v.closed {
 		return p
 	}
-	s := max(int64(math.Round(start.Seconds()*v.rate)), 0)
-	e := max(int64(math.Round(end.Seconds()*v.rate)), 0)
+	s, e := max(start, 0), max(end, 0)
 	if v.length >= 0 {
 		s, e = min(s, v.length), min(e, v.length)
 	}

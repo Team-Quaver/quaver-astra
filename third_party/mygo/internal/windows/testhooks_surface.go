@@ -561,3 +561,17 @@ func TestWindowEdges(hwnd uintptr) (edges [4][3]uint8, in int32, ok bool) {
 	}
 	return edges, in, true
 }
+
+// TestDevToolsWaiting returns how many DevTools calls the web views of a
+// window of native UI made and have no answer to yet.
+func TestDevToolsWaiting(hwnd uintptr) int {
+	s := surfaceByHandle(hwnd)
+	if s == nil {
+		return -1
+	}
+	n := 0
+	for _, v := range s.w.webViews {
+		n += len(v.calls)
+	}
+	return n
+}

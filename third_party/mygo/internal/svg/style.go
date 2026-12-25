@@ -918,8 +918,17 @@ func viewBoxTransform(vb box, a aspect, w, h float64) matrix {
 }
 
 func parseViewBox(v string) (box, bool) {
-	n := numbers(v)
-	if len(n) != 4 || n[2] <= 0 || n[3] <= 0 {
+	var n [4]float64
+	p := scanner{s: v}
+	for i := range n {
+		p.skipSep()
+		var ok bool
+		if n[i], ok = p.number(); !ok {
+			return box{}, false
+		}
+	}
+	p.skipSep()
+	if _, ok := p.number(); ok || n[2] <= 0 || n[3] <= 0 {
 		return box{}, false
 	}
 	return box{n[0], n[1], n[2], n[3]}, true

@@ -89,6 +89,7 @@ ui.Box().Style(s.Grow(1)).OnPointer(func(ev ui.PointerEvent) {
 - `el.AutoFocus()` 在元素显示时把焦点交给它，与 HTML 的 `autofocus` 相同：表单的第一个字段、对话框的按钮。
 - `el.TabStop(false)` 让元素可以通过单击或 `Focus` 获得焦点，而 Tab 会跳过它，与 HTML 的 `tabindex="-1"` 相同。
 - `el.OnFocusLeave(func())` 在焦点离开元素及其内部（包括附着在它们上的浮层），或窗口失去键盘时运行：组合框关闭它的列表，行内编辑器提交。
+- `c.Blur()` 清除键盘焦点并收起软键盘。
 - `c.FocusTakesText()` 报告具有焦点的元素是否接收输入的文本（文本字段、非只读的编辑器）。快捷键已经会把输入文字的键让给它；它用来保护接收字母的 `OnKey`，例如包含筛选字段的列表的按字母跳转。
 - `c.FocusInOverlay()` 报告焦点是否在打开的浮层（菜单、弹出框或对话框）中，`c.FocusSelectsText()` 报告焦点是否在用户可以选择但不能编辑的文本上（可选择的文本、只读的字段或编辑器）。在单击之后移动焦点（例如移到离它最近的控件）的应用，在两者之一为 true 时让焦点留在原处。
 
@@ -177,7 +178,7 @@ ui.Box().Style(s.Grow(1)).Focusable().
 
 对于自定义的可滚动或可缩放视图（例如图表或终端）：
 
-- `Element.OnScroll(func(ui.ScrollEvent) bool)` 在外围滚动容器之前运行。`ScrollEvent` 有 `X`、`Y`、`DX`、`DY`、`Precise`（触控板为 true，鼠标滚轮的刻度为 false）、`Momentum`、`Mods`，以及 `Distance() (dx, dy float32)`（把非精确的刻度按 40 DIP 换算）。返回 `false` 让外围滚动容器滚动。
+- `Element.OnScroll(func(ui.ScrollEvent) bool)` 在外围滚动容器之前运行。`ScrollEvent` 有 `X`、`Y`、`DX`、`DY`、`Precise`（触控板和手指为 true，鼠标滚轮的刻度为 false）、`Momentum`、`Mods`，以及 `Distance() (dx, dy float32)`（把非精确的刻度按 40 DIP 换算）。返回 `false` 让外围滚动容器滚动。
 - `Element.OnPinch(func(ui.Pinch))` 在触控板或触摸屏上双指捏合时运行（`X`、`Y`、`Scale`、`Rotation`）。
 
 ```go
@@ -198,6 +199,7 @@ ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).
 - `Element.OnLongPress(func())` 在手指静止按住元素时运行。
 - `Element.DragAxis(s.Horizontal | s.Vertical)` 让带 `OnPointer` 的元素沿一个轴认领触摸拖动，同时不妨碍外围滚动容器沿另一个轴滚动。
 - `Element.PullToRefresh(refreshing, fn)` 为滚动容器添加下拉刷新，拉过阈值时调用 `fn`，由 `refreshing`（`*ui.Signal[bool]`）跟踪完成。
+- `Element.KeyboardDismiss()` 在手指于元素内开始拖动时清除焦点并收起软键盘。
 
 ## 拖入的文件
 
@@ -215,6 +217,33 @@ ui.Column().
 	})).
 	OnFileDragOver(over.Set).
 	OnFileDrop(func(files []string) { loadFiles(files) })
+```
+
+`Element.OnFileDragHover(func(over bool))` 被动观察声明包含文件的原生拖动，
+不会接受文件、协商复制或移动，也不会读取文件数据。拖动位置命中的最上层元素及其
+祖先会在悬停时收到 `true`，在拖动离开、元素被禁用或遮挡，或文件交付后收到
+`false`；即使指针停在原地，状态也会随布局、裁剪、禁用状态和内容缩放变化而更新。
+是否接受文件、协商操作以及读取文件，仍由 `OnFileDrop` 或 `OnDataDrop` 负责。
+
+侧栏可以用同一个容器观察折叠时的边缘和展开后的抽屉；悬停状态会保持到文件交付
+完成，让展开后的接收区域先收到文件再收起抽屉：
+
+```go
+open := ui.NewSignal(false)
+ui.Column().
+	Style(s.Height(160), s.Dynamic(func() s.Attr {
+		if open.Get() {
+			return s.Width(260)
+		}
+		return s.Width(12)
+	})).
+	OnFileDragHover(open.Set).
+	Children(func() {
+		ui.Show(open, func() {
+			ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).
+				OnFileDrop(func(files []string) { loadFiles(files) })
+		})
+	})
 ```
 
 在窗口内或在窗口和应用之间拖动 Go 值或带类型的 `transfer.Data`，见[拖放](drag-and-drop.md)。

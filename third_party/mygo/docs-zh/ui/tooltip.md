@@ -27,7 +27,7 @@ ui.Button("Commit").
 ## 行为
 
 - **时机。** 指针在元素上停留 `0.6` 秒（`Theme.TooltipDelay`）后出现提示；键盘焦点落到元素上时则立即出现。一条提示隐藏后，在延迟的三分之二时间内（默认 `0.4` 秒），下一条提示会立即出现，因此在工具栏上移动时感觉不到等待。
-- **位置。** 提示位于元素上方居中（`SideTop`，偏移 `6`），上方没有空间时翻到下方。[`TooltipPlacement` 和 `TooltipFollowsPointer`](#位置) 可以把它放到别处。
+- **位置。** 提示位于元素上方居中（`SideTop`，偏移 `6`），上方没有空间时翻到下方。[`TooltipPlacement`、`TooltipFollowsPointer` 和 `TooltipAtPointer`](#位置) 可以把它放到别处。
 - **消失。** 指针离开元素时提示隐藏。按下元素或按 Escape 会隐藏提示，直到指针（或焦点）离开后再回来。
 - **滚动。** 滚轮或触控板滚动提示所在的元素时提示隐藏，指针再次移动后经过延迟重新显示。滚动带到指针下的元素，在滚动停止并经过延迟后显示自己的提示。
 - **嵌套和禁用的元素。** 在嵌套的元素上，显示最内层元素的提示，且同一时间只显示一条。禁用的元素在指针下仍会显示提示，以便说明它为何不可用；它仍然不接受单击和键盘焦点。
@@ -79,7 +79,16 @@ ui.For(results, key, func(r Result) {
 chart.Tooltip(value).TooltipFollowsPointer(s.Horizontal)
 ```
 
-两者同样适用于 `ui.TooltipBase` 的提示。
+`TooltipAtPointer` 在提示出现时把它放在指针旁边，指针在元素上移动时提示保持不动，与系统自带的提示一样，因此列表行的丰富预览不会在阅读时滑动。每次出现时它都重新放在指针所在处：指针离开后再回来，或移到另一个立即显示提示的元素上时。它接受与 `TooltipFollowsPointer` 相同的轴，为键盘焦点显示的提示位于元素旁边：
+
+```go
+ui.For(results, key, func(r Result) {
+	ui.Row().Style(s.Width(s.Fill)).Tooltip(r.Snippet).TooltipAtPointer()
+})
+row.Tooltip(path).TooltipAtPointer(s.Horizontal).TooltipPlacement(ui.Placement{Side: ui.SideBottom, Align: s.Start, Offset: 4})
+```
+
+三者同样适用于 `ui.TooltipBase` 的提示。
 
 ## 自定义提示
 

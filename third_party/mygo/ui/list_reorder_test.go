@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -164,6 +165,89 @@ func TestListReorderChosenRows(t *testing.T) {
 	tt.Click("e")
 	if got := set.PeekKeys(); !slices.Equal(got, []string{"e"}) {
 		t.Errorf("chosen %v after a click", got)
+	}
+}
+
+// TestListReorderItemsChanged changes the items while rows are dragged, as
+// a sync does: the rows dragged move, wherever they are by then, and
+// nothing does once they are gone.
+func TestListReorderItemsChanged(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		chosen []string
+		now    string
+		moves  [][]int
+		items  string
+	}{
+		{"more before", nil, "xyabcdef", [][]int{{5, 0}}, "dxyabcef"},
+		{"fewer before", nil, "cdef", [][]int{{1, 0}}, "dcef"},
+		{"fewer than its place", nil, "ad", [][]int{{1, 0}}, "da"},
+		{"another order", nil, "fedcba", [][]int{{2, 0}}, "dfecba"},
+		{"first already", nil, "dabcef", nil, "dabcef"},
+		{"gone", nil, "abcef", nil, "abcef"},
+		{"chosen", []string{"b", "d"}, "xdeb", [][]int{{1, 3, 0}}, "dbxe"},
+		{"one chosen gone", []string{"b", "d"}, "xacd", [][]int{{3, 0}}, "dxac"},
+		{"all chosen gone", []string{"b", "d"}, "xac", nil, "xac"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tt, items, moves, set := reorderTester(t, c.chosen != nil, false)
+			for _, k := range c.chosen {
+				set.Add(k)
+			}
+			tt.Frame()
+			a, d := textBox(tt, "a"), textBox(tt, "d")
+			tt.Press(d.Center(), 0)
+			tt.MoveTo(Point{a.X, a.Y + 2})
+			items.Set(strings.Split(c.now, ""))
+			tt.Frame()
+			tt.Release(Point{a.X, a.Y + 2})
+			if got := strings.Join(items.Peek(), ""); !slices.EqualFunc(*moves, c.moves, slices.Equal) || got != c.items {
+				t.Errorf("moves %v, items %q; want %v, %q", *moves, got, c.moves, c.items)
+			}
+		})
+	}
+}
+
+// TestListDragItemsChangedAfterPress changes the items between the press
+// on a row and the move that drags it, before the list lays them out: the
+// row pressed is dragged, to reorder (Reorder) or out (DragRows), and none
+// is when it is gone.
+func TestListDragItemsChangedAfterPress(t *testing.T) {
+	for _, c := range []struct {
+		now     string
+		moves   [][]int
+		dragged [][]int
+	}{
+		{"xyabcdef", [][]int{{5, 0}}, [][]int{{5}}},
+		{"abcef", nil, nil},
+	} {
+		tt, items, moves, _ := reorderTester(t, false, false)
+		a, d := textBox(tt, "a"), textBox(tt, "d")
+		tt.Press(d.Center(), 0)
+		items.Set(strings.Split(c.now, ""))
+		tt.MoveTo(Point{a.X, a.Y + 2})
+		tt.Release(Point{a.X, a.Y + 2})
+		if !slices.EqualFunc(*moves, c.moves, slices.Equal) {
+			t.Errorf("%s: moves %v, want %v", c.now, *moves, c.moves)
+		}
+
+		var dragged [][]int
+		items = NewSignalFunc(strings.Split("abcdef", ""), nil)
+		tt = NewTester(func() {
+			List(items, func(s string) string { return s }, func(s string, _ ListRow) { Text(s) }).RowHeight(30).
+				DragRows(func(rows []int) any {
+					dragged = append(dragged, slices.Clone(rows))
+					return "rows"
+				})
+		}, 300, 400)
+		d = textBox(tt, "d")
+		tt.Press(d.Center(), 0)
+		items.Set(strings.Split(c.now, ""))
+		tt.MoveTo(Point{a.X, a.Y + 2})
+		tt.Release(Point{a.X, a.Y + 2})
+		if !slices.EqualFunc(dragged, c.dragged, slices.Equal) {
+			t.Errorf("%s: dragged out %v, want %v", c.now, dragged, c.dragged)
+		}
 	}
 }
 

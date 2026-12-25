@@ -45,6 +45,12 @@ func TestMatch(t *testing.T) {
 			Request{URL: "https://static.news.example/pixel", TopURL: page, Type: Image}, Result{}},
 		{"first-party", `[{"trigger":{"url-filter":"pixel","load-type":["first-party"]},"action":{"type":"block"}}]`,
 			Request{URL: "https://static.news.example/pixel", TopURL: page, Type: Image}, Result{Block: true}},
+		{"duplicate first-party spares third-party", `[{"trigger":{"url-filter":"pixel","load-type":["first-party","first-party"]},"action":{"type":"block"}}]`,
+			Request{URL: "https://t.other.example/pixel", TopURL: page, Type: Image}, Result{}},
+		{"duplicate third-party spares first-party", `[{"trigger":{"url-filter":"pixel","load-type":["third-party","third-party"]},"action":{"type":"block"}}]`,
+			Request{URL: "https://static.news.example/pixel", TopURL: page, Type: Image}, Result{}},
+		{"both load types match either", `[{"trigger":{"url-filter":"pixel","load-type":["first-party","third-party"]},"action":{"type":"block"}}]`,
+			Request{URL: "https://t.other.example/pixel", TopURL: page, Type: Image}, Result{Block: true}},
 		{"public suffix sites differ", `[{"trigger":{"url-filter":"pixel","load-type":["third-party"]},"action":{"type":"block"}}]`,
 			Request{URL: "https://b.github.io/pixel", TopURL: "https://a.github.io/", Type: Image}, Result{Block: true}},
 		{"if-domain", `[{"trigger":{"url-filter":"ad","if-domain":["*news.example"]},"action":{"type":"block"}}]`,
@@ -115,6 +121,9 @@ func TestParseErrors(t *testing.T) {
 			t.Errorf("Parse(%s) took it", rules)
 		}
 	}
+	if err := webKitRegexp("\\\x80"); err == nil {
+		t.Error("webKitRegexp accepted escaped non-ASCII byte")
+	}
 }
 
 // What WebKit takes, as tried on macOS.
@@ -181,6 +190,27 @@ func TestHidingScript(t *testing.T) {
 	}
 	if s := HidingScript([]*List{mustParse(t, `[{"trigger":{"url-filter":"ads"},"action":{"type":"block"}}]`)}); s != "" {
 		t.Errorf("a list hiding nothing made a script: %.100s", s)
+	}
+}
+
+func TestCosmeticIgnoresNonDocumentResourceTypes(t *testing.T) {
+	l := mustParse(t, `[
+		{"trigger":{"url-filter":".*"},"action":{"type":"css-display-none","selector":".ad"}},
+		{"trigger":{"url-filter":".*","resource-type":["script","image"]},"action":{"type":"ignore-previous-rules"}},
+		{"trigger":{"url-filter":".*","resource-type":["image"]},"action":{"type":"css-display-none","selector":".img-only"}},
+		{"trigger":{"url-filter":".*","resource-type":["document","script"]},"action":{"type":"ignore-previous-rules"}}]`)
+	var entries []cosmeticEntry
+	if err := json.Unmarshal([]byte(l.cosmetic), &entries); err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("entries = %+v, want 2 (document hide + document ignore)", entries)
+	}
+	if fmt.Sprint(entries[0].Selectors) != "[.ad]" || entries[0].Ignore {
+		t.Errorf("entries[0] = %+v", entries[0])
+	}
+	if !entries[1].Ignore {
+		t.Errorf("entries[1] = %+v, want document ignore-previous-rules", entries[1])
 	}
 }
 

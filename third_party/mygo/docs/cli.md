@@ -27,13 +27,13 @@ which `go tool mygo` runs at the version it pins.
 The CLI is a Go program, which Go runs too, without installing it:
 
 ```sh
-go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.14 init my-app
+go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.16 init my-app
 ```
 
 `go install` puts `mygo` on your `PATH`:
 
 ```sh
-go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.14
+go install github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.16
 ```
 
 Either way, building apps needs Go, which compiles them.
@@ -207,6 +207,11 @@ says so: ad hoc signatures change with every build, and macOS takes each
 one for another app. `-sign` uses another identity, which a provisioning
 profile needs, and `-sign -` signs ad hoc.
 
+The app also serves its frontend to web browsers while mygo dev runs, at
+the address it prints after the dev server's, with the runtime its windows'
+pages have: see [in a browser](frontend.md#in-a-browser). Rebuilds reload
+the tabs. Phones' development apps do not.
+
 With `-web`, mygo dev develops an app of [native UI in browsers](ui/browsers.md)
 instead: it compiles the app to WebAssembly, serves it at
 `http://localhost:5174` (or the next free port), opens it, and rebuilds it as
@@ -222,6 +227,8 @@ compiles. `o` opens the page again.
 | `-port` | with `-web`, the port to serve the app at, or the next free one (default: 5174) |
 | `-open` | with `-web`, opens the app in the browser (default: true) |
 | `-lang` | runs the app in a language, such as `de` or `zh-Hant`, or a pseudo locale, `en-XA` or `ar-XB`, without changing the language it keeps; see [trying a language](i18n.md#trying-a-language) |
+| `-browser` | also serves the app's frontend to web browsers, with its Go methods (default: true) |
+| `-browser-port` | the port browsers open (default: a free one, kept while mygo dev runs) |
 | `-background` | starts the app, and again after each rebuild, without bringing it to the front: its windows show without the focus until you click one, so the editor keeps it as you save (a maximized window on Windows still takes it), and on macOS and Windows behind the app you are in rather than over it |
 
 ## mygo build
@@ -311,9 +318,10 @@ or zig, for every platform, writes the files to publish into
 `.mygo/native/release` of the module, named after their SHA-256, and
 their names, URLs and SHA-256 into `mygo-plugin.json`. Swift builds on a
 Mac, universal, as a `.tar.gz` with the frameworks it brings
-(`darwin-universal`). Platforms that do not build here (Rust's and
-Swift's macOS libraries off a Mac) are listed at the end and left as they
-were. Flags go before the directory. `mygo dev` and `mygo build` build the
+(`darwin-universal`), which needs Xcode: the Command Line Tools build
+this Mac's architecture alone, with `-target host`. Platforms that do
+not build here (Rust's and Swift's macOS libraries off a Mac) are listed
+at the end and left as they were. Flags go before the directory. `mygo dev` and `mygo build` build the
 modules and libraries of the app's own packages themselves; this
 publishes those of a package for the apps of others, and for machines
 without the languages' tools.
@@ -432,6 +440,7 @@ Prints the version of the CLI.
 |---|---|
 | `CGO_ENABLED` | `0` by default when unset or empty; set to `1` for app dependencies that need cgo, including in `mygo dev`, `mygo build` and `mygo generate` |
 | `MYGO_LDFLAGS` | more `-ldflags` for the builds of `mygo build`, after its own, such as `-X example.com/app/internal/crash.DSN=…` or `-buildid=`; split at spaces outside quotes, as `go build -ldflags` splits them |
+| `MYGO_SWIFT_FLAGS` | more flags for the `swift build` and `swift package` that the CLI runs for native modules and libraries, after its own, such as `--disable-sandbox` where SwiftPM runs inside another sandbox (an agent's, or a CI's), which it cannot sandbox its builds in; split at spaces |
 | `GOFLAGS` | Go's flags; `mygo build` adds the tags of its `-tags=…` to its own, such as `-tags=mygo_nowebview` for an app [without a webview](ui/windows.md#no-webview) |
 | `MYGO_INSPECTOR` | `1` keeps the [inspector of native UI](ui/inspector.md) in production builds of `mygo build`, which leave it out |
 | `MYGO_UPDATER_PRIVATE_KEY` | the secret key that signs updates, for `mygo build` |

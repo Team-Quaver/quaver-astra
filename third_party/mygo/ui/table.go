@@ -143,6 +143,11 @@ type TableElement[T any, K comparable] struct {
 	// outline leaves Left and Right to an OutlineTable's rows, which they
 	// expand and collapse.
 	outline bool
+	// held is the column press waiting for release or drag alongside
+	// Rows.held (CellSelect).
+	held    bool
+	heldID  string
+	heldAll bool
 }
 
 // Table returns a table of items under a header of columns, a row for
@@ -218,7 +223,7 @@ func Table[T any, K comparable, V ListValue[T]](items V, key func(T) K, columns 
 		rows.v.side = t.side
 		t.rowsW = func() float32 { return rows.v.w }
 		rows.v.laidRow = func(r *vrow[T, K]) {
-			if s := t.strips[r.node]; s != nil && s.follows() && s.s != t.side.sx {
+			if s := t.strips[r.node]; s != nil && s.follows() && (s.s != t.side.sx || t.virtCols && s.view != rows.v.w) {
 				e.x(r.node).virt.layout(false)
 			}
 		}
@@ -310,8 +315,7 @@ func (tb *TableElement[T, K]) header(c *Context, j int) {
 	sorts := col.sortable()
 	if sorts || col.RowHeader {
 		cell := t.cellStyle(j)
-		e.n(h.id).base = e.styles.styleID(cell[0], cell[1], style.Hover(style.Background(style.Palette.SurfaceHover)))
-		e.setStyle(h.id, e.n(h.id).base)
+		e.setBase(h.id, e.styles.styleID(cell[0], cell[1], style.Hover(style.Background(style.Palette.SurfaceHover))))
 	}
 	if col.RowHeader {
 		h.OnClick(func() { tb.chooseEveryCell() })
@@ -365,14 +369,14 @@ func (tb *TableElement[T, K]) header(c *Context, j int) {
 // while the rows are sorted by it, after its place among the columns
 // sorting them when there are several.
 func (tb *TableElement[T, K]) sortArrow(c *Context, id string) {
-	e := c.e
 	Show(func() bool { place, _, _ := tb.sortPlace(id); return place >= 0 }, func() {
-		Text(func() string {
+		place := Text(func() string {
 			if place, n, _ := tb.sortPlace(id); n > 1 {
 				return strconv.Itoa(place + 1)
 			}
 			return ""
-		}).Style(style.FontSize(e.theme.FontSize*0.75), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
+		})
+		place.Style(style.FontSize(func() float32 { return place.fontSize() * 0.75 }), style.TextColor(style.Palette.TextMuted), style.NoShrink(true))
 		var desc bool
 		arrow := c.add(kindBox).baseStyle(style.Width(10), style.Height(10), style.NoShrink(true))
 		arrow.Draw(func(p *Painter, r Rect) {
@@ -584,7 +588,8 @@ func (tb *TableElement[T, K]) VirtualColumns() *TableElement[T, K] {
 // pointer over them show, as a source list's: a table not filling the
 // window's width, as in a sidebar or a card.
 func (tb *TableElement[T, K]) RoundRows() *TableElement[T, K] {
-	tb.Rows.setRowStyle(style.Of(tableRowStyle.get(), themedRadius(6)))
+	tb.Rows.rowStyle = style.Of(tableRowStyle.get(), themedRadius(6))
+	tb.Rows.setRowStyle()
 	return tb
 }
 
@@ -644,6 +649,20 @@ func (tb *TableElement[T, K]) DragLabel(fn func(rows []int) string) *TableElemen
 // right-click, as a List's MenuKeepsSelection does.
 func (tb *TableElement[T, K]) MenuKeepsSelection() *TableElement[T, K] {
 	tb.Rows.MenuKeepsSelection()
+	return tb
+}
+
+// Toggles makes a click on a row take it into the choice or out of it,
+// as a List's Toggles does.
+func (tb *TableElement[T, K]) Toggles() *TableElement[T, K] {
+	tb.Rows.Toggles()
+	return tb
+}
+
+// ToggleAt makes a click on a row toggle it only where fn reports true,
+// as a List's ToggleAt does: on a check box in the row's first cell.
+func (tb *TableElement[T, K]) ToggleAt(fn func(item T, at Point) bool) *TableElement[T, K] {
+	tb.Rows.ToggleAt(fn)
 	return tb
 }
 

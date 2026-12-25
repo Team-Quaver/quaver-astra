@@ -93,6 +93,7 @@ playlist can check `Err` and handle an error instead of advancing normally.
 | `SetPreservesPitch(true)` | keeps the pitch at any speed, as HTML media's `preservesPitch`: speech at 1.5× in the voice it was recorded in |
 | `SetLoop(true)` | starts again at the end, without a gap |
 | `SetLoopRange(start, end)` | loops from `end` back to `start`: a tune's intro plays once, then its loop (`end` 0 is the end) |
+| `SetLoopFrames(start, end)` | sets the same range in source frames, with an exclusive `end` |
 | `SetPrimary(true)` | the output plays at this player's rate, and opens again when it changes |
 
 The setters return the player, to chain them. Volume changes, pauses and
@@ -201,6 +202,31 @@ if err := s.WriteWAV(f); err != nil {
 Writing clips samples beyond -1 and 1, which a sound mixed past full scale
 has, rather than wrapping them, which would click, and a sample that is not a
 number is silence.
+
+### WAV loop markers
+
+`ReadWAVLoop` reads the sampler (`smpl`) metadata of a WAV file passed as
+an `io.ReaderAt`. It checks the chunks on both sides of the PCM data,
+leaving the reader's position as it was. It chooses the first forward,
+infinite loop at whole-frame boundaries and converts WAV's inclusive end
+to the exclusive end `SetLoopFrames` uses. A file with no matching loop
+gives two zeros.
+
+```go
+start, end, err := audio.ReadWAVLoop(file)
+if err != nil {
+	return err
+}
+music, err := audio.OpenStream(file)
+if err != nil {
+	return err
+}
+if end > start {
+	music.SetLoopFrames(start, end)
+	music.Seek(0) // discard any read-ahead from before the loop was set
+}
+music.Play()
+```
 
 ### MP4
 

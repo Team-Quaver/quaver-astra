@@ -654,6 +654,8 @@ jobs:
           restore-keys: gradle-${{ runner.os }}-
       - name: Build the app
         run: go run ./cmd/mygo build -platform ${{ matrix.platform }} examples/counter-native
+      - name: Build the background audio plugin and example
+        run: go run ./cmd/mygo build -platform ${{ matrix.platform }} examples/background-audio
       # What Android added after the host's minSdk, called with no check of
       # the version, throws NoSuchMethodError on older phones (#2336): lint's
       # NewApi check, over a copy of the host with every plugin's Kotlin in

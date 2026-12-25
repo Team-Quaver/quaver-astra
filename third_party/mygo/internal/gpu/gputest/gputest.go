@@ -534,6 +534,11 @@ func RingCases() []RingCase {
 		}
 		add("grooves", true, &scene.Op{Kind: scene.OpPushClip, Rect: scene.Rect{X: 20, Y: 60, W: 440, H: 240}, Radii: r4(16)}, grooves...)
 	}()
+	add("single side", true, nil,
+		ring(scene.Rect{X: 20, Y: 20, W: 440, H: 60}, [4]float32{12, 12, 0, 0}, [4]float32{0, 0, 1, 0}, red),
+		ring(scene.Rect{X: 20, Y: 90, W: 440, H: 60}, r4(12), [4]float32{2, 0, 0, 0}, blue),
+		ring(scene.Rect{X: 20.5, Y: 160.25, W: 200, H: 180}, [4]float32{16, 0, 0, 16}, [4]float32{0, 1.5, 0, 0}, half),
+		ring(scene.Rect{X: 240, Y: 160, W: 220, H: 180}, r4(20), [4]float32{0, 0, 0, 2}, red))
 	add("a fill with a border", false, nil, func() scene.Op {
 		op := ring(panel, r4(16), scene.Uniform(2), half)
 		op.Color = scene.Color{R: 255, G: 255, B: 255, A: 1}

@@ -77,6 +77,32 @@ func TestWidgetCompositionCancelLeavesNoUndoStep(t *testing.T) {
 	}
 }
 
+// An input with InputMethod(false), as a field a security key types a
+// one-time code into, keeps input methods out: keys type the characters
+// of the keyboard's layout and nothing is composed, a password's too.
+func TestTextInputWithoutInputMethods(t *testing.T) {
+	for _, password := range []bool{false, true} {
+		v := NewSignal("")
+		tt := NewTester(func() {
+			TextInput(v).Password(password).InputMethod(false).Label("code").Style(style.Width(300)).AutoFocus()
+		}, 300, 100)
+		tt.Frame()
+		if active, off := tt.TextInputActive(); !active || !off {
+			t.Fatalf("password %v: takes text %v, keeps input methods out %v; want both", password, active, off)
+		}
+		tt.Compose("c", 1)
+		tt.Type("cc")
+		if v.Peek() != "cc" {
+			t.Fatalf("password %v: typed %q", password, v.Peek())
+		}
+	}
+	tt := NewTester(func() { TextInput(NewSignal("")).Label("words").AutoFocus() }, 300, 100)
+	tt.Frame()
+	if active, off := tt.TextInputActive(); !active || off {
+		t.Fatalf("an input as made: takes text %v, keeps input methods out %v; want input methods in", active, off)
+	}
+}
+
 // A password tells input methods none of its text, yet takes what they
 // type; a read-only input turns them off, and a client kept from before
 // edits it no more.
@@ -181,5 +207,83 @@ func TestWidgetNativeQueryMalformedUTF8(t *testing.T) {
 		if doc != "�bad��" && doc != "�bad�" || actual.End < 5 {
 			t.Fatalf("multi %v: read %q %+v", multi, doc, actual)
 		}
+	}
+}
+
+// InputMethod follows a signal, as a field with modes turns input
+// methods off while focused: what was composing is dropped, and the
+// window tells the platform; a text area takes it too.
+func TestTextInputInputMethodFollowsSignal(t *testing.T) {
+	for _, area := range []bool{false, true} {
+		v, on := NewSignal(""), NewSignal(true)
+		var composing func() bool
+		tt := NewTester(func() {
+			if area {
+				el := TextArea(v).InputMethod(on)
+				composing = el.Composing
+				el.Label("code").Style(style.Width(300)).AutoFocus()
+			} else {
+				el := TextInput(v).InputMethod(on)
+				composing = el.Composing
+				el.Label("code").Style(style.Width(300)).AutoFocus()
+			}
+		}, 300, 100)
+		tt.Frame()
+		if active, off := tt.TextInputActive(); !active || off {
+			t.Fatalf("area %v: takes text %v, keeps input methods out %v; want input methods in", area, active, off)
+		}
+		tt.Compose("ni", 2)
+		if !composing() {
+			t.Fatalf("area %v: not composing after Compose", area)
+		}
+		on.Set(false)
+		tt.Frame()
+		if composing() {
+			t.Fatalf("area %v, turned off while composing: still composing, want what was composed dropped", area)
+		}
+		if active, off := tt.TextInputActive(); !active || !off {
+			t.Fatalf("area %v, turned off: takes text %v, keeps input methods out %v; want them out", area, active, off)
+		}
+		tt.Type("ab")
+		if v.Peek() != "ab" {
+			t.Fatalf("area %v: typed %q, want %q", area, v.Peek(), "ab")
+		}
+		on.Set(true)
+		tt.Frame()
+		if _, off := tt.TextInputActive(); off {
+			t.Fatalf("area %v, turned on again: input methods still out", area)
+		}
+	}
+}
+
+// An input method that sets the selection it already has while composing,
+// as WeType's voice input does between its partial results on Android,
+// keeps the composition: the next result replaces it rather than following
+// it.
+func TestSetSelectionKeepsComposition(t *testing.T) {
+	v := NewSignal("")
+	tt := clientTester(v, true)
+	client := tt.TextInputState().Client
+	set, ok := client.(platform.TextSelectionSetter)
+	if !ok {
+		t.Fatal("the client has no SetTextSelection")
+	}
+	for _, s := range []string{"语", "语音", "语音输", "语音输入", "语音输入。"} {
+		n := UTF16Len(s)
+		client.SetMarkedText(nil, s, TextInputRange{Start: n, End: n})
+		set.SetTextSelection(client.Selection().Range)
+		tt.Frame()
+	}
+	client.ReplaceText(nil, "语音输入。")
+	tt.Frame()
+	if got := v.Peek(); got != "语音输入。" {
+		t.Errorf("value %q, want %q", got, "语音输入。")
+	}
+	// A selection elsewhere still commits what was composed.
+	client.SetMarkedText(nil, "ab", TextInputRange{Start: 2, End: 2})
+	set.SetTextSelection(TextInputRange{Start: 0, End: 0})
+	tt.Frame()
+	if _, marked := client.MarkedRange(); marked || v.Peek() != "语音输入。ab" {
+		t.Errorf("after moving the selection: value %q, marked %v; want %q, not marked", v.Peek(), marked, "语音输入。ab")
 	}
 }

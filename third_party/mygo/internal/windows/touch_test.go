@@ -26,12 +26,14 @@ func (h *touchHandler) SurfaceEvent(ev platform.SurfaceEvent) bool {
 }
 
 // TestFingerMessages feeds a surface a finger's WM_POINTER messages, as
-// pointerMessage reads them: a drag scrolls rather than presses, a tap
-// clicks and a long one right-clicks, a canceled finger or one another
-// window takes taps nothing, and a finger landing on a drag region is
-// left to DefWindowProc, whose mouse moves the window (#1712). Every
-// finger the gesture takes also comes on its own, by its pointer ID
-// (#1884).
+// pointerMessage reads them: the primary finger forwards Touch: true
+// PointerDown/Move/Up/Leave events (matching mobile and web) so ui's touch
+// engine handles dragging controls like sliders, scrolling, flinging, and
+// long presses; two fingers cancel the active press and send PointerZoom;
+// a canceled finger or one another window takes cancels without a click;
+// and a finger landing on a drag region is left to DefWindowProc, whose
+// mouse moves the window (#1712). Every finger also comes on its own, by
+// its pointer ID (#1884).
 func TestFingerMessages(t *testing.T) {
 	const (
 		primary   = pointerMessageFlagPrimary | pointerMessageFlagInContact
@@ -50,6 +52,7 @@ func TestFingerMessages(t *testing.T) {
 		return msg{wmPointerDown, id, flags, x, y, t, false}
 	}
 	move := func(id uint16, x, y float64) msg { return msg{wmPointerUpdate, id, inContact, x, y, 0, false} }
+	hover := func(id uint16, x, y float64) msg { return msg{wmPointerUpdate, id, 0, x, y, 0, false} }
 	up := func(id, flags uint16, x, y float64, t uint32) msg { return msg{wmPointerUp, id, flags, x, y, t, false} }
 	lost := func(id uint16) msg { return msg{lost: true, id: id} }
 	const (
@@ -57,9 +60,9 @@ func TestFingerMessages(t *testing.T) {
 		touchMove   = platform.TouchMove
 		touchUp     = platform.TouchUp
 		touchCancel = platform.TouchCancel
+		movePtr     = platform.PointerMove
 		press       = platform.PointerDown
 		release     = platform.PointerUp
-		scroll      = platform.PointerScroll
 		zoom        = platform.PointerZoom
 		leave       = platform.PointerLeave
 	)
@@ -71,24 +74,23 @@ func TestFingerMessages(t *testing.T) {
 		check func(t *testing.T, evs []platform.SurfaceEvent)
 	}{
 		{
-			name:  "drag",
+			name:  "drag forwards Touch: true pointer stream",
 			msgs:  []msg{down(7, primary, 100, 200, 0), move(7, 100, 190), move(7, 100, 150), up(7, 0, 100, 150, 300)},
 			taken: []bool{true, true, true, true},
-			want:  []platform.SurfaceEventKind{touchDown, touchMove, scroll, touchMove, scroll, touchUp, leave},
+			want:  []platform.SurfaceEventKind{touchDown, movePtr, press, touchMove, movePtr, touchMove, movePtr, touchUp, release, leave},
 			check: func(t *testing.T, evs []platform.SurfaceEvent) {
-				// Past the slop, the content follows the finger from
-				// where it landed.
-				var dy float64
 				for _, ev := range evs {
-					if ev.Kind == scroll {
-						if !ev.Precise || ev.Pointer != platform.PointerTouch {
-							t.Errorf("scroll %+v: not precise, or not a finger's", ev)
+					if ev.Kind >= movePtr && ev.Kind <= leave {
+						if !ev.Touch {
+							t.Errorf("pointer event %v missing Touch: true: %+v", ev.Kind, ev)
 						}
-						dy += ev.DY
+						if ev.Kind != leave && ev.Pointer != platform.PointerTouch {
+							t.Errorf("pointer event %v missing PointerTouch: %+v", ev.Kind, ev)
+						}
 					}
 				}
-				if dy != 50 {
-					t.Errorf("scrolled %v, want 50", dy)
+				if got := evs[6]; got.Kind != movePtr || got.X != 100 || got.Y != 150 || got.Time != 12.5 || got.TouchTime != 0.0125 {
+					t.Errorf("drag move %+v: want x=100 y=150 time=12.5ms touchTime=0.0125s", got)
 				}
 			},
 		},
@@ -96,48 +98,61 @@ func TestFingerMessages(t *testing.T) {
 			name:  "tap",
 			msgs:  []msg{down(7, primary, 100, 200, 0), move(7, 102, 201), up(7, 0, 102, 201, 100)},
 			taken: []bool{true, true, true},
-			want:  []platform.SurfaceEventKind{touchDown, touchMove, touchUp, press, release, leave},
+			want:  []platform.SurfaceEventKind{touchDown, movePtr, press, touchMove, movePtr, touchUp, release, leave},
 			check: func(t *testing.T, evs []platform.SurfaceEvent) {
-				p := evs[3]
-				if p.Button != 0 || p.Clicks != 1 || p.X != 100 || p.Y != 200 || p.Pointer != platform.PointerTouch {
-					t.Errorf("tap's press %+v, want the first button once where it landed, by a finger", p)
+				p := evs[2]
+				if p.Button != 0 || p.Clicks != 1 || p.X != 100 || p.Y != 200 || !p.Touch || p.Pointer != platform.PointerTouch {
+					t.Errorf("tap's press %+v, want primary once where it landed with Touch: true", p)
 				}
-				if evs[0].ID != 7 || evs[2].ID != 7 {
-					t.Errorf("the finger's IDs %d and %d, want its pointer ID 7", evs[0].ID, evs[2].ID)
+				if evs[0].ID != 7 || evs[5].ID != 7 {
+					t.Errorf("the finger's IDs %d and %d, want its pointer ID 7", evs[0].ID, evs[5].ID)
 				}
 			},
 		},
 		{
-			name:  "press and hold",
-			msgs:  []msg{down(7, primary, 100, 200, 1000), up(7, 0, 100, 200, 1600)},
-			taken: []bool{true, true},
-			want:  []platform.SurfaceEventKind{touchDown, touchUp, press, release, leave},
-			check: func(t *testing.T, evs []platform.SurfaceEvent) {
-				if evs[2].Button != 1 {
-					t.Errorf("held press of button %d, want 1", evs[2].Button)
-				}
-			},
-		},
-		{
-			name: "pinch",
+			name: "pinch cancels press and zooms",
 			msgs: []msg{
 				down(7, primary, 100, 200, 0), down(8, inContact, 200, 200, 10),
 				move(8, 300, 200), up(8, 0, 300, 200, 100), up(7, 0, 100, 200, 110),
 			},
 			taken: []bool{true, true, true, true, true},
-			want:  []platform.SurfaceEventKind{touchDown, touchDown, touchMove, scroll, zoom, touchUp, touchUp, leave},
+			want:  []platform.SurfaceEventKind{touchDown, movePtr, press, touchDown, release, leave, touchMove, movePtr, zoom, touchUp, touchUp},
+			check: func(t *testing.T, evs []platform.SurfaceEvent) {
+				if !evs[4].Canceled || !evs[4].Touch {
+					t.Errorf("second finger should cancel active press: %+v", evs[4])
+				}
+				if evs[8].Kind != zoom || evs[8].Scale != 2 {
+					t.Errorf("pinch zoom %+v, want scale=2", evs[8])
+				}
+			},
 		},
 		{
 			name:  "canceled",
 			msgs:  []msg{down(7, primary, 100, 200, 0), up(7, canceled, 100, 200, 50)},
 			taken: []bool{true, true},
-			want:  []platform.SurfaceEventKind{touchDown, touchCancel, leave},
+			want:  []platform.SurfaceEventKind{touchDown, movePtr, press, touchCancel, release, leave},
+			check: func(t *testing.T, evs []platform.SurfaceEvent) {
+				if !evs[4].Canceled || !evs[4].Touch {
+					t.Errorf("canceled up %+v, want Canceled: true, Touch: true", evs[4])
+				}
+			},
 		},
 		{
 			name:  "taken by another window",
 			msgs:  []msg{down(7, primary, 100, 200, 0), lost(7), up(7, 0, 100, 200, 50)},
 			taken: []bool{true, true, false},
-			want:  []platform.SurfaceEventKind{touchDown, leave},
+			want:  []platform.SurfaceEventKind{touchDown, movePtr, press, release, leave},
+			check: func(t *testing.T, evs []platform.SurfaceEvent) {
+				if !evs[3].Canceled || !evs[3].Touch {
+					t.Errorf("capture lost up %+v, want Canceled: true, Touch: true", evs[3])
+				}
+			},
+		},
+		{
+			name:  "hover update ignored",
+			msgs:  []msg{down(7, primary, 100, 200, 0), hover(7, 120, 220), up(7, 0, 100, 200, 50)},
+			taken: []bool{true, true, true},
+			want:  []platform.SurfaceEventKind{touchDown, movePtr, press, touchUp, release, leave},
 		},
 		{
 			// DefWindowProc's mouse presses there, and the content's
@@ -153,19 +168,23 @@ func TestFingerMessages(t *testing.T) {
 			name:  "beside one on a drag region",
 			msgs:  []msg{down(7, primary, 100, 20, 0), down(8, inContact, 100, 200, 10), up(8, 0, 100, 200, 60), up(7, 0, 100, 80, 70)},
 			taken: []bool{false, true, true, false},
-			want:  []platform.SurfaceEventKind{touchDown, touchUp, press, release, leave},
+			want:  []platform.SurfaceEventKind{touchDown, movePtr, press, touchUp, release, leave},
 		},
 		{
-			name:  "new touches",
+			name:  "new touches cancel stale primary",
 			msgs:  []msg{down(7, primary, 100, 200, 0), down(9, primary, 300, 200, 1000), up(9, 0, 300, 200, 1050), up(7, 0, 100, 200, 1060)},
 			taken: []bool{true, true, true, false},
-			// The first finger's end went unseen: the second taps alone.
-			want: []platform.SurfaceEventKind{touchDown, touchDown, touchUp, press, release, leave},
+			want:  []platform.SurfaceEventKind{touchDown, movePtr, press, release, leave, touchDown, movePtr, press, touchUp, release, leave},
+			check: func(t *testing.T, evs []platform.SurfaceEvent) {
+				if !evs[3].Canceled {
+					t.Errorf("stale primary should cancel when new primary lands: %+v", evs[3])
+				}
+			},
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := &touchHandler{drag: platform.RectF{W: 400, H: 40}}
-			s := &surface{w: &window{h: h, opts: &platform.WindowOptions{}}}
+			s := &surface{w: &window{h: h, opts: &platform.WindowOptions{}}, sample: pointerSample{kind: platform.PointerTouch, time: 12.5}}
 			for i, mm := range c.msgs {
 				wp := uintptr(mm.flags)<<16 | uintptr(mm.id)
 				var took bool

@@ -414,7 +414,12 @@ pulse := ui.Keyframes([]ui.Keyframe{
 
 `ui.Loop(period, ease)` goes from 0 to 1 over and over, for as long as
 its component lasts. A spinner turns by `360 * spin.Get()` degrees with
-`spin := ui.Loop(time.Second, ui.Linear)`.
+`spin := ui.Loop(time.Second, ui.Linear)`. `c.DisableAnimations()` does
+not stop a loop, nor any sequence repeating for ever: it has no target to
+go to at once. What repeats for ever, a loop, keyframes or a timeline,
+holds still while the element it was made in is hidden, as in a page a
+router keeps, and the window asks for no frames for it. It goes on from
+where the time puts it as the element shows again.
 
 ### Timelines
 
@@ -469,6 +474,8 @@ given, so a color of the theme follows the theme.
 
 Under Reduce Motion, animated values go to their targets at once,
 keyframes and timelines end at their last values, and loops rest at 1.
+Those that repeat for ever, loops included, play again once Reduce
+Motion ends.
 For values that move nothing on screen, such as an opacity, set
 `Animation.NonMotion`, `KeyframeOptions.NonMotion` or
 `TimelineOptions.NonMotion` to keep them animating.

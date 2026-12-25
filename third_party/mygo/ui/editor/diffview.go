@@ -16,10 +16,11 @@ import (
 // the defaults, those of Pierre's diffs.
 type DiffState struct {
 	// Old and New are the texts compared; empty buffers are made when
-	// nil. New is the one edited when Editable, and can be the buffer of
-	// an editor's too: an edit in either shows in both. An empty text has
-	// no lines, as of a file added or deleted: its side shows and numbers
-	// none, unless Editable, where typing starts on the line it shows.
+	// nil. New is the one edited when Editable, Old when
+	// EditableOriginal, and either can be the buffer of an editor's too:
+	// an edit in either shows in both. An empty text has no lines, as of
+	// a file added or deleted: its side shows and numbers none, unless
+	// editable, where typing starts on the line it shows.
 	Old, New *Buffer
 	// Layout shows the texts side by side, or one over the other.
 	Layout DiffLayout
@@ -46,6 +47,12 @@ type DiffState struct {
 	// compares lines with their line feeds, and marks a last line without
 	// one "No newline at end of file".
 	Editable bool
+	// EditableOriginal lets the old text be edited too, where a split
+	// view shows it, as a tool comparing two texts the user types in both
+	// of: as Monaco's diff editor's originalEditable. A unified view
+	// shows the old lines only as deleted ones, which stay read-only. Like
+	// Editable, it shows the empty line after each text's final newline.
+	EditableOriginal bool
 	// IgnoreWhitespace ignores ASCII whitespace within lines when finding
 	// changes. It affects the viewer, Hunks and Stats.
 	// Use it as a review option: whitespace can change what code means.
@@ -91,6 +98,13 @@ type DiffState struct {
 	// bars stay with the pointer away, or are taken away with their room.
 	KeepScrollbars bool
 	NoScrollbars   bool
+	// NoInvisibleCharacters is that of State, for both sides.
+	NoInvisibleCharacters bool
+	// ScrollMarks adds app marks, such as review comments, to the
+	// shared vertical scroll bar. Both sides use the diff's row
+	// positions, including collapsed context and unified deletions. The
+	// first 2,000 marks draw in order beneath the thumb.
+	ScrollMarks []DiffScrollMark
 	// Font, LineHeight, TabSize and Theme are those of State.
 	Font       Font
 	LineHeight float32
@@ -119,6 +133,12 @@ type DiffState struct {
 	// Flagged marks lines of the sides in the warning color, as those of a
 	// merge conflict. A unified view marks the old side's on its rows too.
 	Flagged []DiffFlag
+	// GutterMarks mark lines of the sides in their gutters, as State's
+	// GutterMarks do: a dot or an icon in its color, with its Tooltip, as
+	// of a finding of a linter or a scanner on a line. Lines are numbered
+	// as Flagged's. A unified view shows the old side's on its rows too:
+	// an unchanged line's, and a deleted line's in its block.
+	GutterMarks []DiffGutterMark
 	// LineSelection lets the numbers of lines be clicked and dragged to
 	// select lines, which OnLineSelection reports. A drag selects from the
 	// line pressed to the one under the pointer, on the side it started
@@ -207,6 +227,17 @@ type DiffState struct {
 	oldActive  bool
 	prepared   diffPrepared
 	wrapBounds [2]diffWrapBounds
+	// Reusable scratch slices for prepare(), cloned in setSide only on change.
+	prepHide   [2][]lineSpan
+	prepSep    [2][]block
+	prepBlks   [2][]block
+	prepLate   [2][]block
+	prepMerged [2][]block
+	// placingSizes carries both split sides' target dimensions while
+	// diffPlacer.Place places them so placing() never lays out a side
+	// against the other side's stale width from the previous frame.
+	placingSizes [2][2]float32
+	placingBoth  bool
 	// blocksV counts the blocks prepare made, and built is the geometry
 	// the separators and buttons were built for, which a frame changing
 	// it builds again (diffGeom).
@@ -230,7 +261,10 @@ type DiffState struct {
 	move          func(dx float32)
 	// told is the range and place of the divider assistive technology
 	// was last told (tellRange).
-	told    [3]float32
+	told [3]float32
+	// watched are the texts the viewer follows the edits of, until
+	// unwatch.
+	watched [2]*Buffer
 	unwatch func()
 	// mounts counts the viewer's mounts: a cleanup leaves the viewer to
 	// a mount made after its own.
@@ -244,6 +278,10 @@ type DiffState struct {
 	// button), which keeps the change or the line it shows for, as the
 	// pointer left the side for it.
 	pointerPart overPart
+	// pointerIn reports whether the pointer is anywhere over the viewer
+	// (either side, the divider, a separator, an annotation or a bar), so
+	// its shared scroll bars stay visible while the pointer moves across it.
+	pointerIn bool
 	// viewed is the view OnView was last told of: ScrollY,
 	// ViewportHeight and the height of the whole diff.
 	viewed [3]float64
@@ -335,6 +373,12 @@ type DiffFlag struct {
 	First, Last int
 }
 
+// DiffGutterMark is a GutterMark on a line of a side of a diff.
+type DiffGutterMark struct {
+	Side DiffSide
+	GutterMark
+}
+
 // DiffHunk is a change: the old lines OldStart to OldEnd, exclusive,
 // replaced by the new lines NewStart to NewEnd.
 type DiffHunk struct {
@@ -370,7 +414,7 @@ func (d *DiffState) ensure() {
 		d.partial = nil
 		d.prepared = diffPrepared{}
 	}
-	d.model.set(d.Old, d.New, !d.Editable, d.IgnoreWhitespace && d.partial == nil)
+	d.model.set(d.Old, d.New, !d.editable(), d.IgnoreWhitespace && d.partial == nil)
 	d.model.update()
 	// The lines revealed move with edits of the old text, as Keep makes,
 	// and go with it.
@@ -623,7 +667,8 @@ func (d *DiffState) LineTop(side DiffSide, line int) float64 {
 			}
 			return rowsTop(h, nl)
 		}
-		return d.deletedTop(line)
+		top, _ := d.deletedLineRows(line, d.shownLines(d.eds[1].view.text, false))
+		return top
 	}
 	return rowsTop(h, line)
 }
@@ -673,30 +718,32 @@ func blockTop(h *heights, line int, below bool, is func(b *block) bool) (float64
 	return 0, false
 }
 
-// deletedTop returns the top of a deleted line of the old text in a
-// unified view, in the block of the deleted lines of its change.
-func (d *DiffState) deletedTop(line int) float64 {
+// deletedLineRows returns the top and bottom of a deleted line's text
+// in the unified view's block for its change.
+func (d *DiffState) deletedLineRows(line, newLines int) (top, bottom float64) {
 	ed := &d.eds[1]
 	h := &ed.view.heights
-	n := d.shownLines(ed.view.text, false)
-	for i, hk := range d.model.hunks {
-		if line < hk.A0 || line >= hk.A1 {
-			continue
-		}
-		at, below := deletedAt(hk.B0, n)
-		// The line's top in the block by the tops prepare kept with it,
-		// which an edit since the last frame leaves as they were.
-		var blk block
-		top, ok := blockTop(h, at, below, func(b *block) bool {
-			blk = *b
-			return b.kind == blockDeleted && b.hunk == i
-		})
-		if !ok || line < blk.from || line >= blk.to {
-			return h.geometry(at).rows
-		}
-		return top + d.deletedTops[blk.hunk][line-blk.from]
+	i := d.model.oldHunkAfter(line)
+	if i >= len(d.model.hunks) || line < d.model.hunks[i].A0 {
+		return h.total(), h.total()
 	}
-	return h.total()
+	hk := d.model.hunks[i]
+	at, below := deletedAt(hk.B0, newLines)
+	// An edit since the last frame can leave the block at its former
+	// position or with a different range. Use the last layout's tops.
+	var blk block
+	top, ok := blockTop(h, at, below, func(b *block) bool {
+		blk = *b
+		return b.kind == blockDeleted && b.hunk == i
+	})
+	if !ok || line < blk.from || line >= blk.to || i >= len(d.deletedTops) || line-blk.from+1 >= len(d.deletedTops[i]) {
+		y := h.geometry(at).rows
+		return y, y
+	}
+	tops := d.deletedTops[i]
+	row := line - blk.from
+	height := float64(ed.view.lineHeight) * float64(d.oldView.heights.wraps.rows(line))
+	return top + tops[row], top + min(tops[row]+height, tops[row+1])
 }
 
 // Run runs a command in the editor of the active side (ActiveSide), as
@@ -705,7 +752,7 @@ func (d *DiffState) deletedTop(line int) float64 {
 func (d *DiffState) Run(cmd Command) bool {
 	defer d.update()
 	ed := d.editorOf(d.ActiveSide())
-	return ed.retry(func() bool { return ed.run(cmd) })
+	return ed.runRetried(cmd)
 }
 
 // BarOpen reports whether a find or go-to-line bar shows over the view,
@@ -825,16 +872,30 @@ func (d *DiffState) editorOf(side DiffSide) *editor {
 	return ed
 }
 
+// oldEditable reports whether the old text is edited where it shows:
+// EditableOriginal, in a split view.
+func (d *DiffState) oldEditable() bool { return d.EditableOriginal && d.Layout == DiffSplit }
+
+// editable reports whether either text is edited where it shows, which
+// compares lines without their line feeds and shows the empty line after
+// a final newline, where typing adds a line.
+func (d *DiffState) editable() bool { return d.Editable || d.oldEditable() }
+
 // sideOptions are the options of the editor of the old side, or the new.
 func (d *DiffState) sideOptions(old bool) options {
 	// Both gutters as wide, so that both sides wrap alike.
-	digits := max(3, len(strconv.Itoa(max(d.Old.LineCount(), d.New.LineCount()))))
+	maxLine := max(d.Old.LineCount(), d.New.LineCount())
+	if pt := d.partial; pt != nil && pt.old == d.Old && pt.new == d.New {
+		maxLine = max(maxLine, pt.maxLine)
+	}
+	digits := max(3, len(strconv.Itoa(maxLine)))
 	o := options{
-		readOnly: old || !d.Editable, font: d.Font, lineHeight: d.LineHeight, tabSize: d.TabSize,
+		readOnly: old && !d.oldEditable() || !old && !d.Editable, font: d.Font, lineHeight: d.LineHeight, tabSize: d.TabSize,
 		wrap: d.Wrap, lineNumbers: LineNumbersOn, whitespace: WhitespaceNone, autoClose: true, bracketColors: d.BracketColors,
 		theme: d.Theme, bindings: d.Bindings, multiCursorModifier: d.MultiCursorModifier, fitContent: d.FitContent, minDigits: digits,
 		scrollPastEnd:  d.ScrollPastEnd && !d.FitContent,
 		keepScrollbars: d.KeepScrollbars, hideScrollbars: d.NoScrollbars,
+		noInvisibles:  d.NoInvisibleCharacters,
 		noCaretFind:   d.NoCaretFind,
 		renderFindBar: d.RenderFindBar, renderGoToLine: d.RenderGoToLine,
 	}
@@ -846,7 +907,42 @@ func (d *DiffState) sideOptions(old bool) options {
 	if old {
 		o.diffSide = diffOldSide
 	}
+	o.gutterMarks, o.outerMarks = d.sideMarks(old)
 	return o
+}
+
+// sideMarks returns the GutterMarks the editor of the old side, or the
+// new, shows by its lines, and the rest, by the other side's, which size
+// its icon column too: a split view's gutters stay as wide, so that both
+// sides wrap alike. A unified view's new side shows the old side's marks
+// on the rows of its unchanged lines, and on its deleted lines, which
+// paintDeleted paints of the rest.
+func (d *DiffState) sideMarks(old bool) (marks, rest []GutterMark) {
+	if len(d.GutterMarks) == 0 {
+		return nil, nil
+	}
+	side := DiffNew
+	if old {
+		side = DiffOld
+	}
+	unified := !old && d.Layout == DiffUnified
+	if unified {
+		d.ensure()
+	}
+	for _, m := range d.GutterMarks {
+		gm := m.GutterMark
+		if m.Side == side {
+			marks = append(marks, gm)
+			continue
+		}
+		if n, ok := d.model.newLineOf(gm.Line); ok && unified {
+			gm.Line = n
+			marks = append(marks, gm)
+			continue
+		}
+		rest = append(rest, gm)
+	}
+	return marks, rest
 }
 
 // diffSplit is how a split view shares its width between its sides.
@@ -890,6 +986,7 @@ func (d *DiffState) fit() {
 		d.oldView.setStyle(ed.view.font, ed.o.lineHeight, max(1, ed.view.scale), ed.tabSize())
 		d.oldView.setWrapIndent(ed.view.wrapIndentMode)
 		d.oldView.setWrap(ed.view.wrap, ed.view.wrapWidth)
+		d.oldView.setInvisibles(!d.NoInvisibleCharacters)
 	}
 	d.split.gap = d.bridgeGap()
 	layout := func() {

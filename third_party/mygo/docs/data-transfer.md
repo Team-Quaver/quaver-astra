@@ -44,6 +44,64 @@ paths encoded as escaped file URLs; `Data.Files` accepts local paths only,
 ignoring remote authorities and non-file URLs. Files are neither read nor
 deleted. Use one item per path (`FileData` does this automatically).
 
+## Promised files in Finder and Explorer
+
+To drag a download or a generated file from a native UI window, call
+`mygo.StartFileDrag` once the pointer crosses the drag threshold with the
+primary button down.
+
+```go
+func dragDownload(win *mygo.Window, name string, size int64) (context.CancelFunc, error) {
+    ctx, cancel := context.WithCancel(context.Background())
+    err := mygo.StartFileDrag(ctx, win, []transfer.FilePromise{
+        {Name: name, Size: size, Write: download},
+    }, mygo.FileDragOptions{OnRelease: cancel})
+    if err != nil {
+        cancel()
+        return nil, err
+    }
+    return cancel, nil
+}
+```
+
+Finder on macOS and Explorer on Windows can copy one or more regular
+files. On other platforms, check
+`errors.Is(err, errors.ErrUnsupported)` to offer a download button.
+
+Hovering and canceling before a drop leave the writers idle. Each
+`Write` runs on a goroutine when the destination asks for the file.
+Different files can be requested concurrently. Use the two callbacks in
+`mygo.FileDragOptions` to manage the gesture and the download separately.
+
+- Set `Done` to update the UI when the gesture ends. A successful
+  drop can precede the first request for data. Report download errors from
+  `Write`, including errors that occur after `Done`. Explorer reads the
+  files during the drop. On Windows `Done` usually follows the downloads,
+  no other drag can start before it, and the folder window can wait for them.
+- Use `OnRelease` to free resources shared by the batch. It runs once on
+  the main thread after `Done`, when no more writes can start and every
+  `Write` has returned. The destination can skip files or request the same
+  file again. Release tells you when the source is finished, even if the
+  destination never saved a file.
+
+An immediate error skips both callbacks. The example calls `cancel` on
+that path and in `OnRelease`. Keep the returned function with the job to
+cancel the whole batch early, even after a drop. `win.CancelDataDrag()`
+only cancels an active gesture and its writes.
+
+Give `download` the signature `func(context.Context, io.Writer) error`.
+Pass its context to the network request. For a blocking read, arrange
+to interrupt it on cancellation, for example by closing a connection
+dedicated to the download. On normal quit MyGo cancels the writes and
+waits for partial file cleanup. A writer still blocked at shutdown can
+prevent `OnRelease` from running before exit.
+
+On macOS, MyGo stages the download on the destination volume. On volumes
+without hard links, including exFAT, the final copy can temporarily require
+space for a second copy. If that copy fails or is canceled, a partial file
+may remain. MyGo never deletes the destination by name because another
+file may have taken its place.
+
 ## Clipboard discovery and reading
 
 `Clipboard.Formats` returns portable names without requesting representations.
@@ -183,9 +241,9 @@ resources, and keeps serving eager bytes while the app runs.
 Foreign clipboard representations are limited to 64 MiB each. Foreign Windows HGLOBAL
 custom data without a byte-length convention may contain allocator padding;
 use an encoding with its own length when interoperating with such sources.
-Virtual files and file-content promises are outside the current model. Go
-values used by `Drag(value)` are process-local; their temporary drag registry
-token is rejected by clipboard writes and omitted from clipboard discovery.
+File promises are available for drags only. Go values used by `Drag(value)`
+are process-local. Clipboard writes reject their temporary registry token
+and clipboard discovery omits it.
 
 The [clipboard example](../examples/clipboard) copies and drags a note as text,
 HTML and lazy JSON, shows provider invocation/release counts, pastes file lists

@@ -25,7 +25,7 @@ func TestValueControlSteps(t *testing.T) {
 			Split(size, func() { Text("left") }, func() { Text("right") }).Style(style.Width(300), style.Height(60))
 		})
 	}, 500, 900)
-	tree := tt.Access()
+	tree := tt.accessTree()
 	steps := map[string]float64{}
 	for _, n := range tree.Nodes {
 		if n.Max > n.Min {

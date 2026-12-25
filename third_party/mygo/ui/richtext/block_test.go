@@ -316,3 +316,61 @@ func TestBlocksKeepTheirPlacesAfterAJump(t *testing.T) {
 		step(100)
 	}
 }
+
+// An edit can change a row from a block to inline without changing its ID
+// or the paragraph count, even before the row comes into view.
+func TestOffscreenBlockBecomesInline(t *testing.T) {
+	const target = 100
+	attachment := &Attachment{
+		Name: "Card",
+		Element: func(float32) ui.Element {
+			return ui.Box().Style(style.Height(35)).Label("Standalone card")
+		},
+	}
+	paras := make([]Paragraph, target+20)
+	for i := range paras {
+		paras[i] = para("A line of text")
+	}
+	paras[target] = Paragraph{Runs: []Run{{
+		Text: string(ObjectReplacement), Attributes: Attributes{Attachment: attachment},
+	}}}
+	txt := TextOf(paras...)
+	doc := NewDocument(txt)
+	tt := blockTester(t, doc)
+	ed := doc.shown
+	id := seqAt(txt.seq(), target).id
+	if ed.rows[id] != nil || !ed.items.Peek()[target].block {
+		t.Fatal("expected an unmounted block")
+	}
+
+	at := txt.paraStart(target) + 1
+	doc.Edit(func(e *Edit) { e.ReplaceString(at, at, "x", Attributes{}) })
+	tt.Frame()
+	now := doc.Text()
+	if now.ParagraphCount() != txt.ParagraphCount() || seqAt(now.seq(), target).id != id {
+		t.Fatal("edit changed the paragraph count or ID")
+	}
+	if ed.rows[id] != nil || ed.items.Peek()[target].block {
+		t.Fatal("offscreen row did not become inline")
+	}
+
+	doc.ScrollToParagraph(target, style.Start)
+	tt.Frame()
+	if ed.rows[id] == nil {
+		t.Fatal("inline row did not mount after scrolling to it")
+	}
+	if _, ok := tt.Find("Standalone card"); ok {
+		t.Fatal("inline attachment mounted a standalone element")
+	}
+
+	doc.Undo()
+	tt.Frame()
+	doc.ScrollToParagraph(target, style.Start)
+	tt.Frame()
+	if !ed.items.Peek()[target].block {
+		t.Fatal("undo did not restore the block row")
+	}
+	if _, ok := tt.Find("Standalone card"); !ok {
+		t.Fatal("undo did not restore the standalone element")
+	}
+}

@@ -265,7 +265,8 @@ type WindowOptions struct {
 	// the window closes and when the app quits. A window created with the
 	// same key, for example at the next launch, gets them back as long as
 	// it would show on a connected display: they override X, Y, Position,
-	// Width, Height, UseContentSize, Maximized and FullScreen.
+	// Width, Height, Maximized and FullScreen. With UseContentSize, the
+	// size limits are still the page area's.
 	// App.ClearWindowStates forgets them.
 	StateKey string
 
@@ -397,6 +398,10 @@ type Window struct {
 	host     *Window
 	webView  *WebView
 	webViews []*Window
+	// focusShown gives the keyboard to the web view of the window that was
+	// focused before it showed, if it shows now. WebView.Focus sets it, so
+	// that apps without web views don't link it. Main thread only.
+	focusShown func()
 	// pg is the window's page, which Page returns unless the window shows
 	// native UI.
 	pg *Page
@@ -419,6 +424,8 @@ type Window struct {
 	// Only the bridge knows it, so messages posted from elsewhere (an
 	// iframe of another origin) are ignored.
 	secret string
+	// runtimeName is kept for later builds of the page's scripts.
+	runtimeName string
 	// preload is PageOptions.PreloadScript, which the scripts of the pages
 	// loaded later keep (pageScripts), in their iframes too with
 	// preloadAllFrames.
@@ -509,6 +516,10 @@ type Window struct {
 	// after creating a window or during a navigation are not lost.
 	held     []message
 	domReady bool
+	// pageSink, set for the browser tab of `mygo dev` a Window stands for
+	// (devbrowser.go), takes the scripts of messages for the page, which a
+	// web view would run.
+	pageSink func(js string)
 
 	onClose            listeners[func(*CloseEvent)]
 	onClosed           listeners[func()]
@@ -559,6 +570,13 @@ type Window struct {
 	contextTarget    *contextTarget
 	shownContextMenu *Menu
 	onContextMenu    listeners[func(*ContextMenuEvent)]
+	// consoleHooked tells that the window's pages get the console script,
+	// while the page has OnConsoleMessage listeners (console.go). Main
+	// thread only.
+	consoleHooked    bool
+	onConsoleMessage listeners[func(ConsoleMessage)]
+	onFileChooser    listeners[func(*FileChooser)]
+	inFileChooser    bool // main thread only: inside handleFileChooser
 	// capture is what the backend last told of the page's capture of
 	// each CaptureKind (CaptureStateChanged), so that listeners hear only
 	// changes. Main thread only.
@@ -817,6 +835,7 @@ func (w *Window) platformOptions(o *WindowOptions) *platform.WindowOptions {
 		Height:             or(o.Height, 600),
 		Center:             center,
 		UseContentSize:     o.UseContentSize,
+		ContentLimits:      o.UseContentSize,
 		MinSize:            platform.Size{Width: o.MinWidth, Height: o.MinHeight},
 		MaxSize:            platform.Size{Width: o.MaxWidth, Height: o.MaxHeight},
 		Resizable:          !o.DisableResize,
@@ -851,10 +870,11 @@ func (w *Window) platformOptions(o *WindowOptions) *platform.WindowOptions {
 		TabFocusesLinks:        !po.SafariTabFocus,
 		NoBackgroundThrottling: po.BackgroundThrottling == ThrottlingOff,
 		Autoplay:               po.Autoplay == AutoplayAllow,
+		HighRefreshRate:        po.HighRefreshRate,
 		SwipeNavigation:        po.SwipeNavigation,
 		PinchZoom:              po.PinchZoom,
 		ZoomControl:            po.ZoomControl,
-		Schemes:                Protocol.schemes(),
+		Schemes:                appSchemes(),
 		Panel:                  o.Panel,
 		PictureInPicture:       po.PictureInPicture,
 		ConsumeActivationClick: o.ConsumeActivationClick,
@@ -888,6 +908,7 @@ func (w *Window) platformOptions(o *WindowOptions) *platform.WindowOptions {
 			p.X, p.Y = overFlyout(o.Parent.native.Bounds(), platform.Size{Width: p.Width, Height: p.Height})
 		}
 	}
+	w.runtimeName = po.RuntimeName
 	w.preload, w.preloadAllFrames = po.PreloadScript, po.PreloadAllFrames
 	if w.fit != nil {
 		w.fit.zoom = p.Zoom
@@ -1770,7 +1791,7 @@ func (w *Window) NativeHandle() uintptr { return get(w, platform.Window.Handle) 
 // "/settings?tab=1", is a page of the app's frontend: the dev server at
 // devUrl during `mygo dev`, the frontend built into the app otherwise (see
 // SetFrontend). Besides http(s) URLs, schemes registered with
-// Protocol.Handle can be used.
+// protocol.Handle (package protocol) can be used.
 func (p *Page) LoadURL(rawURL string) error {
 	if p.w.content {
 		return errNoPage
@@ -1839,7 +1860,7 @@ func (w *Window) isTrusted(rawURL string) bool {
 	switch {
 	case scheme == "about" || scheme == "file" || scheme == frontendScheme:
 		return true
-	case Protocol.IsHandled(scheme):
+	case isHandled(scheme):
 		return true
 	}
 	origin := scheme + "://" + strings.ToLower(u.Host)
@@ -2311,7 +2332,7 @@ func (w *Window) flush() {
 	w.outbox = nil
 	w.flushing = false
 	w.outMu.Unlock()
-	if w.native == nil || len(msgs) == 0 {
+	if (w.native == nil && w.pageSink == nil) || len(msgs) == 0 {
 		return
 	}
 	size := 64
@@ -2331,7 +2352,22 @@ func (w *Window) flush() {
 	}
 	js = append(js, "])"...)
 	// js is not used again, so the script can share its memory.
-	w.native.Eval(unsafe.String(unsafe.SliceData(js), len(js)))
+	script := unsafe.String(unsafe.SliceData(js), len(js))
+	if w.native == nil {
+		w.pageSink(script)
+		return
+	}
+	w.native.Eval(script)
+}
+
+// releaseHeld records that the page's DOM is ready: the events held for
+// it go with the next flush.
+func (w *Window) releaseHeld() {
+	w.outMu.Lock()
+	w.domReady = true
+	w.outbox = append(w.outbox, w.held...)
+	w.held = nil
+	w.outMu.Unlock()
 }
 
 // OnClose is called when the window is about to close. Call

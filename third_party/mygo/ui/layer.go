@@ -50,8 +50,8 @@ type layer struct {
 	side   Side
 	placed *Signal[Placement]
 	gone   bool
-	// mirrored is the Enter's mirroring (Transition.Flip) done: across
-	// and down, as flipped says.
+	// mirrored is the Enter's mirroring (Transition.Flip) done since
+	// the layer last opened (pushLayer): across and down, as flipped says.
 	mirrored [2]bool
 	// waits says its anchor went before it was ever laid out: it asks
 	// for no frame, and lays out as the view does once its anchor shows.
@@ -132,12 +132,18 @@ const (
 // MatchWidth makes the panel as wide as its anchor, as it follows it: the
 // list of a field's suggestions, a menu under a toolbar's full-width
 // button.
+//
+// SwallowOutside takes the press outside the panel that dismisses it, as
+// the system's pop-up menus do: it goes no further, to the button under
+// it or to the dialog the panel opened in, which stays open. A popover
+// lets it through by default, as a web page's does.
 type Placement struct {
-	Side       Side
-	Align      style.Alignment
-	Offset     float32
-	EdgeMargin float32
-	MatchWidth bool
+	Side           Side
+	Align          style.Alignment
+	Offset         float32
+	EdgeMargin     float32
+	MatchWidth     bool
+	SwallowOutside bool
 }
 
 // margin returns how far from the window's edges the placement keeps a
@@ -174,7 +180,7 @@ func (c *Context) pushLayer(l *layer, fn func(root Element)) {
 	if l.open || e.closed {
 		return
 	}
-	l.open, l.gone = true, false
+	l.open, l.gone, l.mirrored = true, false, [2]bool{}
 	l.root = e.alloc(kindBox)
 	l.ret, l.retGen = e.focused, e.n(e.focused).gen
 	if l.anchor != 0 {
@@ -244,11 +250,18 @@ func (e *engine) popLayer(l *layer) {
 		// Its elements go to their Exit in a layer of their own, in its
 		// place, which takes no input; l can open again meanwhile.
 		// It keeps the side it was on, which its pose grows from, and
-		// the theme it showed in.
+		// the theme, the direction and the language it showed in.
 		if e.themed {
 			if t := e.scopedTheme(root); t != nil {
 				e.x(root).theme = t
 			}
+		}
+		if by := e.directedBy(root); by != 0 && by != root {
+			e.x(root).dir = e.ext[by].dir
+			e.dirs++
+		}
+		if e.langs && e.x(root).lang == "" {
+			e.x(root).lang = e.openerLang(root)
 		}
 		if !l.open && i >= 0 {
 			e.layers[i] = &layer{root: root, flags: layerNoInput, ghost: true, at: l.at, side: l.side}
@@ -413,7 +426,7 @@ func (e *engine) layoutLayer(l *layer) {
 	var x, y float32
 	// Right to left, a layer below or above what opens it starts at its
 	// right, as a context menu opens to the left of the pointer.
-	rtl := e.rtlAt(l.anchor)
+	rtl := e.rtlAt(e.openedFrom(l.root))
 	along := func(start, size, length, room float32, mirror bool) float32 {
 		var v float32
 		align := l.place.Align
@@ -545,7 +558,15 @@ func (e *engine) anchorRect(l *layer) (Rect, bool) {
 			l.gone = true
 			if l.dismiss != nil {
 				dismiss := l.dismiss
-				e.host.post(func() { e.handle(dismiss) })
+				e.host.post(func() {
+					if l.open && !l.gone {
+						// It closed meanwhile and opened again, by another
+						// anchor, as the tip of the row a list scrolled
+						// under the pointer.
+						return
+					}
+					e.handle(dismiss)
+				})
 			}
 		}
 	}
@@ -681,7 +702,7 @@ func (e *engine) pressOutside(p Point) bool {
 			dismissed = true
 			e.handle(l.dismiss)
 		}
-		if l.flags&(layerModal|layerSwallow) != 0 {
+		if l.flags&(layerModal|layerSwallow) != 0 || l.flags&layerOutside != 0 && l.place.SwallowOutside {
 			return true
 		}
 	}
@@ -774,9 +795,7 @@ func (e *engine) focusOrder() []nodeID {
 		if n.flags&(flagFocusable|flagTextInput) != 0 && e.shown(id) && (id == e.focused || e.skipTab == nil || !e.skipTab(id)) {
 			order = append(order, id)
 		}
-		for c := n.first; c != 0; c = e.n(c).next {
-			walk(c)
-		}
+		e.eachChildInOrder(id, walk)
 		for _, r := range anchored[id] {
 			walk(r)
 		}
@@ -788,6 +807,35 @@ func (e *engine) focusOrder() []nodeID {
 		}
 	}
 	return order
+}
+
+// pinnedHeader is a list whose header pinned at the top is linked after
+// its rows, to paint over them (virtual.tabPinned).
+type pinnedHeader interface{ tabPinned() (pinned, next nodeID) }
+
+// eachChildInOrder calls fn with the children of id in the order Tab and
+// focus groups go through them: tree order, but a list's pinned header
+// comes where it stands among its rows.
+func (e *engine) eachChildInOrder(id nodeID, fn func(nodeID)) {
+	var pinned, next nodeID
+	if x := e.ext[id]; x != nil {
+		if p, ok := x.virt.(pinnedHeader); ok {
+			pinned, next = p.tabPinned()
+		}
+	}
+	walked := pinned == 0
+	for c := e.n(id).first; c != 0; c = e.n(c).next {
+		if c == next && !walked {
+			fn(pinned)
+			walked = true
+		}
+		if c != pinned {
+			fn(c)
+		} else if !walked {
+			fn(c)
+			walked = true
+		}
+	}
 }
 
 // shortcutHeld reports whether a window shortcut must wait because its

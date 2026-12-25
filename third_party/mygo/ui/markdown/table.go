@@ -5,6 +5,7 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown/internal/tablehook"
 	"github.com/egoist/mygo/ui/markdown/parser"
 )
 
@@ -13,10 +14,11 @@ import (
 // fill, and the widths of its cells' text, by the cells' rows.
 type tableState struct {
 	widths *ui.Signal[[]float32]
-	aligns []parser.Align
 	cells  map[*blockRow]cellWidth
 	// buf is where a sync measures the widths.
-	buf []float32
+	buf   []float32
+	base  spanStyle
+	lines bool
 }
 
 // cellWidth is the width of a cell's text as it was at a revision.
@@ -38,7 +40,6 @@ func (st *viewState) syncTable(r *blockRow, j int, base spanStyle) {
 		ts = &tableState{widths: ui.NewSignalFunc[[]float32](nil, slices.Equal), cells: map[*blockRow]cellWidth{}}
 		r.tab = ts
 	}
-	ts.aligns = b.Align
 	cols := len(b.Align)
 	padX := th.em(th.TableCellPadding[0])
 	maxW := th.em(th.TableMaxColumn)
@@ -46,12 +47,46 @@ func (st *viewState) syncTable(r *blockRow, j int, base spanStyle) {
 	// columns' only as they change.
 	widths := slices.Grow(ts.buf[:0], cols)[:cols]
 	clear(widths)
-	if b.Open {
+	// A table that ends the document stays open once written.
+	writing := b.Open && d.Streaming()
+	if writing {
 		copy(widths, ts.widths.Peek())
 	}
 	ts.buf = widths
 	rows := st.kidsOf(r)
-	for k := j + 1; k < b.Next; k = d.Block(k).Next {
+	keep := 0
+	// For small tables, the regular sync costs less than managing a
+	// retained prefix. A custom resolver may change an earlier cell.
+	if len(rows.cur)*cols >= 256 && st.tableAppend && writing &&
+		st.synced == nil && st.o.Block == nil && st.o.LinkIcon == nil &&
+		st.o.InlineMath == nil && ts.base == base && ts.lines == st.o.PreserveLineBreaks {
+		keep = min(tablehook.RetainedRows(d, j), len(rows.cur))
+		// Rows near the end may have changed opacity even though their
+		// source did not. Their last cell marks their end in the source.
+		if keep > 0 && d.Block(j+keep*(cols+1)).End > st.tableStable {
+			lo, hi := 0, keep
+			for lo < hi {
+				mid := (lo + hi + 1) / 2
+				if d.Block(j+mid*(cols+1)).End <= st.tableStable {
+					lo = mid
+				} else {
+					hi = mid - 1
+				}
+			}
+			keep = lo
+		}
+	}
+	ts.base, ts.lines = base, st.o.PreserveLineBreaks
+	// Keep selection, copy and anchors able to find the retained rows.
+	// These rows need no parsing, style updates or width lookups.
+	for _, row := range rows.cur[:keep] {
+		row.pass = st.pass
+		for _, cell := range row.kidRows() {
+			cell.pass = st.pass
+		}
+	}
+	rows.n = keep
+	for k := j + 1 + keep*(cols+1); k < b.Next; k = d.Block(k).Next {
 		row := st.rowOf(r, k)
 		if row.number == nil {
 			row.number = ui.NewSignal(0)
@@ -82,14 +117,33 @@ func (st *viewState) syncTable(r *blockRow, j int, base spanStyle) {
 			widths[k] = max(widths[k], min(cw.width, maxW)+2*padX+1)
 			cells.add(cr)
 		}
+		if keep != 0 {
+			for _, cell := range cells.cur {
+				if cell.pass != st.pass {
+					delete(ts.cells, cell)
+				}
+			}
+		}
 		st.setKids(row, &cells)
 		rows.add(row)
 	}
-	st.setKids(r, &rows)
-	for cr := range ts.cells {
-		if cr.pass != st.pass {
-			delete(ts.cells, cr)
+	if keep == 0 {
+		st.setKids(r, &rows)
+		for cr := range ts.cells {
+			if cr.pass != st.pass {
+				delete(ts.cells, cr)
+			}
 		}
+	} else {
+		for _, row := range rows.cur[keep:] {
+			if row.pass != st.pass {
+				delete(r.kidMap, row.key)
+				for _, cell := range row.kidRows() {
+					delete(ts.cells, cell)
+				}
+			}
+		}
+		publishKids(r, &rows)
 	}
 	if !slices.Equal(widths, ts.widths.Peek()) {
 		ts.widths.Set(slices.Clone(widths))
@@ -138,7 +192,7 @@ func (st *viewState) table(r *blockRow) {
 	ui.Column().Style(style.Overflow(style.ScrollX), style.Align(style.Start)).Children(func() {
 		grid := ui.Column().Style(style.BorderWidth(1), style.BorderColor(border), style.Radius(th.em(0.3)), style.Overflow(style.Clip), style.NoShrink(true)).Role(ui.RoleTable)
 		grid.Children(func() {
-			ui.For(r.kids, rowKey, func(row *blockRow) {
+			ui.For(kidsSignal(r), rowKey, func(row *blockRow) {
 				header := row.key.header
 				el := ui.Row().Role(ui.RoleRow).Style(style.Dynamic(func() style.Attr {
 					s := style.Align(style.Stretch)
@@ -156,7 +210,7 @@ func (st *viewState) table(r *blockRow) {
 					}
 				})
 				el.Children(func() {
-					ui.For(row.kids, rowKey, func(cell *blockRow) {
+					ui.For(kidsSignal(row), rowKey, func(cell *blockRow) {
 						role := ui.RoleCell
 						if header {
 							role = ui.RoleColumnHeader
@@ -173,13 +227,11 @@ func (st *viewState) table(r *blockRow) {
 						box.Material(columnRule{border, cell.number})
 						box.Children(func() {
 							align := style.Start
-							if k := cell.number.Peek(); k < len(ts.aligns) {
-								switch ts.aligns[k] {
-								case parser.AlignCenter:
-									align = style.Center
-								case parser.AlignRight:
-									align = style.End
-								}
+							switch cell.key.align {
+							case parser.AlignCenter:
+								align = style.Center
+							case parser.AlignRight:
+								align = style.End
 							}
 							s := style.TextAlign(align)
 							if header {

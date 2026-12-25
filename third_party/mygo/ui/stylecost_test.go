@@ -133,6 +133,7 @@ func costSamples() map[string]style.Attr {
 		"s.FontFeatures": style.FontFeatures("tnum"), "s.TabSize": style.TabSize(4), "s.Balance": style.Balance(true), "s.Pretty": style.Pretty(true),
 		"s.BreakAll": style.BreakAll(true),
 		"s.Ellipsis": style.Ellipsis("…"), "s.BaselineShift": style.BaselineShift(2),
+		"s.TextBoxTrim": style.TextBoxTrim(style.TrimBoth), "s.TextBoxEdge": style.TextBoxEdge(style.EdgeCap, style.EdgeAlphabetic),
 
 		"s.Invisible": style.Invisible(true),
 

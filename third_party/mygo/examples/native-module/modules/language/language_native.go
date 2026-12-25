@@ -100,7 +100,7 @@ func (_x *_Analyzer) Embedding(_ctx context.Context, language string) (Embedding
 	_e := _native.NewEncoder()
 	_e.String(language)
 	var _h uint64
-	_d, _err := _x.NativeObject().CallContext(_ctx, "Analyzer_Embedding", 0, _e)
+	_d, _err := _x.NativeObject().CallContextLate(_ctx, "Analyzer_Embedding", 0, _e, func(_d *_native.Decoder) { _native.Drop(_wrapEmbedding(_d.Uint())) })
 	if _err == nil {
 		_h = _d.Uint()
 		_err = _d.Close()

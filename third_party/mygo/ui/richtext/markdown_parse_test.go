@@ -193,6 +193,22 @@ func TestPasteHTMLAndMarkdown(t *testing.T) {
 	}
 }
 
+// checkLeafCaps checks that no leaf of s retains spare slab capacity.
+func checkLeafCaps(t *testing.T, s *seq[attrRun], label string) {
+	t.Helper()
+	if s == nil {
+		return
+	}
+	if s.left == nil {
+		if cap(s.items) != len(s.items) {
+			t.Fatalf("%s: cap(items)=%d, want len=%d (must not alias slab)", label, cap(s.items), len(s.items))
+		}
+		return
+	}
+	checkLeafCaps(t, s.left, label)
+	checkLeafCaps(t, s.right, label)
+}
+
 // assertExactText checks that got and want match in invariants, plain text,
 // paragraph styles, runs, and trailing end-of-paragraph attributes.
 func assertExactText(t *testing.T, name string, got, want Text) {
@@ -204,22 +220,21 @@ func assertExactText(t *testing.T, name string, got, want Text) {
 	ws := want.seq()
 	seqEach(got.seq(), 0, func(i int, p *richPara) bool {
 		q := seqAt(ws, i)
-		if p.style != q.style || p.n != q.n || len(p.runs) != len(q.runs) {
+		if p.style != q.style || p.n != q.n || seqLen(p.runs) != seqLen(q.runs) {
 			t.Fatalf("%s: para %d: got style=%+v n=%d runs=%d, want style=%+v n=%d runs=%d",
-				name, i, p.style, p.n, len(p.runs), q.style, q.n, len(q.runs))
+				name, i, p.style, p.n, seqLen(p.runs), q.style, q.n, seqLen(q.runs))
 		}
-		if cap(p.runs) != len(p.runs) {
-			t.Fatalf("%s: para %d: cap(runs)=%d, want len=%d (must not alias slab)", name, i, cap(p.runs), len(p.runs))
-		}
-		for k := range p.runs {
-			a, b := p.runs[k], q.runs[k]
+		checkLeafCaps(t, p.runs, fmt.Sprintf("%s: para %d", name, i))
+		seqEach(p.runs, 0, func(k int, ar *attrRun) bool {
+			a, b := *ar, *seqAt(q.runs, k)
 			aAtt, bAtt := a.a.Attachment, b.a.Attachment
 			a.a.Attachment, b.a.Attachment = nil, nil
 			if a != b || (aAtt == nil) != (bAtt == nil) || (aAtt != nil && (aAtt.Name != bAtt.Name || aAtt.URL != bAtt.URL)) {
 				t.Fatalf("%s: para %d run %d: got %+v att=%+v, want %+v att=%+v",
 					name, i, k, a, aAtt, b, bAtt)
 			}
-		}
+			return true
+		})
 		return true
 	})
 }
@@ -316,9 +331,7 @@ func TestParseMarkdownSlabInvariants(t *testing.T) {
 		got := ParseMarkdown(benchMarkdown(500))
 		checkInvariants(t, got)
 		seqEach(got.seq(), 0, func(i int, p *richPara) bool {
-			if cap(p.runs) != len(p.runs) {
-				t.Fatalf("para %d: cap(runs)=%d, want len=%d", i, cap(p.runs), len(p.runs))
-			}
+			checkLeafCaps(t, p.runs, fmt.Sprintf("para %d", i))
 			return true
 		})
 	})
@@ -334,9 +347,7 @@ func TestParseMarkdownSlabInvariants(t *testing.T) {
 			t.Fatalf("ParagraphCount=%d, want 1", got.ParagraphCount())
 		}
 		p := seqAt(got.seq(), 0)
-		if cap(p.runs) != len(p.runs) {
-			t.Fatalf("cap(runs)=%d, want len=%d", cap(p.runs), len(p.runs))
-		}
+		checkLeafCaps(t, p.runs, "single_para_exceeding_slab")
 		wantRuns := make([]Run, 0, 2*repeats)
 		bold := Attributes{Weight: 700}
 		for i := range repeats {
@@ -518,6 +529,81 @@ func TestMarkdownUnderItem(t *testing.T) {
 		}
 		if got := ParseMarkdown(md); c.kept && dump(got) != dump(c.in) {
 			t.Errorf("%q reads\n%s want\n%s", md, dump(got), dump(c.in))
+		}
+	}
+}
+
+// TestMarkdownNestedLists writes lists as the editor makes them, an empty
+// item just indented or a level skipped included, so that every item reads
+// back as an item with its text.
+func TestMarkdownNestedLists(t *testing.T) {
+	p := func(kind ListKind, indent int, s string) Paragraph {
+		para := Paragraph{Style: ParagraphStyle{List: kind, Indent: indent}}
+		if s != "" {
+			para.Runs = []Run{{Text: s}}
+		}
+		return para
+	}
+	quoted := func(p Paragraph) Paragraph {
+		p.Style.Quote = true
+		return p
+	}
+	var many []Paragraph
+	for range 100 {
+		many = append(many, p(Numbers, 0, "a"))
+	}
+	for _, c := range []struct {
+		name     string
+		in, want []Paragraph // want is nil for in
+		md       string      // "" to not check it
+	}{
+		// An empty item right after its parent's text would be the
+		// underline of a heading, or more of the text.
+		{"empty bullet", []Paragraph{p(Bullets, 0, "a"), p(Bullets, 1, "")}, nil, "- a\n\n    - "},
+		{"empty number", []Paragraph{p(Numbers, 0, "a"), p(Numbers, 1, ""), p(Numbers, 0, "b")}, nil, "1. a\n\n    1. \n2. b"},
+		{"empty in a task", []Paragraph{p(Tasks, 0, ""), p(Bullets, 1, "")}, nil, "- [ ] \n\n    - "},
+		{"empty in a quotation", []Paragraph{quoted(p(Bullets, 0, "a")), quoted(p(Bullets, 1, ""))}, nil, "> - a\n>\n>     - "},
+		{"after text in a quotation", []Paragraph{quoted(p(Bullets, 0, "a")), quoted(p(NoList, 1, "b")), quoted(p(Bullets, 1, "c"))}, nil,
+			"> - a\n>\n>   b\n>\n>     - c"},
+		{"empty beside", []Paragraph{p(Bullets, 0, "a"), p(Bullets, 0, ""), p(Bullets, 1, "")}, nil, "- a\n- \n    - "},
+		// Four spaces more than the item above would be code or its text.
+		{"level skipped", []Paragraph{p(Bullets, 0, "a"), p(Bullets, 2, "b"), p(Bullets, 1, "c")},
+			[]Paragraph{p(Bullets, 0, "a"), p(Bullets, 1, "b"), p(Bullets, 1, "c")}, "- a\n    - b\n    - c"},
+		{"first indented", []Paragraph{p(Tasks, 1, "a"), p(Tasks, 2, "b"), p(Tasks, 0, "c")},
+			[]Paragraph{p(Tasks, 0, "a"), p(Tasks, 1, "b"), p(Tasks, 0, "c")}, "- [ ] a\n    - [ ] b\n- [ ] c"},
+		{"in item 100", append(many, p(Bullets, 1, "b")), nil, ""},
+		// Text can't be in an empty item, nor what is under the text.
+		{"text in an empty item", []Paragraph{p(Bullets, 0, ""), p(NoList, 1, "a"), p(Bullets, 1, "b")},
+			[]Paragraph{p(Bullets, 0, ""), p(NoList, 0, "a"), p(Bullets, 0, "b")}, "- \n\na\n\n- b"},
+	} {
+		if c.want == nil {
+			c.want = c.in
+		}
+		md, want := TextOf(c.in...).Markdown(), TextOf(c.want...)
+		if c.md != "" && md != c.md {
+			t.Errorf("%s: written as %q, want %q", c.name, md, c.md)
+		}
+		if got := ParseMarkdown(md); dump(got) != dump(want) {
+			t.Errorf("%s: %q reads\n%s want\n%s", c.name, md, dump(got), dump(want))
+		}
+	}
+}
+
+// TestCodeBlocksAtOtherDepths keeps a block of code apart from the one
+// before it in a quotation or an item, in Markdown and in HTML.
+func TestCodeBlocksAtOtherDepths(t *testing.T) {
+	for _, src := range []string{
+		"> ```\n> a\n> ```\n\n```\nb\n```",
+		"```\na\n```\n\n> ```\n> b\n> ```",
+		"> > ```\n> > a\n> > ```\n\n> ```\n> b\n> ```",
+		"- a\n\n  ```\n  b\n  ```\n\n```\nc\n```",
+	} {
+		text := ParseMarkdown(src)
+		if got := text.Markdown(); got != src {
+			t.Errorf("%q written %q", src, got)
+		}
+		if got := ParseHTML(text.HTML()); dump(got) != dump(text) {
+			t.Errorf("%q as HTML %q reads\n%s want\n%s", src, text.HTML(), dump(got), dump(text))
 		}
 	}
 }

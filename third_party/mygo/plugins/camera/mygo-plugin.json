@@ -4,7 +4,7 @@
     "ios": {
       "sources": ["ios/*.swift"],
       "class": "CameraPlugin",
-      "frameworks": ["AVFoundation"],
+      "frameworks": ["AVFoundation", "Vision"],
       "infoPlist": {"NSCameraUsageDescription": "This app uses the camera."}
     },
     "android": {

@@ -45,3 +45,24 @@ func TestClickBetweenGraphemes(t *testing.T) {
 		t.Fatalf("clicked past the end of a row at %d, inside a cluster", off)
 	}
 }
+
+// A line break is a character of its own: a mark starting the next line,
+// or a joiner ending this one, does not take it along.
+func TestGraphemesStopAtLineBreaks(t *testing.T) {
+	for _, c := range []struct {
+		from string
+		key  ui.Key
+		want string
+	}{
+		{"a|\n\u0301b", ui.KeyDelete, "a|\u0301b"},
+		{"a|\n\u0301b", ui.KeyRight, "a\n|\u0301b"},
+		{"a\n\u0301|b", ui.KeyLeft, "a\n|\u0301b"},
+		{"|a\u200d\nb", ui.KeyRight, "a\u200d|\nb"},
+	} {
+		ct := newEditorTest(t, "", c.from)
+		ct.key(0, c.key)
+		if got := ct.show(); got != c.want {
+			t.Errorf("%q, key %v: got %q, want %q", c.from, c.key, got, c.want)
+		}
+	}
+}

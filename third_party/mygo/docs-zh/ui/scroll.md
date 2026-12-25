@@ -24,6 +24,56 @@ ui.Row().Style(s.Overflow(s.ScrollX), s.Gap(12), s.Padding(16)).Children(func() 
 ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Overflow(s.ScrollBoth)).Children(canvasContent)
 ```
 
+子元素以百分比给出的 `MinWidth`、`MaxWidth`、`MinHeight` 和 `MaxHeight` 取滚动容器内容盒子的百分比，即内边距以内显示出来的部分，与 CSS 相同：`s.MinWidth(s.Percent(100))` 和 `s.MinHeight(s.Percent(100))` 让子元素至少与视图一样大，内容更大时则随内容变大，比如放大的图片在小于视图时居中，大于视图后可以滚动：
+
+```go
+ui.ScrollView().Style(s.Grow(1), s.Overflow(s.ScrollBoth)).Children(func() {
+	ui.Box().Style(s.MinWidth(s.Percent(100)), s.MinHeight(s.Percent(100)),
+		s.Align(s.Center), s.Justify(s.Center), s.Padding(16)).Children(func() {
+		ui.Image(photo).Style(s.Width(func() float32 { return w * zoom.Get() }),
+			s.Height(func() float32 { return h * zoom.Get() }), s.NoShrink(true))
+	})
+})
+```
+
+沿滚动方向，子元素自身以百分比给出的 `Width` 和 `Height`（包括 `s.Fill`）以及它的 `Grow` 让它保持内容的大小，由视图滚动浏览；在与滚动方向垂直的方向上，百分比取视图的百分比。CSS 会让 `height: 100%` 的子元素与视图等高，并滚动浏览溢出它的内容；MyGo 的滚动视图滚动浏览的是子元素的盒子，所以滚动的是与内容等高的子元素。
+
+图片适配给它的空间，或在其中放大并滚动，需要知道这个空间的尺寸：在滚动视图的子元素（至少与视图一样大，`s.MinWidth(s.Percent(100))`）上放一个 Placer，它在布局时得知这个尺寸，首帧如此，空间变化时也如此，并把显示所用的缩放比例写进一个信号（`Placer` 见[自定义控件](custom-widgets.md)）：
+
+```go
+type fit struct {
+	nw, nh, pad float32        // the picture's size, and the room around it
+	zoom        func() float32 // 0: fitted, up to its own size
+	shown       *ui.Signal[float32]
+	pic         *ui.Element
+}
+
+// As large as the zoomed picture; fitted, the view's size.
+func (f fit) ContentSize() (float32, float32) {
+	if z := ui.Untrack(f.zoom); z > 0 {
+		return f.nw*z + 2*f.pad, f.nh*z + 2*f.pad
+	}
+	return 0, 0
+}
+
+func (f fit) Place(w, h float32) {
+	sc := ui.Untrack(f.zoom)
+	if sc == 0 {
+		sc = min(1, (w-2*f.pad)/f.nw, (h-2*f.pad)/f.nh)
+	}
+	pw, ph := f.nw*sc, f.nh*sc
+	f.pic.Place((w-pw)/2, (h-ph)/2, pw, ph)
+	f.shown.Set(sc)
+}
+
+ui.ScrollView().Style(s.Grow(1), s.Overflow(s.ScrollBoth)).Children(func() {
+	content := ui.Box().Style(s.MinWidth(s.Percent(100)), s.MinHeight(s.Percent(100)))
+	content.Placer(fit{nw: w, nh: h, pad: 16, zoom: zoom.Get, shown: shown, pic: &pic})
+	content.Children(func() { pic = ui.Image(photo).Style(s.Width(s.Fill), s.Height(s.Fill)) })
+	ui.Watch(zoom.Get, func(_, _ float32) { content.Relayout() })
+})
+```
+
 滚动容器响应鼠标滚轮（每格 40 DIP；按住 Shift 横向滚动）、触控板（精确的 DIP 增量）和触摸屏（锁定轴向的平移、甩动减速，以及 iOS 上的越界回弹和 Android 上的越界退让）。滚动期间按整设备像素移动的未变化子元素会平移并重放已绘制的操作，而不重新绘制。
 
 对滚动容器（纵向、横向或双向）或虚拟[列表](list.md)调用 `AlwaysBounce()` 后，即使内容没填满容器，手指也能沿其滚动方向把内容拖出边界。内容在 iOS 上回弹，在 Android 上拉伸。在不支持越界滚动的平台上，这个选项没有效果，内容较短的内层容器仍把拖动交给父容器。
@@ -161,7 +211,7 @@ ui.ScrollView().PullToRefresh(refreshing, func() {
 
 ## 自定义滚动处理
 
-自己滚动内容的元素，如终端、代码编辑器或可平移的图表，可以用 `Element.OnScroll` 在外层滚动容器之前截获滚轮和触控板输入：
+自己滚动内容的元素，如终端、代码编辑器或可平移的图表，可以用 `Element.OnScroll` 在外层滚动容器之前截获滚轮和触控板输入，以及触摸屏上手指的滑动：
 
 ```go
 ui.Box().Style(s.Grow(1)).OnScroll(func(ev ui.ScrollEvent) bool {

@@ -30,6 +30,8 @@ func call(ctx context.Context, method string, p Permission) (Status, error) {
 		return Granted, nil
 	case "denied":
 		return Denied, nil
+	case "restricted":
+		return Restricted, nil
 	case "notDetermined":
 		return NotDetermined, nil
 	}

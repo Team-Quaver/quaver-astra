@@ -120,11 +120,8 @@ func bridgeTints(ct *Theme, color style.Color) (line, gutter style.Color) {
 	if isDark(ct.Background) {
 		l, g = 0.2, 0.15
 	}
-	bg := ct.Background
-	if bg.A == 0 {
-		bg = style.RGB(255, 255, 255)
-	}
-	return mixLab(bg, color, l), mixLab(bg, color, g)
+	bg := ct.baseBackground()
+	return ct.tint(mixLab(bg, color, l)), ct.tint(mixLab(bg, color, g))
 }
 
 // edges marks line with the lines across where the other side has lines of
@@ -165,6 +162,8 @@ type bridgeKey struct {
 	blocks     int
 	version    uint64
 	background style.Color
+	// transparent is Theme.Transparent.
+	transparent bool
 }
 
 // mountBridge makes the column between the sides of a split view where
@@ -174,8 +173,14 @@ func (d *DiffState) mountBridge() ui.Element {
 		if !d.unaligned() {
 			return
 		}
-		if ct := d.eds[1].theme; ct != nil && ct.Background.A > 0 {
-			p.Fill(r, ct.Background, 0)
+		if ct := d.eds[1].theme; ct != nil {
+			if !ct.Transparent {
+				bg := ct.Background
+				if bg.A == 0 {
+					bg = p.Theme().Background
+				}
+				p.Fill(r, bg, 0)
+			}
 		} else {
 			p.Fill(r, p.Theme().Background, 0)
 		}
@@ -195,7 +200,7 @@ func (d *DiffState) placeBridge() {
 		k.y0, k.y1 = ed0.scrollY, ed1.scrollY
 		k.h0, k.h1 = ed0.view.heights.total(), ed1.view.heights.total()
 		k.version = uint64(d.model.version)
-		k.background = ed1.theme.Background
+		k.background, k.transparent = ed1.theme.Background, ed1.theme.Transparent
 	}
 	if k != d.bridged {
 		d.bridged = k

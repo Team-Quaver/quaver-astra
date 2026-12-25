@@ -223,6 +223,7 @@ func (mobileBackend) Open(req StreamRequest) (Stream, error) {
 	args := map[string]any{
 		"id":         id,
 		"deviceId":   req.DeviceID,
+		"builtInMic": req.BuiltInMic,
 		"sampleRate": req.Format.SampleRate,
 		"channels":   req.Format.Channels,
 		"frameMs":    int(req.FrameDuration.Milliseconds()),

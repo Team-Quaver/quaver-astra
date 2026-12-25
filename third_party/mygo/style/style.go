@@ -84,7 +84,9 @@ func (l Length) IsIntrinsic() bool {
 }
 
 // Unbounded is a base of Resolve that has no size, as the room of a
-// parent that scrolls: a percentage of it has no length.
+// parent that scrolls: a percentage of it has no length. A minimum or a
+// maximum in percent there (MinWidth, MaxHeight) is of the scrollport,
+// what the parent shows.
 const Unbounded = float32(1e30)
 
 // Resolve returns the length in DIPs within base, and whether it has one:

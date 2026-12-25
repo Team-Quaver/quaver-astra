@@ -273,7 +273,7 @@ func TestTreeExpandsForAssistiveTechnology(t *testing.T) {
 	tree := accessOn(tt)
 	act := func(a platform.AccessActionKind) {
 		t.Helper()
-		n := accessNode(t, tt.Access(), RoleTreeItem, "src")
+		n := accessNode(t, tt.accessTree(), RoleTreeItem, "src")
 		tt.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: n.ID, Action: a})
 		tt.Frame()
 	}
@@ -567,5 +567,63 @@ func TestOutlineExpandsForAssistiveTechnology(t *testing.T) {
 	tt.Frame()
 	if !open.PeekHas("src") || sel.Peek() != "" || !tt.HasText("main.go") {
 		t.Fatalf("expanding src: open %v, chose %q", open.PeekHas("src"), sel.Peek())
+	}
+}
+
+// A List's hooks keep a tree's chain going, and RowStyle and Prefix keep
+// each other's row style, whichever is set first.
+func TestTreeRowStyleWithPrefix(t *testing.T) {
+	red := style.RGB(200, 0, 0)
+	prefix := func(r TreeRow) {
+		Box().Style(style.Width(10*float32(r.Depth())), style.NoShrink(true))
+		r.Arrow().Style(style.Width(20), style.Height(28), style.NoShrink(true))
+	}
+	show := func(build func(t *TreeElement[string, string]) *TreeElement[string, string]) (*Tester, *TreeElement[string, string]) {
+		var tree *TreeElement[string, string]
+		tt := NewTester(func() {
+			tree = build(Tree([]string{"src", "README.md"}, pathKey, outlineKids, func(p string, r TreeRow) { Text(baseName(p)) }))
+		}, 400, 400)
+		return tt, tree
+	}
+	tt, _ := show(func(t *TreeElement[string, string]) *TreeElement[string, string] { return t.Prefix(prefix) })
+	want := textBox(tt, "README.md").X
+	for name, build := range map[string]func(t *TreeElement[string, string]) *TreeElement[string, string]{
+		"RowStyle, then Prefix": func(t *TreeElement[string, string]) *TreeElement[string, string] {
+			return t.MoveAnimation(Snappy).EstimatedRowHeight(28).Overscan(3).RowStyle(style.Background(red)).Prefix(prefix)
+		},
+		"Prefix, then RowStyle": func(t *TreeElement[string, string]) *TreeElement[string, string] {
+			return t.Prefix(prefix).RowStyle(style.Background(red)).MoveAnimation(Snappy).Indent(20)
+		},
+	} {
+		tt, tree := show(build)
+		if bg := tt.e.style(nodeOfRow(tree.ListElement, 1)).Background; bg != red {
+			t.Errorf("%s: a row is on %v", name, bg)
+		}
+		if x := textBox(tt, "README.md").X; x != want {
+			t.Errorf("%s: README.md at %v, with Prefix alone at %v", name, x, want)
+		}
+	}
+}
+
+// SelectionColor and SelectionTextColor keep the rows' RowStyle, in a
+// list and in a tree with a Prefix, whichever is set first.
+func TestRowStyleKeptBySelectionColor(t *testing.T) {
+	red, gray := style.RGB(200, 0, 0), style.RGB(90, 90, 90)
+	var list *ListElement[int, int]
+	tt := NewTester(func() {
+		list = List(ints(3), self, func(i int, r ListRow) { Textf("Row %d", i) }).
+			RowStyle(style.Background(red)).SelectionColor(gray).SelectionTextColor(gray)
+	}, 300, 200)
+	if bg := tt.e.style(nodeOfRow(list, 1)).Background; bg != red {
+		t.Errorf("a list's row is on %v after SelectionColor", bg)
+	}
+	var tree *TreeElement[string, string]
+	tt = NewTester(func() {
+		tree = Tree([]string{"src", "README.md"}, pathKey, outlineKids, func(p string, r TreeRow) { Text(baseName(p)) }).
+			RowStyle(style.Background(red)).Prefix(func(r TreeRow) { r.Arrow() })
+		tree.SelectionColor(gray)
+	}, 400, 400)
+	if bg := tt.e.style(nodeOfRow(tree.ListElement, 1)).Background; bg != red {
+		t.Errorf("a tree's row is on %v after SelectionColor", bg)
 	}
 }

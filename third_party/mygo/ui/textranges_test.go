@@ -595,7 +595,10 @@ func TestTextRangeOneBox(t *testing.T) {
 			tt := NewTester(func() {
 				rangedInput(draft, false, func() []TextRange {
 					if !styled.Get() {
-						return nil
+						// The ranges but the boxes, so that the text
+						// differs by their padding alone: a weight
+						// changes advances in some fonts.
+						return slices.DeleteFunc(slices.Clone(c.ranges), func(r TextRange) bool { return r.PaddingX != 0 })
 					}
 					return c.ranges
 				}, style.Width(360), style.Height(60), style.Padding(10))

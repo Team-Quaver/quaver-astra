@@ -9,6 +9,7 @@ package gl
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"unsafe"
@@ -16,7 +17,12 @@ import (
 	"github.com/ebitengine/purego"
 )
 
-// The functions of libepoxy and GL this package calls.
+const (
+	glExtensions    = 0x1F03
+	glNumExtensions = 0x821D
+)
+
+// The functions of libepoxy (or libGLESv2 + libEGL) and GL this package calls.
 var (
 	loadOnce sync.Once
 	errLoad  error
@@ -24,9 +30,10 @@ var (
 	epoxyGLVersion    func() int32
 	epoxyIsDesktopGL  func() bool
 	epoxyHasExtension func(name string) bool
-	eglCurrentContext func() uintptr // eglGetCurrentContext, where libepoxy has EGL
+	eglCurrentContext func() uintptr // eglGetCurrentContext, from libepoxy or libEGL
 
 	glGetString             func(name uint32) uintptr
+	glGetStringi            func(name, index uint32) uintptr
 	glGetError              func() uint32
 	glGetIntegerv           func(name uint32, data *int32)
 	glCreateShader          func(typ uint32) uint32
@@ -90,34 +97,52 @@ var (
 
 func load() error {
 	loadOnce.Do(func() {
-		lib, err := purego.Dlopen("libepoxy.so.0", purego.RTLD_NOW|purego.RTLD_GLOBAL)
-		if err != nil {
-			errLoad = fmt.Errorf("gl: cannot load libepoxy: %w", err)
-			return
-		}
 		var missing []string
-		fn := func(f any, name string) {
-			sym, err := purego.Dlsym(lib, name)
-			if err != nil || sym == 0 {
+		library := "libepoxy"
+		epoxyLib, err := purego.Dlopen("libepoxy.so.0", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		var lookup func(name string) uintptr
+		var eglLib uintptr
+		if err == nil {
+			fn := func(f any, name string) {
+				sym, err := purego.Dlsym(epoxyLib, name)
+				if err != nil || sym == 0 {
+					missing = append(missing, name)
+					return
+				}
+				purego.RegisterFunc(f, sym)
+			}
+			fn(&epoxyGLVersion, "epoxy_gl_version")
+			fn(&epoxyIsDesktopGL, "epoxy_is_desktop_gl")
+			fn(&epoxyHasExtension, "epoxy_has_gl_extension")
+			// libepoxy exports a pointer for each GL function, to a stub that
+			// finds the function of the current context when first called.
+			lookup = func(name string) uintptr {
+				sym, err := purego.Dlsym(epoxyLib, "epoxy_"+name)
+				if err != nil || sym == 0 {
+					return 0
+				}
+				return **(**uintptr)(unsafe.Pointer(&sym))
+			}
+		} else {
+			var glesErr error
+			library = "libGLESv2"
+			if lookup, eglLib, glesErr = glesProcs(); glesErr != nil {
+				errLoad = fmt.Errorf("gl: cannot load OpenGL: %w; %w", err, glesErr)
+				return
+			}
+		}
+		gl := func(f any, name string) {
+			sym := lookup(name)
+			if sym == 0 {
 				missing = append(missing, name)
 				return
 			}
 			purego.RegisterFunc(f, sym)
 		}
-		// libepoxy exports a pointer for each GL function, to a stub that
-		// finds the function of the current context when first called.
-		gl := func(f any, name string) {
-			sym, err := purego.Dlsym(lib, "epoxy_"+name)
-			if err != nil || sym == 0 {
-				missing = append(missing, name)
-				return
-			}
-			purego.RegisterFunc(f, **(**uintptr)(unsafe.Pointer(&sym)))
-		}
-		fn(&epoxyGLVersion, "epoxy_gl_version")
-		fn(&epoxyIsDesktopGL, "epoxy_is_desktop_gl")
-		fn(&epoxyHasExtension, "epoxy_has_gl_extension")
 		gl(&glGetString, "glGetString")
+		if epoxyLib == 0 {
+			gl(&glGetStringi, "glGetStringi")
+		}
 		gl(&glGetError, "glGetError")
 		gl(&glGetIntegerv, "glGetIntegerv")
 		gl(&glCreateShader, "glCreateShader")
@@ -178,15 +203,47 @@ func load() error {
 		gl(&glDeleteFramebuffers, "glDeleteFramebuffers")
 		gl(&glBlitFramebuffer, "glBlitFramebuffer")
 		if len(missing) > 0 {
-			errLoad = fmt.Errorf("gl: libepoxy lacks %s", strings.Join(missing, ", "))
+			errLoad = fmt.Errorf("gl: %s lacks %s", library, strings.Join(missing, ", "))
 			return
 		}
-		direct(lib)
-		if sym, err := purego.Dlsym(lib, "epoxy_eglGetCurrentContext"); err == nil && sym != 0 {
-			purego.RegisterFunc(&eglCurrentContext, **(**uintptr)(unsafe.Pointer(&sym)))
+		if epoxyLib != 0 {
+			direct(epoxyLib)
+			if sym, err := purego.Dlsym(epoxyLib, "epoxy_eglGetCurrentContext"); err == nil && sym != 0 {
+				purego.RegisterFunc(&eglCurrentContext, **(**uintptr)(unsafe.Pointer(&sym)))
+			}
+		} else {
+			directSyms(lookup)
+			if sym, err := purego.Dlsym(eglLib, "eglGetCurrentContext"); err == nil && sym != 0 {
+				purego.RegisterFunc(&eglCurrentContext, sym)
+			}
 		}
 	})
 	return errLoad
+}
+
+// glesProcs loads libGLESv2 and libEGL and returns a function finding a GL
+// function in them, or 0: what systems without libepoxy have.
+func glesProcs() (func(name string) uintptr, uintptr, error) {
+	gles, err := purego.Dlopen("libGLESv2.so.2", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	if err != nil {
+		return nil, 0, fmt.Errorf("cannot load libGLESv2: %w", err)
+	}
+	egl, err := purego.Dlopen("libEGL.so.1", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	if err != nil {
+		return nil, 0, fmt.Errorf("cannot load libEGL: %w", err)
+	}
+	sym, err := purego.Dlsym(egl, "eglGetProcAddress")
+	if err != nil || sym == 0 {
+		return nil, 0, fmt.Errorf("EGL has no eglGetProcAddress: %w", err)
+	}
+	var getProcAddress func(name string) uintptr
+	purego.RegisterFunc(&getProcAddress, sym)
+	return func(name string) uintptr {
+		if sym, err := purego.Dlsym(gles, name); err == nil && sym != 0 {
+			return sym
+		}
+		return getProcAddress(name)
+	}, egl, nil
 }
 
 // direct calls the GL functions a frame calls for each batch with
@@ -248,6 +305,55 @@ func direct(lib uintptr) {
 	}
 }
 
+// directSyms is direct for functions resolved directly from libGLESv2/EGL.
+func directSyms(lookup func(name string) uintptr) {
+	b := func(v bool) uintptr {
+		if v {
+			return 1
+		}
+		return 0
+	}
+	if p := lookup("glVertexAttribPointer"); p != 0 {
+		glVertexAttribPointer = func(index uint32, size int32, typ uint32, normalized bool, stride int32, offset uintptr) {
+			purego.SyscallN(p, uintptr(index), uintptr(size), uintptr(typ), b(normalized), uintptr(stride), offset)
+		}
+	}
+	if p := lookup("glScissor"); p != 0 {
+		glScissor = func(x, y, w, h int32) { purego.SyscallN(p, uintptr(x), uintptr(y), uintptr(w), uintptr(h)) }
+	}
+	if p := lookup("glDrawArraysInstanced"); p != 0 {
+		glDrawArraysInstanced = func(mode uint32, first, count, instances int32) {
+			purego.SyscallN(p, uintptr(mode), uintptr(first), uintptr(count), uintptr(instances))
+		}
+	}
+	if p := lookup("glActiveTexture"); p != 0 {
+		glActiveTexture = func(unit uint32) { purego.SyscallN(p, uintptr(unit)) }
+	}
+	if p := lookup("glBindTexture"); p != 0 {
+		glBindTexture = func(target, texture uint32) { purego.SyscallN(p, uintptr(target), uintptr(texture)) }
+	}
+	if p := lookup("glUseProgram"); p != 0 {
+		glUseProgram = func(program uint32) { purego.SyscallN(p, uintptr(program)) }
+	}
+	if p := lookup("glBindBuffer"); p != 0 {
+		glBindBuffer = func(target, buffer uint32) { purego.SyscallN(p, uintptr(target), uintptr(buffer)) }
+	}
+	if p := lookup("glEnable"); p != 0 {
+		glEnable = func(c uint32) { purego.SyscallN(p, uintptr(c)) }
+	}
+	if p := lookup("glDisable"); p != 0 {
+		glDisable = func(c uint32) { purego.SyscallN(p, uintptr(c)) }
+	}
+	if p := lookup("glBlendFunc"); p != 0 {
+		glBlendFunc = func(src, dst uint32) { purego.SyscallN(p, uintptr(src), uintptr(dst)) }
+	}
+	if p := lookup("glBlendFuncSeparate"); p != 0 {
+		glBlendFuncSeparate = func(srcRGB, dstRGB, srcAlpha, dstAlpha uint32) {
+			purego.SyscallN(p, uintptr(srcRGB), uintptr(dstRGB), uintptr(srcAlpha), uintptr(dstAlpha))
+		}
+	}
+}
+
 // currentContext returns EGL's current context, which the renderer was
 // made in.
 func currentContext() uintptr {
@@ -271,12 +377,48 @@ func goString(p uintptr) string {
 	}
 }
 
+// parseGLVersion returns the version that s, a GL_VERSION string, starts
+// with, and whether it is of OpenGL ES; 0.0 when s has none.
+func parseGLVersion(s string) (major, minor int, es bool) {
+	s, es = strings.CutPrefix(s, "OpenGL ES")
+	// OpenGL ES 1 names its profile: "OpenGL ES-CM 1.1".
+	s = strings.TrimLeft(s, "-CML ")
+	if _, err := fmt.Sscanf(s, "%d.%d", &major, &minor); err != nil {
+		return 0, 0, es
+	}
+	return major, minor, es
+}
+
+// listsExtension reports whether list, extension names separated by spaces,
+// has name.
+func listsExtension(list, name string) bool {
+	return slices.Contains(strings.Fields(list), name)
+}
+
 // contextVersion returns the version of the current context, major × 10 +
 // minor, and whether it is OpenGL ES.
-func contextVersion() (version int32, es bool) { return epoxyGLVersion(), !epoxyIsDesktopGL() }
+func contextVersion() (version int32, es bool) {
+	if epoxyGLVersion != nil {
+		return epoxyGLVersion(), !epoxyIsDesktopGL()
+	}
+	major, minor, es := parseGLVersion(versionString())
+	return int32(major*10 + minor), es
+}
 
 // hasExtension reports whether the current context has an extension.
-func hasExtension(name string) bool { return epoxyHasExtension(name) }
+func hasExtension(name string) bool {
+	if epoxyHasExtension != nil {
+		return epoxyHasExtension(name)
+	}
+	var n int32
+	glGetIntegerv(glNumExtensions, &n)
+	for i := range n {
+		if goString(glGetStringi(glExtensions, uint32(i))) == name {
+			return true
+		}
+	}
+	return n <= 0 && listsExtension(goString(glGetString(glExtensions)), name)
+}
 
 // hasContext reports whether a context is current, which GDK may think one
 // is when OpenGL does not: libepoxy aborts the first call of most GL

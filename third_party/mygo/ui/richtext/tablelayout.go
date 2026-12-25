@@ -4,9 +4,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 	"unsafe"
 
+	"github.com/egoist/mygo/internal/rope"
 	"github.com/egoist/mygo/internal/text"
 	"github.com/egoist/mygo/ui"
 )
@@ -43,19 +43,38 @@ type tableSpan struct {
 	gen    uint32
 	a, z   int
 	widths []float32
-	key    string
+	// columns is the first row's style's, for the whole table, as Markdown
+	// writes it: rows joined to it from another table hold that one's.
+	columns string
+	key     string
 }
 
 // tableOf returns the first and last rows of the table holding row p.
 func tableOf(t Text, p int) (int, int) {
 	s := t.seq()
-	n := t.ParagraphCount()
+	st := seqAt(s, p).style
 	a, z := p, p
-	for a > 0 && sameTable(seqAt(s, a-1).style, seqAt(s, a).style) {
-		a--
+	if p > 0 {
+		prev := st
+		seqEachBack(s, p-1, func(i int, rp *richPara) bool {
+			if !sameTable(rp.style, prev) {
+				return false
+			}
+			a = i
+			prev = rp.style
+			return true
+		})
 	}
-	for z+1 < n && sameTable(seqAt(s, z).style, seqAt(s, z+1).style) {
-		z++
+	if p+1 < t.ParagraphCount() {
+		prev := st
+		seqEach(s, p+1, func(i int, rp *richPara) bool {
+			if !sameTable(prev, rp.style) {
+				return false
+			}
+			z = i
+			prev = rp.style
+			return true
+		})
 	}
 	return a, z
 }
@@ -76,13 +95,16 @@ func tableSig(t Text, a, z int) uint64 {
 			mix(uint64(c))
 		}
 		mix(uint64(p.style.Row))
+		mix(uint64(p.style.List))
+		mix(uint64(p.style.Indent))
+		mix(uint64(p.style.quoteDepth()))
 		return i < min(z, a+measuredRows-1)
 	})
 	return h
 }
 
-// tableKey returns the widths of the columns of row p's table, encoded, at
-// the width the editor lays out at.
+// tableKey returns the widths and alignments of the columns of row p's
+// table, encoded, at the width the editor lays out at.
 func (ed *editor) tableKey(t Text, p int) string {
 	ts := ed.tableWidths(t, p, ed.width)
 	if ts == nil {
@@ -131,7 +153,7 @@ func (ed *editor) tableWidths(t Text, p int, width float32) *tableSpan {
 		}
 	}
 	if found == nil {
-		found = ed.workColumns(t, p, a, z, width)
+		found = ed.workColumns(t, a, z, width)
 		found.first, found.sig = first, sig
 		// The table's columns as they were go.
 		kept := ed.tables[:0]
@@ -161,19 +183,22 @@ type tableRows struct {
 	ts   *tableSpan
 }
 
-// workColumns works out the columns of the table of rows a to z, of row p.
-func (ed *editor) workColumns(t Text, p, a, z int, width float32) *tableSpan {
+// workColumns works out the columns of the table of rows a to z.
+func (ed *editor) workColumns(t Text, a, z int, width float32) *tableSpan {
 	lk := &ed.look
 	var want []float32
-	for q := a; q <= min(z, a+measuredRows-1); q++ {
-		for k, w := range ed.naturalWidths(t, q) {
+	limit := min(z, a+measuredRows-1)
+	seqEach(t.seq(), a, func(q int, para *richPara) bool {
+		for k, w := range ed.naturalWidthsPara(t, q, para) {
 			if k >= len(want) {
 				want = append(want, 0)
 			}
 			want[k] = max(want[k], w)
 		}
-	}
-	n := max(len(want), len(seqAt(t.seq(), p).style.Columns), 1)
+		return q < limit
+	})
+	columns := seqAt(t.seq(), a).style.Columns
+	n := max(len(want), len(columns), 1)
 	for len(want) < n {
 		want = append(want, 0)
 	}
@@ -183,10 +208,18 @@ func (ed *editor) workColumns(t Text, p, a, z int, width float32) *tableSpan {
 		want[k] = max(want[k]+2*padX, lk.size*minColumnWidth)
 		sum += want[k]
 	}
-	avail := max(width-1, 1)
+	// The rows are laid out within their indentation, their list's marker
+	// and their quotations' bars, as the text of other paragraphs is.
+	left, right := lk.insets(seqAt(t.seq(), a).style)
+	avail := max(width-left-right-1, 1)
 	out := make([]float32, n)
 	if sum <= avail {
 		copy(out, want)
+		if lk.TableFill {
+			for k := range out {
+				out[k] += (avail - sum) * want[k] / sum
+			}
+		}
 	} else {
 		fixed := make([]bool, n)
 		left, free := avail, n
@@ -213,13 +246,27 @@ func (ed *editor) workColumns(t Text, p, a, z int, width float32) *tableSpan {
 		key.WriteString(strconv.FormatFloat(float64(w), 'f', 2, 32))
 		key.WriteByte(' ')
 	}
-	return &tableSpan{width: width, gen: ed.lookGen, widths: out, key: key.String()}
+	key.WriteString(columns)
+	return &tableSpan{width: width, gen: ed.lookGen, widths: out, columns: columns, key: key.String()}
 }
 
-// naturalWidths returns the width of each of row q's cells on one line,
+// hasStyledSpans reports whether any span overrides the base text.Style or
+// carries object/box metrics. Plain default spans behave identically to empty
+// Params.Spans while avoiding EncodeSpans/DecodeSpans overhead.
+func hasStyledSpans(spans []text.Span) bool {
+	for i := range spans {
+		sp := spans[i]
+		sp.End = 0
+		if sp != (text.Span{}) {
+			return true
+		}
+	}
+	return false
+}
+
+// naturalWidthsPara returns the width of each of row q's cells on one line,
 // its widest line where it breaks, kept until the row's runs change.
-func (ed *editor) naturalWidths(t Text, q int) []float32 {
-	para := seqAt(t.seq(), q)
+func (ed *editor) naturalWidthsPara(t Text, q int, para *richPara) []float32 {
 	runs, nruns := fingerprint(para)
 	if c, ok := ed.natural[para.id]; ok && c.runs == runs && c.nruns == nruns && c.style == para.style && c.gen == ed.lookGen {
 		return c.widths
@@ -229,32 +276,36 @@ func (ed *editor) naturalWidths(t Text, q int) []float32 {
 	var ws []float32
 	cell := func(s string, spans []text.Span) {
 		p := text.Params{Text: strings.ReplaceAll(s, string(CellLineBreak), "\n"), Style: ts}
-		if len(spans) > 0 {
+		if hasStyledSpans(spans) {
 			p.Spans = text.EncodeSpans(spans)
 		}
 		ws = append(ws, ed.ts.Layout(p).Width)
 	}
 	line := lineOf(t, q)
+	oneByte := len(line) == para.n
 	var b strings.Builder
 	var spans []text.Span
 	end := 0
 	off, at := 0, 0
-	for _, r := range para.runs {
+	for r := range eachRun(para.runs) {
 		if at >= para.n {
 			break
 		}
 		n := min(r.n, para.n-at)
-		e := off
-		for i := 0; i < n && e < len(line); i++ {
-			_, size := utf8.DecodeRuneInString(line[e:])
-			e += size
+		var e int
+		if at+n >= para.n {
+			e = len(line)
+		} else if oneByte {
+			e = min(off+n, len(line))
+		} else {
+			e = advanceRunes(line, off, n)
 		}
 		_, sp := lk.runLookOf(r.a, para.style)
 		for rest := line[off:e]; ; {
 			part, after, cut := strings.Cut(rest, string(CellSeparator))
 			if part != "" {
 				b.WriteString(part)
-				end += utf8.RuneCountInString(part)
+				end += rope.CountRunes(part)
 				sp.End = end
 				spans = append(spans, sp)
 			}
@@ -279,7 +330,7 @@ func (ed *editor) naturalWidths(t Text, q int) []float32 {
 // naturalCells are a row's cells' widths on one line, for the runs and
 // style they were measured for.
 type naturalCells struct {
-	runs   *attrRun
+	runs   *seq[attrRun]
 	nruns  int
 	style  ParagraphStyle
 	gen    uint32
@@ -291,11 +342,26 @@ type naturalCells struct {
 func (ed *editor) layRow(p int, s string, spans []text.Span, ts text.Style, st ParagraphStyle, width float32) *rowText {
 	lk := &ed.look
 	var widths []float32
+	columns := st.Columns
 	if tw := ed.tableWidths(ed.text, p, ed.width); tw != nil {
-		widths = tw.widths
+		widths, columns = tw.widths, tw.columns
 	}
-	runes := []rune(s)
-	cells := rowCells(runes)
+	type cellRange struct{ b0, b1, r0, r1 int }
+	var cellsBuf [8]cellRange
+	cells := cellsBuf[:0]
+	b0, r0 := 0, 0
+	for rest := s; ; {
+		part, after, cut := strings.Cut(rest, string(CellSeparator))
+		b1 := b0 + len(part)
+		r1 := r0 + rope.CountRunes(part)
+		cells = append(cells, cellRange{b0: b0, b1: b1, r0: r0, r1: r1})
+		if !cut {
+			break
+		}
+		b0 = b1 + 1
+		r0 = r1 + 1
+		rest = after
+	}
 	if len(widths) == 0 {
 		n := rowColumns(st, len(cells))
 		widths = make([]float32, n)
@@ -305,38 +371,50 @@ func (ed *editor) layRow(p int, s string, spans []text.Span, ts text.Style, st P
 	}
 	n := len(widths)
 	padX, padY := lk.cellPadding()
-	t := &rowText{edges: []float32{0}}
-	for _, w := range widths {
-		t.edges = append(t.edges, t.edges[len(t.edges)-1]+w)
+	edges := make([]float32, n+1)
+	for i, w := range widths {
+		edges[i+1] = edges[i] + w
 	}
-	t.w = t.edges[n]
+	t := &rowText{
+		edges: edges,
+		w:     edges[n],
+		cells: make([]rowCell, 0, len(cells)),
+	}
+	styled := hasStyledSpans(spans)
+	var csBuf [8]text.Span
 	var tallest float32
 	for k, c := range cells {
 		colW := widths[min(k, n-1)]
-		var cs []text.Span
-		for _, sp := range spans {
-			if sp.End <= c[0] {
-				continue
-			}
-			x := sp
-			x.End = min(sp.End, c[1]) - c[0]
-			if x.End > 0 {
-				cs = append(cs, x)
-			}
-			if sp.End >= c[1] {
-				break
-			}
+		params := text.Params{
+			Text:       strings.ReplaceAll(s[c.b0:c.b1], string(CellLineBreak), "\n"),
+			Style:      ts,
+			Width:      max(colW-2*padX, 1),
+			KeepSpaces: true,
 		}
-		params := text.Params{Text: strings.ReplaceAll(string(runes[c[0]:c[1]]), string(CellLineBreak), "\n"),
-			Style: ts, Width: max(colW-2*padX, 1), KeepSpaces: true}
-		switch columnAlign(st.Columns, k) {
+		switch columnAlign(columns, k) {
 		case AlignCenter:
 			params.Align = text.Center
 		case AlignEnd:
 			params.Align = text.End
 		}
-		if len(cs) > 0 {
-			params.Spans = text.EncodeSpans(cs)
+		if styled {
+			cs := csBuf[:0]
+			for _, sp := range spans {
+				if sp.End <= c.r0 {
+					continue
+				}
+				x := sp
+				x.End = min(sp.End, c.r1) - c.r0
+				if x.End > 0 {
+					cs = append(cs, x)
+				}
+				if sp.End >= c.r1 {
+					break
+				}
+			}
+			if hasStyledSpans(cs) {
+				params.Spans = text.EncodeSpans(cs)
+			}
 		}
 		l := ed.ts.Layout(params)
 		h := l.Height
@@ -345,23 +423,10 @@ func (ed *editor) layRow(p int, s string, spans []text.Span, ts text.Style, st P
 		}
 		tallest = max(tallest, h)
 		x := t.edges[min(k, n-1)] + padX
-		t.cells = append(t.cells, rowCell{l: l, x: x, y: padY, r0: c[0], r1: c[1]})
+		t.cells = append(t.cells, rowCell{l: l, x: x, y: padY, r0: c.r0, r1: c.r1})
 	}
 	t.h = tallest + 2*padY
 	return t
-}
-
-// rowCells returns where each cell of a row's runes starts and ends.
-func rowCells(runes []rune) [][2]int {
-	var out [][2]int
-	start := 0
-	for i, r := range runes {
-		if r == CellSeparator {
-			out = append(out, [2]int{start, i})
-			start = i + 1
-		}
-	}
-	return append(out, [2]int{start, len(runes)})
 }
 
 // paintRow paints a row's grid behind its text: the header's fill, its

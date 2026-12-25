@@ -142,3 +142,149 @@ func TestDirectionRouterSlides(t *testing.T) {
 		t.Errorf("the page comes from the right: %v", x)
 	}
 }
+
+// TestDirectionDynamicChildOverride checks that a Dynamic reading
+// Context.Direction does not re-run when an element inside it is given
+// Element.Direction (same or opposite), whether as made or later, while
+// it still follows changes to the window's or an ancestor's direction.
+func TestDirectionDynamicChildOverride(t *testing.T) {
+	runs := 0
+	var seen Direction
+	var outer, child Element
+	tt := NewTester(func() {
+		outer = Column().Style(style.Width(300))
+		outer.Children(func() {
+			Dynamic(func() {
+				runs++
+				if runs > 20 {
+					return
+				}
+				seen = Current().Direction()
+				Row().Direction(LeftToRight).Style(style.Width(200)).Children(func() {
+					Box().Label("ltr-a").Style(style.Width(40), style.Height(10))
+				})
+				child = Row().Direction(RightToLeft).Style(style.Width(200)).Children(func() {
+					Box().Label("rtl-a").Style(style.Width(40), style.Height(10))
+				})
+			})
+		})
+	}, 400, 300)
+	tt.Frame()
+	if runs != 1 || seen != LeftToRight {
+		t.Fatalf("initial: runs=%d seen=%v, want 1 ltr", runs, seen)
+	}
+
+	// Changing a child's direction does not remake the enclosing Dynamic.
+	child.Direction(LeftToRight)
+	tt.Frame()
+	if runs != 1 {
+		t.Fatalf("after child.Direction: runs=%d, want 1", runs)
+	}
+
+	// Changing the window's direction runs the Dynamic once per change.
+	tt.SetDirection(RightToLeft)
+	if runs != 2 || seen != RightToLeft {
+		t.Fatalf("after window rtl: runs=%d seen=%v, want 2 rtl", runs, seen)
+	}
+	tt.SetDirection(LeftToRight)
+	if runs != 3 || seen != LeftToRight {
+		t.Fatalf("after window ltr: runs=%d seen=%v, want 3 ltr", runs, seen)
+	}
+
+	// Changing an ancestor's direction runs the Dynamic inside it.
+	outer.Direction(RightToLeft)
+	tt.Frame()
+	if runs != 4 || seen != RightToLeft {
+		t.Fatalf("after outer.Direction(rtl): runs=%d seen=%v, want 4 rtl", runs, seen)
+	}
+	// Once outer has its own direction, window direction changes do not
+	// affect the Dynamic inside it.
+	tt.SetDirection(RightToLeft)
+	tt.SetDirection(LeftToRight)
+	if runs != 4 || seen != RightToLeft {
+		t.Fatalf("window toggle under overridden outer: runs=%d seen=%v, want 4 rtl", runs, seen)
+	}
+	outer.Direction(LeftToRight)
+	tt.Frame()
+	if runs != 5 || seen != LeftToRight {
+		t.Fatalf("after outer.Direction(ltr): runs=%d seen=%v, want 5 ltr", runs, seen)
+	}
+}
+
+// TestDirectionReparentDynamic checks that reparenting an element holding
+// a Dynamic reading Context.Direction into a subtree of another direction
+// updates the Dynamic.
+func TestDirectionReparentDynamic(t *testing.T) {
+	runs := 0
+	var seen Direction
+	var holder, rtl Element
+	tt := NewTester(func() {
+		Column().Children(func() {
+			holder = Box().Children(func() {
+				Dynamic(func() {
+					runs++
+					seen = Current().Direction()
+					Text(seen.String()).Label("dir")
+				})
+			})
+			rtl = Column().Direction(RightToLeft)
+		})
+	}, 300, 200)
+	if runs != 1 || seen != LeftToRight {
+		t.Fatalf("initial: runs=%d seen=%v, want 1 ltr", runs, seen)
+	}
+	if !holder.ReparentTo(rtl) {
+		t.Fatal("reparent failed")
+	}
+	tt.Frame()
+	if runs != 2 || seen != RightToLeft {
+		t.Fatalf("after reparent to rtl: runs=%d seen=%v, want 2 rtl", runs, seen)
+	}
+}
+
+// TestDirectionRangeCalendarAncestor checks that a RangeCalendar inside an
+// element whose Direction changes updates its band's rounded ends, and
+// that a late Direction on a child inside a Dynamic does not remake the
+// enclosing Dynamic.
+func TestDirectionRangeCalendarAncestor(t *testing.T) {
+	start := time.Date(2026, 6, 10, 0, 0, 0, 0, time.Local)
+	end := time.Date(2026, 6, 12, 0, 0, 0, 0, time.Local)
+	rng := NewSignal(DateRange{Start: start, End: end})
+	runs := 0
+	var host Element
+	tt := NewTester(func() {
+		Dynamic(func() {
+			runs++
+			if runs > 20 {
+				return
+			}
+			_ = Current().Direction()
+			host = Box().Children(func() {
+				RangeCalendar(rng)
+			})
+		})
+	}, 400, 400)
+	if runs != 1 {
+		t.Fatalf("initial: runs=%d, want 1", runs)
+	}
+	cellRadius := func(label string) [4]float32 {
+		id := tt.find(label)
+		if id == 0 {
+			t.Fatalf("no cell %q", label)
+		}
+		return tt.e.style(id).Corners.Radii()
+	}
+	rStartLTR := cellRadius("June 10, 2026")
+	if rStartLTR[0] == 0 || rStartLTR[1] != 0 {
+		t.Fatalf("ltr start cell radius = %v, want left corners rounded", rStartLTR)
+	}
+	host.Direction(RightToLeft)
+	tt.Frame()
+	if runs != 1 {
+		t.Fatalf("after host.Direction(rtl): runs=%d, want 1", runs)
+	}
+	rStartRTL := cellRadius("June 10, 2026")
+	if rStartRTL[0] != 0 || rStartRTL[1] == 0 {
+		t.Fatalf("rtl start cell radius = %v, want right corners rounded", rStartRTL)
+	}
+}

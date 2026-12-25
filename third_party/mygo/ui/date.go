@@ -244,8 +244,7 @@ func firstOf(m int64) time.Time {
 func (v *calView) monthsAway(delta int) time.Time {
 	cur := v.cursor.Peek()
 	last := time.Date(cur.Year(), cur.Month()+time.Month(delta)+1, 0, 0, 0, 0, 0, time.UTC)
-	return time.Date(last.Year(), last.Month(), min(cur.Day(), last.Day()),
-		cur.Hour(), cur.Minute(), cur.Second(), cur.Nanosecond(), cur.Location())
+	return withDay(cur, last.AddDate(0, 0, min(cur.Day()-last.Day(), 0)))
 }
 
 // title returns month i's title, as "January 2026".
@@ -297,28 +296,29 @@ func (v *calView) keys(grid Element, move, choose func(time.Time), escape func()
 			}
 			return true
 		}
-		if k.Mods != 0 {
+		if k.Mods != 0 || e.clicksInside(grid.id, k) {
 			return false
 		}
 		cur := v.cursor.Peek()
+		days := func(n int64) { move(withDay(cur, dayOf(dayNumber(cur)+n))) }
 		// Right to left, the days run from the right.
 		switch e.lineKey(grid.id, k.Key) {
 		case KeyLeft:
-			move(cur.AddDate(0, 0, -1))
+			days(-1)
 		case KeyRight:
-			move(cur.AddDate(0, 0, 1))
+			days(1)
 		case KeyUp:
-			move(cur.AddDate(0, 0, -7))
+			days(-7)
 		case KeyDown:
-			move(cur.AddDate(0, 0, 7))
+			days(7)
 		case KeyPageUp:
 			move(v.monthsAway(-1))
 		case KeyPageDown:
 			move(v.monthsAway(1))
 		case KeyHome:
-			move(time.Date(cur.Year(), cur.Month(), 1, cur.Hour(), cur.Minute(), cur.Second(), cur.Nanosecond(), cur.Location()))
+			move(withDay(cur, firstOf(monthOf(cur))))
 		case KeyEnd:
-			move(time.Date(cur.Year(), cur.Month()+1, 0, cur.Hour(), cur.Minute(), cur.Second(), cur.Nanosecond(), cur.Location()))
+			move(withDay(cur, firstOf(monthOf(cur)+1).AddDate(0, 0, -1)))
 		case KeyEnter, KeySpace:
 			choose(cur)
 		case KeyEscape:

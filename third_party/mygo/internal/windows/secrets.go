@@ -83,6 +83,14 @@ func (secrets) SetSecret(service, account string, secret []byte, options platfor
 		c.CredentialBlob = &secret[0]
 	}
 	if r, _, err := procCredWriteW.Call(uintptr(unsafe.Pointer(&c)), 0); r == 0 {
+		// Fall back to local-machine persistence when domain/roaming policy
+		// rejects CRED_PERSIST_ENTERPRISE.
+		if c.Persist == credPersistEnterprise {
+			c.Persist = credPersistLocal
+			if r2, _, _ := procCredWriteW.Call(uintptr(unsafe.Pointer(&c)), 0); r2 != 0 {
+				return nil
+			}
+		}
 		return credErr("write", err)
 	}
 	return nil

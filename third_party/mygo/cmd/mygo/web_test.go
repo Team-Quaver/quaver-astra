@@ -21,7 +21,7 @@ import (
 func TestWebPage(t *testing.T) {
 	c := &Config{Name: `The "Demo" <App>`}
 	page := webPage(c, "demo.0123abcd.wasm", "icon.png", false, "")
-	for _, want := range []string{`<title>The &#34;Demo&#34; &lt;App&gt;</title>`, `fetch("demo.0123abcd.wasm")`, `src="wasm_exec.js"`, `rel="icon" href="icon.png"`, `class="spinner"`} {
+	for _, want := range []string{`<title>The &#34;Demo&#34; &lt;App&gt;</title>`, `fetch("demo.0123abcd.wasm")`, `src="wasm_exec.js"`, `rel="icon" href="icon.png"`, `id="mygo-loading" class="spinner"`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the page lacks %s:\n%s", want, page)
 		}

@@ -22,6 +22,14 @@ type elemNode struct {
 	el    ui.Element
 	owner *reactive.Owner
 	pass  int
+	// box is where place last put it.
+	box ui.Rect
+}
+
+// place puts the element at (x, y) in what holds it, w×h.
+func (n *elemNode) place(x, y, w, h float32) {
+	n.box = ui.Rect{X: x, Y: y, W: w, H: h}
+	n.el.Place(x, y, w, h)
 }
 
 // newElemNode makes an element with mk in an owner of its own under

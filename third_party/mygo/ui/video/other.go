@@ -2,6 +2,6 @@
 
 package video
 
-import "github.com/egoist/mygo/internal/media"
+import "github.com/egoist/mygo/ui"
 
-func newEngine(source) (media.Engine, error) { return nil, ErrUnsupported }
+func newEngine(source) (ui.VideoEngine, error) { return nil, ErrUnsupported }

@@ -2,7 +2,6 @@ package richtext
 
 import (
 	"iter"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"unicode/utf8"
@@ -239,7 +238,8 @@ type ParagraphStyle struct {
 	// CodeInfo is a block of code's info string, its language first: go
 	// in Markdown's ```go, which Markdown writes after the opening fence
 	// and HTML as the class language-go of its code. Paragraphs of code
-	// next to each other with the same CodeInfo are one block.
+	// next to each other with the same CodeInfo, at the same depth of
+	// quotation and indentation, are one block.
 	CodeInfo string `json:"codeInfo,omitempty"`
 	// Row makes the paragraph a row of a table, its cells apart by tabs
 	// (U+0009), a cell's lines by line separators (U+2028): a HeaderRow
@@ -292,7 +292,10 @@ type richPara struct {
 	id    uint64
 	style ParagraphStyle
 	n     int // runes, without the end
-	runs  []attrRun
+	// runs are in a sequence weighed by their runes, so that an edit in a
+	// paragraph of many runs, or finding the run of a rune, costs the path
+	// to it rather than all of them.
+	runs *seq[attrRun]
 }
 
 type attrRun struct {
@@ -300,22 +303,49 @@ type attrRun struct {
 	a Attributes
 }
 
+// weight is the run's runes, by which a paragraph's runs are found.
+func (r *attrRun) weight() int { return r.n }
+
 // paraIDs numbers the paragraphs of every text, so that a paragraph keeps
 // its identity as the text changes around it, for layouts and, one day,
 // collaboration.
 var paraIDs atomic.Uint64
 
 func newPara(style ParagraphStyle, runs []attrRun) richPara {
-	p := richPara{id: paraIDs.Add(1), style: style.normalized(), runs: runs}
-	for _, r := range runs {
-		p.n += r.n
+	r := seqBuild(runs)
+	return richPara{id: paraIDs.Add(1), style: style.normalized(), n: seqWeight(r) - 1, runs: r}
+}
+
+// runLeafSlab allocates single-leaf seq[attrRun] nodes from bounded slabs so
+// multi-paragraph builds avoid one heap allocation per paragraph while keeping
+// each slab small.
+type runLeafSlab struct {
+	nodes []seq[attrRun]
+}
+
+func (s *runLeafSlab) make(runs []attrRun, weight, rem int) *seq[attrRun] {
+	if len(runs) == 0 {
+		return nil
 	}
-	p.n--
-	return p
+	if len(runs) > seqChunk {
+		return seqBuild(runs)
+	}
+	if len(s.nodes) == cap(s.nodes) {
+		var next int
+		if rem > 0 {
+			next = min(rem, 128)
+		} else {
+			next = min(max(cap(s.nodes)*2, 16), 128)
+		}
+		s.nodes = make([]seq[attrRun], 0, next)
+	}
+	runs = runs[:len(runs):len(runs)]
+	s.nodes = append(s.nodes, seq[attrRun]{items: runs, n: len(runs), height: 1, w: weight})
+	return &s.nodes[len(s.nodes)-1]
 }
 
 // emptyParas is the paragraph of the empty text.
-var emptyParas = seqLeaf([]richPara{{runs: []attrRun{{n: 1}}}})
+var emptyParas = seqLeaf([]richPara{{runs: seqLeaf([]attrRun{{n: 1}})}})
 
 func (t Text) seq() *seq[richPara] {
 	if t.paras == nil {
@@ -342,56 +372,157 @@ func TextOf(paragraphs ...Paragraph) Text {
 	}
 	// Build the rope's input once. A run's newlines are already
 	// in its text, but also need entries in the paragraph sequence.
-	n, size := len(paragraphs), len(paragraphs)-1
+	n, size, runHint := len(paragraphs), len(paragraphs)-1, 0
 	for i := range paragraphs {
-		for j := range paragraphs[i].Runs {
-			s := paragraphs[i].Runs[j].Text
-			size += len(s)
-			n += strings.Count(s, "\n")
+		runs := paragraphs[i].Runs
+		if len(runs) == 0 {
+			runHint++
+			continue
 		}
+		runHint += len(runs)
+		if last := runs[len(runs)-1].Attributes; last != last.extending() {
+			runHint++
+		}
+		for j := range runs {
+			s := runs[j].Text
+			size += len(s)
+			if nl := strings.Count(s, "\n"); nl > 0 {
+				n += nl
+				runHint += nl
+			}
+		}
+	}
+	single := len(paragraphs) == 1 && len(paragraphs[0].Runs) == 1
+	// Fast path for a single plain run (such as NewText): each paragraph has a
+	// single attrRun merging its text with its trailing newline.
+	if single && paragraphs[0].Runs[0].Attributes == (Attributes{}) {
+		s := paragraphs[0].Runs[0].Text
+		st := paragraphs[0].Style
+		if st != (ParagraphStyle{}) {
+			st = st.normalized()
+		}
+		paras := make([]richPara, 0, n)
+		baseID := paraIDs.Add(uint64(n)) - uint64(n)
+		slab := make([]attrRun, 0, min(n, slabRuns))
+		var runNodes runLeafSlab
+		for idx, rest := 0, s; ; idx++ {
+			line, after, more := strings.Cut(rest, "\n")
+			rn := rope.CountRunes(line)
+			if len(slab) == cap(slab) {
+				slab = make([]attrRun, 0, min(n-idx, slabRuns))
+			}
+			from := len(slab)
+			slab = append(slab, attrRun{n: rn + 1})
+			paras = append(paras, richPara{
+				id:    baseID + uint64(idx+1),
+				style: st,
+				n:     rn,
+				runs:  runNodes.make(slab[from:from+1:from+1], rn+1, n-idx),
+			})
+			if !more {
+				break
+			}
+			st.ID = ""
+			rest = after
+		}
+		return Text{text: rope.Build(s), paras: seqBuild(paras)}
 	}
 	var content strings.Builder
 	// A single run is already contiguous. The rope copies its leaves.
-	single := len(paragraphs) == 1 && len(paragraphs[0].Runs) == 1
 	if !single {
 		content.Grow(size)
 	}
+	hasNewlines := n > len(paragraphs)
 	paras := make([]richPara, 0, n)
-	// Reuse the scratch space for merging adjacent styles. Each paragraph
-	// owns just its finished runs, independent of the next paragraph.
-	var runs []attrRun
-	finish := func(style ParagraphStyle, last Attributes) {
-		runs = appendRun(runs, attrRun{1, last.extending()})
-		owned := runs
-		if n > 1 {
-			owned = slices.Clone(runs)
+	baseID := paraIDs.Add(uint64(n)) - uint64(n)
+	remRuns := runHint
+	slab := make([]attrRun, 0, min(remRuns, slabRuns))
+	var runNodes runLeafSlab
+	from := 0
+	appendToSlab := func(r attrRun) {
+		if r.n <= 0 {
+			return
 		}
-		paras = append(paras, newPara(style, owned))
-		runs = runs[:0]
+		if k := len(slab) - 1; k >= from && slab[k].a == r.a && r.a.Attachment == nil {
+			slab[k].n += r.n
+			return
+		}
+		if len(slab) == cap(slab) {
+			open := slab[from:]
+			grow := min(max(cap(slab)*2, 16), slabRuns)
+			if remRuns > 0 {
+				grow = min(remRuns+len(open), slabRuns)
+			}
+			fresh := make([]attrRun, 0, max(grow, 2*(len(open)+1)))
+			slab = append(fresh, open...)
+			from = 0
+		}
+		slab = append(slab, r)
+		if remRuns > 0 {
+			remRuns--
+		}
 	}
-	for i, p := range paragraphs {
+	finish := func(style ParagraphStyle, last Attributes, rn int) {
+		appendToSlab(attrRun{1, last.extending()})
+		runs := slab[from:len(slab):len(slab)]
+		from = len(slab)
+		if style != (ParagraphStyle{}) {
+			style = style.normalized()
+		}
+		paras = append(paras, richPara{
+			id:    baseID + uint64(len(paras)+1),
+			style: style,
+			n:     rn,
+			runs:  runNodes.make(runs, rn+1, n-len(paras)),
+		})
+	}
+	for i := range paragraphs {
+		p := &paragraphs[i]
 		if i != 0 {
 			content.WriteByte('\n')
 		}
 		var last Attributes
-		for _, r := range p.Runs {
+		rn := 0
+		st := p.Style
+		for j := range p.Runs {
+			r := &p.Runs[j]
 			last = r.Attributes
 			if !single {
 				content.WriteString(r.Text)
 			}
-			rest := r.Text
-			for {
-				part, after, more := strings.Cut(rest, "\n")
-				runs = appendRuns(runs, part, r.Attributes)
+			for rest := r.Text; ; {
+				part, after, more := rest, "", false
+				if hasNewlines {
+					part, after, more = strings.Cut(rest, "\n")
+				}
+				if part != "" {
+					if r.Attributes.Attachment == nil {
+						cnt := rope.CountRunes(part)
+						rn += cnt
+						appendToSlab(attrRun{cnt, r.Attributes})
+					} else {
+						plain := r.Attributes
+						plain.Attachment = nil
+						for _, ch := range part {
+							rn++
+							if ch == ObjectReplacement {
+								appendToSlab(attrRun{1, r.Attributes})
+							} else {
+								appendToSlab(attrRun{1, plain})
+							}
+						}
+					}
+				}
 				if !more {
 					break
 				}
-				finish(p.Style, r.Attributes)
+				finish(st, r.Attributes, rn)
+				rn = 0
 				rest = after
-				p.Style.ID = ""
+				st.ID = ""
 			}
 		}
-		finish(p.Style, last)
+		finish(st, last, rn)
 	}
 	body := content.String()
 	if single {
@@ -408,7 +539,7 @@ func appendRuns(runs []attrRun, s string, a Attributes) []attrRun {
 		return runs
 	}
 	if a.Attachment == nil {
-		return appendRun(runs, attrRun{utf8.RuneCountInString(s), a})
+		return appendRun(runs, attrRun{rope.CountRunes(s), a})
 	}
 	plain := a
 	plain.Attachment = nil
@@ -435,21 +566,98 @@ func appendRun(runs []attrRun, r attrRun) []attrRun {
 	return append(runs, r)
 }
 
-// cutRuns returns the runs from rune from up to rune to of runs, appended
-// to dst.
-func cutRuns(dst, runs []attrRun, from, to int) []attrRun {
-	at := 0
-	for _, r := range runs {
-		a, z := max(at, from), min(at+r.n, to)
-		if a < z {
-			dst = appendRun(dst, attrRun{z - a, r.a})
+// eachRun returns the runs of s, in order.
+func eachRun(s *seq[attrRun]) iter.Seq[*attrRun] {
+	return func(yield func(*attrRun) bool) {
+		if s != nil && s.left == nil {
+			// One leaf, as most paragraphs' runs are: its items alone.
+			for i := range s.items {
+				if !yield(&s.items[i]) {
+					return
+				}
+			}
+			return
 		}
-		at += r.n
-		if at >= to {
-			break
-		}
+		seqEach(s, 0, func(_ int, r *attrRun) bool { return yield(r) })
 	}
-	return dst
+}
+
+// splitRunsAt splits s at rune off into the runs before it and those from
+// it. A run off falls in is split into two new leaves, so that the texts
+// sharing the leaf it was in keep it.
+func splitRunsAt(s *seq[attrRun], off int) (left, right *seq[attrRun]) {
+	if off <= 0 {
+		return nil, s
+	}
+	if off >= seqWeight(s) {
+		return s, nil
+	}
+	i, at, r := seqLocate(s, off+1)
+	left, rest := seqSplit(s, i)
+	if n := off - at; n > 0 {
+		_, next := seqSplit(rest, 1)
+		return seqJoin(left, seqLeaf([]attrRun{{n, r.a}})), seqJoin(seqLeaf([]attrRun{{r.n - n, r.a}}), next)
+	}
+	return left, rest
+}
+
+// joinRuns returns the runs of a then b, the runs where they meet one
+// when they have the same attributes and no attachment, as appendRun
+// joins them.
+func joinRuns(a, b *seq[attrRun]) *seq[attrRun] {
+	if a == nil {
+		return b
+	}
+	if b == nil {
+		return a
+	}
+	last, first := runLast(a), runFirst(b)
+	if last.a != first.a || first.a.Attachment != nil {
+		return seqJoin(a, b)
+	}
+	head, _ := seqSplit(a, seqLen(a)-1)
+	_, tail := seqSplit(b, 1)
+	return seqJoin(seqJoin(head, seqLeaf([]attrRun{{last.n + first.n, last.a}})), tail)
+}
+
+// sliceRuns returns the runs of s from rune from up to rune to.
+func sliceRuns(s *seq[attrRun], from, to int) *seq[attrRun] {
+	from = max(from, 0)
+	if from >= to {
+		return nil
+	}
+	_, rest := splitRunsAt(s, from)
+	mid, _ := splitRunsAt(rest, to-from)
+	return mid
+}
+
+// runsEqual reports whether a and b hold the same runs, passing over the
+// parts they share.
+func runsEqual(a, b *seq[attrRun]) bool {
+	if a == b {
+		return true
+	}
+	n := seqLen(a)
+	if n != seqLen(b) || seqWeight(a) != seqWeight(b) {
+		return false
+	}
+	return seqSharedPrefix(a, b, n, func(x, y *attrRun) bool { return *x == *y }) == n
+}
+
+// runFirst and runLast return the first and the last run of s, which has
+// some.
+func runFirst(s *seq[attrRun]) attrRun {
+	for s.left != nil {
+		s = s.left
+	}
+	return s.items[0]
+}
+
+func runLast(s *seq[attrRun]) attrRun {
+	for s.left != nil {
+		s = s.right
+	}
+	return s.items[len(s.items)-1]
 }
 
 // Len returns the number of runes of the text, newlines included.
@@ -476,10 +684,11 @@ func (t Text) Equal(u Text) bool {
 		return false
 	}
 	equal := true
-	us := u.seq()
-	seqEach(t.seq(), 0, func(i int, p *richPara) bool {
-		q := seqAt(us, i)
-		equal = p.style == q.style && slices.Equal(p.runs, q.runs)
+	var cur seqCursor[richPara]
+	cur.init(u.seq(), 0)
+	seqEach(t.seq(), 0, func(_ int, p *richPara) bool {
+		q := cur.next()
+		equal = q != nil && p.style == q.style && runsEqual(p.runs, q.runs)
 		return equal
 	})
 	return equal
@@ -517,14 +726,11 @@ func (t Text) AttributesAt(i int) Attributes {
 // attributesAt returns the attributes of rune i of the paragraph, its end
 // for its length.
 func (p *richPara) attributesAt(i int) Attributes {
-	at := 0
-	for _, r := range p.runs {
-		at += r.n
-		if i < at {
-			return r.a
-		}
+	if i >= p.n {
+		return runLast(p.runs).a
 	}
-	return p.runs[len(p.runs)-1].a
+	_, _, r := seqLocate(p.runs, max(i, 0)+1)
+	return r.a
 }
 
 // ParagraphStyleAt returns the style of the paragraph holding rune i.
@@ -532,36 +738,146 @@ func (t Text) ParagraphStyleAt(i int) ParagraphStyle {
 	return seqAt(t.seq(), t.paraAt(i)).style
 }
 
+// advanceRunes advances byte offset off in s by up to count UTF-8 runes,
+// fast-stepping single-byte ASCII bytes.
+func advanceRunes(s string, off, count int) int {
+	n := len(s)
+	for count > 0 && off < n {
+		if s[off] < utf8.RuneSelf {
+			off++
+		} else {
+			_, size := utf8.DecodeRuneInString(s[off:])
+			off += size
+		}
+		count--
+	}
+	return off
+}
+
+// advanceRunesCount advances byte offset off in s by up to limit UTF-8 runes
+// and returns the new byte offset and how many runes were consumed.
+func advanceRunesCount(s string, off, limit int) (int, int) {
+	n := len(s)
+	done := 0
+	for done < limit && off < n {
+		if s[off] < utf8.RuneSelf {
+			off++
+		} else {
+			_, size := utf8.DecodeRuneInString(s[off:])
+			off += size
+		}
+		done++
+	}
+	return off, done
+}
+
+// paraContentRuns returns how many non-empty Runs paragraph p yields.
+func paraContentRuns(p *richPara) int {
+	if p.n <= 0 || p.runs == nil {
+		return 0
+	}
+	if p.runs.left == nil {
+		rc := len(p.runs.items)
+		if p.runs.items[rc-1].n == 1 {
+			return rc - 1
+		}
+		return rc
+	}
+	rc := p.runs.n
+	if runLast(p.runs).n == 1 {
+		return rc - 1
+	}
+	return rc
+}
+
+// appendParaRuns appends the Runs of paragraph p (whose text without trailing
+// newline is line) to dst and returns the extended slice.
+func appendParaRuns(dst []Run, p *richPara, line string) []Run {
+	if p.n <= 0 || len(line) == 0 || p.runs == nil {
+		return dst
+	}
+	rc := paraContentRuns(p)
+	if rc <= 0 {
+		return dst
+	}
+	if rc == 1 {
+		return append(dst, Run{Text: line, Attributes: runFirst(p.runs).a})
+	}
+	oneByte := len(line) == p.n
+	off := 0
+	if p.runs.left == nil {
+		items := p.runs.items
+		for k := range rc {
+			r := items[k]
+			var end int
+			switch {
+			case k == rc-1:
+				end = len(line)
+			case oneByte:
+				end = min(off+r.n, len(line))
+			default:
+				end = advanceRunes(line, off, r.n)
+			}
+			dst = append(dst, Run{Text: line[off:end], Attributes: r.a})
+			off = end
+			if off >= len(line) {
+				break
+			}
+		}
+		return dst
+	}
+	k := 0
+	seqEach(p.runs, 0, func(_ int, r *attrRun) bool {
+		if k >= rc || off >= len(line) {
+			return false
+		}
+		var end int
+		switch {
+		case k == rc-1:
+			end = len(line)
+		case oneByte:
+			end = min(off+r.n, len(line))
+		default:
+			end = advanceRunes(line, off, r.n)
+		}
+		dst = append(dst, Run{Text: line[off:end], Attributes: r.a})
+		off = end
+		k++
+		return k < rc && off < len(line)
+	})
+	return dst
+}
+
 // Paragraphs returns the paragraphs of the text, with the rune each starts
 // at.
 func (t Text) Paragraphs() iter.Seq2[int, Paragraph] {
 	return func(yield func(int, Paragraph) bool) {
+		total := t.ParagraphCount()
+		var cur seqCursor[richPara]
+		cur.init(t.seq(), 0)
 		start := 0
-		tx := rope.TextOf(t.text)
-		// Each line starts after the newline of the one before: the walk
-		// carries the byte it starts at on, rather than finding each line
-		// in the tree, which reads its chunk from the start every time.
-		lineAt := 0
-		seqEach(t.seq(), 0, func(_ int, p *richPara) bool {
-			lineEnd := rope.ByteAfterRunes(t.text, lineAt, p.n)
-			line := tx.Slice(lineAt, lineEnd)
-			lineAt = lineEnd + 1
-			par := Paragraph{Style: p.style}
-			if p.n > 0 {
-				par.Runs = make([]Run, 0, len(p.runs))
+		seenRuns := 0
+		var runSlab []Run
+		rope.TextOf(t.text).EachLine(0, total, func(idx int, _ int, line string) bool {
+			p := cur.next()
+			if p == nil {
+				return false
 			}
-			off := 0
-			for _, r := range p.runs {
-				if off >= len(line) {
-					break
+			par := Paragraph{Style: p.style}
+			if rc := paraContentRuns(p); rc > 0 {
+				if len(runSlab)+rc > cap(runSlab) {
+					next := rc
+					if cap(runSlab) > 0 && idx > 0 {
+						avg := max((seenRuns+idx-1)/idx, 1)
+						est := min(total-idx, 256) * min(max(avg, rc), 256)
+						next = min(cap(runSlab)*2, 256, est)
+					}
+					runSlab = make([]Run, 0, max(next, rc))
 				}
-				end := off
-				for k := 0; k < r.n && end < len(line); k++ {
-					_, size := utf8.DecodeRuneInString(line[end:])
-					end += size
-				}
-				par.Runs = append(par.Runs, Run{Text: line[off:end], Attributes: r.a})
-				off = end
+				from := len(runSlab)
+				runSlab = appendParaRuns(runSlab, p, line)
+				par.Runs = runSlab[from:len(runSlab):len(runSlab)]
+				seenRuns += len(par.Runs)
 			}
 			if !yield(start, par) {
 				return false
@@ -582,33 +898,89 @@ func (t Text) Runs(start, end int) iter.Seq2[int, Run] {
 		if start >= end {
 			return
 		}
-		tx := rope.TextOf(t.text)
 		pa := t.paraAt(start)
 		at := t.paraStart(pa)
-		// The byte rune at starts at: found in the tree for the first run,
-		// then carried on from one run to the next, each run's end read on
-		// from its start.
-		off := -1
-		seqEach(t.seq(), pa, func(_ int, p *richPara) bool {
-			for _, r := range p.runs {
-				if at+r.n <= start {
-					at += r.n
-					continue
+		var cur seqCursor[richPara]
+		cur.init(t.seq(), pa)
+		p := cur.next()
+		if p == nil {
+			return
+		}
+		// The run start is in found by its runes, in a paragraph of many:
+		// the path to it, not the runs before it.
+		from := 0
+		if at < start {
+			var before int
+			from, before, _ = seqLocate(p.runs, start-at+1)
+			at += before
+		}
+		var rcur seqCursor[attrRun]
+		rcur.init(p.runs, from)
+		r := rcur.next()
+		if r == nil {
+			return
+		}
+		a := max(at, start)
+		z := min(at+r.n, end)
+		need := z - a
+		attr := r.a
+
+		startByte := rope.ByteOfRune(t.text, start)
+		totalBytes := rope.Sum(t.text).Bytes
+		var carry string
+		var buf strings.Builder
+		rope.Chunks(t.text, startByte, totalBytes, func(chunk string) bool {
+			pos := 0
+			for pos < len(chunk) {
+				nextPos, got := advanceRunesCount(chunk, pos, need)
+				if got < need {
+					part := chunk[pos:]
+					if buf.Len() > 0 {
+						buf.WriteString(part)
+					} else if carry != "" {
+						buf.Grow(len(carry) + len(part))
+						buf.WriteString(carry)
+						buf.WriteString(part)
+						carry = ""
+					} else {
+						carry = part
+					}
+					need -= got
+					return true
 				}
-				a, z := max(at, start), min(at+r.n, end, n)
-				if off < 0 {
-					off = rope.ByteOfRune(t.text, a)
+				var text string
+				switch {
+				case buf.Len() > 0:
+					buf.WriteString(chunk[pos:nextPos])
+					text = buf.String()
+					buf.Reset()
+				case carry != "":
+					text = carry + chunk[pos:nextPos]
+					carry = ""
+				default:
+					text = chunk[pos:nextPos]
 				}
-				bz := rope.ByteAfterRunes(t.text, off, z-a)
-				if !yield(a, Run{Text: tx.Slice(off, bz), Attributes: r.a}) {
+				if !yield(a, Run{Text: text, Attributes: attr}) {
 					return false
 				}
-				// A run cut short by end or the end of the text is the last.
-				off = bz
+				pos = nextPos
 				at += r.n
 				if at >= end {
 					return false
 				}
+				r = rcur.next()
+				for r == nil {
+					p = cur.next()
+					if p == nil {
+						return false
+					}
+					rcur.init(p.runs, 0)
+					r = rcur.next()
+				}
+				a = at
+				z = min(at+r.n, end)
+				need = z - a
+				attr = r.a
 			}
 			return true
 		})
@@ -644,10 +1016,10 @@ func (t Text) Slice(start, end int) Text {
 			paras = append(paras, *p)
 			return !last
 		}
-		runs := cutRuns(nil, p.runs, from, to)
+		runs := sliceRuns(p.runs, from, to)
 		n := to - from - 1
 		if last {
-			runs = appendRun(runs, attrRun{1, p.runs[len(p.runs)-1].a})
+			runs = joinRuns(runs, seqLeaf([]attrRun{{1, runLast(p.runs).a}}))
 			n++
 		}
 		paras = append(paras, richPara{id: p.id, style: p.style, n: n, runs: runs})
@@ -689,14 +1061,13 @@ func (t Text) replaceFragment(start, end int, text *rope.Node, frag []richPara) 
 	sa, sz := t.paraStart(pa), t.paraStart(pz)
 	s := t.seq()
 	first, last := seqAt(s, pa), seqAt(s, pz)
-	head := cutRuns(nil, first.runs, 0, start-sa)
-	tail := cutRuns(nil, last.runs, end-sz, last.n+1)
+	head := sliceRuns(first.runs, 0, start-sa)
+	tail := sliceRuns(last.runs, end-sz, last.n+1)
 	headN, tailN := start-sa, last.n-(end-sz)
 
 	if len(frag) == 1 {
 		f := frag[0]
-		runs := cutRuns(head, f.runs, 0, f.n)
-		runs = cutRuns(runs, tail, 0, tailN+1)
+		runs := joinRuns(joinRuns(head, sliceRuns(f.runs, 0, f.n)), tail)
 		style := last.style
 		switch {
 		case headN > 0:
@@ -727,10 +1098,13 @@ func (t Text) replaceFragment(start, end int, text *rope.Node, frag []richPara) 
 		if moved {
 			firstID = paraIDs.Add(1)
 		}
-		frag[0] = richPara{id: firstID, style: style, n: headN + f.n, runs: cutRuns(head, f.runs, 0, f.n+1)}
-		for i := 1; i < len(frag)-1; i++ {
-			frag[i].id = paraIDs.Add(1)
-			frag[i].style.ID = ""
+		frag[0] = richPara{id: firstID, style: style, n: headN + f.n, runs: joinRuns(head, f.runs)}
+		if mid := len(frag) - 2; mid > 0 {
+			base := paraIDs.Add(uint64(mid)) - uint64(mid)
+			for i := 1; i < len(frag)-1; i++ {
+				frag[i].id = base + uint64(i)
+				frag[i].style.ID = ""
+			}
 		}
 		f = frag[len(frag)-1]
 		style, id := last.style, paraIDs.Add(1)
@@ -746,8 +1120,7 @@ func (t Text) replaceFragment(start, end int, text *rope.Node, frag []richPara) 
 			id = first.id
 			style.ID = first.style.ID
 		}
-		runs := cutRuns(nil, f.runs, 0, f.n)
-		runs = cutRuns(runs, tail, 0, tailN+1)
+		runs := joinRuns(sliceRuns(f.runs, 0, f.n), tail)
 		frag[len(frag)-1] = richPara{id: id, style: style, n: f.n + tailN, runs: runs}
 	}
 	left, rest := rope.Split(t.text, rope.ByteOfRune(t.text, start))
@@ -764,11 +1137,47 @@ func (t Text) replaceFragment(start, end int, text *rope.Node, frag []richPara) 
 // of the paragraph holding start.
 func (t Text) ReplaceString(start, end int, s string, a Attributes) Text {
 	style := t.ParagraphStyleAt(start)
-	frag := make([]richPara, 0, 1+strings.Count(s, "\n"))
+	n := 1 + strings.Count(s, "\n")
+	frag := make([]richPara, 0, n)
+	ext := a.extending()
+	if a.Attachment == nil {
+		same := a == ext
+		perPara := 2
+		if same {
+			perPara = 1
+		}
+		var slab []attrRun
+		var runNodes runLeafSlab
+		allocSlab := func(rem int) {
+			slab = make([]attrRun, 0, min(rem*perPara, slabRuns))
+		}
+		allocSlab(n)
+		for idx, rest := 0, s; ; idx++ {
+			line, after, more := strings.Cut(rest, "\n")
+			rn := rope.CountRunes(line)
+			if len(slab)+perPara > cap(slab) {
+				allocSlab(n - idx)
+			}
+			from := len(slab)
+			if rn == 0 {
+				slab = append(slab, attrRun{n: 1, a: ext})
+			} else if same {
+				slab = append(slab, attrRun{n: rn + 1, a: a})
+			} else {
+				slab = append(slab, attrRun{n: rn, a: a}, attrRun{n: 1, a: ext})
+			}
+			frag = append(frag, richPara{style: style, n: rn, runs: runNodes.make(slab[from:len(slab):len(slab)], rn+1, n-idx)})
+			if !more {
+				break
+			}
+			rest = after
+		}
+		return t.replaceFragment(start, end, rope.Build(s), frag)
+	}
 	for rest := s; ; {
 		line, after, more := strings.Cut(rest, "\n")
 		runs := appendRuns(nil, line, a)
-		frag = append(frag, richPara{style: style, n: utf8.RuneCountInString(line), runs: appendRun(runs, attrRun{1, a.extending()})})
+		frag = append(frag, richPara{style: style, n: rope.CountRunes(line), runs: seqBuild(appendRun(runs, attrRun{1, ext}))})
 		if !more {
 			break
 		}
@@ -813,18 +1222,24 @@ func (t Text) Format(start, end int, fn func(a *Attributes)) Text {
 			// To the end of the text: what typing gets there too.
 			to = p.n + 1
 		}
-		runs := cutRuns(nil, p.runs, 0, from)
-		mid := cutRuns(nil, p.runs, from, to)
-		for _, r := range mid {
+		left, rest := splitRunsAt(p.runs, from)
+		mid, right := splitRunsAt(rest, to-from)
+		var runs []attrRun
+		paraChanged := false
+		for r := range eachRun(mid) {
 			b := r.a
 			fn(&b)
 			b.Attachment = r.a.Attachment
-			changed = changed || b != r.a
+			paraChanged = paraChanged || b != r.a
 			runs = appendRun(runs, attrRun{r.n, b})
 		}
-		runs = cutRuns(runs, p.runs, to, p.n+1)
+		changed = changed || paraChanged
 		q := *p
-		q.runs = runs
+		if paraChanged {
+			// Only the runs formatted are new: those around them are
+			// the paragraph's.
+			q.runs = joinRuns(joinRuns(left, seqBuild(runs)), right)
+		}
 		out = append(out, q)
 		at += p.n + 1
 		return i < pz

@@ -107,7 +107,16 @@ func OwnedCanvasScene(color bool) *scene.Scene {
 	}
 	mask.Reset()
 	colors.Reset()
-	m, k = put(bars, block(37, 99, 235))
+	// The same renderer draws both scenes. Give their frame atlases
+	// different pixels at the same size and version.
+	fill := block(37, 99, 235)
+	if !color {
+		for i := range bars {
+			bars[i] = 255 - bars[i]
+		}
+		fill = block(22, 163, 74)
+	}
+	m, k = put(bars, fill)
 	s.Glyphs = glyphs(m, k, 52)
 	s.Canvases = []*scene.Image{c}
 	s.Ops = []scene.Op{

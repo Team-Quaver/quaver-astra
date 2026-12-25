@@ -137,7 +137,10 @@ func (w *Window) resizeFitNative() {
 // content's size to the content it shows now, before it shows: a hidden
 // window draws no frames, so the content changed since it hid lays out
 // now (surface.Conn.Fit), rather than in the frame that shows it, at the
-// size it had. Main thread only.
+// size it had. A size its content measured that it has yet to take, as
+// when it shows right after its first frame, it takes now too, and lays
+// out again at it: the platform shows the frame it last drew, stretched to
+// the window, until it draws another. Main thread only.
 func (w *Window) fitBeforeShow() {
 	c := w.conn
 	if c == nil || c.Fit == nil {
@@ -147,8 +150,13 @@ func (w *Window) fitBeforeShow() {
 		// Invalidate asked for a frame that has yet to be asked for.
 		w.contentChanged()
 	}
-	if c.Fit() {
+	if c.Fit() || w.fit.measured {
+		before := w.flyoutSize
 		w.resizeFitNative()
+		if w.flyoutSize != before {
+			w.contentChanged()
+			c.Fit()
+		}
 	}
 }
 

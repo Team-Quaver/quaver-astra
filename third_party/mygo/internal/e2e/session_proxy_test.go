@@ -21,6 +21,10 @@ import (
 )
 
 func TestSessionProxy(t *testing.T) {
+	// On Windows, a session with a proxy, whose browser is its own, takes
+	// no arguments from outside, which could lead around the proxy:
+	// takeEarlyInput's neither. Nothing here clicks a page.
+	t.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "")
 	// Use an RFC 2606 reserved subdomain (not .test, where Edge WebView2
 	// declines ALWAYS_ALLOW certificate overrides).
 	const host = "proxied.example.com"

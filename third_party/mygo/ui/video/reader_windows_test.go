@@ -4,6 +4,8 @@ package video
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -79,5 +81,37 @@ func TestDeviceLostHR(t *testing.T) {
 		if got := deviceLostHR(uintptr(hr)); got != want {
 			t.Errorf("deviceLostHR(%#x) = %v, want %v", hr, got, want)
 		}
+	}
+}
+
+func TestReaderRejectsUnsupportedH264Profile(t *testing.T) {
+	if mfReaderCurrentMediaTypeChanged != 0x20 {
+		t.Fatalf("mfReaderCurrentMediaTypeChanged = %#x, want 0x20", mfReaderCurrentMediaTypeChanged)
+	}
+	path := filepath.Join(t.TempDir(), "xavc_422_10bit.mp4")
+	if err := os.WriteFile(path, h26442210BitMP4, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, opts := range []ReaderOptions{{}, {Software: true}} {
+		r, err := NewReader(path, opts)
+		if err == nil {
+			r.Close()
+			t.Fatalf("NewReader(Software=%v) succeeded on H.264 High 4:2:2 10-bit, want errors.ErrUnsupported", opts.Software)
+		}
+		if !errors.Is(err, errors.ErrUnsupported) {
+			t.Fatalf("NewReader(Software=%v) err = %v, want errors.ErrUnsupported", opts.Software, err)
+		}
+	}
+	if p, err := Open(path); err == nil {
+		p.Close()
+		t.Fatal("Open succeeded on H.264 High 4:2:2 10-bit, want errors.ErrUnsupported")
+	} else if !errors.Is(err, errors.ErrUnsupported) {
+		t.Fatalf("Open err = %v, want errors.ErrUnsupported", err)
+	}
+	if p, err := OpenData(h26442210BitMP4); err == nil {
+		p.Close()
+		t.Fatal("OpenData succeeded on H.264 High 4:2:2 10-bit, want errors.ErrUnsupported")
+	} else if !errors.Is(err, errors.ErrUnsupported) {
+		t.Fatalf("OpenData err = %v, want errors.ErrUnsupported", err)
 	}
 }

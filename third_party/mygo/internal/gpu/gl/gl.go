@@ -130,7 +130,7 @@ type Renderer struct {
 	// shader (OpenGL 3.3, or GLES with EXT_blend_func_extended).
 	dual bool
 	// software tells that the context draws on the CPU (Software).
-	software bool
+	software     bool
 	maxSize      int
 	program      uint32
 	vao, buf     uint32
@@ -167,6 +167,9 @@ type Renderer struct {
 	headerPlain string
 	classes     [1 << gpu.NumClasses]*classProgram
 	opaque      *classProgram
+	blit        *classProgram
+	blitClip    *classProgram
+	xfImage     *classProgram
 	effects     map[*scene.Effect]*effectProgram
 	// ubo holds the uniforms of the shader being drawn (package ui/shader),
 	// laid out in shaderBytes, which binding point 0 reads.
@@ -200,6 +203,7 @@ type Renderer struct {
 	diff      scene.Differ
 	pipelines gpu.Pipelines
 	held      bool
+	noPartial bool
 	redrew    redrawn
 	part      gpu.Part
 }
@@ -266,7 +270,11 @@ func New() (*Renderer, error) {
 	if err := load(); err != nil {
 		return nil, err
 	}
-	r := &Renderer{images: map[uint64]*texture{}, context: currentContext()}
+	r := &Renderer{
+		images:    map[uint64]*texture{},
+		context:   currentContext(),
+		noPartial: noPartial || os.Getenv("MYGO_PARTIAL") == "0",
+	}
 	r.b.Classes, r.b.Opaque = true, true
 	// Quads reach a pixel out of their shapes, glyphs half a pixel more, as
 	// they draw at whole pixels.
@@ -513,7 +521,8 @@ func compile(kind uint32, src string) (uint32, error) {
 	return s, nil
 }
 
-func newTexture(internal int32, format uint32, w, h int, pix []byte, stride int) uint32 {
+// newTextureObject creates and binds a texture without defining its image.
+func newTextureObject() uint32 {
 	var tex uint32
 	glGenTextures(1, &tex)
 	glBindTexture(glTexture2D, tex)
@@ -521,6 +530,11 @@ func newTexture(internal int32, format uint32, w, h int, pix []byte, stride int)
 	glTexParameteri(glTexture2D, glTextureMagFilter, glLinear)
 	glTexParameteri(glTexture2D, glTextureWrapS, glClampToEdge)
 	glTexParameteri(glTexture2D, glTextureWrapT, glClampToEdge)
+	return tex
+}
+
+func newTexture(internal int32, format uint32, w, h int, pix []byte, stride int) uint32 {
+	tex := newTextureObject()
 	var data unsafe.Pointer
 	if len(pix) > 0 {
 		data = unsafe.Pointer(&pix[0])
@@ -674,23 +688,24 @@ func (r *Renderer) planesTexture(img *scene.Image, s *scene.Surface) uintptr {
 // (the surface's Native) into the texture it returns, GPU to GPU.
 func (r *Renderer) elementTexture(img *scene.Image, s *scene.Surface) uintptr {
 	t := r.images[img.ID()]
-	if t != nil && (t.chroma != 0 || t.w != img.W || t.h != img.H) {
+	if t != nil && t.chroma != 0 {
 		glDeleteTextures(1, &t.tex)
-		if t.chroma != 0 {
-			glDeleteTextures(1, &t.chroma)
-		}
+		glDeleteTextures(1, &t.chroma)
 		delete(r.images, img.ID())
 		t = nil
 	}
-	if t == nil {
-		t = &texture{tex: newTexture(glRGBA8, glRGBA, img.W, img.H, nil, 0), w: img.W, h: img.H}
-		r.images[img.ID()] = t
-	}
-	if t.ver != img.Version() {
-		glBindTexture(glTexture2D, t.tex)
+	if t == nil || t.ver != img.Version() {
+		if t == nil {
+			t = &texture{tex: newTextureObject()}
+			r.images[img.ID()] = t
+		} else {
+			glBindTexture(glTexture2D, t.tex)
+		}
 		if !uploadElement(s.Native) {
 			return 0
 		}
+		// WebGL chose the size. Don't reuse it for an upload of pixels.
+		t.w, t.h = 0, 0
 		t.ver = img.Version()
 	}
 	t.lastFrame = r.frame
@@ -756,10 +771,11 @@ func (r *Renderer) draw(s *scene.Scene) error {
 // drawFrame draws the frame s into the framebuffer bound, only where it
 // changed since the last frame drawn when it holds that one (Partial).
 func (r *Renderer) drawFrame(s *scene.Scene) error {
-	if !r.Partial && r.Unchanged {
+	partial := r.Partial && !noPartial && !r.noPartial
+	if !partial && r.Unchanged {
 		return r.drawChanged(s)
 	}
-	if !r.Partial || noPartial {
+	if !partial {
 		r.redrew = redrewWhole
 		return r.drawScene(s, &r.b)
 	}
@@ -890,12 +906,135 @@ func (r *Renderer) opaqueProgram() *classProgram {
 	return p
 }
 
+// imageProgram compiles and caches a specialized single-source image shader
+// (BLIT, BLIT_CLIP, or XF_IMAGE) in *slot on first use.
+func (r *Renderer) imageProgram(slot **classProgram, prefix string, withHelpers bool) *classProgram {
+	if *slot != nil {
+		return *slot
+	}
+	p := &classProgram{}
+	vs := r.headerPlain + "#define " + prefix + "_VERTEX\n" + classSource
+	fs := r.headerPlain + "#define " + prefix + "_FRAGMENT\n"
+	if withHelpers {
+		fs += shaderSource + "\n"
+	}
+	fs += classSource
+	prog, err := link(vs, fs)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "gl: %s shader: %v\n", strings.ToLower(prefix), err)
+		*slot = p
+		return p
+	}
+	p.program = prog
+	glUseProgram(prog)
+	p.uSize = glGetUniformLocation(prog, "uSize")
+	if l := glGetUniformLocation(prog, "uImage"); l >= 0 {
+		glUniform1i(l, 2)
+	}
+	if l := glGetUniformLocation(prog, "uClipMask"); l >= 0 {
+		glUniform1i(l, 4)
+	}
+	*slot = p
+	return p
+}
+
+type imageFastPath uint8
+
+const (
+	imageNoFastPath imageFastPath = iota
+	imageBlit
+	imageBlitClip
+	imageAffine
+)
+
+// classifyImageBatch reports which specialized image shader draws insts
+// identically to the general shader inside sc, or imageNoFastPath to fall back
+// to the class or general shader.
+func classifyImageBatch(insts []gpu.Instance, sc gpu.Scissor) imageFastPath {
+	if len(insts) == 0 || sc.Empty() {
+		return imageNoFastPath
+	}
+	best := imageBlit
+	allTransformed := true
+	for i := range insts {
+		in := &insts[i]
+		// Only non-pixelated RGBA/grayscale images without perspective.
+		if in.Params[0] != 4 || in.Params[1] > 1.5 || in.Params[2] > 0.5 ||
+			in.Transform2[0] != 0 || in.Transform2[1] != 0 || in.Transform2[2] != 0 {
+			return imageNoFastPath
+		}
+		xf := in.Transform0[3] > 0.5
+		if !xf {
+			allTransformed = false
+		}
+		if in.Params[1] < 0.5 && in.Radii == [4]float32{} && in.Transform1[3] != 2 &&
+			(!xf || (in.Transform0[1] == 0 && in.Transform1[0] == 0 && in.Transform0[0] != 0 && in.Transform1[1] != 0)) &&
+			mappedRectCovers(in, sc) {
+			if best == imageBlit {
+				unclipped := in.Transform1[3] > 2.5 ||
+					(in.Transform1[3] < 0.5 && in.ClipRadii == [4]float32{} && clipCovers(in.Clip, sc))
+				if !unclipped || in.Color != [4]float32{1, 1, 1, 1} || in.Params[3] != 1 {
+					best = imageBlitClip
+				}
+			}
+		} else {
+			best = imageAffine
+		}
+	}
+	if best == imageAffine && !allTransformed {
+		return imageNoFastPath
+	}
+	return best
+}
+
+// mappedRectCovers reports whether an axis-aligned image instance's mapped
+// rectangle covers every pixel box inside sc, so both rectCoverage and
+// localCoverage evaluate to 1 across sc.
+func mappedRectCovers(in *gpu.Instance, sc gpu.Scissor) bool {
+	x0, y0 := in.Rect[0], in.Rect[1]
+	x1, y1 := x0+in.Rect[2], y0+in.Rect[3]
+	if in.Transform0[3] > 0.5 {
+		a, tx := in.Transform0[0], in.Transform0[2]
+		d, ty := in.Transform1[1], in.Transform1[2]
+		x0, x1 = a*x0+tx, a*x1+tx
+		if x0 > x1 {
+			x0, x1 = x1, x0
+		}
+		y0, y1 = d*y0+ty, d*y1+ty
+		if y0 > y1 {
+			y0, y1 = y1, y0
+		}
+	}
+	return x0 <= float32(sc.Left) && y0 <= float32(sc.Top) && x1 >= float32(sc.Right) && y1 >= float32(sc.Bottom)
+}
+
+func clipCovers(c [4]float32, sc gpu.Scissor) bool {
+	return c[0] <= float32(sc.Left) && c[1] <= float32(sc.Top) && c[0]+c[2] >= float32(sc.Right) && c[1]+c[3] >= float32(sc.Bottom)
+}
+
 // batchProgram returns the GL program, its uSize location and cached size, and
-// the blending state for batch bt.
-func (r *Renderer) batchProgram(bt *gpu.Batch) (prog uint32, uSize int32, pw, ph *int, blend blendState) {
+// the blending state for batch bt built by b.
+func (r *Renderer) batchProgram(b *gpu.Builder, bt *gpu.Batch) (prog uint32, uSize int32, pw, ph *int, blend blendState) {
 	if bt.Effect != nil {
 		p := r.effectProgram(bt.Effect)
 		return p.program, p.uSize, &p.w, &p.h, blendFor(false, bt.Hole, r.dual)
+	}
+	if b.Classes && !b.NoClasses && b.GeneralClasses&(1<<gpu.ClassImage) == 0 &&
+		bt.Image != 0 && bt.Chroma == 0 && !bt.Hole && !bt.Opaque && bt.Count > 0 {
+		switch classifyImageBatch(b.Instances[bt.Start:bt.Start+bt.Count], bt.Scissor) {
+		case imageBlit:
+			if p := r.imageProgram(&r.blit, "BLIT", false); p.program != 0 {
+				return p.program, p.uSize, &p.w, &p.h, blendOver
+			}
+		case imageBlitClip:
+			if p := r.imageProgram(&r.blitClip, "BLIT_CLIP", true); p.program != 0 {
+				return p.program, p.uSize, &p.w, &p.h, blendOver
+			}
+		case imageAffine:
+			if p := r.imageProgram(&r.xfImage, "XF_IMAGE", true); p.program != 0 {
+				return p.program, p.uSize, &p.w, &p.h, blendOver
+			}
+		}
 	}
 	cl := bt.Classes()
 	if cl&(1<<gpu.ClassGeneral) == 0 && cl < 1<<gpu.NumClasses {
@@ -929,7 +1068,7 @@ func blendFor(opaque, hole, dual bool) blendState {
 // batchKey returns what batch i of the frame built draws with: its
 // program and blending (gpu.Pipelines).
 func (r *Renderer) batchKey(i int) uint64 {
-	prog, _, _, _, blend := r.batchProgram(&r.b.Batches[i])
+	prog, _, _, _, blend := r.batchProgram(&r.b, &r.b.Batches[i])
 	return uint64(prog)<<3 | uint64(blend)
 }
 
@@ -1118,7 +1257,7 @@ func (r *Renderer) drawBuilt(s *scene.Scene, b *gpu.Builder, part *gpu.Part) err
 		if bt.Count == 0 || !meets(sc, areas) {
 			continue
 		}
-		want, uSize, pw, ph, wantBlend := r.batchProgram(&bt)
+		want, uSize, pw, ph, wantBlend := r.batchProgram(b, &bt)
 		if want == 0 {
 			continue
 		}
@@ -1481,7 +1620,7 @@ func (r *Renderer) forget() {
 	r.program, r.vao, r.buf, r.empty, r.ubo = 0, 0, 0, 0, 0
 	r.sizeW, r.sizeH = 0, 0
 	r.down, r.blur, r.passVAO = passProgram{}, passProgram{}, 0
-	r.classes, r.opaque = [1 << gpu.NumClasses]*classProgram{}, nil
+	r.classes, r.opaque, r.blit, r.blitClip, r.xfImage = [1 << gpu.NumClasses]*classProgram{}, nil, nil, nil, nil
 	clear(r.effects)
 	r.grab, r.backdrop, r.backdropFB = texture{}, [2]texture{}, [2]uint32{}
 	r.mask, r.color = texture{}, texture{}
@@ -1553,8 +1692,10 @@ func (r *Renderer) Release() {
 			glDeleteProgram(p.program)
 		}
 	}
-	if r.opaque != nil && r.opaque.program != 0 {
-		glDeleteProgram(r.opaque.program)
+	for _, p := range []*classProgram{r.opaque, r.blit, r.blitClip, r.xfImage} {
+		if p != nil && p.program != 0 {
+			glDeleteProgram(p.program)
+		}
 	}
 	for _, p := range r.effects {
 		if p.program != 0 {

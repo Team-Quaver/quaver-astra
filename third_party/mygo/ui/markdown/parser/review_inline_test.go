@@ -89,3 +89,20 @@ func TestReviewAutolinkUnicodePunct(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewEmailProtocolPrefix(t *testing.T) {
+	for _, c := range []struct{ src, want string }{
+		{"mailto:user@example.com", `<p><a href="mailto:user@example.com">mailto:user@example.com</a></p>` + "\n"},
+		{"xmpp:user@example.com/res", `<p><a href="xmpp:user@example.com/res">xmpp:user@example.com/res</a></p>` + "\n"},
+		{"foo.mailto:user@example.com", `<p>foo.<a href="mailto:user@example.com">mailto:user@example.com</a></p>` + "\n"},
+		{"a-xmpp:user@example.com/res", `<p>a-<a href="xmpp:user@example.com/res">xmpp:user@example.com/res</a></p>` + "\n"},
+		{"mailto:@example.com", "<p>mailto:@example.com</p>\n"},
+		{"xmpp:@example.com", "<p>xmpp:@example.com</p>\n"},
+		{"x@mailto:user@example.com", `<p>x@mailto:<a href="mailto:user@example.com">user@example.com</a></p>` + "\n"},
+		{"mailto:a@b@c.com", `<p>mailto:a@<a href="mailto:b@c.com">b@c.com</a></p>` + "\n"},
+	} {
+		if got := render(c.src, Default); got != c.want {
+			t.Errorf("%q:\ngot  %q\nwant %q", c.src, got, c.want)
+		}
+	}
+}

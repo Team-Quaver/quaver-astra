@@ -113,9 +113,10 @@ type Module struct {
 	// uses, which load before it.
 	Deps []string
 
-	once sync.Once
-	lib  *library
-	err  error
+	once   sync.Once
+	loaded atomic.Bool
+	lib    *library
+	err    error
 }
 
 // supported reports whether an implementation of the module runs here:
@@ -315,6 +316,15 @@ func (o *Object) Call(sym string, flags Flags, args *Encoder) (*Decoder, error) 
 // CallContext calls an asynchronous method of the object, which ctx
 // cancels.
 func (o *Object) CallContext(ctx context.Context, sym string, flags Flags, args *Encoder) (*Decoder, error) {
+	return o.CallContextLate(ctx, sym, flags, args, nil)
+}
+
+// CallContextLate is CallContext for a method whose result holds what must
+// close, as an object of the platform's. The platform answers a call it
+// canceled once its task ends, which may have made the object anyway: as
+// nobody waits for that result, late reads it, on a goroutine of its own,
+// to close what it holds (see Drop).
+func (o *Object) CallContextLate(ctx context.Context, sym string, flags Flags, args *Encoder, late func(*Decoder)) (*Decoder, error) {
 	if o.closed.Load() {
 		args.release()
 		return nil, ErrClosed
@@ -323,7 +333,7 @@ func (o *Object) CallContext(ctx context.Context, sym string, flags Flags, args 
 		args.release()
 		return nil, err
 	}
-	d, err := o.m.callAsync(ctx, o.h, sym, args)
+	d, err := o.m.callAsync(ctx, o.h, sym, args, late)
 	runtime.KeepAlive(o)
 	return d, err
 }
@@ -373,6 +383,17 @@ func (o *Object) Subscribe(sym string, flags Flags, args *Encoder, funcs ...uint
 	c := o.m.object(h, flags)
 	c.funcs = funcs
 	return c
+}
+
+// Drop closes v, an object of the platform's that a call returned once its
+// caller stopped waiting (CallContextLate), so that what the object holds,
+// such as a device it opened, does not stay open. It does nothing for nil.
+func Drop(v any) {
+	if o, ok := v.(interface{ NativeObject() *Object }); ok {
+		if no := o.NativeObject(); no != nil {
+			no.Close()
+		}
+	}
 }
 
 type nopCloser struct{ err error }

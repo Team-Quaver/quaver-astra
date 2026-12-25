@@ -265,6 +265,60 @@ func TestRouterSystemStackGoes(t *testing.T) {
 	tt.send(platform.SurfaceEvent{Kind: platform.SurfaceStackPopped, To: 1})
 }
 
+// A view made again, as for a new theme, keeps the stack: the new one is
+// there before the old one goes. Its screens stay as they are, the back
+// button and the taps on it work, and the stack goes with the last view.
+func TestRouterSystemStackViewMadeAgain(t *testing.T) {
+	s := &stackHost{can: true, moves: true}
+	r := NewRouter("/")
+	r.SystemStack = true
+	on, theme := NewSignal(true), NewSignal(0)
+	var stacked bool
+	var attempted int
+	tt := phoneTester(s, func() {
+		Show(on, func() {
+			DynamicOn(theme.Get, func(n int) {
+				stacked = r.InSystemStack()
+				r.View(func(rt *Route) {
+					rt.Title("Home")
+					if rt.Match("/edit") {
+						rt.Title("Edit")
+						rt.HideTabs(true)
+						rt.PreventPop(true)
+						rt.OnPopAttempt(func() { attempted = n })
+					}
+				})
+			})
+		})
+	}, 400, 600)
+	r.Push("/edit")
+	tt.Frame()
+	want := s.last()
+	for n := 1; n < 4; n++ {
+		theme.Set(n)
+		tt.Frame()
+		if got := s.last(); !stacked || !slices.Equal(got, want) {
+			t.Fatalf("made again %d times: the stack is %+v, want %+v; InSystemStack said %v", n, got, want, stacked)
+		}
+		tt.send(platform.SurfaceEvent{Kind: platform.SurfaceStackPopAttempt, ID: want[1].Key})
+		if attempted != n {
+			t.Errorf("made again %d times: view %d took the attempt to go back", n, attempted)
+		}
+	}
+	r.Push("/more")
+	tt.Frame()
+	tt.send(platform.SurfaceEvent{Kind: platform.SurfaceStackPopped, To: 2})
+	tt.Frame()
+	if got, _ := s.titles(); r.Path() != "/edit" || !slices.Equal(got, []string{"Home", "Edit"}) {
+		t.Errorf("popped to the editor: at %s, stack %q", r.Path(), got)
+	}
+	on.Set(false)
+	tt.Frame()
+	if s.last() != nil || tt.e.stack != nil {
+		t.Errorf("the view gone, the stack is %+v", s.last())
+	}
+}
+
 // A page that asks to hide the bar of tabs tells the surface so: the flag
 // goes with the screen of the page, past the window's own, which the bar
 // belongs to.

@@ -93,14 +93,19 @@ func FileImages(dir string) func(url string) (ui.ImageSource, error) {
 	}
 }
 
+// imageOf returns the image that inline k of in is.
+func imageOf(in []parser.Inline, k int) imageRef {
+	n := &in[k]
+	return imageRef{dest: n.Dest, alt: parser.PlainText(in[k+1 : n.Next]), title: n.Title, pending: n.Pending}
+}
+
 // syncImages makes the images of a paragraph of images alone follow it.
 func (st *viewState) syncImages(r *blockRow, j int) {
 	in := st.doc.Inlines(j)
 	var refs []imageRef
 	for k := 0; k < len(in); k = in[k].Next {
-		n := &in[k]
-		if n.Kind == parser.Image {
-			refs = append(refs, imageRef{dest: n.Dest, alt: parser.PlainText(in[k+1 : n.Next]), title: n.Title, pending: n.Pending})
+		if in[k].Kind == parser.Image {
+			refs = append(refs, imageOf(in, k))
 		}
 	}
 	if r.imgs == nil {
@@ -203,7 +208,7 @@ func (st *viewState) images(c *ui.Context, r *blockRow) {
 				}
 				ui.Row().Style(style.Padding(th.em(0.5), th.em(0.75)), style.Radius(th.em(0.3)), style.Background(th.CodeBackground)).
 					Role(ui.RoleImage).Label(ref.alt).Children(func() {
-					ui.Text(text).Style(style.TextColor(th.Muted), style.FontSize(th.em(0.875)))
+					st.noteImage(ui.Text(text).Style(style.TextColor(th.Muted), style.FontSize(th.em(0.875))), r, ref)
 				})
 			})
 		})

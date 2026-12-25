@@ -78,6 +78,9 @@ type engine struct {
 	// themed says a Themed was made, whose elements show in a theme of
 	// their own (themeOf).
 	themed bool
+	// langs says an element was given a language (Element.Lang), which the
+	// layers opened from inside it take.
+	langs bool
 	// follows is the default theme the window follows the desktop's
 	// preferences with, made from from for prefs.
 	follows struct {
@@ -91,6 +94,14 @@ type engine struct {
 	// byFinger says a finger pressed last, not the mouse, and no key was
 	// typed since: what it focuses shows an on-screen keyboard.
 	byFinger bool
+	// liftFocus is where a finger's press moves the focus from a text
+	// input once it lifts in a tap (pointerUp), as a mobile browser moves
+	// it after touchend: the keyboard does not hide, moving what it held
+	// up from under the finger, before the tap clicks what it pressed.
+	liftFocus struct {
+		on       bool
+		id, from nodeID
+	}
 	// lastTouch says the last pointer event was a finger's: a finger
 	// hovers nothing, and only a mouse or a trackpad, as on a tablet,
 	// shows scroll bars by being over them.
@@ -210,9 +221,9 @@ type engine struct {
 	// paths is what painting paths reuses, once one is (path.go).
 	paths *pathState
 	// opaqueUnder and holes are the painter's, kept from one paint to the next
-	// (Painter.under).
-	opaqueUnder []opaqueBox
-	holes       []Rect
+	// (Painter.under), and lastHoles the holes of the last scene.
+	opaqueUnder      []opaqueBox
+	holes, lastHoles []Rect
 
 	// The scenes: cur is built from prev, reusing what did not change.
 	cur, prev *scene.Scene
@@ -223,12 +234,13 @@ type engine struct {
 	// masks a frame draws for the first time are in their transient room,
 	// which another window's frame may since have drawn over (#750).
 	textVer [2]uint64
-	// tabsUsed, prettyUsed and breakAllUsed say the window's text system
-	// was told to set tab stops, keep last lines from holding a word alone
-	// and break lines between any graphemes, as the first text asked: each window's, which may be its own (a
-	// Recorder's, a Tester's).
-	tabsUsed, prettyUsed, breakAllUsed bool
-	theme0                             *Theme
+	// tabsUsed, prettyUsed, breakAllUsed and trimUsed say the window's
+	// text system was told to set tab stops, keep last lines from holding
+	// a word alone, break lines between any graphemes and trim the boxes
+	// of texts, as the first text asked: each window's, which may be its
+	// own (a Recorder's, a Tester's).
+	tabsUsed, prettyUsed, breakAllUsed, trimUsed bool
+	theme0                                       *Theme
 
 	hovered, pressed, focused nodeID
 	// primarySource and primaryText are the selection last offered as
@@ -314,6 +326,8 @@ type engine struct {
 	// focusVisible says the focus came from the keyboard.
 	focusVisible bool
 	pointer      Point
+	pressAt      Point
+	pressBy      PointerType
 	pointerIn    bool
 	mods         Modifiers
 	cursor       style.CursorShape
@@ -440,6 +454,9 @@ type engine struct {
 	// loops run the window's frame loops (OnFrame, frameclock.go): nil
 	// until the first starts, in apps without, which do not link them.
 	loops frameRunner
+	// extended are the scroll containers that go on under the window's
+	// insets, past where layout put their edges (insets.go).
+	extended []movingRef
 	// relive shows a node's paint-time Pose and Opacity (live.go) over
 	// its resolved style st, as that changes: nil in apps without, which
 	// do not link that code.
@@ -483,7 +500,8 @@ type engine struct {
 	escape func() bool
 	// web is the window's web views and views of the platform, a
 	// *webViews (webview.go); drop its drop targets, a *drops (drop.go);
-	// touches its fingers, a *touches (touches.go); glass its system's
+	// fileHover its passive file drag observers, a *fileHoverState
+	// (file_hover.go); touches its fingers, a *touches (touches.go); glass its system's
 	// glass, a *glasses (nativeglass.go); bar the room its controls take, a
 	// *Signal[TitleBar], and winCtl and maxBtn what a title bar drawn by
 	// the view does, a *windowControls and a *maximizeButton
@@ -492,7 +510,11 @@ type engine struct {
 	// type, whose descriptors would come into every app. gesture follows
 	// presses beyond what elements do with them, as dragging values and
 	// data out of elements (dragdrop.go), and paints over the frame.
-	web, drop, touches, glass, bar, winCtl, maxBtn, material any
+	web, drop, fileHover, touches, glass, bar, winCtl, maxBtn, material any
+	// refileHover rechecks passive file drag hover after layout, clipping,
+	// disabled or zoom changes (file_hover.go): nil until OnFileDragHover,
+	// so apps without it link none of it.
+	refileHover func() bool
 	// matches are the elements with a Match, a *matchTable (match.go);
 	// inViews those telling whether they show, an *inViews (inview.go),
 	// truncs whether their text is cut, a *truncations (truncated.go),
@@ -520,6 +542,11 @@ type engine struct {
 	// fstats measures frames for MYGO_FRAME_STATS, nil while it is unset.
 	fstats  *frameStats
 	gesture pointerGesture
+	// looked is the source of the value dragged whose copy paints now
+	// with its DragLook, which look is, merged over its style
+	// (paintStyle); 0 for none.
+	looked nodeID
+	look   *cstyle
 	// touch is what fingers do on a touch screen (touch.go): panning and
 	// flinging what scrolls, long presses, pulls to refresh. It is nil
 	// where no touch screen is (newTouch), on desktops, which link none
@@ -548,8 +575,11 @@ type engine struct {
 	scaleSig windowSignal[float32]
 	// themeSig, prefsSig, zoomSig, localeSig, modsSig and dirSig are what
 	// the Context's getters of them read, so that a binding reading one
-	// follows its changes (tracked.go): nil until one is read.
+	// follows its changes (tracked.go): nil until one is read. dirSigs
+	// tracks per-node direction reads made under an element, so an
+	// Element.Direction change wakes only what is inside it.
 	themeSig, prefsSig, zoomSig, localeSig, modsSig, dirSig changeSig
+	dirSigs                                                 map[nodeID]changeSig
 
 	// insp is the window's inspector, in windows whose developer tools
 	// are on (inspector.go): nil elsewhere, and in builds without it
@@ -611,8 +641,13 @@ type engine struct {
 	// paints, which go on once it painted: painting clears what it marked.
 	painting   bool
 	paintMarks []paintMark
-	now        time.Time
-	closed     bool
+	// canvasDraws are the canvases drawn as the paint's try painted, each
+	// with how to draw it again, and canvasRedo those of the try before:
+	// a try that paints again, as the atlases filled, draws again those
+	// its Draw functions do not, as one that draws its canvas once.
+	canvasDraws, canvasRedo []canvasDraw
+	now                     time.Time
+	closed                  bool
 	// closing says the window closed during a frame, as a close button's
 	// Draw or a layout callback closing it, or during an event, as a
 	// click's handler closing it where the window closes at once (GTK):
@@ -678,6 +713,7 @@ type engine struct {
 // with them: a feature sets it (Element.Drag), so that apps without it
 // link none of its methods.
 type pointerGesture interface {
+	styleHolder
 	// press tells of a press of button at p, before the element under it
 	// has it.
 	press(p Point, button int)
@@ -694,8 +730,10 @@ type pointerGesture interface {
 	// the gesture drags now.
 	lifts(id nodeID) bool
 	dragging() bool
-	// paint paints over the frame.
+	// paint paints over the frame, and beforePaint tells of a frame about
+	// to paint.
 	paint(p *Painter)
+	beforePaint()
 }
 
 // toucher is what fingers do on a touch screen (touch.go).
@@ -719,6 +757,7 @@ type toucher interface {
 	// no touch, not to link it.
 	stretch(id nodeID, box Rect) (scene.Affine, bool)
 	paintStretched(p *Painter, id nodeID, st *cstyle, box, inner Rect, ox, oy, sx, sy float32, m scene.Affine, clips bool) bool
+	invalidateStretch(id nodeID)
 	// paintTop paints over all the window shows: a text's handles.
 	// typed hears keys typed and commands, which hide them.
 	paintTop(p *Painter)
@@ -758,6 +797,13 @@ type backSwiper interface {
 // newTouch makes what fingers do in a window, where the platform has
 // touch screens (enableTouch): nil elsewhere.
 var newTouch func(e *engine) toucher
+
+// touchOnDemand has a window follow fingers once the first one lands, on
+// desktops whose backend sends fingers as Touch: true pointer events
+// (Windows, touch_windows.go): mice there keep the desktop's ways until a
+// finger comes. Nil elsewhere, so that the desktops without it link none
+// of touch.go.
+var touchOnDemand func(e *engine)
 
 // host is what the engine draws on: a window's surface, or a Tester's.
 type host interface {
@@ -1152,6 +1198,12 @@ func (e *engine) frame(now time.Time) {
 		// What that changes, as a button showing on the row, lays out.
 		hovered, effects = true, reactive.ReadStats().Effects
 		e.rehover()
+		e.layout()
+	}
+	if e.refileHover != nil && e.refileHover() {
+		if e.closing {
+			return
+		}
 		e.layout()
 	}
 	e.paint()
@@ -1549,23 +1601,7 @@ func (c *Context) SetThemes(light, dark *Theme) {
 		e.themes = [2]*Theme{light, dark}
 	}
 	e.themeSet = false
-	if _, ok := e.host.(*windowHost); ok {
-		e.systemTheme()
-		return
-	}
-	// Elsewhere, as in a Tester, the appearance is what SetDark recorded
-	// of the system's, or the current theme's while nothing was recorded.
-	if e.systemDarkSet {
-		e.applySystemTheme(e.systemDark)
-		return
-	}
-	switch {
-	case e.themes[0] == nil:
-	case e.theme.Dark:
-		e.setTheme(e.themes[1])
-	default:
-		e.setTheme(e.themes[0])
-	}
+	e.systemTheme()
 }
 
 // Post runs fn on the main thread soon: the way to change signals from
@@ -1986,6 +2022,27 @@ func (el Element) OnFocus(fn func(bool)) Element {
 	return el
 }
 
+// Baseline puts the element's baseline y DIPs below its top, where a row
+// aligned by its baselines (s.Align(s.Baseline)) lines it up, in place of
+// that of its first line of text or its first child: an icon beside text
+// declares where the text's baseline goes through it, as SF Symbols do.
+//
+//	ui.Box().Style(s.Width(13), s.Height(13)).Baseline(11.1)
+func (el Element) Baseline(y float32) Element {
+	if id := el.node(); id != 0 {
+		e := el.c.e
+		x := e.x(id)
+		if x.hasBaseline && x.ownBaseline == y {
+			return el
+		}
+		x.ownBaseline, x.hasBaseline = y, true
+		if p := e.n(id).parent; p != 0 {
+			e.relayout(p)
+		}
+	}
+	return el
+}
+
 // KeepFocus leaves the keyboard focus where it is while the element, or
 // what is inside it, is pressed: the popups and bars of a control that
 // keeps typing while the user picks in them, as a field's toolbar whose
@@ -2140,6 +2197,12 @@ func (el Element) Focus(options ...FocusOptions) {
 	}
 	if id := el.node(); id != 0 {
 		e := el.c.e
+		if e.n(id).kind == kindRun {
+			if e.inline != nil {
+				e.inline.focusRun(id, options)
+			}
+			return
+		}
 		if e.heldIn(id) {
 			// Unseen until its siblings left: it takes it as it shows.
 			e.focusAfter = &heldFocus{el, e.n(id).gen, options}

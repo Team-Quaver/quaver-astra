@@ -31,9 +31,10 @@ type dbusMenu struct {
 	spec     *platform.Menu
 	revision uint32
 	nodes    map[int32]*menuNode // by number; 0 is the root
-	// ids are the numbers of the app's items, by their IDs, and next the
-	// last number given.
+	// ids are the numbers of the app's items, by their IDs, keys those of
+	// the items with a MenuItem.ID, by it, and next the last number given.
 	ids  map[int]int32
+	keys map[string]int32
 	next int32
 	// icons are the PNGs the items' icons are given as, by icon.
 	icons map[*platform.MenuIcon][]byte
@@ -52,9 +53,10 @@ type menuNode struct {
 func (m *dbusMenu) set(spec *platform.Menu) {
 	m.spec = spec
 	m.revision++
-	old, oldIcons := m.ids, m.icons
+	old, oldKeys, oldIcons := m.ids, m.keys, m.icons
 	m.nodes = map[int32]*menuNode{}
 	m.ids = map[int]int32{}
+	m.keys = map[string]int32{}
 	m.icons = map[*platform.MenuIcon][]byte{}
 	root := &menuNode{props: map[string]any{"children-display": "submenu"}}
 	m.nodes[0] = root
@@ -65,12 +67,20 @@ func (m *dbusMenu) set(spec *platform.Menu) {
 		}
 		for _, it := range items.Items {
 			id, ok := old[it.ID]
+			if !ok && it.Key != "" {
+				// A menu made again, as Tray.OnMenuWillOpen does, has new
+				// items: those with the IDs of the last keep their numbers.
+				id, ok = oldKeys[it.Key]
+			}
 			if _, used := m.nodes[id]; !ok || used {
 				m.next++
 				id = m.next
 			}
 			if _, kept := m.ids[it.ID]; !kept {
 				m.ids[it.ID] = id
+			}
+			if _, kept := m.keys[it.Key]; it.Key != "" && !kept {
+				m.keys[it.Key] = id
 			}
 			n := &menuNode{id: id, item: it}
 			if ic := it.Icon; ic != nil && m.icons[ic] == nil {
@@ -347,18 +357,38 @@ func (t *tray) menuCall(method string, params, inv ptr) {
 			t.menuEvent(e.id, e.name)
 		}
 	case "AboutToShow":
-		// The menu is current: nothing to update before it shows.
-		gDBusMethodInvocationReturnValue(inv, tuple(gVariantNewBoolean(false)))
+		// The menu opens (its root, item 0): the app may make it again
+		// (Tray.OnMenuWillOpen), and the panel reads the layout again when
+		// told it changed.
+		rev := m.revision
+		if childInt32(params, 0) == 0 {
+			t.menuWillOpen()
+		}
+		gDBusMethodInvocationReturnValue(inv, tuple(gVariantNewBoolean(m.revision != rev)))
 	case "AboutToShowGroup":
-		var errs []ptr
-		for _, id := range childInt32s(params, 0) {
+		rev := m.revision
+		ids := childInt32s(params, 0)
+		if slices.Contains(ids, 0) {
+			t.menuWillOpen()
+		}
+		var updates, errs []ptr
+		for _, id := range ids {
 			if m.nodes[id] == nil {
 				errs = append(errs, gVariantNewInt32(id))
+			} else if m.revision != rev {
+				updates = append(updates, gVariantNewInt32(id))
 			}
 		}
-		gDBusMethodInvocationReturnValue(inv, tuple(arrayOf("i", nil), arrayOf("i", errs)))
+		gDBusMethodInvocationReturnValue(inv, tuple(arrayOf("i", updates), arrayOf("i", errs)))
 	default:
 		gDBusMethodInvocationReturnDBusError(inv, cs("org.freedesktop.DBus.Error.UnknownMethod"), cs("no such method"))
+	}
+}
+
+// menuWillOpen tells the app that the menu opens, when the icon has one.
+func (t *tray) menuWillOpen() {
+	if t.h != nil && t.menu.spec != nil {
+		t.h.MenuWillOpen()
 	}
 }
 

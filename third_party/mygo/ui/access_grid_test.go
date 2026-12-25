@@ -66,7 +66,7 @@ func TestAccessGrid(t *testing.T) {
 	}
 	// The word for a chosen cell, for VoiceOver, which reads no chosen
 	// state of a cell.
-	if s := tt.Access().Selected; s != "selected" {
+	if s := tt.accessTree().Selected; s != "selected" {
 		t.Errorf("the tree's word for a chosen cell is %q", s)
 	}
 	// Choosing one alone.

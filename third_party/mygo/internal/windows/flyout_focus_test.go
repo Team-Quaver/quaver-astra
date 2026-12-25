@@ -4,6 +4,7 @@ package windows
 
 import (
 	"runtime"
+	"slices"
 	"syscall"
 	"testing"
 	"unsafe"
@@ -45,7 +46,7 @@ func TestFlyoutPressKeepsKeyboard(t *testing.T) {
 					s.message(fly, wmLButtonDown, 1, lp)
 					s.message(fly, wmLButtonUp, 0, lp)
 				} else {
-					s.sendTouch([]platform.SurfaceEvent{{Kind: platform.PointerDown, X: 10, Y: 10}}, 0.5, 0, 0)
+					s.fingerMessage(wmPointerDown, uintptr(pointerMessageFlagPrimary|pointerMessageFlagInContact)<<16|7, 10, 10, 0.5, 0)
 				}
 				procReleaseCapture.Call()
 				want, who := parent, "the parent"
@@ -55,7 +56,7 @@ func TestFlyoutPressKeepsKeyboard(t *testing.T) {
 				if f, _, _ := procGetFocus.Call(); f != want {
 					t.Errorf("flyout=%v focusable=%v, a press of the %s: %#x has the keyboard, not %s (%#x)", isFlyout, focusable, input, f, who, want)
 				}
-				if h := s.w.h.(*touchHandler); len(h.events) == 0 || h.events[0].Kind != platform.PointerDown {
+				if h := s.w.h.(*touchHandler); !slices.ContainsFunc(h.events, func(ev platform.SurfaceEvent) bool { return ev.Kind == platform.PointerDown }) {
 					t.Errorf("flyout=%v focusable=%v, a press of the %s: the content got %v, not the press", isFlyout, focusable, input, h.events)
 				}
 			}

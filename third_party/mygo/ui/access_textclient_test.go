@@ -63,7 +63,7 @@ func TestAccessibilityEditsCustomTextInputClient(t *testing.T) {
 	tt := NewTester(func() {
 		Box().Style(style.Width(250), style.Height(80)).Role(RoleTextField).Label("Custom editor").
 			TextInputClient(client).Disabled(disabled).
-			Access(func(n *platform.AccessNode) { n.Value = client.text })
+			AccessText(func(t *AccessText) { t.Value = client.text })
 	}, 300, 100)
 	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
 	field := accessNode(t, tt.h.access, RoleTextField, "Custom editor")
@@ -287,14 +287,14 @@ func TestAccessibilityCustomTextInputEdgeCases(t *testing.T) {
 				TextInputClient(winClient)
 			Box().Style(style.Width(200), style.Height(40)).Role(RoleTextField).Label("OptOut").
 				TextInputClient(optOutClient).
-				Access(func(n *platform.AccessNode) { n.Value = "custom-slice" })
+				AccessText(func(t *AccessText) { t.Value = "custom-slice" })
 			Box().Style(style.Width(200), style.Height(40)).Role(RoleTextField).Label("ROConflict").
 				TextInputClient(roConflict).ReadOnly(false)
 		})
 	}, 300, 200)
 
 	// Windowed selection inside [10, 14): UTF-16 [11, 13] -> rune [1, 2].
-	n := accessNode(t, tt.Access(), RoleTextField, "Windowed")
+	n := accessNode(t, tt.accessTree(), RoleTextField, "Windowed")
 	if n.Value != "A😀b" || n.SelStart != 1 || n.SelEnd != 2 {
 		t.Fatalf("windowed inside: value=%q sel=[%d,%d], want [1,2]", n.Value, n.SelStart, n.SelEnd)
 	}
@@ -303,7 +303,7 @@ func TestAccessibilityCustomTextInputEdgeCases(t *testing.T) {
 	winClient.selection = TextInputSelection{Range: TextInputRange{Start: 2, End: 5}}
 	winEl.Repaint()
 	tt.Frame()
-	n = accessNode(t, tt.Access(), RoleTextField, "Windowed")
+	n = accessNode(t, tt.accessTree(), RoleTextField, "Windowed")
 	if n.SelStart != 0 || n.SelEnd != 0 {
 		t.Fatalf("windowed before: sel=[%d,%d], want [0,0]", n.SelStart, n.SelEnd)
 	}
@@ -312,22 +312,22 @@ func TestAccessibilityCustomTextInputEdgeCases(t *testing.T) {
 	winClient.selection = TextInputSelection{Range: TextInputRange{Start: 20, End: 25}}
 	winEl.Repaint()
 	tt.Frame()
-	n = accessNode(t, tt.Access(), RoleTextField, "Windowed")
+	n = accessNode(t, tt.accessTree(), RoleTextField, "Windowed")
 	if n.SelStart != 3 || n.SelEnd != 3 {
 		t.Fatalf("windowed after: sel=[%d,%d], want [3,3]", n.SelStart, n.SelEnd)
 	}
 
-	// Element.Access opts out completely so TextForRange is never called.
-	optOut := accessNode(t, tt.Access(), RoleTextField, "OptOut")
+	// Element.AccessText opts out completely so TextForRange is never called.
+	optOut := accessNode(t, tt.accessTree(), RoleTextField, "OptOut")
 	if optOut.Value != "custom-slice" {
 		t.Fatalf("opt-out value=%q, want custom-slice", optOut.Value)
 	}
 	if optOutClient.textReads != 0 {
-		t.Fatalf("Element.Access should skip client TextForRange, got %d reads", optOutClient.textReads)
+		t.Fatalf("Element.AccessText should skip client TextForRange, got %d reads", optOutClient.textReads)
 	}
 
 	// TextInputOptions.ReadOnly() == true stays read-only even if Element.ReadOnly(false) is set.
-	ro := accessNode(t, tt.Access(), RoleTextField, "ROConflict")
+	ro := accessNode(t, tt.accessTree(), RoleTextField, "ROConflict")
 	if ro.States&platform.AccessReadOnly == 0 || ro.Actions&platform.ActionSetValue != 0 {
 		t.Fatalf("TextInputOptions.ReadOnly should win: states=%v actions=%v", ro.States, ro.Actions)
 	}

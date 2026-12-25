@@ -29,7 +29,7 @@ func TestSegmentedBaseFillEqually(t *testing.T) {
 	tt.UseScreenReader()
 	var segs []platform.RectF
 	for _, l := range []string{"Grid", "List", "Columns view"} {
-		segs = append(segs, accessNode(t, tt.Access(), platform.RoleRadio, l).Bounds)
+		segs = append(segs, accessNode(t, tt.accessTree(), platform.RoleRadio, l).Bounds)
 	}
 	if math.Abs(segs[0].W-segs[2].W) > 0.5 || math.Abs(segs[0].W-124.67) > 1 {
 		t.Fatalf("the segments are %v, %v and %v wide", segs[0].W, segs[1].W, segs[2].W)
@@ -68,7 +68,7 @@ func TestSegmentedFillEqually(t *testing.T) {
 		tt.UseScreenReader()
 		var rs []platform.RectF
 		for _, l := range labels {
-			rs = append(rs, accessNode(t, tt.Access(), role, l).Bounds)
+			rs = append(rs, accessNode(t, tt.accessTree(), role, l).Bounds)
 		}
 		return rs
 	}
@@ -97,7 +97,7 @@ func TestSegmentedFillEqually(t *testing.T) {
 	if view.Peek() != 2 || !tt.Focused("System settings") {
 		t.Errorf("Right chose %d", view.Peek())
 	}
-	if n := accessNode(t, tt.Access(), platform.RoleRadio, "System settings"); n.States&platform.AccessChecked == 0 {
+	if n := accessNode(t, tt.accessTree(), platform.RoleRadio, "System settings"); n.States&platform.AccessChecked == 0 {
 		t.Errorf("System settings reads %+v", n)
 	}
 	// Without it, the segments are as wide as their labels.

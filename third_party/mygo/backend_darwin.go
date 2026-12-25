@@ -24,6 +24,8 @@ func notificationSendersSupported(b platform.Backend) bool {
 
 func linkNotificationImages() { darwin.LinkNotificationImages() }
 
+func linkNotificationActions() { darwin.LinkNotificationActions() }
+
 func linkContentRules() { darwin.LinkContentRules() }
 
 func linkDownloadControls(progress platform.DownloadProgress) func(platform.Page, string, string, platform.DownloadAction) error {
@@ -35,6 +37,8 @@ func linkNowPlaying() { darwin.LinkNowPlaying() }
 func linkMenuIcons() { darwin.LinkMenuIcons() }
 
 func linkContextMenus() { darwin.LinkContextMenus() }
+
+func linkFileChoosers() { darwin.LinkFileChoosers() }
 
 func linkTrayFileDrop() { darwin.LinkTrayFileDrop() }
 
@@ -48,3 +52,5 @@ func supportsSessionProxy() bool {
 var openProxyStore = darwin.NewProxyDataStore
 
 var launchExecutable = darwin.LaunchExecutable
+
+var fileDragStarter = darwin.FileDragStarter

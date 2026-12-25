@@ -31,9 +31,10 @@ type popupBase struct {
 	chosen func(id nodeID) bool
 	// trigger is the element opening it, 0 for none.
 	trigger nodeID
-	// rest is where the pointer was as the popup opened: it moves the
-	// focus once it moves from there.
-	rest    Point
+	// rest is where the pointer was as the popup opened or a key last moved
+	// the focus: it moves the focus once it moves from there, rather than
+	// as what scrolls to the focus brings another item under it.
+	rest    stillPointer
 	typed   string
 	typedAt time.Time
 	// parent is the menu a submenu opens from, and sub the submenu open
@@ -55,10 +56,33 @@ type popupBase struct {
 	// groups are the groups of items made in the popup (MenuParts.Group),
 	// which the keys take as one stop each.
 	groups []nodeID
+	// virt, when set, is a virtualized option list inside this popup
+	// (SelectParts.Items): opening focus, keys, type-ahead and
+	// press-drag-release run through it rather than mounted items alone.
+	virt popupVirtual
 	// madeFrom is the layer's from while a context menu is not open from
 	// its target (ContextMenuBase), which it gets back as the menu closes.
 	madeFrom    nodeID
 	madeFromGen uint32
+}
+
+// stillPointer remembers where the pointer was as a popup opened or a
+// key or typing last moved its highlight: the pointer takes the
+// highlight back once it moves from there, rather than as options
+// scroll or change under it.
+type stillPointer struct {
+	at     Point
+	active bool
+}
+
+func (s *stillPointer) hold(p Point) { s.at, s.active = p, true }
+
+func (s *stillPointer) moved(p Point) bool {
+	if s.active && p == s.at {
+		return false
+	}
+	s.active = false
+	return true
 }
 
 type popupItem struct {
@@ -98,7 +122,7 @@ func (p *popupBase) triggeredBy(el Element) {
 		}
 	})
 	el.OnKey(func(k KeyEvent) bool {
-		if k.Mods != 0 || p.open.Peek() {
+		if k.Mods != 0 || p.open.Peek() || e.clicksInside(id, k) {
 			return false
 		}
 		switch k.Key {
@@ -132,14 +156,15 @@ func (p *popupBase) popup(role AccessRole, fn func(panel Element), place []Place
 	}
 	e := p.e
 	p.c.showLayer(p.open.Get, &p.l, func(panel Element) {
-		p.items, p.unsorted = p.items[:0], false
-		p.typed, p.rest, p.last = "", e.pointer, e.pointer
+		p.items, p.unsorted, p.virt = p.items[:0], false, nil
+		p.typed, p.last = "", e.pointer
+		p.rest.hold(e.pointer)
 		panel.Role(role).Focusable().OnKey(p.key)
 		if trig := p.trigger; trig != 0 && (p.parent != nil || role == RoleMenu) {
 			// A submenu is named to assistive technology by its item,
 			// and a menu button's menu by the button, as ARIA's menu
 			// button pattern has it, unless the app names it.
-			panel.Access(func(n *platform.AccessNode) {
+			panel.access(func(n *platform.AccessNode) {
 				if n.Label == "" && e.n(trig).flags&flagRemoved == 0 {
 					n.Label = e.accessName(trig)
 				}
@@ -150,6 +175,7 @@ func (p *popupBase) popup(role AccessRole, fn func(panel Element), place []Place
 		OnCleanup(func() {
 			p.stopAim()
 			p.panel = 0
+			p.virt = nil
 			if p.l.byFrom {
 				p.l.from, p.l.fromGen, p.l.byFrom = p.madeFrom, p.madeFromGen, false
 			}
@@ -157,6 +183,14 @@ func (p *popupBase) popup(role AccessRole, fn func(panel Element), place []Place
 				p.parent.sub = nil
 			}
 		})
+		if p.virt != nil {
+			if p.start != 0 || p.parent == nil {
+				e.setFocus(panel.id, p.start != 0)
+			}
+			p.virt.openFocus(p.start)
+			p.start = 0
+			return
+		}
 		to := nodeID(0)
 		if p.chosen != nil {
 			// The first chosen, in the order they show.
@@ -185,8 +219,24 @@ func (p *popupBase) popup(role AccessRole, fn func(panel Element), place []Place
 		if p.start != 0 || p.parent == nil {
 			// A submenu the pointer opened leaves the keys to its parent.
 			e.setFocus(to, p.start != 0)
+			if to != panel.id {
+				e.revealOpened(to)
+			}
 		}
 		p.start = 0
+	})
+}
+
+// revealOpened scrolls a popup to id, the item it opens on, in the
+// middle of what the popup shows, once the frame has laid it out: its
+// size and what scrolls in it are not known as its items are made.
+func (e *engine) revealOpened(id nodeID) {
+	gen := e.n(id).gen
+	e.beforeLayout = append(e.beforeLayout, func() {
+		if e.alive(id, gen) {
+			// All the room beside it as its pad centers it.
+			e.revealRect(id, e.shownBox(id), max(e.width, e.height))
+		}
 	})
 }
 
@@ -221,6 +271,7 @@ func (p *popupBase) openSub(sub *popupBase, keys bool) {
 		if keys {
 			sub.sort() // its items as they are now, made or gone since
 			if to := sub.edge(1); to != 0 {
+				sub.rest.hold(p.e.pointer)
 				p.e.setFocus(to, true)
 			}
 		}
@@ -331,7 +382,7 @@ func (p *popupBase) item(role AccessRole, choose func()) Element {
 		}
 	}
 	el.OnHover(func(in bool) {
-		if i := p.indexOf(id); in && i >= 0 && e.n(id).flags&flagDisabled == 0 && e.pointer != p.rest {
+		if i := p.indexOf(id); in && i >= 0 && p.rest.moved(e.pointer) && e.n(id).flags&flagDisabled == 0 {
 			p.hovered(p.items[i])
 		}
 	})
@@ -499,6 +550,13 @@ func (p *popupBase) key(k KeyEvent) bool {
 	if k.Mods&^Shift != 0 {
 		return false
 	}
+	if p.virt != nil {
+		if k.Key == KeyTab {
+			p.closeAll()
+			return !p.tabMoves
+		}
+		return p.virt.key(k)
+	}
 	e := p.e
 	p.sort()
 	at := p.at()
@@ -509,6 +567,7 @@ func (p *popupBase) key(k KeyEvent) bool {
 	if len(p.groups) > 0 {
 		if to, ok := p.groupKey(k.Key, at); ok {
 			if to != 0 {
+				p.rest.hold(e.pointer)
 				e.setFocus(to, true)
 				e.reveal(to)
 			}
@@ -560,6 +619,7 @@ func (p *popupBase) key(k KeyEvent) bool {
 		}
 	}
 	if to != 0 {
+		p.rest.hold(e.pointer)
 		e.setFocus(to, true)
 		e.reveal(to)
 	}
@@ -607,6 +667,12 @@ func (p *popupBase) releaseFrom(from Point) func(Point) {
 		}
 		e := p.e
 		h := e.hit(at)
+		if p.virt != nil && h != 0 {
+			if id := p.virt.releaseHit(h); id != 0 {
+				e.activate(id)
+				return
+			}
+		}
 		for m := p; m != nil; m = m.sub {
 			for _, it := range m.items {
 				if h != 0 && e.within(h, it.id) {
@@ -888,8 +954,10 @@ type SelectParts[T comparable] struct {
 	p        *popupBase
 	selected *Signal[T]
 	// many holds the values chosen of a select choosing several, nil for
-	// one choosing one.
+	// one choosing one. order, when set by Items, iterates all logical
+	// options in order for toggle when options are virtualized.
 	many  *Signal[[]T]
+	order func(add func(T))
 	items map[nodeID]T
 	// hi is the option with the focus, 0 for none.
 	hi *Signal[nodeID]
@@ -1073,9 +1141,13 @@ func (s *SelectParts[T]) toggle(value T) {
 			in[v] = false // once
 		}
 	}
-	for _, it := range s.p.items {
-		if v, ok := s.items[it.id]; ok {
-			add(v)
+	if s.order != nil {
+		s.order(add)
+	} else {
+		for _, it := range s.p.items {
+			if v, ok := s.items[it.id]; ok {
+				add(v)
+			}
 		}
 	}
 	for _, v := range was {

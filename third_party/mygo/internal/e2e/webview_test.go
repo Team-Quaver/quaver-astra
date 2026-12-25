@@ -250,7 +250,8 @@ func TestContentWindowWebViewEditMenu(t *testing.T) {
 <div id=e contenteditable style="height:100px">hello</div><script>window.ready = true</script></body>`, "")
 	waitForPage(t, v.Page(), "window.ready")
 	w.Focus()
-	v.Focus()
+	v.Focus() // which a frame may not have shown yet
+	waitForPage(t, v.Page(), "document.hasFocus()")
 	if _, err := v.Page().Eval("document.getElementById('e').focus()"); err != nil {
 		t.Fatal(err)
 	}

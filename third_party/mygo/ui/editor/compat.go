@@ -51,7 +51,8 @@ type InputEvent struct {
 	// X and Y are where the pointer is in the editor's box, DX and DY how
 	// far InputScroll scrolls.
 	X, Y, DX, DY float32
-	// Button is the pointer's button, 0 the primary, 1 the secondary;
+	// Button is the pointer's button, 0 the primary, 1 the secondary, and
+	// -1 none, as an InputPointerMove of the pointer moving unpressed;
 	// Clicks counts the clicks of a press.
 	Button, Clicks int
 	// Canceled marks an InputPointerUp that ends a press the system took.

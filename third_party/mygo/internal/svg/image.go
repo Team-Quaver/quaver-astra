@@ -16,7 +16,7 @@ func embeddedSVGs(root *elem, ext *extras) map[*elem]*Doc {
 		if e.name != "image" {
 			return
 		}
-		href := strings.TrimSpace(e.attrs["href"])
+		href := strings.TrimSpace(e.attr("href"))
 		d, known := cache[href]
 		if !known {
 			if len(href) > bytesLeft || nodesLeft <= 0 {
@@ -62,9 +62,9 @@ func decodeSVGImage(params, payload string, ext *extras, budget int) *Doc {
 		return nil
 	}
 	// SVGs need an intrinsic ratio for this image fitting path.
-	_, hasViewBox := parseViewBox(root.attrs["viewBox"])
-	w, hasWidth := absLength(root.attrs["width"])
-	h, hasHeight := absLength(root.attrs["height"])
+	_, hasViewBox := parseViewBox(root.attr("viewBox"))
+	w, hasWidth := absLength(root.attr("width"))
+	h, hasHeight := absLength(root.attr("height"))
 	if (hasWidth && w <= 0) || (hasHeight && h <= 0) || (!hasViewBox && !(hasWidth && hasHeight)) {
 		return nil
 	}
@@ -85,8 +85,8 @@ func (c *compiler) embedImage(n *node, e *elem, st *style) bool {
 	if c.dark && d.dark != nil {
 		root = d.dark
 	}
-	w, wok := parseLength(e.attrs["width"], c.vw)
-	h, hok := parseLength(e.attrs["height"], c.vh)
+	w, wok := parseLength(e.attr("width"), c.vw)
+	h, hok := parseLength(e.attr("height"), c.vh)
 	switch {
 	case wok && hok:
 	case wok:
@@ -104,7 +104,7 @@ func (c *compiler) embedImage(n *node, e *elem, st *style) bool {
 	intrinsic := box{w: d.w, h: d.h}
 	source := &node{m: viewBoxTransform(d.view, aspect{none: true}, d.w, d.h), opacity: 1, kids: []*node{root}}
 	image := &node{
-		m:       viewBoxTransform(intrinsic, parseAspect(e.attrs["preserveAspectRatio"]), w, h),
+		m:       viewBoxTransform(intrinsic, parseAspect(e.attr("preserveAspectRatio")), w, h),
 		opacity: 1, clip: viewportClip(d.w, d.h), kids: []*node{source}, flat: true,
 	}
 	viewport := &node{

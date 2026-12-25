@@ -78,6 +78,32 @@ tiles.Pixelated()
 ui.Image(tiles).Style(s.Width(64), s.Height(64)) // 16×16 pixels, each 4×4
 ```
 
+### Pictures in a store or a signal
+
+A `ui.ImageSource` (a `*Bitmap`, an `*SVG` or a texture) compares with
+`==` by identity: two are equal when they are the same picture. Keep one
+in the app's model as an `ImageSource`, nil for none, and follow it as
+any comparable value: `ui.NewSignal[ui.ImageSource](nil)`, or a
+`Select` of a store, which `Image` takes as it is:
+
+```go
+type Shot struct {
+	Note  string
+	Thumb ui.ImageSource // nil until it is taken
+}
+
+ui.Image(st.Select(func(s *Shot) ui.ImageSource { return s.Thumb })).Fit(ui.Cover)
+```
+
+The `Select` wakes the `Image` only when the shot holds another picture:
+an `Update` of the note, or one that sets the same bitmap again, runs
+nothing. A bitmap whose pixels change shows them through its `Update`,
+which repaints every `Image` showing it without any value changing, so
+identity is what to compare, never pixels, and no `Equal` is needed.
+Holding a `*Bitmap` instead works too, but a nil `*Bitmap` in an
+`ImageSource` is not a nil `ImageSource`: keep the field an
+`ImageSource`.
+
 ## Textures
 
 `ui.Image` also shows a `*native.Texture`, an image a

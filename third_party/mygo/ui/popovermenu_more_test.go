@@ -245,7 +245,7 @@ func TestPopoverMenuAccessibility(t *testing.T) {
 	a := &drawnMenuApp{sort: "Date", pinned: true}
 	tt := NewTester(a.view, 400, 400)
 	tt.RightClick("Report.pdf")
-	tree := tt.Access()
+	tree := tt.accessTree()
 	menu := accessNode(t, tree, platform.RoleMenu, "")
 	if !focusIsMenu(tt) {
 		t.Error("the focus is not on the menu, which the pointer opened")
@@ -268,7 +268,7 @@ func TestPopoverMenuAccessibility(t *testing.T) {
 	}
 	tt.Key(0, KeyEnd)
 	tt.Key(0, KeyRight)
-	tree = tt.Access()
+	tree = tt.accessTree()
 	if n := accessNode(t, tree, platform.RoleMenuItem, "Sort by"); n.States&platform.AccessExpanded == 0 {
 		t.Error("Sort by is not expanded with its submenu open")
 	}
@@ -434,7 +434,7 @@ func TestPopoverMenuButtonOpensBelow(t *testing.T) {
 	if !focusIsMenu(tt) {
 		t.Error("the focus is not on the menu as it opens")
 	}
-	if n := accessNode(t, tt.Access(), platform.RoleMenuButton, "Actions"); n.States&platform.AccessExpanded == 0 {
+	if n := accessNode(t, tt.accessTree(), platform.RoleMenuButton, "Actions"); n.States&platform.AccessExpanded == 0 {
 		t.Errorf("the button is not expanded with its menu open: states %b", n.States)
 	}
 	tt.Release(b.Center())
@@ -449,7 +449,7 @@ func TestPopoverMenuButtonOpensBelow(t *testing.T) {
 	if !tt.Focused("Actions") {
 		t.Error("the focus did not go back to the button")
 	}
-	if n := accessNode(t, tt.Access(), platform.RoleMenuButton, "Actions"); n.States&platform.AccessExpanded != 0 {
+	if n := accessNode(t, tt.accessTree(), platform.RoleMenuButton, "Actions"); n.States&platform.AccessExpanded != 0 {
 		t.Error("the button is expanded with its menu closed")
 	}
 	tt.ClickAt(b.Center())
@@ -656,7 +656,7 @@ func TestPopoverMenuButtonPointer(t *testing.T) {
 func TestPopoverMenuButtonAccessibility(t *testing.T) {
 	a := &buttonMenuApp{sort: "Date", pinned: true}
 	tt := NewTester(a.view, 400, 400)
-	n := accessNode(t, tt.Access(), platform.RoleMenuButton, "Actions")
+	n := accessNode(t, tt.accessTree(), platform.RoleMenuButton, "Actions")
 	if n.Actions&platform.ActionPress == 0 || n.States&platform.AccessFocusable == 0 || n.States&platform.AccessExpanded != 0 {
 		t.Errorf("the menu button: %+v", n)
 	}
@@ -666,7 +666,7 @@ func TestPopoverMenuButtonAccessibility(t *testing.T) {
 		t.Fatalf("pressing it: drawn menu %v, system's %v", drawnMenuShows(tt), tt.SystemMenu() != nil)
 	}
 	wantFocus(t, tt, "Open")
-	tree := tt.Access()
+	tree := tt.accessTree()
 	// The menu is named by its button, as ARIA's menu button pattern.
 	menu := accessNode(t, tree, platform.RoleMenu, "Actions")
 	open := accessNode(t, tree, platform.RoleMenuItem, "Open")

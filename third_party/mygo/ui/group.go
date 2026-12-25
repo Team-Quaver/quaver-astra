@@ -97,6 +97,11 @@ func (p *Painter) flatten(id nodeID, st *effectState) {
 		st.drawn = false
 		p.e.forgetPaint(id)
 	}
+	if st.img != nil {
+		// As when the element leaves, let the renderer reclaim the
+		// texture once frames stop showing it, without waiting for GC.
+		st.img.Transient = true
+	}
 	st.img, st.bmp = nil, nil
 }
 
@@ -123,23 +128,25 @@ func (p *Painter) dropGroup(id nodeID, xe *nodeExt) {
 
 // checkGroup checks what id, faded with what is inside it and painted
 // flat at (x, y) since m, painted: when some of it overlaps, it paints id
-// into its layer in place of it, and so from the next frame on.
-func (p *Painter) checkGroup(id nodeID, x, y float32, m groupMark) {
+// into its layer in place of it, and so from the next frame on, reporting
+// whether it switched to the layer.
+func (p *Painter) checkGroup(id nodeID, x, y float32, m groupMark) bool {
 	s := p.s
 	c, sc := p.clip, p.scale
 	if over, flat := overlapping(s, s.Ops[m.ops:], scene.Rect{X: c.X * sc, Y: c.Y * sc, W: c.W * sc, H: c.H * sc}); !over || flat {
-		return
+		return false
 	}
 	st := p.copyLayer(p.e.x(id).fading)
 	end := p.groupMark()
 	if !p.paintLayer(id, st, x, y) {
-		return // too large for a layer: as it is
+		return false // too large for a layer: as it is
 	}
 	st.apart = false
 	// The layer's op, drawn in place of what it painted flat.
 	op := s.Ops[end.ops]
 	p.takeBack(m, end)
 	s.Ops = append(s.Ops, op)
+	return true
 }
 
 // takeBack takes what was painted from m up to end out of the scene,
@@ -151,6 +158,7 @@ func (p *Painter) takeBack(m, end groupMark) {
 	clear(s.Effects[m.effects:])
 	s.Ops, s.Glyphs, s.Stops = s.Ops[:m.ops], s.Glyphs[:m.glyphs], s.Stops[:m.stops]
 	s.Effects, s.Words, s.Wide = s.Effects[:m.effects], s.Words[:m.words], s.Wide[:m.wide]
+	s.Unkeep(int32(m.ops))
 	s.Canvases = dropCanvases(s.Canvases, m.canvases, end.canvases)
 	if top := p.topScene(); top != s {
 		top.Canvases = dropCanvases(top.Canvases, m.topCanvases, end.topCanvases)

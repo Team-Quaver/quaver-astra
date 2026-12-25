@@ -94,7 +94,6 @@ func TestHiddenViewAsksNoFrames(t *testing.T) {
 	}, 400, 300)
 	a.Feed([]byte("first\r\n"))
 	tt.Frame()
-	hidden := a.v
 	tab.Set(1)
 	tt.Frame()
 	for i := range 50 {
@@ -102,7 +101,7 @@ func TestHiddenViewAsksNoFrames(t *testing.T) {
 	}
 	// Its view posts a refresh to the window as it is invalidated, which
 	// wakes the window for a frame.
-	if hidden.queued.Load() {
+	if tt.FrameRequested() {
 		t.Error("the view that left the window asked for a frame as its terminal took output")
 	}
 	tt.Frame()

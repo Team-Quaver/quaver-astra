@@ -627,6 +627,63 @@ func TestTouchLeavesNoHover(t *testing.T) {
 	}
 }
 
+// A finger that scrolls hovers nothing: not what it went down on, nor the
+// rows that come there. It may have pressed nothing, quicker than the
+// press delay or on what takes no press.
+func TestScrollingFingerHoversNothing(t *testing.T) {
+	for _, held := range []time.Duration{0, time.Second} {
+		hovered := map[int]bool{}
+		tt := NewTester(func() {
+			ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				for i := range 40 {
+					Box().Style(style.Height(60), style.NoShrink(true)).OnHover(func(on bool) {
+						if on {
+							hovered[i] = true
+						} else {
+							delete(hovered, i)
+						}
+					})
+				}
+			})
+		}, 300, 600)
+		tt.FingerDown(Point{150, 330})
+		tt.Advance(held)
+		if !hovered[5] {
+			t.Fatalf("held for %v: hovers %v, not the row under the finger", held, hovered)
+		}
+		for y := float32(300); y >= 40; y -= 10 {
+			tt.FingerMove(Point{150, y})
+			tt.Frame()
+			if len(hovered) > 0 {
+				t.Fatalf("held for %v, then scrolled by %v: hovers %v", held, 330-y, hovered)
+			}
+		}
+		tt.FingerUp(Point{150, 40})
+	}
+}
+
+// Nor does a finger that goes back from the edge, where the app does so
+// itself, without a Router moving the page.
+func TestEdgeSwipeHoversNothing(t *testing.T) {
+	withOverscroll(t, overscrollBounce)
+	hovered := false
+	tt := NewTester(func() {
+		Shortcut(0, KeyBack, func() {})
+		ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			Box().Style(style.Height(1000), style.NoShrink(true)).OnHover(func(on bool) { hovered = on })
+		})
+	}, 300, 600)
+	tt.FingerDown(Point{5, 300})
+	if !hovered {
+		t.Fatal("a finger down hovers nothing")
+	}
+	tt.FingerMove(Point{60, 300})
+	tt.Frame()
+	if hovered {
+		t.Error("swiping back, the page is hovered")
+	}
+}
+
 // A finger near a small button, on nothing, takes it.
 func TestTouchReach(t *testing.T) {
 	clicks := 0
@@ -769,14 +826,14 @@ func TestPullToRefreshOverContent(t *testing.T) {
 	tt.FingerMove(Point{100, 190})
 	tt.Frame()
 	o := tt.e.touch.(*fingers).overOf(sv.id)
-	if o == nil || -o.over[1] < refreshPull {
+	if o == nil || -o.over[1] < swipeRefreshPull {
 		t.Fatalf("pulled, it shows %+v", o)
 	}
 	img := tt.Image()
 	if !red(img.RGBAAt(100, 105)) || !red(img.RGBAAt(5, 105)) {
 		t.Error("the content moved as the finger pulled")
 	}
-	cy := int(min(-o.over[1], refreshPull*1.5) - 20)
+	cy := int(swipeTop(-o.over[1]) + swipeDisc/2)
 	if img.RGBAAt(100, cy) == img.RGBAAt(5, cy) {
 		t.Errorf("no indicator at %v", cy)
 	}

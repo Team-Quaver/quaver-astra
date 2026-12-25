@@ -12,8 +12,9 @@ import (
 // and two pinch to zoom between them and scroll as they move together.
 // The systems make the first finger the mouse, which pressed where it
 // landed and selected text as it moved: backends take the touches
-// instead and give them to a TouchGesture (GTK's touch events on Linux,
-// WM_POINTER's on Windows).
+// instead and give them to a TouchGesture (GTK's touch events on Linux).
+// Windows sends its fingers as Touch: true pointer events instead, as
+// phones and browsers do, which ui's touch engine follows.
 const (
 	TouchSlop = 8   // DIPs
 	LongPress = 500 // milliseconds

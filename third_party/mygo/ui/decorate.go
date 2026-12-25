@@ -25,14 +25,22 @@ func (p *Painter) decorateAs(l *text.Layout, x, y float32, from, to int, c style
 	size := l.Params.Style.FontSize()
 	s := p.scale
 	thick := float32(math.Max(1, math.Round(float64(size/14*s)))) / s
+	underThick := thick
 	var wavy, dotted bool
 	under0 := max(1, size*0.09)
+	if under {
+		if below, th, ok := p.fontUnderline(l, from); ok {
+			under0 = below
+			underThick = float32(math.Max(1, math.Round(float64(th*s)))) / s
+		}
+	}
 	if d != nil {
 		if d.color.IsSet() {
 			c = d.color
 		}
 		if d.thick > 0 {
 			thick = float32(math.Max(1, math.Round(float64(d.thick*s)))) / s
+			underThick = thick
 		}
 		if d.offset != 0 {
 			under0 = d.offset
@@ -54,11 +62,11 @@ func (p *Painter) decorateAs(l *text.Layout, x, y float32, from, to int, c style
 				uy := float32(math.Round(float64((base+under0)*s))) / s
 				switch {
 				case wavy:
-					p.wave((x+r.X)*s, (x+r.X+r.W)*s, (uy+thick/2)*s, thick*s, p.e.theme.Resolve(c))
+					p.wave((x+r.X)*s, (x+r.X+r.W)*s, (uy+underThick/2)*s, underThick*s, p.e.theme.Resolve(c))
 				case dotted:
-					p.dots((x+r.X)*s, (x+r.X+r.W)*s, (uy+thick)*s, thick*s, p.e.theme.Resolve(c))
+					p.dots((x+r.X)*s, (x+r.X+r.W)*s, (uy+underThick)*s, underThick*s, p.e.theme.Resolve(c))
 				default:
-					p.Fill(Rect{x + r.X, uy, r.W, thick}, c, 0)
+					p.Fill(Rect{x + r.X, uy, r.W, underThick}, c, 0)
 				}
 			}
 			if strike {

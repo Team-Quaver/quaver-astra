@@ -15,8 +15,9 @@ import (
 
 	"github.com/ebitengine/purego"
 
-	"github.com/egoist/mygo/internal/media"
+	"github.com/egoist/mygo/internal/gpu/vulkan"
 	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/ui"
 )
 
 // On Linux, GStreamer plays the video: a playbin, which demuxes, decodes
@@ -27,10 +28,29 @@ import (
 // planes into memory of its own, 1.5 bytes a pixel, and wakes the window,
 // whose renderer uploads them as they are and converts them in its
 // shader. Another goroutine reads the pipeline's messages. No GLib
-// callback is made, so nothing of Go runs on GStreamer's threads.
+// callback is made, so nothing of Go runs on GStreamer's threads, but the
+// sink's propose_allocation where it takes DMA-BUFs, below.
+//
+// A decoder on the GPU (VA-API's) would download each frame for that, and
+// the renderer upload it again: so, as GTK's GStreamer sink and mpv do,
+// frames go GPU to GPU where they can. Where windows draw with Vulkan, the
+// sink offers DMA-BUFs of the DRM format modifiers the device imports
+// NV12's planes with (vulkan.NV12Modifiers) before memory
+// (video/x-raw(memory:DMABuf), DMA_DRM): it must from the start, as
+// playbin's converters, once plugged for frames in memory, pass no
+// DMA-BUF on. A decoder with DMA-BUFs of those modifiers hands its frames
+// over in them: the engine keeps the sample, hands the renderer the
+// planes' descriptors, and the renderer imports each buffer once and holds
+// the sample while frames in flight read it (scene.DMABUFHolder). Decoders
+// hand DMA-BUFs over only to a sink that reads GstVideoMeta, which the
+// sink's propose_allocation, a callback made once, says it does. The CPU
+// renderer and captures read such a frame back from the GPU, drawn by an
+// Offscreen of the engine's, as Media Foundation's engine reads its
+// texture back: playbin's converters would not pass frames in memory on
+// once they passed DMA-BUFs.
 //
 // libgstreamer, libgstapp and libgstvideo are loaded with the first video
-// opened.
+// opened, and libgstallocators with them where windows draw with Vulkan.
 
 var (
 	gstOnce sync.Once
@@ -45,6 +65,7 @@ var (
 	gstMessageParseError     func(msg uintptr, err, debug *uintptr)
 	gstMessageParseBuffering func(msg uintptr, percent *int32)
 	gstMiniObjectUnref       func(obj uintptr)
+	gstMiniObjectRef         func(obj uintptr) uintptr
 	gstObjectUnref           func(obj uintptr)
 	gstElementSeek           func(el uintptr, rate float64, format, flags, startType int32, start int64, stopType int32, stop int64) bool
 	gstElementQueryPosition  func(el uintptr, format int32, cur *int64) bool
@@ -190,6 +211,7 @@ func loadGStreamer() error {
 		purego.RegisterLibFunc(&gstQueryParseBufferingPercent, gst, "gst_query_parse_buffering_percent")
 		purego.RegisterLibFunc(&gstElementQuery, gst, "gst_element_query")
 		purego.RegisterLibFunc(&gstMiniObjectUnref, gst, "gst_mini_object_unref")
+		purego.RegisterLibFunc(&gstMiniObjectRef, gst, "gst_mini_object_ref")
 		purego.RegisterLibFunc(&gstObjectUnref, gst, "gst_object_unref")
 		purego.RegisterLibFunc(&gstElementSeek, gst, "gst_element_seek")
 		purego.RegisterLibFunc(&gstElementQueryPosition, gst, "gst_element_query_position")
@@ -235,6 +257,87 @@ func loadGStreamer() error {
 		gstInit(0, 0)
 	})
 	return gstErr
+}
+
+// What frames in DMA-BUFs take: GStreamer 1.24's DMA_DRM caps
+// (GstVideoInfoDmaDrm) and libgstallocators' DMA-BUF memory.
+var (
+	dmabufOnce sync.Once
+	dmabufOK   bool
+
+	gstVideoInfoDmaDrmNew      func() uintptr
+	gstVideoInfoDmaDrmFromCaps func(info, caps uintptr) bool
+	gstVideoInfoDmaDrmFree     func(info uintptr)
+	gstBufferFindMemory        func(buf, offset, size uintptr, idx, length *uint32, skip *uintptr) bool
+	gstBufferPeekMemory        func(buf uintptr, idx uint32) uintptr
+	gstIsDmabufMemory          func(mem uintptr) bool
+	gstDmabufMemoryGetFd       func(mem uintptr) int32
+	gstAppSinkSetCallbacks     func(sink uintptr, cbs *gstAppSinkCallbacks, user, notify uintptr)
+	gstQueryAddAllocationMeta  func(query, api, params uintptr)
+	gstVideoMetaAPIGetType     func() uintptr
+	// proposeVideoMeta is the sink's propose_allocation callback, made
+	// once.
+	proposeVideoMeta uintptr
+)
+
+// gstAppSinkCallbacks is GstAppSinkCallbacks, of GStreamer 1.24.
+type gstAppSinkCallbacks struct {
+	eos, newPreroll, newSample, newEvent, proposeAllocation uintptr
+	_                                                       [2]uintptr
+}
+
+// Where a GstVideoInfoDmaDrm keeps its DRM format and modifier, after its
+// GstVideoInfo, and a GstMemory its offset into its buffer.
+const (
+	gstVideoInfoDmaDrmFourcc   = 152
+	gstVideoInfoDmaDrmModifier = 160
+	gstVideoInfoDmaDrmSize     = 248
+	gstMemoryOffsetOffset      = 96
+	fourccNV12                 = 0x3231564e // NV12
+)
+
+// loadDMABUF loads what frames in DMA-BUFs take, reporting whether
+// GStreamer has it, once GStreamer is loaded.
+func loadDMABUF() bool {
+	dmabufOnce.Do(func() {
+		alloc, err := purego.Dlopen("libgstallocators-1.0.so.0", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		if err != nil {
+			return
+		}
+		gst, err := purego.Dlopen("libgstreamer-1.0.so.0", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		if err != nil {
+			return
+		}
+		video, err := purego.Dlopen("libgstvideo-1.0.so.0", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		if err != nil {
+			return
+		}
+		defer func() {
+			if recover() != nil {
+				dmabufOK = false // a GStreamer before 1.24
+			}
+		}()
+		purego.RegisterLibFunc(&gstVideoInfoDmaDrmNew, video, "gst_video_info_dma_drm_new")
+		purego.RegisterLibFunc(&gstVideoInfoDmaDrmFromCaps, video, "gst_video_info_dma_drm_from_caps")
+		purego.RegisterLibFunc(&gstVideoInfoDmaDrmFree, video, "gst_video_info_dma_drm_free")
+		purego.RegisterLibFunc(&gstBufferFindMemory, gst, "gst_buffer_find_memory")
+		purego.RegisterLibFunc(&gstBufferPeekMemory, gst, "gst_buffer_peek_memory")
+		purego.RegisterLibFunc(&gstIsDmabufMemory, alloc, "gst_is_dmabuf_memory")
+		purego.RegisterLibFunc(&gstDmabufMemoryGetFd, alloc, "gst_dmabuf_memory_get_fd")
+		purego.RegisterLibFunc(&gstQueryAddAllocationMeta, gst, "gst_query_add_allocation_meta")
+		purego.RegisterLibFunc(&gstVideoMetaAPIGetType, video, "gst_video_meta_api_get_type")
+		app, err := purego.Dlopen("libgstapp-1.0.so.0", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		if err != nil {
+			return
+		}
+		purego.RegisterLibFunc(&gstAppSinkSetCallbacks, app, "gst_app_sink_set_callbacks")
+		proposeVideoMeta = purego.NewCallback(func(sink, query, user uintptr) uintptr {
+			gstQueryAddAllocationMeta(query, gstVideoMetaAPIGetType(), 0)
+			return 1
+		})
+		dmabufOK = true
+	})
+	return dmabufOK
 }
 
 // setProperty sets a property of a GObject from a GValue of type t that
@@ -298,7 +401,7 @@ type gstEngine struct {
 	changed        bool
 	w, h           int
 	interval       time.Duration
-	state          media.State
+	state          ui.VideoState
 	err            error
 	wake           func()
 	wantPlay, loop bool
@@ -327,15 +430,38 @@ type gstEngine struct {
 	closed     bool
 	lastPosNs  int64
 	durationNs int64
+	// mods are the DRM format modifiers of the DMA-BUFs the sink takes
+	// before memory.
+	mods []uint64
+
+	// readMu guards offscreen, which draws frames in DMA-BUFs for the CPU
+	// to read, made as first needed.
+	readMu    sync.Mutex
+	offscreen *vulkan.Offscreen
 }
 
-// gstFrame is a frame of the ring: NV12 planes in Go memory.
+// nv12Modifiers returns the DRM format modifiers of NV12 in DMA-BUFs the
+// windows' renderer imports, none where it imports none.
+var nv12Modifiers = vulkan.NV12Modifiers
+
+// gstFrame is a frame of the ring: NV12 planes in Go memory (pix), or in
+// the DMA-BUFs of the sample it keeps a reference to.
 type gstFrame struct {
 	surface scene.Surface
 	w, h    int
+	pix     [2][]byte
+	sample  uintptr
+	dmabuf  scene.DMABUF
 }
 
-func newEngine(s source) (media.Engine, error) {
+// gstHolder holds a sample, whose buffers a DMA-BUF frame is: its decoder
+// writes into none of them while it is held.
+type gstHolder uintptr
+
+func (s gstHolder) Hold()    { gstMiniObjectRef(uintptr(s)) }
+func (s gstHolder) Release() { gstMiniObjectUnref(uintptr(s)) }
+
+func newEngine(s source) (ui.VideoEngine, error) {
 	if err := loadGStreamer(); err != nil {
 		return nil, err
 	}
@@ -347,6 +473,9 @@ func newEngine(s source) (media.Engine, error) {
 		msgDone:  make(chan struct{}),
 		pullDone: make(chan struct{}),
 		rate:     1,
+	}
+	if mods := nv12Modifiers(); len(mods) > 0 && loadDMABUF() {
+		e.mods = mods
 	}
 	uri := s.url
 	if s.data != nil {
@@ -363,9 +492,14 @@ func newEngine(s source) (media.Engine, error) {
 		e.free()
 		return nil, fmt.Errorf("%w: GStreamer has no playbin or appsink (gst-plugins-base)", ErrUnsupported)
 	}
-	caps := gstCapsFromString("video/x-raw,format=NV12")
+	caps := gstCapsFromString(e.sinkCaps())
 	gstAppSinkSetCaps(e.sink, caps)
 	gstMiniObjectUnref(caps)
+	if len(e.mods) > 0 {
+		// Decoders hand DMA-BUFs only to a sink that reads their planes'
+		// layout from their GstVideoMeta.
+		gstAppSinkSetCallbacks(e.sink, &gstAppSinkCallbacks{proposeAllocation: proposeVideoMeta}, 0, 0)
+	}
 	gstAppSinkSetMaxBuffers(e.sink, 1)
 	gstAppSinkSetDrop(e.sink, true)
 	setProperty(e.pipe, "video-sink", gTypeObject, func(v *gValue) { gValueSetObject(v, e.sink) })
@@ -475,12 +609,121 @@ func lastSample(sink uintptr) uintptr {
 	return s
 }
 
-// take copies a sample's planes into a frame of the ring, which becomes
-// the latest, and wakes the window.
+// sinkCaps is the caps of the frames the sink takes: NV12 in memory, after
+// DMA-BUFs of the modifiers asked for.
+func (e *gstEngine) sinkCaps() string {
+	const memory = "video/x-raw,format=NV12"
+	if len(e.mods) == 0 {
+		return memory
+	}
+	var b strings.Builder
+	b.WriteString("video/x-raw(memory:DMABuf),format=DMA_DRM,drm-format=(string){")
+	for i, m := range e.mods {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		b.WriteString(drmFormat(fourccNV12, m))
+	}
+	b.WriteString("};" + memory)
+	return b.String()
+}
+
+// drmFormat is a DRM format and modifier as caps name them: "NV12" for
+// the linear modifier, "NV12:0x0200000010401b04" for another.
+func drmFormat(fourcc uint32, mod uint64) string {
+	name := string([]byte{byte(fourcc), byte(fourcc >> 8), byte(fourcc >> 16), byte(fourcc >> 24)})
+	if mod == 0 {
+		return name
+	}
+	return fmt.Sprintf("%s:0x%016x", name, mod)
+}
+
+// readBack draws s, a w×h frame in DMA-BUFs, on the GPU and returns its
+// premultiplied RGBA, into dst when it has room, or nil where it cannot.
+func (e *gstEngine) readBack(s *scene.Surface, w, h int, dst []byte) []byte {
+	e.readMu.Lock()
+	defer e.readMu.Unlock()
+	e.mu.Lock()
+	closed := e.closed
+	e.mu.Unlock()
+	if closed {
+		return nil // Close released the Offscreen
+	}
+	if e.offscreen == nil {
+		o, err := vulkan.NewOffscreen()
+		if err != nil {
+			return nil
+		}
+		e.offscreen = o
+	}
+	img := scene.NewImageRGBA(w, h, nil)
+	img.Surface = s
+	r := scene.Rect{W: float32(w), H: float32(h)}
+	if err := e.offscreen.Draw(&scene.Scene{Width: w, Height: h, Ops: []scene.Op{{Kind: scene.OpImage, Rect: r, Image: img, Src: r}}}); err != nil {
+		return nil
+	}
+	if n := 4 * w * h; cap(dst) < n {
+		dst = make([]byte, n)
+	} else {
+		dst = dst[:n]
+	}
+	if e.offscreen.Read(dst) != nil {
+		return nil
+	}
+	for i := 0; i < len(dst); i += 4 {
+		dst[i], dst[i+2] = dst[i+2], dst[i] // BGRA to RGBA
+	}
+	return dst
+}
+
+// slot returns the frame of the ring take fills, and its index: neither
+// the one shown nor the latest. It lets go of the sample it kept.
+func (e *gstEngine) slot() (int, *gstFrame) {
+	e.mu.Lock()
+	i := 0
+	for i == e.shown || i == e.latest {
+		i++
+	}
+	e.mu.Unlock()
+	f := &e.ring[i]
+	if f.sample != 0 {
+		gstMiniObjectUnref(f.sample)
+		f.sample = 0
+	}
+	return i, f
+}
+
+// took makes frame i, filled, the latest, and wakes the window.
+func (e *gstEngine) took(i int, fpsN, fpsD int32) {
+	f := &e.ring[i]
+	e.mu.Lock()
+	e.latest, e.changed = i, true
+	e.w, e.h = f.w, f.h
+	if fpsN > 0 && fpsD > 0 {
+		e.interval = time.Duration(int64(time.Second) * int64(fpsD) / int64(fpsN))
+	}
+	if e.state == ui.VideoLoading {
+		e.state = ui.VideoReady
+	}
+	wake := e.wake
+	e.mu.Unlock()
+	if wake != nil {
+		wake()
+	}
+}
+
+// take copies a sample's planes into a frame of the ring, or keeps a
+// sample of DMA-BUFs, which becomes the latest, and wakes the window.
 func (e *gstEngine) take(sample uintptr) {
 	buf, caps := gstSampleGetBuffer(sample), gstSampleGetCaps(sample)
 	if buf == 0 || caps == 0 {
 		return
+	}
+	if st := gstCapsGetStructure(caps, 0); st != 0 {
+		if f := gstStructureGetString(st, "format"); f != 0 && goString((*byte)(cptr(f))) == "DMA_DRM" {
+			e.takeDMABUF(sample, buf, caps)
+			return
+		}
 	}
 	info := gstVideoInfoNew()
 	defer gstVideoInfoFree(info)
@@ -490,6 +733,7 @@ func (e *gstEngine) take(sample uintptr) {
 	vi := unsafe.Slice((*byte)(cptr(info)), 152)
 	w, h := int(int32(le32(vi[16:]))), int(int32(le32(vi[20:])))
 	rng, matrix := le32(vi[40:]), le32(vi[44:])
+	parN, parD := int32(le32(vi[56:])), int32(le32(vi[60:]))
 	fpsN, fpsD := int32(le32(vi[64:])), int32(le32(vi[68:]))
 	offset := [2]uintptr{uintptr(le64(vi[72:])), uintptr(le64(vi[80:]))}
 	stride := [2]int{int(int32(le32(vi[104:]))), int(int32(le32(vi[108:])))}
@@ -512,47 +756,97 @@ func (e *gstEngine) take(sample uintptr) {
 	}
 	data := unsafe.Slice((*byte)(mi.data), mi.size)
 
-	e.mu.Lock()
-	i := 0
-	for i == e.shown || i == e.latest {
-		i++
-	}
-	e.mu.Unlock()
-	f := &e.ring[i]
+	i, f := e.slot()
 	f.w, f.h = w, h
 	s := &f.surface
-	s.Format = scene.SurfaceNV12
-	s.Matrix = gstMatrix(matrix, h)
-	if rng == 1 { // GST_VIDEO_COLOR_RANGE_0_255
-		s.Matrix += scene.FullRange
-	}
+	*s = scene.Surface{Format: scene.SurfaceNV12, Matrix: videoMatrix(matrix, rng, h), DisplaySize: displaySize(w, h, parN, parD)}
 	planes := [2]struct{ rowBytes, rows int }{{w, h}, {2 * cw, ch}}
 	for p, pl := range planes {
 		n := pl.rowBytes * pl.rows
-		if cap(s.Planes[p].Pix) < n {
-			s.Planes[p].Pix = make([]byte, n)
+		if cap(f.pix[p]) < n {
+			f.pix[p] = make([]byte, n)
 		}
-		dst := s.Planes[p].Pix[:n]
+		dst := f.pix[p][:n]
 		for y := range pl.rows {
 			copy(dst[y*pl.rowBytes:][:pl.rowBytes], data[offset[p]+uintptr(y*stride[p]):][:pl.rowBytes])
 		}
 		s.Planes[p] = scene.Plane{Pix: dst, Stride: pl.rowBytes}
 	}
+	e.took(i, fpsN, fpsD)
+}
 
-	e.mu.Lock()
-	e.latest, e.changed = i, true
-	e.w, e.h = w, h
-	if fpsN > 0 && fpsD > 0 {
-		e.interval = time.Duration(int64(time.Second) * int64(fpsD) / int64(fpsN))
+// takeDMABUF keeps a sample of NV12 in DMA-BUFs in a frame of the ring,
+// with its planes' descriptors, dropping one it cannot describe.
+func (e *gstEngine) takeDMABUF(sample, buf, caps uintptr) {
+	info := gstVideoInfoDmaDrmNew()
+	defer gstVideoInfoDmaDrmFree(info)
+	meta := gstBufferGetVideoMeta(buf)
+	if !gstVideoInfoDmaDrmFromCaps(info, caps) || meta == 0 {
+		return
 	}
-	if e.state == media.Loading {
-		e.state = media.Ready
+	vi := unsafe.Slice((*byte)(cptr(info)), gstVideoInfoDmaDrmSize)
+	if le32(vi[gstVideoInfoDmaDrmFourcc:]) != fourccNV12 {
+		return
 	}
-	wake := e.wake
-	e.mu.Unlock()
-	if wake != nil {
-		wake()
+	mod := le64(vi[gstVideoInfoDmaDrmModifier:])
+	w, h := int(int32(le32(vi[16:]))), int(int32(le32(vi[20:])))
+	rng, matrix := le32(vi[40:]), le32(vi[44:])
+	parN, parD := int32(le32(vi[56:])), int32(le32(vi[60:]))
+	fpsN, fpsD := int32(le32(vi[64:])), int32(le32(vi[68:]))
+	m := unsafe.Slice((*byte)(cptr(meta)), 96)
+	if w <= 0 || h <= 0 {
+		return
 	}
+	var planes [2]scene.DMABUFPlane
+	var inodes [2]uint64
+	for p := range planes {
+		offset, stride := uintptr(le64(m[48+8*p:])), int32(le32(m[80+4*p:]))
+		var idx, n uint32
+		var skip uintptr
+		if stride <= 0 || !gstBufferFindMemory(buf, offset, 1, &idx, &n, &skip) {
+			return
+		}
+		mem := gstBufferPeekMemory(buf, idx)
+		if mem == 0 || !gstIsDmabufMemory(mem) {
+			return
+		}
+		fd := int(gstDmabufMemoryGetFd(mem))
+		var st syscall.Stat_t
+		if fd < 0 || syscall.Fstat(fd, &st) != nil {
+			return
+		}
+		inodes[p] = st.Ino
+		memOffset := *(*uintptr)(unsafe.Add(cptr(mem), gstMemoryOffsetOffset))
+		planes[p] = scene.DMABUFPlane{FD: fd, Offset: uint32(memOffset + skip), Stride: uint32(stride)}
+	}
+
+	i, f := e.slot()
+	f.w, f.h = w, h
+	f.sample = gstMiniObjectRef(sample)
+	// A DMA-BUF's inode tells it from every other one alive, in 32 bits.
+	f.dmabuf = scene.DMABUF{Modifier: mod, Planes: planes, ID: inodes[0]<<32 | inodes[1]&0xffffffff, Holder: gstHolder(f.sample)}
+	f.surface = scene.Surface{Format: scene.SurfaceNV12, Matrix: videoMatrix(matrix, rng, h), DisplaySize: displaySize(w, h, parN, parD), DMABUF: &f.dmabuf}
+	e.took(i, fpsN, fpsD)
+}
+
+// displaySize is the size a frame of w×h pixels shows at, with pixels
+// parN/parD as wide as tall: as AVFoundation's display size, the width
+// scaled by the pixel aspect ratio, or none for square pixels.
+func displaySize(w, h int, parN, parD int32) [2]float32 {
+	if parN <= 0 || parD <= 0 || parN == parD {
+		return [2]float32{}
+	}
+	return [2]float32{float32(w) * float32(parN) / float32(parD), float32(h)}
+}
+
+// videoMatrix is the YUV matrix of a GstVideoColorMatrix and
+// GstVideoColorRange, of a video h pixels high.
+func videoMatrix(matrix, rng uint32, h int) scene.YUVMatrix {
+	m := gstMatrix(matrix, h)
+	if rng == 1 { // GST_VIDEO_COLOR_RANGE_0_255
+		m += scene.FullRange
+	}
+	return m
 }
 
 // gstMatrix is the YUV matrix of a GstVideoColorMatrix, or for an unknown
@@ -618,7 +912,7 @@ func (e *gstEngine) handle(msg uintptr, kind uint32) {
 		e.prerolled, e.seeking, e.changing = true, false, false
 		if first && e.noDecoder != "" && e.videoStreams() == 0 {
 			// The sound plays, and no picture comes.
-			e.state, e.err = media.Failed, errors.New("video: GStreamer has no decoder for "+e.noDecoder)
+			e.state, e.err = ui.VideoFailed, errors.New("video: GStreamer has no decoder for "+e.noDecoder)
 			gstElementSetState(e.pipe, gstStatePaused)
 			break
 		}
@@ -628,19 +922,25 @@ func (e *gstEngine) handle(msg uintptr, kind uint32) {
 		// It plays once it settled (applyState).
 		e.applyState()
 	case gstMessageEOS:
-		if e.state == media.Loading && !e.sinkHadPicture() {
+		if e.seeking || e.seekSet {
+			// Said before a seek, which flushed the pipeline, or will:
+			// the bus holds it until the seek started, and it would end
+			// the video as it plays on from where it was sought.
+			break
+		}
+		if e.state == ui.VideoLoading && !e.sinkHadPicture() {
 			// It played to its end, and no picture reached the sink, as
 			// for a file of sound alone, or one whose frames GStreamer's AVI
 			// demuxer dropped: it never was ready, and fails, as with
 			// AVFoundation. One that loops would play again with none.
-			e.state, e.err = media.Failed, errors.New("video: the system played the video to its end without a picture")
+			e.state, e.err = ui.VideoFailed, errors.New("video: the system played the video to its end without a picture")
 			e.applyState()
 			break
 		}
 		if e.loop {
 			e.seekLocked(0)
 		} else {
-			e.state = media.Ended
+			e.state = ui.VideoEnded
 		}
 	case gstMessageError:
 		var gerr, debug uintptr
@@ -655,7 +955,7 @@ func (e *gstEngine) handle(msg uintptr, kind uint32) {
 		if debug != 0 {
 			gFree(debug)
 		}
-		e.state, e.err = media.Failed, errors.New("video: "+text)
+		e.state, e.err = ui.VideoFailed, errors.New("video: "+text)
 		e.seeking, e.changing = false, false
 	case gstMessageBuffering:
 		var percent int32
@@ -665,10 +965,10 @@ func (e *gstEngine) handle(msg uintptr, kind uint32) {
 			e.buffering = busy
 		}
 		switch {
-		case e.buffering && e.state == media.Ready:
-			e.state = media.Buffering
-		case !e.buffering && e.state == media.Buffering:
-			e.state = media.Ready
+		case e.buffering && e.state == ui.VideoReady:
+			e.state = ui.VideoBuffering
+		case !e.buffering && e.state == ui.VideoBuffering:
+			e.state = ui.VideoReady
 		}
 		e.applyState()
 	case gstMessageDurationChanged:
@@ -766,7 +1066,7 @@ func (e *gstEngine) applyState() {
 	if e.closed {
 		return
 	}
-	if e.wantPlay && !e.buffering && e.state != media.Ended && e.state != media.Failed {
+	if e.wantPlay && !e.buffering && e.state != ui.VideoEnded && e.state != ui.VideoFailed {
 		if e.prerolled && !e.seeking && !e.changing {
 			e.setState(gstStatePlaying)
 		}
@@ -790,23 +1090,26 @@ func (e *gstEngine) SetWake(wake func()) {
 	e.mu.Unlock()
 }
 
-func (e *gstEngine) Frame(time.Time) (media.Picture, bool, bool) {
+func (e *gstEngine) Frame(time.Time) (ui.VideoPicture, bool, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.latest < 0 {
-		return media.Picture{}, false, false
+		return ui.VideoPicture{}, false, false
 	}
 	changed := e.changed
 	e.shown, e.changed = e.latest, false
 	f := &e.ring[e.shown]
 	s := &f.surface
 	w, h := f.w, f.h
-	return media.Picture{Surface: s, W: w, H: h, RGBA: func(dst []byte) []byte { return s.RGBA(dst, w, h) }}, changed, true
+	if s.DMABUF != nil {
+		return picture(s, w, h, func(dst []byte) []byte { return e.readBack(s, w, h, dst) }), changed, true
+	}
+	return picture(s, w, h, nil), changed, true
 }
 
 func (e *gstEngine) Interval() time.Duration { return 0 } // the appsink wakes the window
 
-func (e *gstEngine) State() (media.State, error) {
+func (e *gstEngine) State() (ui.VideoState, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.state, e.err
@@ -850,8 +1153,8 @@ func (e *gstEngine) Play() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.wantPlay = true
-	if e.state == media.Ended {
-		e.state = media.Ready
+	if e.state == ui.VideoEnded {
+		e.state = ui.VideoReady
 		e.seekLocked(0)
 	}
 	e.applyState()
@@ -867,8 +1170,8 @@ func (e *gstEngine) Pause() {
 func (e *gstEngine) Seek(d time.Duration) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.state == media.Ended {
-		e.state = media.Ready
+	if e.state == ui.VideoEnded {
+		e.state = ui.VideoReady
 	}
 	e.seekLocked(d)
 	e.applyState()
@@ -941,6 +1244,28 @@ func (e *gstEngine) Close() error {
 	<-e.msgDone
 	gstElementSetState(e.pipe, gstStateNull)
 	<-e.pullDone
+	e.readMu.Lock()
+	if e.offscreen != nil {
+		e.offscreen.Release()
+		e.offscreen = nil
+	}
+	e.readMu.Unlock()
+	// An image may show the last frame on, and renderers hold it as they
+	// draw it: the samples go once nothing reaches the engine, as
+	// AVFoundation's engine keeps its last pixel buffer.
+	var samples [len(e.ring)]uintptr
+	for i := range e.ring {
+		samples[i], e.ring[i].sample = e.ring[i].sample, 0
+	}
+	if samples != [len(e.ring)]uintptr{} {
+		runtime.AddCleanup(e, func(samples [len(e.ring)]uintptr) {
+			for _, s := range samples {
+				if s != 0 {
+					gstMiniObjectUnref(s)
+				}
+			}
+		}, samples)
+	}
 	e.free()
 	return nil
 }
@@ -971,6 +1296,10 @@ func (e *gstEngine) free() {
 		syscall.Close(e.memfd)
 		e.memfd = -1
 	}
+	for i := range e.ring {
+		if f := &e.ring[i]; f.sample != 0 {
+			gstMiniObjectUnref(f.sample)
+			f.sample = 0
+		}
+	}
 }
-
-var _ media.NativePlayer = (*gstEngine)(nil)

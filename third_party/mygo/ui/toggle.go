@@ -101,10 +101,9 @@ func ToggleGroup(fn func()) *ChoiceElement {
 		// Segments, to assistive technology too, as AppKit's subrole
 		// AXSegment says.
 		e.x(n).states |= platform.AccessSegment
-		if nd.style == nd.base {
-			e.setStyle(n, segment)
+		if nd.app == 0 {
+			e.setBase(n, segment)
 		}
-		nd.base = segment
 	})
 	ch := &ChoiceElement{Element: el}
 	for _, m := range e.roveIn(id, roveStop) {
@@ -126,9 +125,9 @@ const (
 
 // roveIn makes the members of the group id one stop of Tab, the first
 // the one Tab stops at until rove moves it. Its members are the elements
-// inside it that take the focus, those that come later too, and those
-// disabled or hidden, which may take it later; it returns those there as
-// it is made.
+// inside it that take the focus (a radio group's, its radio buttons
+// alone), those that come later too, and those disabled or hidden, which
+// may take it later; it returns those there as it is made.
 func (e *engine) roveIn(id nodeID, how roveKind) []nodeID {
 	e.skipTab = e.skipsTab
 	e.x(id).rove = how
@@ -146,11 +145,23 @@ func (e *engine) roveIn(id nodeID, how roveKind) []nodeID {
 func (e *engine) roveOf(id nodeID) nodeID {
 	g := nodeID(0)
 	for p := e.n(id).parent; p != 0; p = e.n(p).parent {
-		if x := e.ext[p]; x != nil && x.rove != roveNone {
+		if x := e.ext[p]; x != nil && x.rove != roveNone && (x.rove != roveChosen || e.isRadio(id)) {
 			g = p
 		}
 	}
 	return g
+}
+
+// isRadio reports whether id is a radio button, a Radio, a RadioBase or
+// an element of its role: a member of the radio group around it, as
+// another control there is not.
+func (e *engine) isRadio(id nodeID) bool {
+	x := e.ext[id]
+	if x == nil {
+		return false
+	}
+	_, ok := x.widget.(radioOn)
+	return ok || x.role == RoleRadio
 }
 
 // rove makes at the member of the group id that Tab stops at.
@@ -283,8 +294,11 @@ func Radio[T comparable](selected *Signal[T], value T, label string) Element {
 // RadioGroup returns a column of the radio buttons that fn makes (Radio,
 // RadioBase), which are one stop of Tab: Tab goes to the one chosen, or
 // the first while none is, and the arrows choose among them, round, as
-// do Home and End. Assistive technology sees a radio group; name it with
-// Label. Make it a row with s.Direction(s.Horizontal).
+// do Home and End. Another control among them, as a button beside a
+// choice, is a stop of Tab of its own, which the arrows pass over; a
+// choice of your own that is no RadioBase needs Role(RoleRadio).
+// Assistive technology sees a radio group; name it with Label. Make it a
+// row with s.Direction(s.Horizontal).
 //
 //	size := ui.NewSignal("Medium")
 //	ui.RadioGroup(func() {

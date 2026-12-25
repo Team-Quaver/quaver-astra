@@ -22,13 +22,13 @@ func TestRangesNameNoValueText(t *testing.T) {
 			Stepper(v, 0, 10, 1).Label("Stepper")
 			Meter(v, 0, 10, nil).Label("Meter")
 			Rating(n, 5).Label("Rating")
-			Slider(v, 0, 10).Label("Volume").Access(func(n *platform.AccessNode) { n.Value = "3 percent" })
+			Slider(v, 0, 10).Label("Volume").access(func(n *platform.AccessNode) { n.Value = "3 percent" })
 		})
 	}, 400, 400)
 	tt.Frame()
 	want := map[string]string{"Slider": "", "Base": "", "Stepper": "", "Meter": "", "Rating": "", "Volume": "3 percent"}
 	found := 0
-	for _, an := range tt.Access().Nodes {
+	for _, an := range tt.accessTree().Nodes {
 		w, ok := want[an.Label]
 		if !ok || !an.Role.Ranged() {
 			continue

@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"bytes"
 	"encoding/base64"
 	"fmt"
 	"math/rand/v2"
@@ -518,6 +519,21 @@ func TestMirrorRandom(t *testing.T) {
 	}
 }
 
+// A row that ends with the styled spacer of a wide character that wrapped
+// keeps its rows apart once another row takes the place of the one the
+// character went on to: its text is not drawn a column early, on that row.
+func TestMirrorSpacer(t *testing.T) {
+	loadLib(t)
+	x := newMirrored(t, 10, 4, Options{})
+	x.src.Feed([]byte("\x1b[4munderline\u6f22\x1b[0m\r\nnext\x1b[2;1H\x1b[M"))
+	f, _ := x.m.Frame()
+	x.dst.Feed(f)
+	want, _, _ := viewportText(x.src)
+	if got, _, _ := viewportText(x.dst); got != want {
+		t.Errorf("mirrored\n%s\nwant\n%s", got, want)
+	}
+}
+
 // The other terminal's rows are marked as the source's are as a shell's
 // prompt (OSC 133), for Alt+click to move the shell's cursor there too:
 // the prompt's first row, the rows its input wraps onto or that a prompt
@@ -660,6 +676,15 @@ func TestHistory(t *testing.T) {
 	src.Resize(20, 6)
 	src.Feed([]byte(lines(0, 10, "line ") + strings.Repeat("abcdefghij", 3) + "\r\n\x1b[1;31mred\x1b[0m\r\n> input\r\nstatus bar\x1b[1A\x1b[3G"))
 	h := src.History()
+	// An app connecting again can still be showing the old terminal.
+	src.ScrollToRow(2)
+	before := src.Viewport()
+	if !bytes.Equal(src.History(), h) {
+		t.Error("scrolling back changed the history")
+	}
+	if after := src.Viewport(); after != before {
+		t.Errorf("History moved the view from %+v to %+v", before, after)
+	}
 	dst, _ := New(Options{Conn: newPipe()})
 	defer dst.Close()
 	dst.Resize(20, 6)
@@ -689,6 +714,85 @@ func TestHistory(t *testing.T) {
 	alt.Feed([]byte("\x1b[?1049hfull screen"))
 	if h := alt.History(); len(h) != 0 {
 		t.Errorf("history of a full-screen program: %q", h)
+	}
+}
+
+// An export between an edit and the view's next frame must not take
+// that edit from the view, or show it before a synchronized update ends.
+func TestHistoryKeepsPendingOutput(t *testing.T) {
+	loadLib(t)
+	t.Run("History", func(t *testing.T) { testKeepsPendingOutput(t, (*Terminal).History) })
+	t.Run("Snapshot", func(t *testing.T) { testKeepsPendingOutput(t, (*Terminal).Snapshot) })
+}
+
+func testKeepsPendingOutput(t *testing.T, export func(*Terminal) []byte) {
+	for _, held := range []bool{false, true} {
+		term, err := New(Options{Conn: newPipe(), NoBlink: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer term.Close()
+		tt := newTester(func() { View(term).Style(fill) }, 400, 200)
+		defer tt.Close()
+		term.Feed([]byte("\x1b[?25lold"))
+		tt.Frame()
+		before := clone(tt.Image())
+		if held {
+			term.Feed([]byte("\x1b[?2026h"))
+		}
+		term.Feed([]byte("\rnew"))
+		if out := export(term); !bytes.Contains(out, []byte("new")) {
+			t.Fatalf("the export missed the edit: %q", out)
+		}
+		if held {
+			tt.Frame()
+			if !bytes.Equal(tt.Image().Pix, before.Pix) {
+				t.Error("the export exposed a held update")
+			}
+			term.Feed([]byte("\x1b[?2026l"))
+		}
+		tt.Frame()
+		if bytes.Equal(tt.Image().Pix, before.Pix) {
+			t.Errorf("the view missed the edit after the export (held %v)", held)
+		}
+	}
+}
+
+// A Mirror's frames, as History, leave the view what it shows: the rows
+// the terminal marked changed, and the viewport where the user scrolled.
+func TestMirrorKeepsView(t *testing.T) {
+	loadLib(t)
+	term, err := New(Options{Conn: newPipe(), NoBlink: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	m, err := term.NewMirror()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	tt := newTester(func() { View(term).Style(fill) }, 400, 200)
+	defer tt.Close()
+	term.Feed([]byte("\x1b[?25lold"))
+	m.Frame()
+	tt.Frame()
+	before := clone(tt.Image())
+	term.Feed([]byte("\rnew"))
+	if f, _ := m.Frame(); !bytes.Contains(f, []byte("new")) {
+		t.Fatalf("the frame missed the edit: %q", f)
+	}
+	tt.Frame()
+	if bytes.Equal(tt.Image().Pix, before.Pix) {
+		t.Error("the view missed the edit after a Mirror's frame")
+	}
+
+	term.Feed([]byte(strings.Repeat("\r\nmore", 40)))
+	term.ScrollToRow(3)
+	view := term.Viewport()
+	m.Frame()
+	if after := term.Viewport(); after != view {
+		t.Errorf("a Mirror's frame moved the view from %+v to %+v", view, after)
 	}
 }
 
@@ -939,34 +1043,38 @@ func TestMirrorMouseOrder(t *testing.T) {
 		src.Feed([]byte(modes))
 		f, _ := m.Frame()
 		dst.Feed(f)
-		sends := func(term *vt.Terminal) string {
-			var out []string
-			for _, ev := range []struct {
-				pressed bool
-				action  vt.MouseAction
-				button  int
-				x       float32
-			}{
-				{false, vt.MouseMotion, vt.ButtonNone, 5},
-				{false, vt.MousePress, vt.ButtonLeft, 1505},
-				{true, vt.MouseMotion, vt.ButtonLeft, 15},
-				{false, vt.MouseRelease, vt.ButtonLeft, 25},
-			} {
-				e, err := vt.NewMouseEncoder()
-				if err != nil {
-					t.Fatal(err)
-				}
-				e.Sync(term, 3000, 100, 10, 10, 0, 0, ev.pressed)
-				out = append(out, string(e.Encode(ev.action, ev.button, 0, ev.x, 5)))
-				e.Free()
-			}
-			return fmt.Sprintf("%q", out)
-		}
-		if got, want := sends(dst.term), sends(src.term); got != want {
+		if got, want := mouseSends(t, dst.term), mouseSends(t, src.term); got != want {
 			t.Errorf("%q: the other terminal sends %s, want %s", modes, got, want)
 		}
 		m.Close()
 		src.Close()
 		dst.Close()
 	}
+}
+
+// mouseSends returns what a terminal sends of a move, a press far to the
+// right, a drag and a release.
+func mouseSends(t *testing.T, term *vt.Terminal) string {
+	t.Helper()
+	var out []string
+	for _, ev := range []struct {
+		pressed bool
+		action  vt.MouseAction
+		button  int
+		x       float32
+	}{
+		{false, vt.MouseMotion, vt.ButtonNone, 5},
+		{false, vt.MousePress, vt.ButtonLeft, 1505},
+		{true, vt.MouseMotion, vt.ButtonLeft, 15},
+		{false, vt.MouseRelease, vt.ButtonLeft, 25},
+	} {
+		e, err := vt.NewMouseEncoder()
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.Sync(term, 3000, 100, 10, 10, 0, 0, ev.pressed)
+		out = append(out, string(e.Encode(ev.action, ev.button, 0, ev.x, 5)))
+		e.Free()
+	}
+	return fmt.Sprintf("%q", out)
 }

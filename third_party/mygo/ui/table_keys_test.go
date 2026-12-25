@@ -17,7 +17,7 @@ func TestEnterOnAButtonInARow(t *testing.T) {
 				clicks, activated := 0, 0
 				edit := func(i int) { Button(fmt.Sprint("Edit ", i)).OnClick(func() { clicks++ }) }
 				cols := []TableColumn{{Title: "Name"}, {Title: "Action"}}
-				sel := NewSignal(-1)
+				sel := NewSignal(0) // a row chosen, which Enter activates
 				tt := NewTester(func() {
 					Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 						h := style.Height(200)

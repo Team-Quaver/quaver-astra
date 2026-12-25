@@ -163,6 +163,40 @@ func TestTrayPopoverToggle(t *testing.T) {
 	closes("a click elsewhere after a press on the icon", clickElsewhere)
 }
 
+// TestTrayPopoverHiddenMenuBar shows a popover from a tray icon in a menu bar
+// that hid itself, which slides the icon off the top of the screen, and
+// resizes it there: it stays centered on the icon rather than go to a side of
+// a screen.
+func TestTrayPopoverHiddenMenuBar(t *testing.T) {
+	tray, err := mygo.NewTray(mygo.TrayOptions{Icon: squarePNG(), ToolTip: "popover"})
+	if err != nil {
+		t.Skip("no tray: ", err)
+	}
+	defer tray.Destroy()
+	waitTrayLaidOut(tray)
+	fl := mygo.NewFlyout(mygo.FlyoutOptions{Tray: tray, Placement: mygo.PlacementBottom, Width: 40, Height: 120, Hidden: true, Popover: true,
+		Content: ui.View(func() {})})
+	defer fl.Destroy()
+	var restore func()
+	mygo.RunOnMain(func() { restore = darwin.TestHideTrayItems() })
+	if restore == nil {
+		t.Skip("the icon is in no menu bar")
+	}
+	defer mygo.RunOnMain(restore)
+	icon := tray.Bounds()
+	centered := func(height int) func() bool {
+		return func() bool {
+			b := fl.Bounds()
+			off := b.X + b.Width/2 - (icon.X + icon.Width/2)
+			return b.Height >= height && b.Height < height+40 && off >= -2 && off <= 2
+		}
+	}
+	fl.Show()
+	eventually(t, "the popover shown centered on the icon", centered(120))
+	fl.SetSize(40, 200)
+	eventually(t, "the popover resized centered on the icon", centered(200))
+}
+
 // TestTrayMonospacedTitle keeps a tray item's width as the letters of its
 // title change, the title keeping its length (#225): with only its digits
 // at one width, "M" is wider than "B", and a rate that changes units

@@ -258,7 +258,7 @@ func tokenLooksOf() *tokenLooks {
 				style.Width(14), style.Height(14), style.Radius(4), style.TextColor(style.Palette.TextMuted), style.Cursor(style.CursorDefault),
 				style.Hover(style.Background(style.Palette.SurfaceHover)),
 			),
-			input: style.Of(style.Grow(1), style.MinWidth(80), style.MinHeight(20), style.Padding(1, 2), style.Overflow(style.Clip), style.Cursor(style.CursorText)),
+			input: style.Of(style.Grow(1), style.MinWidth(80), style.MinHeight(20), style.Padding(1, 2), style.Overflow(style.Clip), style.Cursor(style.CursorText), style.Disabled(style.Cursor(style.CursorDefault))),
 		}
 	})
 }

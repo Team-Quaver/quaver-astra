@@ -146,3 +146,118 @@ func TestDollarMathDigits(t *testing.T) {
 		}
 	}
 }
+
+func TestHealedInlReuseAndFinalization(t *testing.T) {
+	d := New(Default | ExtDollarMath)
+	d.SetStreaming(true)
+	// First paragraph streams and heals, then finalizes when a second starts.
+	d.Append("first **bo")
+	in1 := d.Inlines(1)
+	if len(in1) == 0 || !d.Block(1).Healed() {
+		t.Fatalf("expected healed first paragraph, got len=%d healed=%v", len(in1), d.Block(1).Healed())
+	}
+	d.Append("ld**\n\nsecond *ita")
+	in1Final := d.Inlines(1)
+	in2Healed := d.Inlines(2)
+	if d.Block(1).Healed() || !d.Block(2).Healed() {
+		t.Fatalf("healed state after second paragraph: b1=%v b2=%v", d.Block(1).Healed(), d.Block(2).Healed())
+	}
+	// Streaming more into paragraph 2 reuses healedInl and must not corrupt paragraph 1.
+	d.Append("lic* [link](https://example.com")
+	_ = d.Inlines(2)
+	if got := PlainText(in1Final); got != "first bold" {
+		t.Fatalf("finalized paragraph 1 corrupted: %q", got)
+	}
+	if len(in2Healed) == 0 {
+		t.Fatalf("expected non-empty healed paragraph 2")
+	}
+	d.SetStreaming(false)
+	if d.healedInl != nil {
+		t.Fatalf("SetStreaming(false) did not release healedInl")
+	}
+	if got := d.HTML(); got != "<p>first <strong>bold</strong></p>\n<p>second <em>italic</em> [link](<a href=\"https://example.com\">https://example.com</a></p>\n" {
+		t.Fatalf("final HTML mismatch:\ngot %q", got)
+	}
+}
+
+func TestInlinesNonInlineBlockEditToParagraph(t *testing.T) {
+	d := Parse("```\nhello\n```\n")
+	for i := range d.Len() {
+		d.Inlines(i)
+	}
+	// Remove the opening fence so "hello" becomes a paragraph.
+	d.Edit(0, 4, "")
+	var found bool
+	for i := range d.Len() {
+		if d.Block(i).Kind == Paragraph {
+			found = true
+			if got := PlainText(d.Inlines(i)); got != "hello" {
+				t.Fatalf("edited paragraph text = %q, want %q", got, "hello")
+			}
+		}
+	}
+	if !found {
+		t.Fatal("expected Paragraph after removing code fence")
+	}
+}
+
+func TestTableAlignReuseNoAlias(t *testing.T) {
+	d := New(Default)
+	d.SetStreaming(true)
+	src := "| A | B |\n| :--- | ---: |\n| 1 | 2 |\n\n| C | D |\n| :--- | ---: |\n| 3 | 4 |\n"
+	for i := 0; i < len(src); i += 4 {
+		d.Append(src[i:min(i+4, len(src))])
+		if d.lastAlign != nil {
+			t.Fatalf("lastAlign leaked after Append at offset %d", i)
+		}
+	}
+	d.SetStreaming(false)
+	var tables []*Block
+	for i := range d.Len() {
+		if b := d.Block(i); b.Kind == Table {
+			tables = append(tables, b)
+		}
+	}
+	if len(tables) != 2 {
+		t.Fatalf("got %d tables, want 2", len(tables))
+	}
+	want := []Align{AlignLeft, AlignRight}
+	for idx, tb := range tables {
+		if len(tb.Align) != len(want) || tb.Align[0] != want[0] || tb.Align[1] != want[1] {
+			t.Fatalf("table %d Align = %v, want %v", idx, tb.Align, want)
+		}
+	}
+	if &tables[0].Align[0] == &tables[1].Align[0] {
+		t.Fatal("distinct tables must not alias Align backing arrays")
+	}
+}
+
+func TestStreamingEditBeforeHealedTail(t *testing.T) {
+	d := New(Default)
+	d.SetStreaming(true)
+	d.Set("p1\n\np2\n\n*tail")
+	tailIdx := d.Len() - 1
+	if got := PlainText(d.Inlines(tailIdx)); got != "tail" || !d.Block(tailIdx).Healed() {
+		t.Fatalf("initial healed tail: text=%q healed=%v", got, d.Block(tailIdx).Healed())
+	}
+	// Insert a new paragraph before p2 so Edit resyncs at p2 and shifts *tail by +1.
+	d.Edit(0, 2, "p1a\n\np1b")
+	newTail := d.Len() - 1
+	if newTail != tailIdx+1 {
+		t.Fatalf("expected tail shifted from %d to %d, got %d", tailIdx, tailIdx+1, newTail)
+	}
+	if got := PlainText(d.Inlines(newTail)); got != "tail" {
+		t.Fatalf("healed tail after resynced Edit corrupted: got %q, want %q", got, "tail")
+	}
+	if !d.Block(newTail).Healed() {
+		t.Fatal("expected tail block to remain healed while streaming")
+	}
+	// Ending streaming must unheal the shifted tail block cleanly.
+	d.SetStreaming(false)
+	if d.Block(newTail).Healed() {
+		t.Fatal("shifted tail block remained healed after SetStreaming(false)")
+	}
+	if got := PlainText(d.Inlines(newTail)); got != "*tail" {
+		t.Fatalf("finalized tail text = %q, want %q", got, "*tail")
+	}
+}

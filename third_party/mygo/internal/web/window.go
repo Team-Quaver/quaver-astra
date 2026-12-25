@@ -159,8 +159,18 @@ func (w *window) ShowInactive() {
 	}
 	w.visible = true
 	w.el.Get("style").Set("display", "")
+	dropLoading()
 	w.s.measure()
 	w.s.RequestFrame()
+}
+
+// dropLoading removes the spinner of mygo build's page (#mygo-loading)
+// once a window shows: under it the spinner would keep turning, and
+// screen readers would read the page as loading.
+func dropLoading() {
+	if l := js.Global().Get("document").Call("getElementById", "mygo-loading"); !l.IsNull() {
+		l.Call("remove")
+	}
 }
 
 func (w *window) Hide() {
@@ -189,12 +199,12 @@ func (w *window) SetFullScreen(v bool) {
 	doc := js.Global().Get("document")
 	if v {
 		if fn := w.el.Get("requestFullscreen"); fn.Type() == js.TypeFunction {
-			w.el.Call("requestFullscreen").Call("catch", js.Global().Get("Function").New(""))
+			ignoreRejection(w.el.Call("requestFullscreen"))
 		}
 		w.h.EnteredFullScreen()
 	} else {
 		if !doc.Get("fullscreenElement").IsNull() {
-			doc.Call("exitFullscreen").Call("catch", js.Global().Get("Function").New(""))
+			ignoreRejection(doc.Call("exitFullscreen"))
 		}
 		w.h.LeftFullScreen()
 	}

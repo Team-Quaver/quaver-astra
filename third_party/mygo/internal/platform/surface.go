@@ -1051,6 +1051,44 @@ var scancodeKeys = map[uint16]Key{
 // flag.
 func KeyForScancode(code uint16) Key { return scancodeKeys[code] }
 
+// KeyForCode returns the key at code's position on an ANSI US keyboard,
+// whatever the layout types, as KeyForScancode does.
+func KeyForCode(code KeyCode) Key {
+	switch {
+	case code >= CodeKeyA && code <= CodeKeyZ:
+		return KeyA + Key(code-CodeKeyA)
+	case code >= CodeDigit1 && code <= CodeDigit9:
+		return Key1 + Key(code-CodeDigit1)
+	}
+	switch code {
+	case CodeDigit0:
+		return Key0
+	case CodeMinus:
+		return KeyMinus
+	case CodeEqual:
+		return KeyEqual
+	case CodeBracketLeft:
+		return KeyBracketLeft
+	case CodeBracketRight:
+		return KeyBracketRight
+	case CodeBackslash:
+		return KeyBackslash
+	case CodeSemicolon:
+		return KeySemicolon
+	case CodeQuote:
+		return KeyQuote
+	case CodeBackquote:
+		return KeyBackquote
+	case CodeComma:
+		return KeyComma
+	case CodePeriod:
+		return KeyPeriod
+	case CodeSlash:
+		return KeySlash
+	}
+	return KeyUnknown
+}
+
 // KeyByPosition reports whether a key press whose layout key is key may
 // stand for its physical key: only when the layout types no US key, and a
 // shortcut modifier is held, so that typing stays on the layout.

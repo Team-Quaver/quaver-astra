@@ -409,6 +409,13 @@ func throttlingOff(w *mygo.Window, webView bool) (off bool, settings int) {
 	return off, settings
 }
 
+// highRefreshRate reports whether the page of w, or with webView 0 or more
+// of its web view of that index, has WebKitGTK's 60 FPS preference disabled.
+func highRefreshRate(w *mygo.Window, webView int) (enabled, supported bool) {
+	mygo.RunOnMain(func() { enabled, supported = linux.TestHighRefreshRate(w.NativeHandle(), webView) })
+	return enabled, supported
+}
+
 // mockCapture gives a window's page WebKit's mock camera and microphone.
 func mockCapture(w *mygo.Window) (ok bool) {
 	mygo.RunOnMain(func() { ok = linux.TestMockCaptureDevices(w.NativeHandle()) })

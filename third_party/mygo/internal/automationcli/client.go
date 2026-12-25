@@ -25,9 +25,10 @@ func dial(path string, deadline time.Time) (*client, error) {
 	if a, ok := strings.CutPrefix(path, "tcp:"); ok {
 		network, addr = "tcp", a
 	}
-	conn, err := net.Dial(network, addr)
+	d := net.Dialer{Deadline: deadline}
+	conn, err := d.Dial(network, addr)
 	if err != nil {
-		return nil, fmt.Errorf("cannot reach the app at %s (did it quit? is MYGO_AUTOMATION set and the plugin imported?): %v", path, err)
+		return nil, fmt.Errorf("cannot reach the app at %s (did it quit? is the plugin imported?): %w", path, err)
 	}
 	conn.SetDeadline(deadline)
 	return &client{conn: conn, r: bufio.NewReader(conn)}, nil
@@ -98,6 +99,32 @@ type windowInfo struct {
 	URL     string `json:"url,omitempty"`
 	Focused bool   `json:"focused"`
 	Visible bool   `json:"visible"`
+}
+
+type trayInfo struct {
+	Index    int    `json:"index"`
+	ID       string `json:"id,omitempty"`
+	Title    string `json:"title,omitempty"`
+	ToolTip  string `json:"tooltip,omitempty"`
+	HasMenu  bool   `json:"hasMenu"`
+	HasClick bool   `json:"hasClick"`
+}
+
+type trayMenuItem struct {
+	ID        int            `json:"id"`
+	Type      string         `json:"type"`
+	Label     string         `json:"label,omitempty"`
+	Role      string         `json:"role,omitempty"`
+	Enabled   bool           `json:"enabled"`
+	Checked   bool           `json:"checked,omitempty"`
+	Visible   bool           `json:"visible"`
+	Separator bool           `json:"separator,omitempty"`
+	Submenu   []trayMenuItem `json:"submenu,omitempty"`
+}
+
+type trayMenuResult struct {
+	Tray  trayInfo       `json:"tray"`
+	Items []trayMenuItem `json:"items"`
 }
 
 type rect struct {

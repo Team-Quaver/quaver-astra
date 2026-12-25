@@ -53,7 +53,7 @@ func TextAreaBufferBase(buf *TextBuffer) *TextAreaElement {
 		panic("ui: TextAreaBufferBase of a nil TextBuffer")
 	}
 	c := here()
-	el := c.add(kindBox).baseStyle(style.Cursor(style.CursorText)).Role(RoleTextField)
+	el := c.add(kindBox).baseStyle(style.Cursor(style.CursorText), style.Disabled(style.Cursor(style.CursorDefault))).Role(RoleTextField)
 	ed := newTextEdit(c.e, el.id, nil, buf, true)
 	editMenu(el, ed)
 	return &TextAreaElement{Element: el, ed: ed}
@@ -131,5 +131,13 @@ func (t *TextAreaElement) ReplaceText(start, end int, s string) *TextAreaElement
 // function, signal or memo giving one.
 func (t *TextAreaElement) ReadOnly[V BoolValue](v V) *TextAreaElement {
 	t.ed.setReadOnly(v)
+	return t
+}
+
+// InputMethod sets whether the system's input methods compose text in
+// the area while on is true, as they do by default, as
+// TextInputElement.InputMethod.
+func (t *TextAreaElement) InputMethod[V BoolValue](on V) *TextAreaElement {
+	t.ed.setInputMethod(on)
 	return t
 }

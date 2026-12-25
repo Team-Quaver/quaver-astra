@@ -91,6 +91,7 @@ func TestHoldModifiersAcrossPointerEvents(t *testing.T) {
 	expect("Release with Shift", "release", Alt|Shift, func() { tt.Release(Point{40, 20}) })
 	tt.HoldModifiers(Alt)
 	expect("Scroll", "scroll", Alt, func() { tt.Scroll(Point{40, 20}, 0, -10) })
+	expect("Drag", "release", Alt, func() { tt.Drag(Point{40, 20}, Point{60, 20}) })
 
 	tt.HoldModifiers(0)
 	expect("Move after release", "move", 0, func() { tt.MoveTo(Point{50, 20}) })
@@ -139,5 +140,28 @@ func TestHoldModifiersAcrossDragAndDrop(t *testing.T) {
 	tt.Release(Point{target.X + 20, target.Y + 20})
 	if len(dropMods) != 2 || dropMods[1] != 0 {
 		t.Fatalf("a drop after HoldModifiers(0) saw modifiers %v, want [Alt 0]", dropMods)
+	}
+}
+
+func TestRightClickHeldModifiers(t *testing.T) {
+	var seen []Modifiers
+	tt := NewTester(func() {
+		c := Current()
+		Button("Open").ContextMenu(func(m *Menu) {
+			seen = append(seen, c.Modifiers())
+			m.Item("Copy")
+		})
+	}, 200, 100)
+	defer tt.Close()
+	tt.HoldModifiers(Shift)
+	if err := tt.RightClick("Open"); err != nil {
+		t.Fatal(err)
+	}
+	tt.CloseMenu()
+	tt.HoldModifiers(0)
+	r, _ := tt.Find("Open")
+	tt.RightClickAt(r.Center())
+	if len(seen) != 2 || seen[0] != Shift || seen[1] != 0 {
+		t.Errorf("menu modifiers = %v, want [%v 0]", seen, Shift)
 	}
 }

@@ -291,6 +291,12 @@ func TestRightToLeft(t *testing.T) {
 func TestMotionCards(t *testing.T) {
 	g := newGallery("/motion")
 	tt := ui.NewTester(g.view, 980, 1400)
+	// Screen readers find the tiles as buttons.
+	for _, name := range tileNames {
+		if _, ok := tt.AccessByRole(ui.RoleButton, name); !ok {
+			t.Errorf("no button %q", name)
+		}
+	}
 	// A tile flies into its detail view, and back.
 	if err := tt.Click("Ocean"); err != nil {
 		t.Fatal(err)

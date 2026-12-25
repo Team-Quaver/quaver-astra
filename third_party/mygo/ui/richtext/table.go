@@ -3,6 +3,7 @@ package richtext
 import (
 	"strings"
 
+	"github.com/egoist/mygo/internal/rope"
 	"github.com/egoist/mygo/ui/markdown/parser"
 )
 
@@ -187,9 +188,13 @@ func keepCells(t Text, start, end int, s string) (spans [][2]int, ins string, pl
 	pa, pz := t.paraAt(start), t.paraAt(end)
 	isRow := func(p int) bool { return seqAt(seq, p).style.Row != NoRow }
 	row := false
-	for p := pa; p <= pz && !row; p++ {
-		row = isRow(p)
-	}
+	seqEach(seq, pa, func(p int, rp *richPara) bool {
+		if rp.style.Row != NoRow {
+			row = true
+			return false
+		}
+		return p < pz
+	})
 	if !row {
 		return nil, s, false, false
 	}
@@ -210,20 +215,64 @@ func keepCells(t Text, start, end int, s string) (spans [][2]int, ins string, pl
 				return !r.whole
 			}
 		}
+		// If the range does not even span row p whole, it cannot span the
+		// table holding row p whole; skip walking the table.
+		rp := seqAt(seq, p)
+		// If row p directly continues the previous non-whole table range, extend
+		// it in O(1) so multi-row partial selections stay linear.
+		if k := len(tables) - 1; k >= 0 && !tables[k].whole && p == tables[k].z+1 && sameTable(seqAt(seq, p-1).style, rp.style) {
+			tables[k].z = p
+			return true
+		}
+		ps := t.paraStart(p)
+		if start > ps || end < ps+rp.n {
+			tables = append(tables, tableRange{p, p, false})
+			return true
+		}
+		// Walk only within [pa, pz]: if the table extends outside the edited
+		// paragraph span, the range cannot hold it whole.
 		a, z := p, p
-		for a > 0 && sameTable(seqAt(seq, a-1).style, seqAt(seq, a).style) {
-			a--
+		ruledOut := false
+		if p > 0 {
+			prev := rp.style
+			seqEachBack(seq, p-1, func(i int, q *richPara) bool {
+				if !sameTable(q.style, prev) {
+					return false
+				}
+				if i < pa {
+					ruledOut = true
+					return false
+				}
+				a = i
+				prev = q.style
+				return true
+			})
 		}
-		for z+1 < n && sameTable(seqAt(seq, z).style, seqAt(seq, z+1).style) {
-			z++
+		if !ruledOut && p+1 < n {
+			prev := rp.style
+			seqEach(seq, p+1, func(i int, q *richPara) bool {
+				if !sameTable(prev, q.style) {
+					return false
+				}
+				if i > pz {
+					ruledOut = true
+					return false
+				}
+				z = i
+				prev = q.style
+				return true
+			})
 		}
-		w := start <= t.paraStart(a) && end >= t.paraStart(z)+seqAt(seq, z).n
+		w := !ruledOut && start <= t.paraStart(a) && end >= t.paraStart(z)+seqAt(seq, z).n
 		tables = append(tables, tableRange{a, z, w})
 		return !w
 	}
 	plain = isRow(pa) && !kept(pa)
 	if kept(pa) {
 		s = cellText(s)
+	}
+	if start >= end {
+		return nil, s, plain, true
 	}
 	// stays reports whether the newline after paragraph p stays.
 	stays := func(p int) bool {
@@ -236,23 +285,33 @@ func keepCells(t Text, start, end int, s string) (spans [][2]int, ins string, pl
 		}
 		return kept(p) || kept(p+1)
 	}
-	from, p := start, pa
-	for k, r := range []rune(t.Slice(start, end).String()) {
-		at, stay := start+k, false
-		switch r {
-		case CellSeparator:
-			stay = kept(p)
-		case '\n':
-			stay = stays(p)
-			p++
+	from, p, at := start, pa, start
+	b0 := rope.ByteOfRune(t.text, start)
+	b1 := rope.ByteOfRune(t.text, end)
+	rope.Chunks(t.text, b0, b1, func(chunk string) bool {
+		if !strings.ContainsAny(chunk, "\t\n") {
+			at += rope.CountRunes(chunk)
+			return true
 		}
-		if stay {
-			if at > from {
-				spans = append(spans, [2]int{from, at})
+		for _, r := range chunk {
+			stay := false
+			switch r {
+			case CellSeparator:
+				stay = kept(p)
+			case '\n':
+				stay = stays(p)
+				p++
 			}
-			from = at + 1
+			if stay {
+				if at > from {
+					spans = append(spans, [2]int{from, at})
+				}
+				from = at + 1
+			}
+			at++
 		}
-	}
+		return true
+	})
 	if end > from {
 		spans = append(spans, [2]int{from, end})
 	}

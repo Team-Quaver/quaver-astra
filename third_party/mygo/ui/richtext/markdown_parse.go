@@ -30,6 +30,9 @@ func ParseMarkdown(s string) Text {
 	d.Set(s)
 	m := mdReader{d: d}
 	m.b.buf.Grow(len(s))
+	if blocks := d.Len(); blocks > 1 {
+		m.b.paras = make([]richPara, 0, blocks)
+	}
 	m.blocks(0, ParagraphStyle{}, -1)
 	return m.b.text()
 }
@@ -51,14 +54,15 @@ type mdReader struct {
 // fixed-size slabs of attrRuns, avoiding intermediate []Paragraph and
 // []Run copies.
 type textBuilder struct {
-	buf   strings.Builder
-	paras []richPara
-	slab  []attrRun
-	from  int // where the open paragraph's runs start in slab
-	open  bool
-	style ParagraphStyle
-	n     int        // runes of the open paragraph
-	last  Attributes // attributes of its last text, which its end takes
+	buf      strings.Builder
+	paras    []richPara
+	slab     []attrRun
+	runNodes runLeafSlab
+	from     int // where the open paragraph's runs start in slab
+	open     bool
+	style    ParagraphStyle
+	n        int        // runes of the open paragraph
+	last     Attributes // attributes of its last text, which its end takes
 	// label is a footnote's prefix, prepended to the first paragraph of
 	// its definition.
 	label string
@@ -92,11 +96,29 @@ func (b *textBuilder) end() {
 }
 
 func (b *textBuilder) endWith(a Attributes) {
-	b.room(1)
-	b.slab = appendRunFrom(b.slab, b.from, attrRun{1, a})
+	b.appendRun(attrRun{1, a})
 	runs := b.slab[b.from:len(b.slab):len(b.slab)]
-	b.paras = append(b.paras, richPara{id: paraIDs.Add(1), style: b.style.normalized(), n: b.n, runs: runs})
+	st := b.style
+	if st != (ParagraphStyle{}) {
+		st = st.normalized()
+	}
+	b.paras = append(b.paras, richPara{style: st, n: b.n, runs: b.runNodes.make(runs, b.n+1, 0)})
 	b.open = false
+}
+
+// appendRun appends r to the open paragraph's runs, merging into the previous
+// run before checking slab capacity so a merged newline never triggers a slab
+// allocation.
+func (b *textBuilder) appendRun(r attrRun) {
+	if r.n <= 0 {
+		return
+	}
+	if k := len(b.slab) - 1; k >= b.from && b.slab[k].a == r.a && r.a.Attachment == nil {
+		b.slab[k].n += r.n
+		return
+	}
+	b.room(1)
+	b.slab = append(b.slab, r)
 }
 
 // add appends s with attributes a to the open paragraph: a newline in s
@@ -129,19 +151,17 @@ func (b *textBuilder) addLine(s string, a Attributes) {
 	if a.Attachment == nil {
 		n := rope.CountRunes(s)
 		b.n += n
-		b.room(1)
-		b.slab = appendRunFrom(b.slab, b.from, attrRun{n, a})
+		b.appendRun(attrRun{n, a})
 		return
 	}
 	plain := a
 	plain.Attachment = nil
 	for _, r := range s {
 		b.n++
-		b.room(1)
 		if r == ObjectReplacement {
-			b.slab = appendRunFrom(b.slab, b.from, attrRun{1, a})
+			b.appendRun(attrRun{1, a})
 		} else {
-			b.slab = appendRunFrom(b.slab, b.from, attrRun{1, plain})
+			b.appendRun(attrRun{1, plain})
 		}
 	}
 }
@@ -159,24 +179,16 @@ func (b *textBuilder) room(k int) {
 	b.from = 0
 }
 
-// appendRunFrom is appendRun scoped to the open paragraph's runs from from.
-func appendRunFrom(runs []attrRun, from int, r attrRun) []attrRun {
-	if r.n <= 0 {
-		return runs
-	}
-	if k := len(runs) - 1; k >= from && runs[k].a == r.a && r.a.Attachment == nil {
-		runs[k].n += r.n
-		return runs
-	}
-	return append(runs, r)
-}
-
 func (b *textBuilder) text() Text {
 	if b.open {
 		b.end()
 	}
 	if len(b.paras) == 0 {
 		return Text{}
+	}
+	base := paraIDs.Add(uint64(len(b.paras))) - uint64(len(b.paras))
+	for i := range b.paras {
+		b.paras[i].id = base + uint64(i+1)
 	}
 	return Text{text: rope.Build(b.buf.String()), paras: seqBuild(b.paras)}
 }
@@ -427,8 +439,36 @@ func (m *mdReader) inlines(in []parser.Inline, from, to int, a Attributes, emit 
 
 // isBr reports whether inline HTML s is a line break, <br>.
 func isBr(s string) bool {
-	s = strings.ToLower(strings.TrimSpace(s))
-	return strings.HasPrefix(s, "<br") && (len(s) == 3 || strings.ContainsRune(" \t\n/>", rune(s[3])))
+	s = strings.TrimSpace(s)
+	if len(s) < 3 || s[0] != '<' || (s[1] != 'b' && s[1] != 'B') || (s[2] != 'r' && s[2] != 'R') {
+		return false
+	}
+	if len(s) == 3 {
+		return true
+	}
+	switch s[3] {
+	case ' ', '\t', '\n', '/', '>':
+		return true
+	}
+	return false
+}
+
+// equalFoldASCII reports whether s equals lowercase ASCII target ignoring
+// ASCII letter case, without matching non-ASCII Unicode foldings like U+017F.
+func equalFoldASCII(s, lower string) bool {
+	if len(s) != len(lower) {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lower[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // tag applies an inline HTML tag and reports whether it did: the opening
@@ -436,27 +476,29 @@ func isBr(s string) bool {
 // line breaks. Other HTML, which the editor can't show, stays text, so
 // that Markdown gives it back.
 func (m *mdReader) tag(s string, a Attributes, emit func(string, Attributes)) bool {
-	s = strings.ToLower(strings.TrimSpace(s))
-	if !strings.HasPrefix(s, "<") || !strings.HasSuffix(s, ">") {
+	s = strings.TrimSpace(s)
+	if len(s) < 3 || s[0] != '<' || s[len(s)-1] != '>' {
 		return false
 	}
-	s = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(s, "<"), ">"))
+	s = strings.TrimSpace(s[1 : len(s)-1])
 	closing := strings.HasPrefix(s, "/")
-	s = strings.TrimPrefix(s, "/")
+	if closing {
+		s = s[1:]
+	}
 	s = strings.TrimSuffix(s, "/")
 	name, _, _ := strings.Cut(strings.TrimSpace(s), " ")
 	which := -1
-	switch name {
-	case "br":
+	switch {
+	case equalFoldASCII(name, "br"):
 		emit("\n", a)
 		return true
-	case "u", "ins":
+	case equalFoldASCII(name, "u") || equalFoldASCII(name, "ins"):
 		which = 0
-	case "s", "strike", "del":
+	case equalFoldASCII(name, "s") || equalFoldASCII(name, "strike") || equalFoldASCII(name, "del"):
 		which = 1
-	case "b", "strong":
+	case equalFoldASCII(name, "b") || equalFoldASCII(name, "strong"):
 		which = 2
-	case "i", "em":
+	case equalFoldASCII(name, "i") || equalFoldASCII(name, "em"):
 		which = 3
 	}
 	if which < 0 {

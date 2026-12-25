@@ -14,7 +14,7 @@ import (
 
 // accessNodeOf returns the node of the access tree labeled label.
 func accessNodeOf(tt *Tester, label string) (platform.AccessNode, bool) {
-	for _, n := range tt.Access().Nodes {
+	for _, n := range tt.accessTree().Nodes {
 		if n.Label == label {
 			return n, true
 		}
@@ -53,7 +53,7 @@ func TestIgnoreInput(t *testing.T) {
 		t.Errorf("a click on the button ignoring input: %d rows, %d deletes", rows, deletes)
 	}
 	if n, ok := accessNodeOf(tt, "Delete"); !ok || n.Role != platform.RoleButton {
-		t.Fatalf("the button is not in the access tree: %+v", tt.Access().Nodes)
+		t.Fatalf("the button is not in the access tree: %+v", tt.accessTree().Nodes)
 	}
 	accessAct(t, tt, "Delete", platform.AccessPress)
 	if deletes != 1 {
@@ -107,7 +107,7 @@ func TestAccessHidden(t *testing.T) {
 		t.Error("the button hidden from assistive technology is in the tree")
 	}
 	if _, ok := accessNodeOf(tt, "Shown"); !ok {
-		t.Errorf("the button is not named by its texts: %+v", tt.Access().Nodes)
+		t.Errorf("the button is not named by its texts: %+v", tt.accessTree().Nodes)
 	}
 	tt.Click("Behind")
 	if backs != 1 {
@@ -168,7 +168,7 @@ func TestPresentationalChildren(t *testing.T) {
 		})
 	}, 400, 200)
 	var texts, buttons []string
-	for _, n := range tt.Access().Nodes {
+	for _, n := range tt.accessTree().Nodes {
 		switch n.Role {
 		case platform.RoleText:
 			texts = append(texts, n.Label)

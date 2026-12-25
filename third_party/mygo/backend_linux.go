@@ -25,6 +25,8 @@ func linkMenuIcons() { linux.LinkMenuIcons() }
 
 func linkContextMenus() { linux.LinkContextMenus() }
 
+func linkFileChoosers() { linux.LinkFileChoosers() }
+
 func linkDMABUFProbe() { linux.LinkDMABUFProbe() }
 
 func linkTrays() { linux.LinkTrays() }

@@ -61,29 +61,27 @@ func (st *viewState) frontmatter(r *blockRow) {
 
 // chevron makes the arrow of a disclosure, as ui.Collapsible's: pointing
 // along the line, right, or left right to left, and down while open.
-func chevron(th *Theme, open *ui.Signal[bool]) ui.Element {
+func chevron(th *Theme, open *ui.Signal[bool]) {
 	size := th.em(1)
-	rtl := ui.Current().Direction() == ui.RightToLeft
-	turn := float32(90)
-	if rtl {
-		turn = -90
-	}
-	return ui.Box().Style(style.Dynamic(func() style.Attr {
-		s := style.Of(style.Width(size), style.Height(size), style.NoShrink(true), ui.Animate(chevronTurn))
-		if open.Get() {
-			s = style.Of(s, style.Rotate(turn))
+	// Made anew as the direction turns, as the app's language changes.
+	ui.Dynamic(func() {
+		side := float32(1)
+		if ui.Current().Direction() == ui.RightToLeft {
+			side = -1
 		}
-		return s
-	})).Draw(func(p *ui.Painter, r ui.Rect) {
-		cx, cy, d := r.X+r.W/2, r.Y+r.H/2, r.W/8
-		sx := float32(1)
-		if rtl {
-			sx = -1
-		}
-		var path ui.Path
-		path.MoveTo(cx-sx*d, cy-2*d)
-		path.LineTo(cx+sx*d, cy)
-		path.LineTo(cx-sx*d, cy+2*d)
-		p.StrokePath(&path, 1.5, th.Muted)
+		ui.Box().Style(style.Dynamic(func() style.Attr {
+			s := style.Of(style.Width(size), style.Height(size), style.NoShrink(true), ui.Animate(chevronTurn))
+			if open.Get() {
+				s = style.Of(s, style.Rotate(side*90))
+			}
+			return s
+		})).Draw(func(p *ui.Painter, r ui.Rect) {
+			cx, cy, d := r.X+r.W/2, r.Y+r.H/2, r.W/8
+			var path ui.Path
+			path.MoveTo(cx-side*d, cy-2*d)
+			path.LineTo(cx+side*d, cy)
+			path.LineTo(cx-side*d, cy+2*d)
+			p.StrokePath(&path, 1.5, th.Muted)
+		})
 	})
 }

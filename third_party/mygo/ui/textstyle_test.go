@@ -421,13 +421,20 @@ func TestFixedLineHeight(t *testing.T) {
 // Balance wraps a text in as many lines as it would take, of about the
 // same length: the last is not a word alone.
 func TestBalancedText(t *testing.T) {
-	const s = "Balanced headings wrap their words evenly over lines x"
+	const words = "Balanced headings wrap their words evenly over"
+	const s = words + " x"
+	// A column a pixel wider than the words but the last, which plain
+	// text then holds alone on its last line, in any font.
+	width := NewSignal[float32](1000)
 	tt := NewTester(func() {
-		Column().Style(style.Width(240), style.Align(style.Start)).Children(func() {
+		Column().Style(style.Width(func() float32 { return width.Get() }), style.Align(style.Start)).Children(func() {
+			Text(words).Label("words").Style(style.FontSize(20))
 			Text(s).Label("plain").Style(style.FontSize(20))
 			Text(s).Label("balanced").Style(style.FontSize(20), style.Balance(true))
 		})
-	}, 400, 400)
+	}, 1000, 400)
+	width.Set(float32(math.Ceil(float64(layoutOf(t, tt, "words").Width))) + 1)
+	tt.Frame()
 	pl, bl := layoutOf(t, tt, "plain").Lines, layoutOf(t, tt, "balanced").Lines
 	if len(pl) < 2 || len(bl) != len(pl) {
 		t.Fatalf("%d lines plain, %d balanced", len(pl), len(bl))

@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"golang.org/x/image/font/gofont/gomono"
 )
 
 func TestCoreTextSyntheticItalic(t *testing.T) {
@@ -903,5 +905,37 @@ func TestCoreTextCachedAttributes(t *testing.T) {
 	}
 	if allocsLang > allocsNoLang {
 		t.Fatalf("cached lang hit allocated %.1f times vs %.1f without lang", allocsLang, allocsNoLang)
+	}
+}
+
+// Core Text reads a registered font's data where the app keeps it, as
+// DirectWrite does (TestDWriteRegisterKeepsFontDataInPlace): a copy of
+// it in a CFData took the font's size again outside Go's heap, for as
+// long as the app ran. The CFData Core Text reads points at the data,
+// which stays pinned, and text still lays out with the font. Go Mono is
+// monospaced, so "iiiiiiii" is as wide as "mmmmmmmm" only in it.
+func TestCoreTextRegisterKeepsFontDataInPlace(t *testing.T) {
+	const family = "MyGo Test In Place Mono"
+	data := slices.Clone(gomono.TTF) // on the heap, which register pins
+	s := newSystem()
+	if err := s.RegisterFont(data, family); err != nil {
+		t.Fatal(err)
+	}
+	width := func(text string) float32 {
+		return s.Layout(Params{Text: text, Style: Style{Size: 20, Family: family}}).Lines[0].Width
+	}
+	if i, m := width("iiiiiiii"), width("mmmmmmmm"); i < m-0.5 || i > m+0.5 {
+		t.Errorf("text does not use the registered font: %v wide, %v in it", i, m)
+	}
+	pinnedFonts.mu.Lock()
+	pinned := pinnedFonts.pinned[&data[0]]
+	pinnedFonts.mu.Unlock()
+	if !pinned {
+		t.Error("the font's data is not pinned")
+	}
+	d := cfFontData(data)
+	defer ct.release(d)
+	if p, n := ct.dataGetBytePtr(d), ct.dataGetLength(d); p != &data[0] || n != len(data) {
+		t.Errorf("the CFData holds %d bytes at %p; want the font's %d at %p: it copied them", n, p, len(data), &data[0])
 	}
 }

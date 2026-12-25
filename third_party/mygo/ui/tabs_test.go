@@ -59,7 +59,7 @@ func TestTabs(t *testing.T) {
 	if d.Measured > 100 || d.Painted > 35 {
 		t.Errorf("the third tab: %+v", d)
 	}
-	acc := tt.Access()
+	acc := tt.accessTree()
 	accessNode(t, acc, platform.RoleTabList, "")
 	if n := accessNode(t, acc, platform.RoleTab, "Advanced"); n.States&platform.AccessChecked == 0 {
 		t.Errorf("the tab chosen: %+v", n)
@@ -97,7 +97,7 @@ func TestSegmented(t *testing.T) {
 	if g.W != 300 || l.W != cl.W {
 		t.Errorf("filled equally: %v, %v, %v", g, l, cl)
 	}
-	acc := tt.Access()
+	acc := tt.accessTree()
 	accessNode(t, acc, platform.RoleRadioGroup, "View")
 	if n := accessNode(t, acc, platform.RoleRadio, "List"); n.States&platform.AccessChecked == 0 {
 		t.Errorf("the segment chosen: %+v", n)

@@ -69,6 +69,7 @@ func shadowSupport(op *scene.Op) scene.Rect {
 
 // planCull sets b.culled to the ops that later opaque fills cover whole.
 func (b *Builder) planCull(s *scene.Scene) {
+	b.havePlan = false
 	n := len(s.Ops)
 	if cap(b.culled) < n {
 		b.culled = make([]bool, n)
@@ -98,7 +99,6 @@ func (b *Builder) planCull(s *scene.Scene) {
 		b.plan = make([]cullInfo, n)
 	}
 	plan := b.plan[:n]
-	clear(plan)
 
 	// Forwards: what each op can change, and what it certainly covers,
 	// with the clips as Build keeps them.
@@ -107,42 +107,87 @@ func (b *Builder) planCull(s *scene.Scene) {
 	stack := append(b.planStack[:0], root)
 	haveOccluder := false
 	rp := &b.rp
-	if rp.recording {
+	recording := rp.recording
+	curCtx := clipCtx{root.rect, root.radii, root.scissor}
+	curClipID := int32(0)
+	matchClipID := int32(-1)
+	if recording {
 		if cap(rp.plan) < n {
 			rp.plan = make([]cullCache, n)
 		}
 		rp.plan = rp.plan[:n]
-		clear(rp.plan)
+		rp.planClips = append(rp.planClips[:0], curCtx)
 	}
+	valid := rp.valid
+	lastPlan := rp.lastPlan
+	lastPlanClips := rp.lastPlanClips
+	differ := b.Differ
 	for i := range s.Ops {
 		op := &s.Ops[i]
 		cur := &stack[len(stack)-1]
 		switch op.Kind {
 		case scene.OpPushClip:
-			stack = append(stack, b.pushed(s, cur, op, i))
+			c := b.pushed(s, cur, op, i)
+			if recording {
+				c.clipID = int32(len(rp.planClips))
+				rp.planClips = append(rp.planClips, clipCtx{c.rect, c.radii, c.scissor})
+				rp.plan[i].ok = false
+			}
+			stack = append(stack, c)
+			curCtx = clipCtx{c.rect, c.radii, c.scissor}
+			curClipID = c.clipID
+			matchClipID = -1
+			plan[i] = cullInfo{}
 			continue
 		case scene.OpPopClip:
 			if len(stack) > 1 {
 				stack = stack[:len(stack)-1]
+				top := &stack[len(stack)-1]
+				curCtx = clipCtx{top.rect, top.radii, top.scissor}
+				curClipID = top.clipID
+				matchClipID = -1
 			}
+			if recording {
+				rp.plan[i].ok = false
+			}
+			plan[i] = cullInfo{}
 			continue
 		}
-		if rp.recording {
+		if recording {
 			// An op as it was, within the same clip, can change and covers
 			// what it did (replay.go).
-			if c, ok := b.cachedPlan(i, cur); ok {
-				plan[i] = c.info
-				rp.plan[i] = *c
-			} else {
+			hit := false
+			if valid {
+				if last, ok := differ.Unchanged(i); ok && last < len(lastPlan) {
+					c := &lastPlan[last]
+					if c.ok && c.masked == cur.masked {
+						if c.clipID == matchClipID {
+							hit = true
+						} else if c.clipID >= 0 && int(c.clipID) < len(lastPlanClips) && lastPlanClips[c.clipID] == curCtx {
+							matchClipID = c.clipID
+							hit = true
+						}
+						if hit {
+							plan[i] = c.info
+							rp.plan[i] = *c
+							rp.plan[i].clipID = curClipID
+						}
+					}
+				}
+			}
+			if !hit {
+				plan[i] = cullInfo{}
 				b.planOp(s, op, cur, &plan[i])
-				rp.plan[i] = cullCache{ok: true, clip: clipCtx{cur.rect, cur.radii, cur.scissor}, masked: cur.masked, info: plan[i]}
+				rp.plan[i] = cullCache{ok: true, clipID: curClipID, masked: cur.masked, info: plan[i]}
 			}
 		} else {
+			plan[i] = cullInfo{}
 			b.planOp(s, op, cur, &plan[i])
 		}
 		haveOccluder = haveOccluder || !plan[i].occ.Empty()
 	}
 	b.planStack = stack[:0]
+	b.havePlan = true
 	if !haveOccluder {
 		return
 	}
@@ -150,20 +195,54 @@ func (b *Builder) planCull(s *scene.Scene) {
 	// Backwards: an op inside an occluder after it is left out.
 	var occ [cullOccluders]Scissor
 	var area [cullOccluders]int64
+	var occUnion Scissor
 	count := 0
 	for i := n - 1; i >= 0; i-- {
 		op := &s.Ops[i]
 		pi := &plan[i]
 		if pi.barrier {
 			count = 0
+			occUnion = Scissor{}
 			continue
 		}
 		if count > 0 {
 			vis := pi.vis
 			if op.Kind == scene.OpGlyphs {
-				vis = b.glyphsVisibleCached(s, i, op, pi.vis)
+				if recording {
+					c := &rp.plan[i]
+					switch c.glyphsState {
+					case 1:
+						vis = c.glyphs
+					case 2:
+						if !occUnion.contains(c.glyphs) {
+							vis = Scissor{}
+						} else {
+							vis = glyphsVisible(s, op, pi.vis)
+							c.glyphs, c.glyphsState = vis, 1
+						}
+					default:
+						v0, ok, empty := glyphsFirstBox(s, op, pi.vis)
+						if empty {
+							vis = Scissor{}
+							c.glyphs, c.glyphsState = Scissor{}, 1
+						} else if ok && !occUnion.contains(v0) {
+							vis = Scissor{}
+							c.glyphs, c.glyphsState = v0, 2
+						} else {
+							vis = glyphsVisible(s, op, pi.vis)
+							c.glyphs, c.glyphsState = vis, 1
+						}
+					}
+				} else {
+					v0, ok, empty := glyphsFirstBox(s, op, pi.vis)
+					if empty || (ok && !occUnion.contains(v0)) {
+						vis = Scissor{}
+					} else {
+						vis = glyphsVisible(s, op, pi.vis)
+					}
+				}
 			}
-			if !vis.Empty() {
+			if !vis.Empty() && occUnion.contains(vis) {
 				for k := 0; k < count; k++ {
 					if occ[k].contains(vis) {
 						b.culled[i] = true
@@ -179,6 +258,11 @@ func (b *Builder) planCull(s *scene.Scene) {
 		a := pi.occ.area()
 		if count < cullOccluders {
 			occ[count], area[count] = pi.occ, a
+			if count == 0 {
+				occUnion = pi.occ
+			} else {
+				occUnion = occUnion.union(pi.occ)
+			}
 			count++
 			continue
 		}
@@ -190,6 +274,11 @@ func (b *Builder) planCull(s *scene.Scene) {
 		}
 		if a > area[small] {
 			occ[small], area[small] = pi.occ, a
+			u := occ[0]
+			for k := 1; k < count; k++ {
+				u = u.union(occ[k])
+			}
+			occUnion = u
 		}
 	}
 }
@@ -228,34 +317,71 @@ func (s Scissor) contains(o Scissor) bool {
 	return s.Left <= o.Left && s.Top <= o.Top && s.Right >= o.Right && s.Bottom >= o.Bottom
 }
 
+func (s Scissor) union(o Scissor) Scissor {
+	return Scissor{min(s.Left, o.Left), min(s.Top, o.Top), max(s.Right, o.Right), max(s.Bottom, o.Bottom)}
+}
+
 // visibleOf returns the pixels that something within bounds, grown by margin
 // for its antialiased edge, can change within the scissor rectangle sc.
 func visibleOf(sc Scissor, bounds scene.Rect, margin float32) Scissor {
 	if sc.Empty() {
 		return Scissor{}
 	}
-	x0 := math.Max(math.Floor(float64(bounds.X-margin)), float64(sc.Left))
-	y0 := math.Max(math.Floor(float64(bounds.Y-margin)), float64(sc.Top))
-	x1 := math.Min(math.Ceil(float64(bounds.X+bounds.W+margin)), float64(sc.Right))
-	y1 := math.Min(math.Ceil(float64(bounds.Y+bounds.H+margin)), float64(sc.Bottom))
+	x0 := math.Floor(float64(bounds.X - margin))
+	y0 := math.Floor(float64(bounds.Y - margin))
+	x1 := math.Ceil(float64(bounds.X + bounds.W + margin))
+	y1 := math.Ceil(float64(bounds.Y + bounds.H + margin))
 	if !(x1 > x0 && y1 > y0) { // also NaN
+		return Scissor{}
+	}
+	if l := float64(sc.Left); l > x0 {
+		x0 = l
+	}
+	if t := float64(sc.Top); t > y0 {
+		y0 = t
+	}
+	if r := float64(sc.Right); r < x1 {
+		x1 = r
+	}
+	if bt := float64(sc.Bottom); bt < y1 {
+		y1 = bt
+	}
+	if !(x1 > x0 && y1 > y0) {
 		return Scissor{}
 	}
 	return Scissor{int32(x0), int32(y0), int32(x1), int32(y1)}
 }
 
-// glyphsVisibleCached is glyphsVisible of op i, which the last frame's
-// same op within the same clip found, kept for the next frame.
-func (b *Builder) glyphsVisibleCached(s *scene.Scene, i int, op *scene.Op, sc Scissor) Scissor {
-	rp := &b.rp
-	if !rp.recording || i >= len(rp.plan) || !rp.plan[i].ok {
-		return glyphsVisible(s, op, sc)
+// glyphsFirstBox returns the clipped box v0 of the first glyph of an
+// untransformed OpGlyphs (which is a subset of glyphsVisible's result).
+// empty is true if the op has no visible glyphs; ok is true if v0 is a valid
+// non-empty subset that can reject occlusion against occUnion.
+func glyphsFirstBox(s *scene.Scene, op *scene.Op, sc Scissor) (v0 Scissor, ok, empty bool) {
+	if sc.Empty() || op.Start < 0 || int(op.End) > len(s.Glyphs) || op.Start >= op.End {
+		return Scissor{}, false, true
 	}
-	c := &rp.plan[i]
-	if !c.glyphsOK {
-		c.glyphs, c.glyphsOK = glyphsVisible(s, op, sc), true
+	if op.Transform.Set {
+		return Scissor{}, false, false
 	}
-	return c.glyphs
+	g := &s.Glyphs[op.Start]
+	if g.Transform.Set {
+		return Scissor{}, false, false
+	}
+	gx, gy := round32(g.X), round32(g.Y)
+	if !(gx > -(1<<22) && gx < 1<<22 && gy > -(1<<22) && gy < 1<<22) {
+		return Scissor{}, false, false
+	}
+	ix, iy := int32(gx), int32(gy)
+	v0 = Scissor{
+		Left:   max(ix-1, sc.Left),
+		Top:    max(iy-1, sc.Top),
+		Right:  min(ix+int32(g.UW)+1, sc.Right),
+		Bottom: min(iy+int32(g.VH)+1, sc.Bottom),
+	}
+	if v0.Empty() {
+		return Scissor{}, false, false
+	}
+	return v0, true, false
 }
 
 // glyphsVisible returns what a run of glyphs, an OpGlyphs, can change: the
@@ -264,12 +390,46 @@ func glyphsVisible(s *scene.Scene, op *scene.Op, sc Scissor) Scissor {
 	if sc.Empty() || op.Start < 0 || int(op.End) > len(s.Glyphs) || op.Start >= op.End {
 		return Scissor{}
 	}
+	gs := s.Glyphs[op.Start:op.End]
+	if !op.Transform.Set {
+		// Fast path for untransformed non-negative glyph runs: round32 is
+		// monotonic, and for 0 <= x < 2^22 with uint16 w, float64(x)+float64(w)
+		// is exact so math.Round(float64(x)+float64(w)) == round32(x)+float32(w),
+		// letting us round only the four extremes.
+		x0, y0 := float32(math.MaxFloat32), float32(math.MaxFloat32)
+		x1, y1 := float64(-math.MaxFloat32), float64(-math.MaxFloat32)
+		fast := true
+		for i := range gs {
+			g := &gs[i]
+			if g.Transform.Set || !(g.X >= 0 && g.Y >= 0 && g.X < 1<<22 && g.Y < 1<<22) {
+				fast = false
+				break
+			}
+			if g.X < x0 {
+				x0 = g.X
+			}
+			if g.Y < y0 {
+				y0 = g.Y
+			}
+			if gx1 := float64(g.X) + float64(g.UW); gx1 > x1 {
+				x1 = gx1
+			}
+			if gy1 := float64(g.Y) + float64(g.VH); gy1 > y1 {
+				y1 = gy1
+			}
+		}
+		if fast {
+			rx0, ry0 := round32(x0), round32(y0)
+			rx1, ry1 := float32(math.Round(x1)), float32(math.Round(y1))
+			return visibleOf(sc, scene.Rect{X: rx0, Y: ry0, W: rx1 - rx0, H: ry1 - ry0}, 1)
+		}
+	}
 	var u scene.Rect
 	first := true
 	margin := float32(0)
-	for i := range s.Glyphs[op.Start:op.End] {
-		g := &s.Glyphs[int(op.Start)+i]
-		r := scene.Rect{X: float32(math.Round(float64(g.X))), Y: float32(math.Round(float64(g.Y))), W: float32(g.UW), H: float32(g.VH)}
+	for i := range gs {
+		g := &gs[i]
+		r := scene.Rect{X: round32(g.X), Y: round32(g.Y), W: float32(g.UW), H: float32(g.VH)}
 		if op.Transform.Set || g.Transform.Set {
 			m := op.Transform.Mul(g.Transform)
 			margin = max(margin, cullMargin(m))

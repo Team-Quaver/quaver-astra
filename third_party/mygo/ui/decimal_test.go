@@ -12,7 +12,7 @@ import (
 // input labeled s.
 func decimalNode(t *testing.T, tt *Tester, s string) platform.AccessNode {
 	t.Helper()
-	return accessNode(t, tt.Access(), RoleTextField, s)
+	return accessNode(t, tt.accessTree(), RoleTextField, s)
 }
 
 func TestDecimalInputSteps(t *testing.T) {

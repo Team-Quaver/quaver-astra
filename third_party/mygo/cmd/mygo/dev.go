@@ -10,12 +10,14 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -47,6 +49,12 @@ change tries again. Frontend changes are left to the dev server. Quitting the ap
 Each build's windows come back where the previous build's were, unless
 their code asks for another position or size.
 
+The app also serves its frontend to web browsers, at the address mygo dev
+prints, with the bridge its windows have: the pages call Go methods,
+stream channels and hear events in any browser, with its developer tools
+and extensions, and reload as the app is rebuilt. -browser=false turns it
+off; -browser-port keeps its port.
+
 On a terminal, type r and Enter to rebuild and restart the app, c to clear
 the console, q to quit, h for help.
 
@@ -68,6 +76,8 @@ keep it: the app's own setting is left as it is.`)
 	platform := flags.String("platform", "", "develop the app on a phone: ios (the simulator) or android (a device or an emulator)")
 	device := flags.String("device", "", "with -platform, what to run on (mygo devices lists them): an iOS simulator or device (name or UDID), an Android device (adb serial) or emulator, which it starts")
 	background := flags.Bool("background", false, "start the app, and again after each rebuild, without bringing it to the front")
+	browser := flags.Bool("browser", true, "also serve the app's frontend to web browsers, with its Go methods")
+	browserPort := flags.Int("browser-port", 0, "with -browser, the port browsers open (default: a free one, kept while mygo dev runs)")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -223,7 +233,36 @@ keep it: the app's own setting is left as it is.`)
 	if c.DevURL == "" && c.FrontendDist != "" && s.device == nil {
 		s.env = append(s.env, "MYGO_FRONTEND_DIST="+c.path(c.FrontendDist))
 	}
+	if *browser && s.device == nil && (c.DevURL != "" || c.FrontendDist != "") {
+		addr, err := browserAddr(*browserPort)
+		if err != nil {
+			return err
+		}
+		s.browser = true
+		s.env = append(s.env, "MYGO_DEV_BROWSER="+addr)
+		_, port, _ := net.SplitHostPort(addr)
+		logf("In a browser: %s", cyan("http://localhost:"+port+"/"))
+	}
 	return s.run(ctx, c)
+}
+
+// devBrowserTag builds the server of browser tabs into the development
+// app (package mygo's devbrowser.go), which other builds leave out.
+const devBrowserTag = "mygo_devbrowser"
+
+// browserAddr returns the loopback address the app serves browsers at:
+// port, or a free one, which every build of the session keeps, so that
+// tabs come back after a rebuild.
+func browserAddr(port int) (string, error) {
+	if port != 0 {
+		return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), nil
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", fmt.Errorf("no free port for browsers: %w", err)
+	}
+	defer ln.Close()
+	return ln.Addr().String(), nil
 }
 
 // devSign returns the identity that signs the development app: sign, when
@@ -263,6 +302,9 @@ type devSession struct {
 	sign   string
 	name   string   // of the development app, for messages
 	env    []string // for the app
+	// browser builds the app with the server of browser tabs
+	// (devBrowserTag).
+	browser bool
 
 	// Used by one build at a time.
 	i18nWarnings string // the warnings of the catalogs last shown
@@ -360,13 +402,16 @@ func (s *devSession) run(ctx context.Context, c *Config) error {
 		}
 		building, pending, restart, changed = true, false, false, nil
 		t := con.start(strings.TrimSpace(title + s.name + " " + why))
+		began := time.Now()
 		go func() {
 			p, sum, err := s.buildAndLaunch(builds, t, running)
 			s.report(t, verb, why, err)
 			// What the build reads may have changed, e.g. a new import.
 			var inputs *buildInputs
 			if c, cerr := loadConfig(s.root); cerr == nil {
-				inputs, _ = listBuildInputs(c)
+				if inputs, _ = listBuildInputs(c); inputs != nil {
+					inputs.built = began
+				}
 			}
 			results <- result{p, sum, err, inputs}
 		}()
@@ -665,7 +710,11 @@ func (s *devSession) buildAndLaunch(ctx context.Context, t *task, running [32]by
 		cleanup()
 		return nil, sum, err
 	}
-	err = goBuild(ctx, c, t, bin, nil, "-ldflags", strings.TrimSpace(packageFlags(dc)))
+	flags := []string{"-ldflags", strings.TrimSpace(packageFlags(dc, runtime.GOOS))}
+	if s.browser {
+		flags = append(flags, productionTags(true, devBrowserTag)...)
+	}
+	err = goBuild(ctx, c, t, bin, nil, flags...)
 	cleanup()
 	if err != nil {
 		return nil, sum, err

@@ -251,8 +251,8 @@ an independent history of its own.
 By default a router keeps the 10 pages nearest the current entry mounted (hidden),
 counting both sides of the history, so going back restores scroll
 positions, local signals, typed text and focus without rebuilding the
-page. A hidden page's bindings keep running; its layout waits until it
-shows again.
+page. A hidden page's bindings keep running; its layout, and the
+animations in it that repeat for ever, wait until it shows again.
 
 Set `Router.MaxKeepAlive` to keep more or fewer pages, as fewer of pages
 with large images; a negative value keeps none. In nested views each view

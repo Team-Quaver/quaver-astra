@@ -9,7 +9,6 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/internal/linux"
-	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -29,14 +28,13 @@ func TestAccessDescribedByErrorOrientationSearch(t *testing.T) {
 	view := func() {
 		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20), style.Gap(10)).Draw(countFrames(&frames)).Children(func() {
 			hint := ui.Text("Titles only")
-			in := ui.TextInput(query).Label("Find").Access(func(n *platform.AccessNode) { n.States |= platform.AccessSearch }).
+			in := ui.TextInput(query).Search().Label("Find").
 				DescribedBy(hint).Invalid(bad)
 			ui.Show(message, func() { in.ErrorMessage(ui.Text("Type a word")) })
-			ui.Column().Role(ui.RoleToolbar).Label("Tools").Access(func(n *platform.AccessNode) { n.States |= platform.AccessVertical }).Children(func() {
+			ui.Column().Role(ui.RoleToolbar).Label("Tools").Orientation(ui.Vertical).Children(func() {
 				ui.Button("Bold")
 			})
-			ui.Box().Style(style.Width(2), style.Height(40)).Role(ui.RoleSeparator).Label("Rule").
-				Access(func(n *platform.AccessNode) { n.States |= platform.AccessHorizontal })
+			ui.Box().Style(style.Width(2), style.Height(40)).Role(ui.RoleSeparator).Label("Rule").Orientation(ui.Horizontal)
 			ui.Row().Style(style.Gap(6)).Children(func() {
 				ui.Text("$40").Style(style.Strikethrough(true)).Role(ui.RoleDeletion)
 				ui.Text("$30").Role(ui.RoleInsertion)

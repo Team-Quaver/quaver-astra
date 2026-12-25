@@ -110,6 +110,7 @@ func (ed *editor) gotoHunk(dir int) bool {
 
 // revertHunks puts back the old lines of the hunks the selections touch.
 func (ed *editor) revertHunks() bool {
+	defer ed.naming("revert")()
 	d, old := ed.diffModel()
 	if d == nil || old || ed.o.readOnly {
 		return false

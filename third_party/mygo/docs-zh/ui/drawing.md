@@ -38,7 +38,7 @@ ui.Effect(func() {
 ## 形状和填充
 
 - `p.Fill(r, c, radius)` 和 `p.FillRadii(r, [4]float32{tl, tr, br, bl}, c)` 填充圆角矩形。
-- `p.FillGradient(r, ui.LinearGradient{From: a, To: b, Angle: 135}, radius)` 用线性渐变填充圆角矩形，渐变可以是两种颜色或一组 `Stops`，在 sRGB 中混合，设置 `Oklab: true` 时在 Oklab 中混合。`p.FillRadialGradient(r, ui.RadialGradient{…}, radius)` 和 `p.FillConicGradient(r, ui.ConicGradient{…}, radius)` 用另外两种渐变填充，与元素的 `Gradient` 一样（见[样式](styling.md#渐变阴影和圆角)）。
+- `p.FillGradient(r, ui.LinearGradient{From: a, To: b, Angle: 135}, radius)` 用线性渐变填充圆角矩形，渐变可以是两种颜色或一组 `Stops`，在 sRGB 中混合，设置 `Oklab: true` 时在 Oklab 中混合。`p.FillRadialGradient(r, ui.RadialGradient{…}, radius)` 和 `p.FillConicGradient(r, ui.ConicGradient{…}, radius)` 用另外两种渐变填充，与元素的 `Gradient` 一样（见[样式](styling.md#渐变阴影和圆角)）。`p.FillRadialGradientRadii(r, g, radii)` 则像 `p.FillRadii` 一样，为每个角分别指定半径。
 - `p.Border(r, c, width, radius)` 绘制内侧边框，`p.StrokeDashed(r, c, radius, width)` 绘制虚线边框，例如拖放区域的边框。
 - `p.Shadow(r, radius, x, y, blur, spread, c)` 投射盒子阴影，`p.InsetShadow(r, radius, x, y, blur, spread, c)` 则在矩形边缘内侧投射内阴影。各角半径不同的矩形（如 `p.FillRadii` 填充的）用 `p.ShadowRadii(r, radii, …)` 和 `p.InsetShadowRadii(r, radii, border, …)`，内阴影位于 `border` DIP 宽的边框之内，与具有相同半径、边框和阴影的元素绘制的像素一致。
 - `p.Line(x0, y0, x1, y1, width, c)` 绘制水平或垂直的线。
@@ -130,7 +130,7 @@ ui.Box().Style(s.Height(24)).Draw(func(p *ui.Painter, r ui.Rect) {
 })
 ```
 
-对于基于网格的文本，例如终端，`ui.Shape(str, font)` 用 `ui.Font`（`Family`、`Size`、`Weight`、`Italic`、`Features`、`Lang`、`Thicken`、`Antialiased`）塑形单行文本，并按视觉顺序返回 `[]ui.Glyph`（`Cluster`、`Runes`、`X`、`Advance`、`RTL`）。调整每个字形的 `X`，然后用 `p.Glyphs(glyphs, x, baselineY, color)` 绘制。在它之前调用 `p.GlyphShadow(glyphs, x, baselineY, color, dx, dy, blur, shadow)` 会像 `ui.TextShadow` 那样投射字形的阴影；有多个阴影时每个调用一次，最后一个最先调用，如同 CSS 的 `text-shadow`。`font.Metrics()` 返回 `Ascent`、`Descent` 和 `LineGap`；`p.Scale()` 返回每 DIP 的设备像素数。`ui.Shape` 不缓存输出，因此跨帧绘制时要保留这个切片。
+对于基于网格的文本，例如终端，`ui.Shape(str, font)` 用 `ui.Font`（`Family`、`Size`、`Weight`、`Italic`、`Features`、`Lang`、`Thicken`、`Antialiased`）塑形单行文本，并按视觉顺序返回 `[]ui.Glyph`（`Cluster`、`Runes`、`X`、`Advance`、`RTL`）。调整每个字形的 `X`，然后用 `p.Glyphs(glyphs, x, baselineY, color)` 绘制。在它之前调用 `p.GlyphShadow(glyphs, x, baselineY, color, dx, dy, blur, shadow)` 会像 `ui.TextShadow` 那样投射字形的阴影；有多个阴影时每个调用一次，最后一个最先调用，如同 CSS 的 `text-shadow`。`p.GlyphStroke(glyphs, x, baselineY, color, width, stroke)` 会像 `ui.TextStroke` 那样描出字形的轮廓：在它们之前调用时，描边的一半露在字形周围；在之后调用时，它还会盖住字形的边缘，如同 CSS 的 `-webkit-text-stroke`。`font.Metrics()` 返回 `Ascent`、`Descent`、`LineGap`，以及 `CapHeight` 和 `XHeight`，即大写 H 和小写 x 在基线以上的高度（字体未提供时为估计值）；`p.Scale()` 返回每 DIP 的设备像素数。`ui.Shape` 不缓存输出，因此跨帧绘制时要保留这个切片。
 
 ## 图像和图标
 
@@ -218,7 +218,7 @@ ui.Box().Style(s.Width(400), s.Height(300)).Draw(func(p *ui.Painter, r ui.Rect) 
 在 `Draw` 中：
 
 - `p.Visible()` 返回在外围滚动容器和裁剪之内的可见矩形（以窗口 DIP 为单位），这样很高的自定义绘制只需绘制显示出来的部分。
-- `p.Hovered()` 和 `p.Pressed()` 报告正在绘制的元素的指针状态，并在这些状态变化时自动安排重绘，无需任何绑定。
+- `p.Hovered()` 和 `p.Pressed()` 报告正在绘制的元素的指针状态，并在这些状态变化时自动安排重绘，无需任何绑定。`p.PressedAt()` 还会返回按压开始时在元素局部 DIP 中的位置，包括在子元素上发生的按压，`p.PressedBy()` 则报告按下的是鼠标、笔还是手指。按压变化时同样会自动安排重绘。
 - `p.Preferences()` 报告 `ReduceMotion`、`ReduceTransparency` 和 `HighContrast`，`p.Theme()` 是元素绘制所用的主题：在 `ui.Themed` 内即为它的主题。
 - `p.FocusRing(r, radius)` 围绕 `r` 绘制主题的焦点环，供焦点环围绕自身一部分的控件使用（见[自定义控件](custom-widgets.md#焦点环和禁用外观)）。
 - `p.Now()` 返回这一帧的时间戳，`p.ReduceMotion()` 报告系统是否偏好减少动效，`p.AnimationFrame()`（或 `p.RepaintNext()`）安排元素在下一个显示帧重绘：

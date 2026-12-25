@@ -36,7 +36,7 @@ ui.Button("Commit").
   feels instant.
 - **Placement.** The tip goes above the element, centered (`SideTop`, offset
   `6`), or flips below it when there is no room above.
-  [`TooltipPlacement` and `TooltipFollowsPointer`](#placement) place it
+  [`TooltipPlacement`, `TooltipFollowsPointer` and `TooltipAtPointer`](#placement) place it
   otherwise.
 - **Dismissal.** Moving the pointer off the element hides the tip. Pressing
   the element or pressing Escape hides it until the pointer (or focus) leaves
@@ -114,7 +114,22 @@ ui.For(results, key, func(r Result) {
 chart.Tooltip(value).TooltipFollowsPointer(s.Horizontal)
 ```
 
-Both work for `ui.TooltipBase`'s tips too.
+`TooltipAtPointer` places the tip by the pointer as it opens and keeps it
+there while the pointer moves on the element, as the system's own tooltips
+do, so a rich preview of a list row doesn't slide around while it's read. It
+opens where the pointer is again each time: after the pointer leaves and
+comes back, or as it moves on to another element whose tip shows at once. It
+takes the same axes as `TooltipFollowsPointer`, and a tip shown for the
+keyboard focus goes by the element:
+
+```go
+ui.For(results, key, func(r Result) {
+	ui.Row().Style(s.Width(s.Fill)).Tooltip(r.Snippet).TooltipAtPointer()
+})
+row.Tooltip(path).TooltipAtPointer(s.Horizontal).TooltipPlacement(ui.Placement{Side: ui.SideBottom, Align: s.Start, Offset: 4})
+```
+
+All three work for `ui.TooltipBase`'s tips too.
 
 ## Custom tips
 
@@ -162,4 +177,5 @@ take its theme (see [Styling](styling.md#themes-for-part-of-a-view)).
 
 `Tooltip` sets the element's accessible description, which assistive
 technology reads after its name, and renders the floating tip with
-`RoleTooltip`.
+`RoleTooltip`. A tip that only repeats the name, as `Tooltip("Close")` on a
+button named "Close", sets no description, so that it is not read twice.

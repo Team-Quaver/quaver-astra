@@ -21,6 +21,7 @@ import (
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/wait"
 	"github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -384,11 +385,16 @@ func testContentTitleBar(t *testing.T, style TitleBarStyle) {
 
 // TestContentFileDrop checks that files dropped on native UI go to the
 // element that takes them, and the others to OnFileDrop, when it has
-// listeners.
+// listeners, while passive OnFileDragHover observes without accepting.
 func TestContentFileDrop(t *testing.T) {
 	var zone []string
+	var hovered bool
 	view := func() {
-		ui.Box().Style(style.Width(100), style.Height(50)).OnFileDrop(func(files []string) { zone = files })
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).
+			OnFileDragHover(func(over bool) { hovered = over }).
+			Children(func() {
+				ui.Box().Style(style.Width(100), style.Height(50)).OnFileDrop(func(files []string) { zone = files })
+			})
 	}
 	w, _, s := contentWindow(t, view)
 	send := func(ev platform.SurfaceEvent) (taken bool) {
@@ -400,6 +406,9 @@ func TestContentFileDrop(t *testing.T) {
 	}
 	if send(platform.SurfaceEvent{Kind: platform.FileDragOver, X: 200, Y: 150}) {
 		t.Error("a window without OnFileDrop listeners took files outside of its drop zone")
+	}
+	if !hovered {
+		t.Error("the passive observer missed the drag outside the drop zone")
 	}
 	if !send(platform.SurfaceEvent{Kind: platform.FileDragOver, X: 20, Y: 20}) {
 		t.Error("the drop zone did not take files")
@@ -413,8 +422,77 @@ func TestContentFileDrop(t *testing.T) {
 		events[0].Paths[0] != "/a" || events[0].X != 200 || events[0].Y != 150 || zone != nil {
 		t.Errorf("dropped outside of the zone: events %+v, zone %q", events, zone)
 	}
+	if hovered {
+		t.Error("the passive observer stayed hovered after the drop")
+	}
 	if !send(platform.SurfaceEvent{Kind: platform.FileDrop, X: 20, Y: 20, Files: []string{"/b"}}) || len(events) != 1 || len(zone) != 1 || zone[0] != "/b" {
 		t.Errorf("dropped on the zone: events %d, zone %q", len(events), zone)
+	}
+}
+
+// TestContentFileDragHoverRevealsFileDrop exercises the desktop DataDragOver
+// and DataDrop fallback to FileDragOver and FileDrop in WindowHandler so a
+// drawer opened by OnFileDragHover stays open long enough for its OnFileDrop
+// child to receive the files.
+func TestContentFileDragHoverRevealsFileDrop(t *testing.T) {
+	open := ui.NewSignal(false)
+	var dropped []string
+	view := func() {
+		ui.Column().
+			Style(style.Height(160), style.Dynamic(func() style.Attr {
+				if open.Get() {
+					return style.Width(160)
+				}
+				return style.Width(12)
+			})).
+			OnFileDragHover(open.Set).
+			Children(func() {
+				ui.Show(open, func() {
+					ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)).
+						OnFileDrop(func(files []string) { dropped = append(dropped, files...) })
+				})
+			})
+	}
+	_, _, s := contentWindow(t, view)
+	send := func(ev platform.SurfaceEvent) (taken bool) {
+		onMain(func() {
+			taken = s.Send(ev)
+			s.Frame()
+		})
+		return taken
+	}
+	over := &platform.DataDragEvent{
+		HasFiles: true,
+		Offer:    transfer.Offer{Formats: []transfer.Format{transfer.URIList}, Operations: transfer.Copy},
+	}
+	if send(platform.SurfaceEvent{Kind: platform.DataDragOver, X: 6, Y: 60, Drag: over}) {
+		t.Fatal("collapsed passive observer accepted the file drag")
+	}
+	if !over.TrackHover || over.Operation != transfer.None || len(over.Formats) != 0 {
+		t.Fatalf("collapsed drag: track=%v op=%v formats=%v", over.TrackHover, over.Operation, over.Formats)
+	}
+	if !onMainValue(open.Peek) {
+		t.Fatal("passive hover did not open the drawer")
+	}
+	over2 := &platform.DataDragEvent{
+		HasFiles: true,
+		Offer:    transfer.Offer{Formats: []transfer.Format{transfer.URIList}, Operations: transfer.Copy},
+	}
+	if !send(platform.SurfaceEvent{Kind: platform.DataDragOver, X: 80, Y: 60, Drag: over2}) || over2.Operation != transfer.Copy {
+		t.Fatalf("revealed drop zone did not accept files: op=%v", over2.Operation)
+	}
+	drop := &platform.DataDragEvent{
+		HasFiles: true,
+		Offer:    transfer.Offer{Formats: []transfer.Format{transfer.URIList}, Operations: transfer.Copy},
+	}
+	if !send(platform.SurfaceEvent{Kind: platform.DataDrop, X: 80, Y: 60, Drag: drop, Files: []string{"/tmp/example.txt"}}) {
+		t.Fatal("DataDrop fallback did not deliver files to the revealed OnFileDrop target")
+	}
+	if len(dropped) != 1 || dropped[0] != "/tmp/example.txt" {
+		t.Fatalf("dropped files %q, want [/tmp/example.txt]", dropped)
+	}
+	if onMainValue(open.Peek) {
+		t.Fatal("drawer stayed open after file delivery")
 	}
 }
 

@@ -377,6 +377,9 @@ func (e *engine) contentHeightFast(id nodeID, m *layMeta, cw float32) (h float32
 	}
 	sx := m.flags&lmScrollX != 0
 	if sx {
+		if e.hasScrollBound(id, true) {
+			return 0, false, false
+		}
 		cw = inf
 	}
 	if m.flags&lmRow == 0 {
@@ -606,8 +609,7 @@ func (e *engine) contentHeightWithConst(id nodeID, s *cstyle, m *layMeta, cw flo
 	case n.kind == kindText:
 		e.textReady(id)
 		h := e.textHeight(id, max(cw, 1))
-		ts := e.textStyleOf(id)
-		return h, ts.noWrap || ts.single || ts.maxLines == 1
+		return h, e.textHeightConst(id, max(cw, 1))
 	case n.flags&flagVirtual != 0:
 		_, h := e.ext[id].virt.contentSize()
 		return h, false
@@ -629,6 +631,27 @@ func (e *engine) contentHeightWithConst(id nodeID, s *cstyle, m *layMeta, cw flo
 	}
 	_, h, _, _ := e.flex(id, s, cw, inf, false, m.flags&lmScrollX != 0, false, 0, 0)
 	return h, false
+}
+
+// textHeightConst reports whether text id is as high at every width, laid
+// out at width. A line that MaxLines or SingleLine cuts is as high as what of
+// it shows: its height is the same wherever it is cut if nothing in it, as a
+// larger span or a word in another font, is taller than its own font's line.
+func (e *engine) textHeightConst(id nodeID, width float32) bool {
+	ts := e.textStyleOf(id)
+	if ts.noWrap {
+		return true
+	}
+	if !ts.single && ts.maxLines != 1 {
+		return false
+	}
+	l := e.tcache[id].l
+	if !e.tcache[id].fits(width) || l.Truncated {
+		p, _ := e.textParams(id, inf)
+		l = e.text.LayoutFrom(l, p)
+	}
+	_, _, lh := e.text.Metrics(ts.ts)
+	return len(l.Lines) == 0 || l.Height == lh
 }
 
 // flexFast handles common commit==true flex containers using precomputed
@@ -903,6 +926,13 @@ func (e *engine) streamColumn(id nodeID, m *layMeta, align style.Alignment, cw, 
 			sm := &metas[sn.rstyle&styleSlotMask]
 			if sm.flags&lmOutOfFlow == 0 && sm.flags&(lmHasOrder|lmHasCollapse|lmHasAutoMargin) != 0 {
 				return 0, 0, false, false
+			}
+			// A minimum or maximum height in percent is of the scrollport
+			// here, which flex resolves.
+			if sm.flags&(lmOutOfFlow|lmHasMinMaxH) == lmHasMinMaxH && m.flags&lmScrollY != 0 {
+				if cs := &e.styles.list[sn.rstyle&styleSlotMask]; hasPercent(cs.MinHeight) || hasPercent(cs.MaxHeight) {
+					return 0, 0, false, false
+				}
 			}
 		}
 		if hasGroups {

@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo/internal/fake"
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/wait"
+	"github.com/egoist/mygo/protocol"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -42,13 +43,13 @@ func TestDownloadEvents(t *testing.T) {
 	off()
 
 	// Custom schemes are downloaded from their handler.
-	if err := Protocol.HandleFunc("dltest", func(w http.ResponseWriter, r *http.Request) {
+	if err := protocol.HandleFunc("dltest", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Disposition", `attachment; filename="data.json"`)
 		w.Write([]byte(`{"ok":true}`))
 	}); err != nil {
 		t.Fatal(err)
 	}
-	defer Protocol.Unhandle("dltest")
+	defer protocol.Unhandle("dltest")
 	done := make(chan *Download, 1)
 	defer w.Page().OnDownloadDone(func(d *Download) { done <- d })()
 	onMain(func() { fw.H.SchemeDownload("dltest://localhost/export") })
@@ -160,7 +161,7 @@ func TestDownloadSchemePanic(t *testing.T) {
 	App.SetPath(PathDownloads, dir)
 	defer App.SetPath(PathDownloads, "")
 	w, fw := testWindow(t, WindowOptions{})
-	if err := Protocol.HandleFunc("dlpanic", func(w http.ResponseWriter, r *http.Request) {
+	if err := protocol.HandleFunc("dlpanic", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/part" {
 			w.Header().Set("Content-Disposition", `attachment; filename="part.bin"`)
 			w.Write([]byte("half"))
@@ -169,7 +170,7 @@ func TestDownloadSchemePanic(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	defer Protocol.Unhandle("dlpanic")
+	defer protocol.Unhandle("dlpanic")
 	done := make(chan *Download, 1)
 	defer w.Page().OnDownloadDone(func(d *Download) { done <- d })()
 	for _, tt := range []struct{ url, path string }{
@@ -195,7 +196,7 @@ func TestDownloadSchemePanic(t *testing.T) {
 
 func slowScheme(t *testing.T, proto string, size int) {
 	t.Helper()
-	if err := Protocol.HandleFunc(proto, func(w http.ResponseWriter, r *http.Request) {
+	if err := protocol.HandleFunc(proto, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Disposition", `attachment; filename="big.bin"`)
 		chunk := make([]byte, 64<<10)
 		for sent := 0; sent < size; sent += len(chunk) {
@@ -208,7 +209,7 @@ func slowScheme(t *testing.T, proto string, size int) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { Protocol.Unhandle(proto) })
+	t.Cleanup(func() { protocol.Unhandle(proto) })
 }
 
 func TestSchemeDownloadCanceled(t *testing.T) {
@@ -250,7 +251,7 @@ func startPausedSchemeDownload(t *testing.T) (*Window, *fake.Window, chan struct
 	t.Cleanup(func() { App.SetPath(PathDownloads, "") })
 	w, fw := testWindow(t, WindowOptions{})
 	closed := make(chan struct{})
-	if err := Protocol.HandleFunc("dlpause", func(rw http.ResponseWriter, r *http.Request) {
+	if err := protocol.HandleFunc("dlpause", func(rw http.ResponseWriter, r *http.Request) {
 		defer close(closed)
 		rw.Header().Set("Content-Disposition", `attachment; filename="big.bin"`)
 		chunk := make([]byte, 64<<10)
@@ -264,7 +265,7 @@ func startPausedSchemeDownload(t *testing.T) (*Window, *fake.Window, chan struct
 	}); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { Protocol.Unhandle("dlpause") })
+	t.Cleanup(func() { protocol.Unhandle("dlpause") })
 	paused := make(chan struct{}, 1)
 	off := w.Page().OnWillDownload(func(e *DownloadEvent) {
 		e.Path = filepath.Join(dir, "big.bin")
@@ -310,7 +311,7 @@ func TestSchemeDownloadControlsLater(t *testing.T) {
 	const chunk, chunks = 1 << 10, 4
 	wrote := make(chan struct{})
 	more := make(chan struct{})
-	if err := Protocol.HandleFunc("dllater", func(rw http.ResponseWriter, r *http.Request) {
+	if err := protocol.HandleFunc("dllater", func(rw http.ResponseWriter, r *http.Request) {
 		rw.Header().Set("Content-Disposition", `attachment; filename="later.bin"`)
 		rw.Write(make([]byte, chunk))
 		wrote <- struct{}{}
@@ -321,7 +322,7 @@ func TestSchemeDownloadControlsLater(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	defer Protocol.Unhandle("dllater")
+	defer protocol.Unhandle("dllater")
 	started := make(chan *DownloadControl, 1)
 	defer w.Page().OnWillDownload(func(e *DownloadEvent) { started <- ControlDownload(e) })()
 	done := make(chan *Download, 1)
@@ -403,7 +404,7 @@ func TestDownloadControlsNested(t *testing.T) {
 	w, fw := testWindow(t, WindowOptions{})
 	wrote := make(chan struct{})
 	more := make(chan struct{})
-	if err := Protocol.HandleFunc("dlnested", func(rw http.ResponseWriter, r *http.Request) {
+	if err := protocol.HandleFunc("dlnested", func(rw http.ResponseWriter, r *http.Request) {
 		rw.Header().Set("Content-Disposition", `attachment; filename="outer.bin"`)
 		rw.Write(make([]byte, 1<<10))
 		wrote <- struct{}{}
@@ -412,7 +413,7 @@ func TestDownloadControlsNested(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	defer Protocol.Unhandle("dlnested")
+	defer protocol.Unhandle("dlnested")
 	var outer, inner *DownloadControl
 	var innerPath string
 	defer w.Page().OnWillDownload(func(e *DownloadEvent) {
@@ -472,13 +473,13 @@ func TestDownloadSchemeCaller(t *testing.T) {
 		page *Page
 	}
 	asked := make(chan caller, 1)
-	if err := Protocol.HandleFunc("dlcaller", func(w http.ResponseWriter, r *http.Request) {
+	if err := protocol.HandleFunc("dlcaller", func(w http.ResponseWriter, r *http.Request) {
 		asked <- caller{CallerWindow(r.Context()), CallerPage(r.Context())}
 		w.Write([]byte("ok"))
 	}); err != nil {
 		t.Fatal(err)
 	}
-	defer Protocol.Unhandle("dlcaller")
+	defer protocol.Unhandle("dlcaller")
 	for _, tt := range []struct {
 		name string
 		fw   *fake.Window

@@ -246,8 +246,8 @@ func (tn *textNode) accessLinks(t *platform.AccessTree, parent int) {
 			// element's (paintedPart).
 			an.Bounds, an.States = rectF(Rect{b.X, b.Y, 0, 0}), an.States|platform.AccessOffscreen
 		}
-		if x := e.ext[tn.runs[k]]; x != nil && x.desc != "" {
-			// What its tip says describes it.
+		if x := e.ext[tn.runs[k]]; x != nil && x.desc != "" && x.desc != name {
+			// What its tip says describes it, unless that is its name.
 			an.Description = x.desc
 		}
 		t.Nodes = append(t.Nodes, an)

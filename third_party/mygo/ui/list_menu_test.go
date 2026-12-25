@@ -154,7 +154,7 @@ func TestAccessAfterListStateReset(t *testing.T) {
 	tt.Click("Row 1") // the focus on the list, which the tree follows to its row
 	tt.e.event(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
 	items.Set(nil)
-	tt.Access()
+	tt.accessTree()
 	tt.Frame()
 	if tt.HasText("Row 1") {
 		t.Errorf("reloaded empty: %q", tt.Texts())

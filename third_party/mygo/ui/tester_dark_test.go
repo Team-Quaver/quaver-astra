@@ -80,3 +80,41 @@ func TestSystemAppearanceRecorded(t *testing.T) {
 		}
 	}
 }
+
+// Asking for the default themes again gives them in a Tester whose
+// SetDark recorded no appearance: the one as light or dark as the theme
+// the app had set.
+func TestTesterThemeResets(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		for name, set := range map[string]func(c *Context, th *Theme){
+			"SetTheme": func(c *Context, th *Theme) { c.SetTheme(th) },
+			"SetThemes": func(c *Context, th *Theme) {
+				if th == nil {
+					c.SetThemes(nil, nil)
+				} else {
+					c.SetThemes(th, th)
+				}
+			},
+		} {
+			var c *Context
+			tt := NewTester(func() { c = Current(); Text("x") }, 300, 300)
+			want := LightTheme()
+			if dark {
+				want = DarkTheme()
+			}
+			th := *want
+			th.Font = "Plain Sans"
+			set(c, &th)
+			tt.Frame()
+			if got := c.Theme().Font; got != "Plain Sans" {
+				t.Errorf("%s, dark %v: font %q, want the app's", name, dark, got)
+			}
+			set(c, nil)
+			tt.Frame()
+			if got := c.Theme(); got.Font != want.Font || got.Dark != dark {
+				t.Errorf("%s(nil), dark %v: font %q, dark %v, want the default theme", name, dark, got.Font, got.Dark)
+			}
+			tt.Close()
+		}
+	}
+}

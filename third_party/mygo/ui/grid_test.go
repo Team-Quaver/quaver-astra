@@ -485,6 +485,35 @@ func TestGridBaselineText(t *testing.T) {
 	}
 }
 
+// Measuring a grid at another width, to find how wide its content is, lays
+// out the children aligned by their baselines at that width: they get their
+// own back, though the grid's size stays.
+func TestGridBaselineMeasured(t *testing.T) {
+	mk := func(w float32) *Tester {
+		return NewTester(func() {
+			Box().Style(sty.Columns(sty.Tracks(sty.Fixed(40), sty.Fr(1), sty.Fr(2))), sty.Overflow(sty.ScrollX)).Children(func() {
+				Box()
+				Box()
+				Box().Children(func() {
+					Box().Style(sty.Columns(sty.RepeatAutoFit(sty.Fr(1).Min(45)))).Children(func() {
+						Text("a line of text that wraps in a narrow box").Label("text").Style(sty.AlignSelf(sty.Baseline))
+					})
+				})
+			})
+		}, w, 200)
+	}
+	fresh := mk(290)
+	defer fresh.Close()
+	want := box(t, fresh, "text")
+	tt := mk(290)
+	defer tt.Close()
+	tt.Resize(291, 200)
+	tt.Resize(290, 200)
+	if got := box(t, tt, "text"); got != want {
+		t.Errorf("resized and back, the text is at %v, want %v", got, want)
+	}
+}
+
 // The margins of a grid's children keep them from their cells' edges,
 // count in the tracks fitting their content, and, automatic, take the
 // room left in the cell, as CSS's; right to left, they mirror.

@@ -179,11 +179,15 @@ func match(preferred, supported []string) string {
 	if len(want) == 0 {
 		return ""
 	}
-	_, i, conf := language.NewMatcher(tags).Match(want...)
-	if conf < language.High {
-		return ""
+	// Match each preferred tag in order so a higher-priority language (e.g. zh-Hans-SG)
+	// is not overridden by a closer region match on a lower-priority tag (e.g. zh-Hant-TW).
+	matcher := language.NewMatcher(tags)
+	for _, w := range want {
+		if _, i, conf := matcher.Match(w); conf >= language.High {
+			return kept[i]
+		}
 	}
-	return kept[i]
+	return ""
 }
 
 // Dir is the direction a language is written in.

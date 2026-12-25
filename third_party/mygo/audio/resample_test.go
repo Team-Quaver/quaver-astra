@@ -16,6 +16,7 @@ func mixAtRate(out []float32, rate int) {
 var fullRates = []struct{ src, out int }{
 	{44100, 48000}, {88200, 48000}, {96000, 48000}, {192000, 48000},
 	{48000, 44100}, {88200, 44100}, {96000, 44100}, {192000, 44100},
+	{44100, 96000}, {48000, 88200}, {96000, 88200},
 }
 
 // Mix one looping stereo voice, a buffer of 10 ms at a time.
@@ -222,13 +223,42 @@ func TestDownsampleSpeedChanges(t *testing.T) {
 	}
 }
 
+// One frame at a time always computes the weights afresh. Longer buffers
+// can reuse them, including after a speed change left a fractional phase.
+func TestSpeedChangesAcrossBuffers(t *testing.T) {
+	const n = 257
+	for _, tones := range [][]float64{{997}, {997, 17003}} {
+		sound := NewSound(sampleRate, len(tones), sine(sampleRate, 1, tones...))
+		speeds := []float64{0.8, 1.25, 1.5, 2, 0.75, 1.75, 2.25, 1.37, 3, 1}
+		play := func(block int) []float32 {
+			setup(t)
+			p := sound.Play()
+			out := make([]float32, len(speeds)*n*channels)
+			for i, speed := range speeds {
+				p.SetSpeed(speed)
+				for j := i * n; j < (i+1)*n; j += block {
+					mix(out[j*channels : (j+block)*channels])
+				}
+			}
+			return out
+		}
+		want, got := play(1), play(n)
+		for i, x := range want {
+			if math.Float32bits(got[i]) != math.Float32bits(x) {
+				t.Fatalf("%d channels, %v×, frame %d channel %d: got %v, want %v",
+					len(tones), speeds[i/channels/n], i/channels%n, i%channels, got[i], x)
+			}
+		}
+	}
+}
+
 // Downsampling allocates nothing as it mixes, as its speed changes.
 func TestDownsampleAllocatesNothing(t *testing.T) {
 	setup(t)
 	p := NewSound(96000, 2, sine(96000, 0.5, 200, 300)).NewPlayer().SetLoop(true)
 	p.Play()
 	buf := make([]float32, 480*channels)
-	speeds := []float64{1, 1.3, 0.7, 3.7, 12, 1.001}
+	speeds := []float64{1, 1.3, 0.7, 3.7, 12, 1.001, 0.625, 0.75, 2}
 	i := 0
 	if n := testing.AllocsPerRun(600, func() {
 		mix(buf)
@@ -303,6 +333,8 @@ func TestFullStopband(t *testing.T) {
 		}
 		if r.src < r.out {
 			tones = []int{16000, 18000, 20000}
+		} else if r.out == 88200 {
+			tones = []int{44200, 45000, 46000, 47000, 47900}
 		}
 		for _, hz := range tones {
 			if hz >= r.src/2 {
@@ -341,11 +373,19 @@ func TestFullAcrossBuffers(t *testing.T) {
 
 		parts := make([]float32, len(whole))
 		setup(t)
-		sound.Play()
+		p := sound.Play()
 		sizes := [...]int{1, 7, 64, 333, 2, 480, 129}
 		for i, k := 0, 0; i < n; k++ {
 			end := min(i+sizes[k%len(sizes)], n)
 			mixAtRate(parts[i*channels:end*channels], r.out)
+			// Check the accumulated carries against the exact source position.
+			num := int64(end) * int64(r.src)
+			want := num / int64(r.out)
+			phase := int(num%int64(r.out)) / gcd(r.src, r.out)
+			if p.v.idx != want || p.v.fullPhase != phase {
+				t.Fatalf("%d->%d after %d frames: position (%d, %d), want (%d, %d)",
+					r.src, r.out, end, p.v.idx, p.v.fullPhase, want, phase)
+			}
 			i = end
 		}
 		for i, want := range whole {

@@ -86,7 +86,10 @@ func TestLinkIconWraps(t *testing.T) {
 		var icon ui.Rect
 		var clicked string
 		o := linkIcons(&icon)
-		o.OnLink = func(url string) { clicked = url }
+		o.OnLink = func(url string) bool {
+			clicked = url
+			return true
+		}
 		tt := ui.NewTester(func() {
 			ui.Column().Style(style.Width(260)).Children(func() { View(src, o) })
 		}, 300, 200)
@@ -329,5 +332,36 @@ func TestInlineMathNil(t *testing.T) {
 	_, st := rvView(t, "Let $x_i$ be.\n", &Options{Extensions: parser.Default | parser.ExtDollarMath})
 	if got := rvParaText(t, st, 1); got != "Let x_i be." {
 		t.Errorf("text %q", got)
+	}
+}
+
+// Math within text, shown as its TeX, copies as Markdown what is selected
+// of it, between its delimiters, as code does.
+func TestInlineMathTeXCopy(t *testing.T) {
+	for _, c := range []struct{ src, selected, want string }{
+		{`a \(m+n\) b`, "m+n b", `\(m+n\) b`},
+		{`a \(m+n\) b`, "+n b", `\(+n\) b`},
+		{`a \(m+n\) b`, "a m", `a \(m\)`},
+		{`a \(m+n\) b`, "a m+n", `a \(m+n\)`},
+		{`a \(m+n\) b`, "+", `\(+\)`},
+		{`a \(m+n\) b`, "a m+n b", `a \(m+n\) b`},
+		{`a $$m+n$$ b`, "+n b", `$$+n$$ b`},
+		{`a \[m+n\] b`, "a m", `a \[m\]`},
+		{`a $m+n$ b`, "+n b", `$+n$ b`},
+		{`a $m +n$ b`, " +n b", ` $+n$ b`},
+		{`a $(m)$ b`, "(m) b", `$(m)$ b`},
+		{`a $\pi r$ b`, "a \\pi", `a $\pi$`},
+		{`a **b \(m+n\)** c`, "+n c", `**\(+n\)** c`},
+	} {
+		_, st := rvView(t, c.src, &Options{Extensions: parser.Default | parser.ExtDollarMath})
+		text := rvParaText(t, st, 1)
+		at := strings.Index(text, c.selected)
+		if at < 0 {
+			t.Fatalf("%q shows %q", c.src, text)
+		}
+		part := []ui.SelectedText{rvPart(rvElemOf(t, st, 1), text, at, at+len(c.selected))}
+		if got := st.copyMarkdown(part); got != c.want {
+			t.Errorf("%q of %q copied as Markdown %q, want %q", c.selected, c.src, got, c.want)
+		}
 	}
 }

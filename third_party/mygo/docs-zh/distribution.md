@@ -452,6 +452,8 @@ export default defineConfig({
 });
 ```
 
+签名通常也会缩短首次启动的时间。对没见过的可执行文件，Windows 会在应用的任何代码运行之前先检查它，因此安装或更新后的第一次启动可能需要一秒或更久，之后的启动则很快。检查针对每个新文件，与它由什么构建无关：一个很小的未签名程序也要等差不多久。在一台 Windows 11 虚拟机上，智能应用控制处于评估模式（新安装的系统最初就是如此），未签名的 MyGo 应用首次启动约 1.6 秒后才显示第一个窗口，之后的启动不到 0.1 秒。至于这台机器从未运行过的其他程序，已签名的启动需要 0.2 到 0.3 秒，未签名的需要 0.3 到 2 秒。
+
 ## Linux
 
 `mygo build` 生成可执行文件（以应用的 [`slug`](configuration.md#应用) 命名，默认为应用名的小写形式）、桌面条目和图标，以及 Debian 和 RPM 包。这些包将应用安装到 `/opt/my-app`，并安装桌面条目、图标，注册 URL 协议和文件类型：
@@ -606,7 +608,7 @@ resources/darwin/
 
 ## URL 协议与文件类型
 
-配置中的 `urlSchemes` 和 `fileAssociations`（见[深度链接](app.md#深度链接)和[文件关联](app.md#文件关联)）由每个包注册：macOS 应用的 `Info.plist`、Windows 安装程序，以及 Linux 桌面条目、安装脚本、Debian 和 RPM 包和 PKGBUILD。
+配置中的 `urlSchemes` 和 `fileAssociations`（见[深度链接](app.md#深度链接)和[文件关联](app.md#文件关联)）由每个包按关联的可选 `platforms` 筛选后注册：macOS 应用的 `Info.plist`、Windows 安装程序，以及 Linux 桌面条目、安装脚本、Debian 和 RPM 包和 PKGBUILD。
 
 ## 发布
 

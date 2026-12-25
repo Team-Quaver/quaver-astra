@@ -5,6 +5,7 @@ package metal
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"unsafe"
 
 	"github.com/egoist/mygo/internal/scene"
@@ -104,7 +105,9 @@ func (f *Frames) commit(s *scene.Scene, target id, read bool) error {
 	if err != nil {
 		return err
 	}
-	if read {
+	// A managed texture (macOS) is synchronized for the CPU; iOS's are
+	// shared, and its blit encoders have no synchronizeResource:.
+	if read && runtime.GOOS != "ios" {
 		blit := send(cb, "blitCommandEncoder")
 		send(blit, "synchronizeResource:", target)
 		send(blit, "endEncoding")

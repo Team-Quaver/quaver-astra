@@ -182,6 +182,7 @@ func endSheetButton(*mygo.Window, int) bool               { return false }
 func panelStyles(*mygo.Window) (bool, bool, bool, bool) { return false, false, false, false }
 
 func throttlingOff(*mygo.Window, bool) (bool, int)                   { return false, 0 }
+func highRefreshRate(*mygo.Window, int) (bool, bool)                 { return false, false }
 func mockCapture(*mygo.Window) bool                                  { return false }
 func pageGestures(*mygo.Window, int) (bool, bool, bool)              { return false, false, false }
 func pinchPage(*mygo.Window, int, float64, float64, ...float64) bool { return false }

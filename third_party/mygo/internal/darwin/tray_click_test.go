@@ -73,3 +73,29 @@ func TestClickedItem(t *testing.T) {
 		t.Errorf("click on a copy: %+v, want %+v", got, want)
 	}
 }
+
+// TestAboveScreen finds how far the menu bar item of a hidden menu bar is over
+// the top of its screen, with a screen beside it and one above it.
+func TestAboveScreen(t *testing.T) {
+	below := NSRect{Origin: NSPoint{X: -1920, Y: -223}, Size: NSSize{Width: 1920, Height: 1080}}
+	above := NSRect{Origin: NSPoint{X: -1920, Y: 857}, Size: NSSize{Width: 1920, Height: 1080}}
+	beside := NSRect{Size: NSSize{Width: 1512, Height: 982}}
+	for _, c := range []struct {
+		name    string
+		x, y    float64
+		screens []NSRect
+		want    float64
+	}{
+		{"in the menu bar", -680, 827, []NSRect{beside, below}, 0},
+		{"hidden", -680, 857, []NSRect{beside, below}, 30},
+		{"sliding", -680, 839, []NSRect{beside, below}, 12},
+		{"hidden, into the screen above", -680, 857, []NSRect{above, below}, 30},
+		{"in the menu bar of the screen above", -680, 1907, []NSRect{below, above}, 0},
+		{"on no screen's menu bar", 4000, 857, []NSRect{beside, below}, 0},
+	} {
+		item := NSRect{Origin: NSPoint{X: c.x, Y: c.y}, Size: NSSize{Width: 29, Height: 30}}
+		if got := aboveScreen(item, c.screens); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}

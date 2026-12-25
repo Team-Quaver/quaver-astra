@@ -2,6 +2,7 @@ package ui
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/egoist/mygo/internal/l10n"
 	"github.com/egoist/mygo/internal/platform"
@@ -368,6 +369,11 @@ func (e *engine) accessTreeIn(t *platform.AccessTree, tell bool) {
 				// named by their content too, and show what is inside
 				// them, as a toast's button or a header's sort button.
 				an.Label = e.innerText(id)
+			}
+			if n.flags&flagTip != 0 && x != nil && x.desc != "" && x.desc == an.Label {
+				// A tip repeating the name would be read twice (as HTML-AAM
+				// has it of title).
+				an.Description = dropLines(an.Description, x.desc)
 			}
 			if (an.Role == platform.RoleRegion || an.Role == platform.RoleForm) && an.Label == "" {
 				// Only a region or a form with a name is a landmark.
@@ -1040,4 +1046,14 @@ func sameAccessNode(a, b *platform.AccessNode) bool {
 		a.Actions == b.Actions && a.RoleDescription == b.RoleDescription && a.HasPopup == b.HasPopup && a.WebView == b.WebView &&
 		slices.Equal(a.Controls, b.Controls) && slices.Equal(a.DescribedBy, b.DescribedBy) && slices.Equal(a.ErrorMessage, b.ErrorMessage) &&
 		slices.Equal(a.TextRuns, b.TextRuns) && slices.Equal(a.LineBoxes, b.LineBoxes)
+}
+
+// dropLines returns s without the first whole lines of it that read drop.
+func dropLines(s, drop string) string {
+	all := "\n" + s + "\n"
+	before, after, ok := strings.Cut(all, "\n"+drop+"\n")
+	if !ok {
+		return s
+	}
+	return strings.Trim(before+"\n"+after, "\n")
 }

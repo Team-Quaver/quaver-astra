@@ -61,13 +61,25 @@ func TestScrollAnchorCaret(t *testing.T) {
 	tt, at, room := anchorTester(t, doc, true)
 	caret := caretRect(t, doc)
 	boxes := doc.VisibleParagraphs()
-	first, second := boxes[0], boxes[1]
+	// second is the first paragraph that stays in view once the text
+	// above the caret moves 40 up, however tall the font's lines make
+	// paragraphs.
+	second := boxes[0]
+	for _, b := range boxes {
+		if b.Top >= 45 {
+			second = b
+			break
+		}
+	}
 	_, at0 := doc.Selection()
 	cp := doc.Text().paraAt(at0)
+	if second.Index+1 >= cp {
+		t.Fatalf("paragraph %d, 45 below the top, is not above the caret's, %d", second.Index, cp)
+	}
 
 	// Room opens above a paragraph between the top of the view and the
 	// caret's.
-	at.Set(first.Index + 2)
+	at.Set(second.Index + 1)
 	room.Set(40)
 	tt.Frame()
 	if got := caretRect(t, doc); got != caret {

@@ -279,7 +279,7 @@ func (el Element) Multiline(on bool) Element {
 // aria-placeholder: the field draws it itself. It takes a string, or a
 // function, signal or memo giving one, which it follows. On MyGo's own
 // fields, as a TextInput or a TokenField, it shows in the field, as their
-// own Placeholder does.
+// own Placeholder does. The last call says what shows, as Label's does.
 func (el Element) Placeholder[V StringValue](v V) Element {
 	id := el.node()
 	if id == 0 {
@@ -295,11 +295,7 @@ func (el Element) Placeholder[V StringValue](v V) Element {
 			el.prop(func(a *accessProps) { a.placeholder, a.has = s, a.has|propPlaceholder })
 		}
 	}
-	bindString(v, func(s string) {
-		if el.node() != 0 {
-			set(s)
-		}
-	})
+	bindLastPlaceholder(el, v, set)
 	return el
 }
 

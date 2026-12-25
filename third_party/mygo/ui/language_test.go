@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/i18n"
 	"github.com/egoist/mygo/internal/i18nlink"
+	"github.com/egoist/mygo/internal/l10n"
 	"github.com/egoist/mygo/internal/reactive"
 	"github.com/egoist/mygo/style"
 )
@@ -362,6 +363,11 @@ func TestTesterLocaleSaysCatalogs(t *testing.T) {
 	if !tt.HasExactText("Hello") || i18n.Locale() != "en" {
 		t.Errorf("the next Tester: %q in %q", tt.Texts(), i18n.Locale())
 	}
+	// It shows the language the one before was left in, as it sets it (#4096).
+	tt.SetLocale("de")
+	if !tt.HasExactText("Hallo") || !tt.HasExactText("3 Dinge") {
+		t.Errorf("the next Tester in German: %q", tt.Texts())
+	}
 }
 
 // Replacing messages of the active language in a catalog refreshes both
@@ -443,4 +449,48 @@ func TestCatalogUpdateRefreshesSameLanguage(t *testing.T) {
 	if remade != before+1 {
 		t.Errorf("same language without catalog change remade view: %d -> %d", before+1, remade)
 	}
+}
+
+// A field's last Placeholder call says what it shows, in every language:
+// an earlier one's binding, as a search field's own Search, writes
+// nothing as the language changes (#4146).
+func TestLanguageKeepsALaterPlaceholder(t *testing.T) {
+	say, _, setLang := translatedApp(t)
+	labels := strings_(nil)
+	tt := NewTester(func() {
+		Column().Children(func() {
+			SearchField(NewSignal("")).Label("Settings").Placeholder("Find a setting")
+			SearchField(NewSignal("")).Label("Mail").Placeholder(say("type"))
+			TextInput(NewSignal("")).Label("Name").
+				Placeholder(func() string { return say("more") }).
+				Placeholder(func() string { return "Your name" })
+			TextArea(NewSignal("")).Label("Notes").Placeholder(l10n.Search).Placeholder("Your notes")
+			TokenField(labels, []string(nil)).Label("Labels").Placeholder(l10n.Search).Placeholder("Add a label")
+			city := TextInput(NewSignal("")).Placeholder(l10n.Search)
+			city.Label("City").Placeholder("Your city")
+			code := OneTimeCodeInput(NewSignal(""))
+			code.Label("Code").Placeholder("Your code")
+			code.Length(4)
+		})
+	}, 600, 400)
+	check := func(lang, typeHere string) {
+		t.Helper()
+		tree := accessOn(tt)
+		want := map[string]string{"Settings": "Find a setting", "Mail": typeHere, "Name": "Your name", "Notes": "Your notes", "Labels": "Add a label", "City": "Your city", "Code": "Your code"}
+		for name, want := range want {
+			if n := accessNode(t, tree, RoleTextField, name); n.Placeholder != want {
+				t.Errorf("in %s, %s shows %q, want %q", lang, name, n.Placeholder, want)
+			}
+		}
+	}
+	check("en", "Type here")
+	setLang(tt, "zh-Hans")
+	tt.Frame()
+	check("zh-Hans", "Type here")
+	setLang(tt, "de")
+	tt.Frame()
+	check("de", "Hier tippen")
+	setLang(tt, "en")
+	tt.Frame()
+	check("en again", "Type here")
 }

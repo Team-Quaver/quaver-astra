@@ -505,6 +505,10 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
             holder.addCallback(this)
             isFocusable = true
             isFocusableInTouchMode = true
+            // Native UI rings what has the focus itself: Android's own
+            // highlight would gray the whole window, which has the focus
+            // from the start, wherever a remote or a keyboard is used.
+            defaultFocusHighlightEnabled = false
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         }
 
@@ -586,7 +590,7 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
             }
             val (tiltX, tiltY) = if (kind == "pen") stylusTilt(e, 0) else 0L to 0L
             val pressure = if (kind == "pen") e.getPressure(0).toDouble() else 0.0
-            Go.send(Event.touch(wid, 0, phase, kind, e.x / d, e.y / d, pressure, 0, e.eventTime / 1000.0, tiltX, tiltY, 0))
+            Go.send(Event.touch(wid, 0, phase, kind, e.x / d, e.y / d, pressure, 0, e.eventTime / 1000.0, tiltX, tiltY, 0, mods(e.metaState)))
             return true
         }
 
@@ -612,9 +616,13 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
             }
             fun send(i: Int, phase: String, history: Int = -1) {
                 val (tiltX, tiltY) = if (kind(i) == "pen") stylusTilt(e, i, history) else 0L to 0L
-                val time = if (history < 0) e.eventTime else e.getHistoricalEventTime(history)
-                Go.send(Event.touch(wid, e.getPointerId(i).toLong(), phase, kind(i), e.getX(i) / d, e.getY(i) / d,
-                    e.getPressure(i).toDouble(), e.buttonState.toLong().coerceAtLeast(1), time / 1000.0, tiltX, tiltY, 0))
+                val past = history >= 0
+                val x = if (past) e.getHistoricalX(i, history) else e.getX(i)
+                val y = if (past) e.getHistoricalY(i, history) else e.getY(i)
+                val pressure = if (past) e.getHistoricalPressure(i, history) else e.getPressure(i)
+                val time = if (past) e.getHistoricalEventTime(history) else e.eventTime
+                Go.send(Event.touch(wid, e.getPointerId(i).toLong(), phase, kind(i), x / d, y / d,
+                    pressure.toDouble(), e.buttonState.toLong().coerceAtLeast(1), time / 1000.0, tiltX, tiltY, 0, mods(e.metaState)))
             }
             // The moves the system batched into this one since the last
             // frame, each at its own time, as VelocityTracker takes them:
@@ -641,20 +649,25 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
                 val d = density
                 val line = 48.0
                 Go.send(Event.scroll(wid, e.x / d, e.y / d, -e.getAxisValue(MotionEvent.AXIS_HSCROLL) * line,
-                    -e.getAxisValue(MotionEvent.AXIS_VSCROLL) * line, false, ""))
+                    -e.getAxisValue(MotionEvent.AXIS_VSCROLL) * line, false, "", mods(e.metaState)))
                 return true
             }
             return super.onGenericMotionEvent(e)
         }
 
+        /** The modifier keys held, as Go's platform.Modifiers. */
+        private fun mods(meta: Int): Long =
+            (if (meta and KeyEvent.META_SHIFT_ON != 0) 1L else 0L) or (if (meta and KeyEvent.META_CTRL_ON != 0) 2L else 0L) or
+                (if (meta and KeyEvent.META_ALT_ON != 0) 4L else 0L) or (if (meta and KeyEvent.META_META_ON != 0) 8L else 0L)
+
         private fun key(code: Int, e: KeyEvent, down: Boolean): Boolean {
             val keyChar = e.getUnicodeChar(e.metaState and (KeyEvent.META_CTRL_MASK or KeyEvent.META_META_MASK).inv())
-            val name = keyNames[code] ?: keyChar.takeIf { it > 0 }?.let { String(Character.toChars(it)) } ?: return false
-            var mods = 0L
-            if (e.isShiftPressed) mods = mods or 1
-            if (e.isCtrlPressed) mods = mods or 2
-            if (e.isAltPressed) mods = mods or 4
-            if (e.isMetaPressed) mods = mods or 8
+            val name = when {
+                code in KeyEvent.KEYCODE_F1..KeyEvent.KEYCODE_F12 -> "F${code - KeyEvent.KEYCODE_F1 + 1}"
+                // Told by its place alone, as on the desktop.
+                KeyEvent.isModifierKey(code) -> ""
+                else -> keyNames[code] ?: keyChar.takeIf { it > 0 }?.let { String(Character.toChars(it)) } ?: return false
+            }
             val text = if (e.unicodeChar > 0) String(Character.toChars(e.unicodeChar)) else ""
             // Keys typing text type it, which the content takes as text,
             // whatever Go answered: its text inputs take a printable key
@@ -668,7 +681,7 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
             // at a key with the cursor after it, so the key, typed in the
             // middle of the word, came at its end.
             if (types && input.markStart >= 0) edit(Event.textSelect(wid, input.selStart, input.selEnd))
-            val r = Go.ask(Event.key(wid, down, name, text, mods, e.repeatCount > 0)) ?: return false
+            val r = Go.ask(Event.key(wid, down, name, text, mods(e.metaState), e.repeatCount > 0, e.scanCode.toLong())) ?: return false
             val handled = KeyReply(r).handled
             if (types) {
                 edit(Event.textReplace(wid, false, 0, 0, text))
@@ -698,6 +711,9 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
             if (c.multiline && c.returnKey.isEmpty()) info.imeOptions = info.imeOptions or EditorInfo.IME_FLAG_NO_ENTER_ACTION
             info.initialSelStart = c.selStart.toInt()
             info.initialSelEnd = c.selEnd.toInt()
+            // The text around the selection, as TextView gives it, for the
+            // keyboard to know before it asks (none for a password).
+            if (android.os.Build.VERSION.SDK_INT >= 30) info.setInitialSurroundingSubText(c.text, c.base.toInt())
             info.packageName = context.packageName
             return Connection(this)
         }
@@ -818,6 +834,25 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
             return true
         }
 
+        // Gboard puts a suggestion the user taps in place with replaceText
+        // (API 34). BaseInputConnection's own replaceText edits its stand-in
+        // Editable, which nothing here reads: the word stayed as typed. As the
+        // documentation says, it is finishComposingText, setSelection and
+        // commitText in one.
+        override fun replaceText(
+            start: Int,
+            end: Int,
+            text: CharSequence,
+            newCursorPosition: Int,
+            textAttribute: android.view.inputmethod.TextAttribute?,
+        ): Boolean {
+            val a = minOf(start, end).coerceIn(0, input.length.toInt())
+            val b = maxOf(start, end).coerceIn(0, input.length.toInt())
+            finishComposingText()
+            setSelection(a, b)
+            return commitText(text, newCursorPosition)
+        }
+
         override fun commitCompletion(c: android.view.inputmethod.CompletionInfo): Boolean {
             c.text?.let { edit(Event.textReplace(wid, false, 0, 0, it.toString())) }
             return true
@@ -875,10 +910,9 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
             // Units of the text around the selection.
             val a = minOf(input.selStart, input.selEnd).toInt()
             val b = maxOf(input.selStart, input.selEnd).toInt()
-            val head = document(maxOf(0, a - 2 * before), a).toString()
-            val tail = document(b, minOf(input.length.toInt(), b + 2 * after)).toString()
-            val units = head.length - head.offsetByCodePoints(head.length, -minOf(before, head.codePointCount(0, head.length)))
-            val unitsAfter = tail.offsetByCodePoints(0, minOf(after, tail.codePointCount(0, tail.length)))
+            val text = { from: Int, to: Int -> document(from, to).toString() }
+            val units = codePointUnitsBefore(a, before, text)
+            val unitsAfter = codePointUnitsAfter(b, after, input.length.toInt(), text)
             edit(Event.textDelete(wid, units.toLong(), unitsAfter.toLong()))
             return true
         }
@@ -899,6 +933,15 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
         }
 
         override fun sendKeyEvent(e: KeyEvent): Boolean {
+            // A shortcut, as Control+A that selects all before a delete,
+            // goes the way of a hardware keyboard's keys, as
+            // BaseInputConnection sends them to the view, and the
+            // keyboard reads the text after it.
+            if (e.isCtrlPressed || e.isMetaPressed) {
+                surface.dispatchKeyEvent(e)
+                if (e.action == KeyEvent.ACTION_DOWN) edit(Event.textState(wid))
+                return true
+            }
             if (e.action == KeyEvent.ACTION_DOWN) when (e.keyCode) {
                 KeyEvent.KEYCODE_DEL -> edit(Event.textCommand(wid, "deleteBackward"))
                 KeyEvent.KEYCODE_FORWARD_DEL -> edit(Event.textCommand(wid, "deleteForward"))
@@ -931,12 +974,25 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
 
         override fun getTextBeforeCursor(n: Int, flags: Int): CharSequence {
             val a = minOf(input.selStart, input.selEnd).toInt()
-            return document(maxOf(0, a - n), a)
+            return document(startBefore(a, n), a)
         }
 
         override fun getTextAfterCursor(n: Int, flags: Int): CharSequence {
             val b = maxOf(input.selStart, input.selEnd).toInt()
-            return document(b, minOf(input.length.toInt(), b + n))
+            return document(b, endAfter(b, n, input.length.toInt()))
+        }
+
+        // BaseInputConnection's own reads its stand-in Editable, which it
+        // knows is empty, and falls back to three questions, each a read
+        // of the document. One read, with where its text starts, as
+        // TextView answers.
+        @androidx.annotation.RequiresApi(31)
+        override fun getSurroundingText(beforeLength: Int, afterLength: Int, flags: Int): android.view.inputmethod.SurroundingText {
+            val a = minOf(input.selStart, input.selEnd).toInt()
+            val b = maxOf(input.selStart, input.selEnd).toInt()
+            val start = startBefore(a, beforeLength)
+            val text = document(start, endAfter(b, afterLength, input.length.toInt()))
+            return android.view.inputmethod.SurroundingText(text, a - start, b - start, start)
         }
 
         override fun getSelectedText(flags: Int): CharSequence? {
@@ -950,6 +1006,9 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
             return android.view.inputmethod.ExtractedText().apply {
                 text = c.text
                 startOffset = c.base.toInt()
+                // The text whole, not a change in it, as TextView reports.
+                partialStartOffset = -1
+                partialEndOffset = -1
                 selectionStart = c.selStart.toInt() - c.base.toInt()
                 selectionEnd = c.selEnd.toInt() - c.base.toInt()
             }

@@ -52,6 +52,21 @@ tiles.Pixelated()
 ui.Image(tiles).Style(s.Width(64), s.Height(64)) // 16×16 pixels, each 4×4
 ```
 
+### store 或信号中的图片
+
+`ui.ImageSource`（`*Bitmap`、`*SVG` 或纹理）用 `==` 按身份比较：两个值是同一张图片时才相等。在应用的模型中把它保存为 `ImageSource`，没有图片时为 nil，并像任何可比较的值一样跟随它：`ui.NewSignal[ui.ImageSource](nil)`，或 store 的 `Select`，`Image` 可以直接接受它：
+
+```go
+type Shot struct {
+	Note  string
+	Thumb ui.ImageSource // nil until it is taken
+}
+
+ui.Image(st.Select(func(s *Shot) ui.ImageSource { return s.Thumb })).Fit(ui.Cover)
+```
+
+只有截图换了一张图片时，`Select` 才唤醒 `Image`：更新备注的 `Update`，或再次设置同一个位图的 `Update`，都不运行任何东西。像素变化的位图通过它的 `Update` 显示新像素，它重绘每个显示该位图的 `Image`，而不改变任何值，因此要比较的是身份，而不是像素，也不需要 `Equal`。改为保存 `*Bitmap` 也可以，但放在 `ImageSource` 中的 nil `*Bitmap` 不是 nil `ImageSource`：让字段保持 `ImageSource` 类型。
+
 ## 纹理
 
 `ui.Image` 也能显示 `*native.Texture`：[原生模块](../native-modules.md#纹理)在 GPU 上向其中绘制的图像，例如视频的帧。窗口显示模块呈现的每一帧，不经过 CPU 复制，只重绘这个 `Image`，不重绘其他内容。纹理的尺寸是它最后一帧的尺寸，第一帧之前没有尺寸，所以用样式设置它的 `Image` 的尺寸：

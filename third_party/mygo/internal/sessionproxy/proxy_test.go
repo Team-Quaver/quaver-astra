@@ -2,6 +2,7 @@ package sessionproxy
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 )
 
@@ -39,6 +40,37 @@ func TestChallenge(t *testing.T) {
 		if got != (Answer{Response: "CancelAuth"}) {
 			t.Fatal(got)
 		}
+	}
+}
+
+func TestAttemptsDeleteAndReuseAcrossEviction(t *testing.T) {
+	a := Attempts{}
+	const endpoint = "http://127.0.0.1:80"
+	c := Challenge{"Proxy", "Basic", "http://127.0.0.1"}
+
+	if got := a.Answer("req-1", c, endpoint, "u", "p"); got != (Answer{"ProvideCredentials", "u", "p"}) {
+		t.Fatalf("initial req-1: %+v", got)
+	}
+	a.Delete("req-1")
+
+	for i := 2; i < maxTrackedAttempts; i++ {
+		id := fmt.Sprintf("req-%d", i)
+		if got := a.Answer(id, c, endpoint, "u", "p"); got != (Answer{"ProvideCredentials", "u", "p"}) {
+			t.Fatalf("%s: %+v", id, got)
+		}
+	}
+
+	// Re-add req-1 while the stale "req-1" entry sits at order[0].
+	if got := a.Answer("req-1", c, endpoint, "u", "p"); got != (Answer{"ProvideCredentials", "u", "p"}) {
+		t.Fatalf("reused req-1: %+v", got)
+	}
+	// Trigger eviction of order[0] (the stale req-1 entry).
+	if got := a.Answer("req-evict", c, endpoint, "u", "p"); got != (Answer{"ProvideCredentials", "u", "p"}) {
+		t.Fatalf("req-evict: %+v", got)
+	}
+	// The active req-1 must still be tracked so a 407 retry cancels auth.
+	if got := a.Answer("req-1", c, endpoint, "u", "p"); got != (Answer{Response: "CancelAuth"}) {
+		t.Fatalf("retry for active req-1 after stale eviction = %+v, want CancelAuth", got)
 	}
 }
 

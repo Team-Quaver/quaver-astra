@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
@@ -240,5 +241,130 @@ func TestListHeaderSkippedByRangeAllAndTypeAhead(t *testing.T) {
 	t2.Click("#")
 	if got := chosenKeys(tset); !slices.Equal(got, []int{1, 2, 4}) || !cells.Peek().All {
 		t.Errorf("Table '#' header click with headers: rows %v, cells %+v; want [1 2 4], All=true", got, cells.Peek())
+	}
+}
+
+// Tab goes through a section's pinned header where it stands among the
+// rows, before the rows of its section, as Shift+Tab goes back: the header
+// paints after the rows scrolling under it, but is no last stop.
+func TestTabReachesThePinnedHeaderBeforeItsRows(t *testing.T) {
+	texts := []*Signal[string]{NewSignal("a"), NewSignal("b")}
+	tt := NewTester(func() {
+		Column().Children(func() {
+			Button("before")
+			List(ints(4), self, func(i int, r ListRow) {
+				if i%2 == 0 {
+					Row().Style(style.Height(24)).Children(func() { Button(fmt.Sprintf("Copy %d", i/2)) })
+					return
+				}
+				TextInput(texts[i/2]).Label(fmt.Sprintf("Text %d", i/2))
+			}).Header(func(i int) bool { return i%2 == 0 }).Style(style.Height(300))
+			Button("after")
+		})
+	}, 300, 400)
+	want := []string{"Copy 0", "Text 0", "Copy 1", "Text 1", "after"}
+	tt.Focus("before")
+	for _, name := range want {
+		tt.Key(0, KeyTab)
+		if !tt.Focused(name) {
+			t.Fatalf("Tab: want %q focused, in the order %q", name, want)
+		}
+	}
+	for i := len(want) - 2; i >= 0; i-- {
+		tt.Key(Shift, KeyTab)
+		if !tt.Focused(want[i]) {
+			t.Fatalf("Shift+Tab: want %q focused, in the order %q", want[i], want)
+		}
+	}
+}
+
+// sectionsList is a list of sections of a header and five rows, the
+// header a toolbar of one button ("Head 0", "Head 6"…), each row a button
+// ("Row 1"…), between two buttons, in a group of one Tab stop when group.
+func sectionsList(l **ListElement[int, int], group bool) func() {
+	return func() {
+		col := Column()
+		if group {
+			col.FocusGroup(Vertical)
+		}
+		col.Children(func() {
+			Button("before")
+			*l = List(ints(18), self, func(i int, r ListRow) {
+				if i%6 == 0 {
+					Toolbar(func() { Button(fmt.Sprintf("Head %d", i)) }).Style(style.Height(24))
+					return
+				}
+				Button(fmt.Sprintf("Row %d", i)).Style(style.Height(30))
+			}).Header(func(i int) bool { return i%6 == 0 }).Style(style.Height(100))
+			Button("after")
+		})
+	}
+}
+
+// Scrolled into its second section, the list's pinned header (in a toolbar,
+// which leaves by Tab through the window's order) still comes between the
+// rows above it, made past the view's top, and the rows of its section: Tab
+// and Shift+Tab go through the rows in their items' order.
+func TestTabThroughAScrolledListGoesInItsItemsOrder(t *testing.T) {
+	var l *ListElement[int, int]
+	tt := NewTester(sectionsList(&l, false), 300, 400)
+	l.ScrollTo(8, style.Start)
+	tt.Frame()
+	if r, _ := rowBox(l, 6); r.Y != l.Bounds().Y {
+		t.Fatalf("the second section's header at %v; want it pinned at the list's top, %v", r.Y, l.Bounds().Y)
+	}
+	order := func(back bool) []int {
+		var got []int
+		mods := Modifiers(0)
+		if back {
+			mods = Shift
+		}
+		for range 30 {
+			tt.Key(mods, KeyTab)
+			var i int
+			for _, n := range tt.accessTree().Nodes {
+				if n.ID == tt.accessTree().Focus {
+					if _, err := fmt.Sscanf(n.Label, "Row %d", &i); err != nil {
+						fmt.Sscanf(n.Label, "Head %d", &i)
+					}
+					if n.Label == "after" || n.Label == "before" {
+						return got
+					}
+				}
+			}
+			got = append(got, i)
+		}
+		return got
+	}
+	tt.Focus("before")
+	down := order(false)
+	tt.Focus("after")
+	up := order(true)
+	if len(down) == 0 || !slices.IsSorted(down) || !slices.Contains(down, 6) {
+		t.Errorf("Tab went through %v; want the rows made, the pinned header 6 among them, in their items' order", down)
+	}
+	if slices.Reverse(up); len(up) == 0 || !slices.IsSorted(up) || !slices.Contains(up, 6) {
+		t.Errorf("Shift+Tab went through %v backwards; want the rows in their items' order, the header 6 among them", up)
+	}
+}
+
+// In a group of one Tab stop around the list, the arrows go through its
+// rows in their items' order, the pinned header first, as Tab enters it.
+func TestAFocusGroupAroundAListTakesItsPinnedHeaderFirst(t *testing.T) {
+	var l *ListElement[int, int]
+	tt := NewTester(sectionsList(&l, true), 300, 400)
+	tt.Frame()
+	tt.Focus("before")
+	var got []string
+	for range 6 {
+		tt.Key(0, KeyDown)
+		for _, n := range tt.accessTree().Nodes {
+			if n.ID == tt.accessTree().Focus {
+				got = append(got, n.Label)
+			}
+		}
+	}
+	if want := []string{"Head 0", "Row 1", "Row 2", "Row 3"}; len(got) < len(want) || !slices.Equal(got[:len(want)], want) {
+		t.Errorf("Down from before went through %q; want %q first", got, want)
 	}
 }

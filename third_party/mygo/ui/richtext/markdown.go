@@ -18,14 +18,10 @@ import (
 // are written the same way.
 func (t Text) Markdown() string {
 	var b strings.Builder
-	var paras []Paragraph
-	for _, p := range t.Paragraphs() {
-		paras = append(paras, p)
-	}
-	// numbers counts the items of the numbered lists open, by level, and
-	// cols has the columns where the text of their latest items starts,
-	// in the quotation listQuote.
-	var numbers, cols []int
+	paras := t.collectParagraphs()
+	// open has the latest item of each list open, from the outside in, in
+	// the quotation listQuote.
+	var open []listLevel
 	listQuote := ""
 	prevList, prevEmpty := false, false
 	for i := 0; i < len(paras); i++ {
@@ -36,34 +32,48 @@ func (t Text) Markdown() string {
 			quote = strings.Repeat("> ", st.quoteDepth())
 		}
 		under := ""
+		block := st.CodeBlock || st.Row != NoRow || len(quote) > len(listQuote)
 		if st.List == NoList {
 			// Indented under an item, at the column of its text, which
 			// keeps it in the item, a quotation in it too; not under one,
 			// not at all: four spaces would make it code.
 			k := 0
 			if strings.HasPrefix(quote, listQuote) {
-				k = min(st.Indent, len(cols))
+				k = itemsAbove(open, st.Indent)
 			}
-			numbers, cols = numbers[:min(k, len(numbers))], cols[:k]
+			if k > 0 && k == len(open) && prevList && prevEmpty && !block {
+				// The blank line before it ends an empty item, which holds
+				// no text under it.
+				k--
+			}
+			open = open[:k]
 			if k > 0 {
-				under = strings.Repeat(" ", cols[k-1])
+				under = strings.Repeat(" ", open[k-1].col)
 			}
 		}
+		// nested is set for an item in another.
+		nested := st.List != NoList && quote == listQuote && itemsAbove(open, st.Indent) > 0
 		switch {
-		case i > 0 && under != "" && (st.CodeBlock || st.Row != NoRow || len(quote) > len(listQuote)) && prevList && prevEmpty:
+		case i > 0 && under != "" && block && prevList && prevEmpty:
 			// An item that starts with code, a table or a quotation: a blank
 			// line would end the empty item before it.
 			b.WriteByte('\n')
-		case i > 0 && under != "" && listQuote != "":
+		case (under != "" || nested && !prevList) && listQuote != "":
 			// The line between goes on with the item's quotation, which a
 			// blank line would end, and the item with it.
 			b.WriteString("\n" + strings.TrimRight(listQuote, " ") + "\n")
+		case nested && prevList && !prevEmpty && len(p.Runs) == 0 && itemsAbove(open, st.Indent) == len(open):
+			// An empty item can't start a list right after the text of the
+			// item it is in, which would take its marker, - as the underline
+			// of a heading.
+			b.WriteString("\n" + strings.TrimRight(quote, " ") + "\n")
 		case i > 0 && !(st.List != NoList && prevList):
 			b.WriteString("\n\n")
 		case i > 0:
 			b.WriteByte('\n')
 		}
-		prevList, prevEmpty = st.List != NoList, len(p.Runs) == 0
+		// An empty task has its check box for text.
+		prevList, prevEmpty = st.List != NoList, len(p.Runs) == 0 && st.List != Tasks
 		if under != "" {
 			quote = listQuote + under + quote[len(listQuote):]
 		}
@@ -114,36 +124,39 @@ func (t Text) Markdown() string {
 		case st.Heading > 0:
 			b.WriteString(quote + strings.Repeat("#", min(st.Heading, 6)) + " ")
 		case st.List != NoList:
-			level := st.Indent
-			for len(numbers) <= level {
-				numbers = append(numbers, 0)
-			}
 			if quote != listQuote {
-				cols, listQuote = cols[:0], quote
+				open, listQuote = open[:0], quote
 			}
-			for cols = cols[:min(level, len(cols))]; len(cols) < level; {
-				cols = append(cols, 4*(len(cols)+1))
+			// Nested in the item above it, however much deeper it is: four
+			// spaces more would make it code, or text of that item.
+			k := itemsAbove(open, st.Indent)
+			indent, n := 4*k, 0
+			if k > 0 {
+				indent = max(indent, open[k-1].col)
 			}
-			cols = append(cols, 4*level+2) // "- ", whose [ ] of a task is text
-			numbers = numbers[:level+1]
-			b.WriteString(quote + strings.Repeat("    ", level))
+			if k < len(open) {
+				n = open[k].n
+			}
+			b.WriteString(quote + strings.Repeat(" ", indent))
+			col := indent + 2 // "- ", whose [ ] of a task is text
 			switch st.List {
 			case Numbers:
-				numbers[level]++
-				n := strconv.Itoa(numbers[level])
-				b.WriteString(n + ". ")
-				cols[level] += len(n)
+				n++
+				s := strconv.Itoa(n)
+				b.WriteString(s + ". ")
+				col += len(s)
 			case Tasks:
 				if st.Checked {
 					b.WriteString("- [x] ")
 				} else {
 					b.WriteString("- [ ] ")
 				}
-				numbers[level] = 0
+				n = 0
 			default:
 				b.WriteString("- ")
-				numbers[level] = 0
+				n = 0
 			}
+			open = append(open[:k], listLevel{level: st.Indent, n: n, col: col})
 		default:
 			b.WriteString(quote)
 		}
@@ -155,7 +168,7 @@ func (t Text) Markdown() string {
 		// paragraph's text, in its quotation, an item's past its marker.
 		cont := quote
 		if st.List != NoList {
-			cont = quote + strings.Repeat(" ", cols[len(cols)-1])
+			cont = quote + strings.Repeat(" ", open[len(open)-1].col)
 		}
 		var r strings.Builder
 		writeMarkdownRuns(&r, p.Runs, inBody)
@@ -166,6 +179,20 @@ func (t Text) Markdown() string {
 		b.WriteString(s)
 	}
 	return b.String()
+}
+
+// listLevel is an item of a list Markdown is writing: its level, its number
+// if it has one, and the column where its text starts.
+type listLevel struct{ level, n, col int }
+
+// itemsAbove returns how many of the items open a paragraph indented by
+// indent is in: those of the levels above it.
+func itemsAbove(open []listLevel, indent int) int {
+	k := len(open)
+	for k > 0 && open[k-1].level >= indent {
+		k--
+	}
+	return k
 }
 
 // codeInfo returns a block of code's info string as its opening fence
@@ -192,9 +219,10 @@ func codeInfo(s string) string {
 }
 
 // sameCodeBlock reports whether paragraphs of styles a and b, next to
-// each other, are in one block of code: both code, of one info string.
+// each other, are in one block of code: both code, of one info string, at
+// the same depth of quotation and indentation.
 func sameCodeBlock(a, b ParagraphStyle) bool {
-	return a.CodeBlock && b.CodeBlock && a.CodeInfo == b.CodeInfo
+	return a.CodeBlock && b.CodeBlock && a.CodeInfo == b.CodeInfo && a.quoteDepth() == b.quoteDepth() && a.Indent == b.Indent
 }
 
 func isASCIIPunct(c byte) bool {

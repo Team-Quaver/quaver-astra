@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/internal/uihook"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -27,7 +28,7 @@ func TestCompositionAndAccessibleStructure(t *testing.T) {
 	tt.Frame()
 	var field, option platform.AccessNode
 	options := 0
-	for _, n := range tt.Access().Nodes {
+	for _, n := range uihook.AccessTree(tt).Nodes {
 		switch {
 		case n.Role == ui.RoleComboBox:
 			field = n

@@ -114,7 +114,7 @@ func TestRangeCalendarKeys(t *testing.T) {
 	if !sameInts(checkedDays(tt), 14, 15, 16, 17, 18, 19, 20, 21, 22) || *changed != 0 {
 		t.Fatalf("Enter, Right and Down: checked %v (%d changes)", checkedDays(tt), *changed)
 	}
-	if n := accessNode(t, tt.Access(), RoleButton, "October 22, 2026"); n.Description != "Choose the last day of the range" {
+	if n := accessNode(t, tt.accessTree(), RoleButton, "October 22, 2026"); n.Description != "Choose the last day of the range" {
 		t.Errorf("a day while a range is begun: %+v", n)
 	}
 	tt.Key(0, KeyEscape)
@@ -192,7 +192,7 @@ func TestRangeCalendarMonths(t *testing.T) {
 	if !tt.HasText("December 2026") || !tt.HasText("January 2027") || tt.HasText("November 2026") {
 		t.Fatalf("Next month shows %q", tt.Texts())
 	}
-	if g := accessNode(t, tt.Access(), RoleGroup, "Trip"); g.Label != "Trip" {
+	if g := accessNode(t, tt.accessTree(), RoleGroup, "Trip"); g.Label != "Trip" {
 		t.Error(g)
 	}
 	tt.Click("Previous month")
@@ -324,7 +324,7 @@ func TestDateRangeInput(t *testing.T) {
 	if !tt.HasText(text) || !strings.Contains(text, "10/3/2026") || !strings.Contains(text, "10/10/2026") {
 		t.Fatalf("shows %q, not %q", tt.Texts(), text)
 	}
-	if n := accessNode(t, tt.Access(), RolePopUpButton, "Orders"); n.Value != text {
+	if n := accessNode(t, tt.accessTree(), RolePopUpButton, "Orders"); n.Value != text {
 		t.Fatalf("the input's value: %+v", n)
 	}
 	// Two months open, the focus on the range's first day.

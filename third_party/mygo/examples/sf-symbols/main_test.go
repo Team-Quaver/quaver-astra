@@ -40,7 +40,9 @@ func TestSearch(t *testing.T) {
 
 // A long name ends with an ellipsis within its cell rather than running
 // into the gap and the next cell: the gap between the first two cells
-// stays the window's background below their symbols, where the names are.
+// stays the window's background below their symbols, where the names are,
+// and the name keeps clear of the cell's left edge rather than being cut
+// there.
 func TestLongNameFits(t *testing.T) {
 	long := "zl.button.roundedtop.horizontal.fill"
 	g := newGallery([]string{long, long, long})
@@ -67,6 +69,19 @@ func TestLongNameFits(t *testing.T) {
 		for x := gap + s; x < gap+5*s; x++ {
 			if px := img.RGBAAt(x, y); px != bg {
 				t.Fatalf("pixel %d,%d in the gap is %v, not the background %v: the name overflows", x/s, y/s, px, bg)
+			}
+		}
+	}
+	// The first cell's left edge, and its surface just inside it.
+	edge := 0
+	for edge < int(sym.X)*s && img.RGBAAt(edge, y) == bg {
+		edge++
+	}
+	surface := img.RGBAAt(edge+3*s, y)
+	for y := int(sym.Y+sym.H) * s; y < int(sym.Y+sym.H+30)*s; y++ { // the name's line, above the cell's rounded corner
+		for x := edge + 2*s; x < edge+5*s; x++ {
+			if px := img.RGBAAt(x, y); px != surface {
+				t.Fatalf("pixel %d,%d by the cell's left edge is %v, not its surface %v: the name is cut there", x/s, y/s, px, surface)
 			}
 		}
 	}

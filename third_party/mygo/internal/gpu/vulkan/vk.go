@@ -204,6 +204,9 @@ type deviceFuncs struct {
 	// VK_KHR_external_memory_fd and VK_EXT_image_drm_format_modifier, for
 	// DMA-BUFs: 0 without them.
 	getMemoryFd, getImageDrmFormatModifierProperties uintptr
+	// vkGetMemoryFdPropertiesKHR, for importing frames of video in
+	// DMA-BUFs: 0 without it.
+	getMemoryFdProperties uintptr
 	// Semaphores and VK_KHR_external_semaphore_fd, for sync files: 0
 	// without the extension.
 	createSemaphore, destroySemaphore, getSemaphoreFd, importSemaphoreFd uintptr
@@ -293,6 +296,7 @@ func (f *deviceFuncs) load(getDeviceProcAddr, device uintptr, core13 bool) error
 		}
 	}
 	f.getMemoryFd = proc("vkGetMemoryFdKHR")
+	f.getMemoryFdProperties = proc("vkGetMemoryFdPropertiesKHR")
 	f.getImageDrmFormatModifierProperties = proc("vkGetImageDrmFormatModifierPropertiesEXT")
 	f.createSemaphore = proc("vkCreateSemaphore")
 	f.destroySemaphore = proc("vkDestroySemaphore")
@@ -355,6 +359,7 @@ const (
 	stDynamicRenderingFeatures          = 1000044003
 	stDemoteFeatures                    = 1000276000
 	stImportMemoryFdInfo                = 1000074000
+	stMemoryFdProperties                = 1000074001
 	stMemoryGetFdInfo                   = 1000074002
 	stDrmFormatModifierPropertiesList   = 1000158000
 	stImageDrmFormatModifierInfo        = 1000158002
@@ -409,11 +414,12 @@ const (
 	bufferUsageTransferDst = 2
 	bufferUsageStorage     = 0x20
 
-	formatFeatureSampledImage = 1
-	formatFeatureColor        = 0x80
-	formatFeatureColorBlend   = 0x100
-	formatFeatureTransferSrc  = 0x4000
-	formatFeatureTransferDst  = 0x8000
+	formatFeatureSampledImage  = 1
+	formatFeatureSampledLinear = 0x1000
+	formatFeatureColor         = 0x80
+	formatFeatureColorBlend    = 0x100
+	formatFeatureTransferSrc   = 0x4000
+	formatFeatureTransferDst   = 0x8000
 
 	layoutUndefined     = 0
 	layoutGeneral       = 1
@@ -484,6 +490,8 @@ const (
 	externalMemoryOpaque = 1
 	// externalMemoryExportable is VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT.
 	externalMemoryExportable = 2
+	// externalMemoryImportable is VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT.
+	externalMemoryImportable = 4
 
 	sharingExclusive   = 0
 	queueFamilyIgnored = ^uint32(0)
@@ -1012,6 +1020,11 @@ type (
 		next       unsafe.Pointer
 		memory     uintptr
 		handleType uint32
+	}
+	memoryFdProperties struct {
+		sType    uint32
+		next     unsafe.Pointer
+		typeBits uint32
 	}
 	importMemoryFdInfo struct {
 		sType      uint32

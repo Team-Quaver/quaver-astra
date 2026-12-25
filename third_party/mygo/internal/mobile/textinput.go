@@ -127,19 +127,22 @@ func (s *surface) replace(r *platform.TextRange, text string) {
 
 // deleteAround deletes units before and after the selection, which only
 // keys reach where the document does not show the host: a password's text.
+// An input method asks for all of it with counts of math.MaxInt32, which
+// stop at the document's ends, or at a window's worth of keys.
 func (s *surface) deleteAround(before, after int) {
 	c := s.text.Client
 	if c == nil || s.text.Traits.Secure {
-		for range before {
+		for range min(before, textWindow) {
 			s.key(platform.KeyBackspace)
 		}
-		for range after {
+		for range min(after, textWindow) {
 			s.key(platform.KeyDelete)
 		}
 		return
 	}
 	sel := c.Selection().Range
-	if after > 0 {
+	_, end := c.TextForRange(platform.TextRange{Start: math.MaxInt32, End: math.MaxInt32})
+	if after = min(after, end.End-sel.End); after > 0 {
 		c.ReplaceText(&platform.TextRange{Start: sel.End, End: sel.End + after}, "")
 	}
 	if before > 0 {
@@ -147,9 +150,22 @@ func (s *surface) deleteAround(before, after int) {
 	}
 }
 
+// unmark keeps the marked text as text of the document, no longer marked.
+func (s *surface) unmark() {
+	if c := s.text.Client; c != nil {
+		c.UnmarkText()
+	} else if text := s.marked; text != "" {
+		s.typed(text)
+	}
+}
+
 func (s *surface) command(cmd string) {
 	switch cmd {
 	case "newline":
+		// The word being typed is text to Android's keyboards, which ask
+		// for the return key's action without ending it (LatinIME): what
+		// the key submits has it.
+		s.unmark()
 		s.key(platform.KeyEnter)
 	case "tab":
 		s.key(platform.KeyTab)
@@ -224,14 +240,7 @@ func (b *Backend) textEvent(op uint64, r *wire.Reader, w *wire.Writer) {
 		e.Decode(r)
 		s := sf(e.ID)
 		if s != nil {
-			if c := s.text.Client; c != nil {
-				c.UnmarkText()
-			} else if s.marked != "" {
-				text := s.marked
-				s.marked = ""
-				s.send(platform.SurfaceEvent{Kind: platform.TextComposition})
-				s.typed(text)
-			}
+			s.unmark()
 		}
 		state(s)
 	case wire.EventTextDelete:

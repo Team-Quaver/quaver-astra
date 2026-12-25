@@ -7,13 +7,13 @@ import (
 	"syscall/js"
 	"time"
 
-	"github.com/egoist/mygo/internal/media"
 	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/ui"
 )
 
 // In browsers, a video element plays the video, not in the page: it
 // decodes, plays the sound and keeps the clock, and WebGL uploads each
-// picture from it, GPU to GPU (texSubImage2D of the element). Where the
+// picture from it, GPU to GPU (texImage2D of the element). Where the
 // browser has requestVideoFrameCallback, each picture the element
 // presents wakes the window; elsewhere the window asks for frames at the
 // display's rate while it plays. Bytes in memory play from a Blob's URL.
@@ -30,7 +30,7 @@ type elementEngine struct {
 	frameReq js.Value
 
 	wake    func()
-	state   media.State
+	state   ui.VideoState
 	err     error
 	fresh   bool // a picture presented since the last Frame
 	lastT   float64
@@ -40,7 +40,7 @@ type elementEngine struct {
 	closed  bool
 }
 
-func newEngine(s source) (media.Engine, error) {
+func newEngine(s source) (ui.VideoEngine, error) {
 	doc := js.Global().Get("document")
 	if doc.IsUndefined() {
 		return nil, ErrUnsupported
@@ -58,7 +58,7 @@ func newEngine(s source) (media.Engine, error) {
 		e.blob = js.Global().Get("URL").Call("createObjectURL", blob).String()
 		url = e.blob
 	}
-	e.native = media.AddElement(el)
+	e.native = scene.AddElement(el)
 	e.surface = &scene.Surface{Format: scene.SurfaceBGRA, Native: e.native}
 	on := func(name string, fn func()) {
 		f := js.FuncOf(func(js.Value, []js.Value) any {
@@ -74,22 +74,22 @@ func newEngine(s source) (media.Engine, error) {
 	on("loadeddata", func() { e.fresh = true })
 	on("seeked", func() { e.fresh = true })
 	on("waiting", func() {
-		if e.state == media.Ready {
-			e.state = media.Buffering
+		if e.state == ui.VideoReady {
+			e.state = ui.VideoBuffering
 		}
 	})
 	on("playing", func() {
-		if e.state == media.Buffering {
-			e.state = media.Ready
+		if e.state == ui.VideoBuffering {
+			e.state = ui.VideoReady
 		}
 	})
 	on("ended", func() {
 		if !el.Get("loop").Bool() {
-			e.state = media.Ended
+			e.state = ui.VideoEnded
 		}
 	})
 	on("error", func() {
-		e.state = media.Failed
+		e.state = ui.VideoFailed
 		msg := "the browser could not play the video"
 		if me := el.Get("error"); !me.IsNull() && !me.IsUndefined() {
 			if m := me.Get("message").String(); m != "" {
@@ -135,18 +135,18 @@ func (e *elementEngine) wakeWindow() {
 
 func (e *elementEngine) SetWake(wake func()) { e.wake = wake }
 
-func (e *elementEngine) Frame(time.Time) (media.Picture, bool, bool) {
+func (e *elementEngine) Frame(time.Time) (ui.VideoPicture, bool, bool) {
 	if e.closed || e.el.Get("readyState").Int() < 2 { // HAVE_CURRENT_DATA
-		return media.Picture{}, false, false
+		return ui.VideoPicture{}, false, false
 	}
 	t := e.el.Get("currentTime").Float()
 	changed := e.fresh || !e.shown || (!e.rvfc && t != e.lastT)
 	e.fresh, e.shown, e.lastT = false, true, t
-	if e.state == media.Loading {
-		e.state = media.Ready
+	if e.state == ui.VideoLoading {
+		e.state = ui.VideoReady
 	}
 	w, h := e.Size()
-	return media.Picture{Surface: e.surface, W: w, H: h, RGBA: func(dst []byte) []byte { return e.readBack(dst, w, h) }}, changed, true
+	return picture(e.surface, w, h, func(dst []byte) []byte { return e.readBack(dst, w, h) }), changed, true
 }
 
 // readBack draws the picture into a canvas of its own, for the CPU
@@ -184,7 +184,7 @@ func (e *elementEngine) Interval() time.Duration {
 	return time.Second / 60
 }
 
-func (e *elementEngine) State() (media.State, error) { return e.state, e.err }
+func (e *elementEngine) State() (ui.VideoState, error) { return e.state, e.err }
 
 func (e *elementEngine) Size() (int, int) {
 	return e.el.Get("videoWidth").Int(), e.el.Get("videoHeight").Int()
@@ -203,8 +203,8 @@ func (e *elementEngine) Position() time.Duration {
 }
 
 func (e *elementEngine) Play() {
-	if e.state == media.Ended {
-		e.state = media.Ready
+	if e.state == ui.VideoEnded {
+		e.state = ui.VideoReady
 		e.el.Set("currentTime", 0)
 	}
 	// A browser that does not let a page play sound before the user
@@ -227,8 +227,8 @@ func (e *elementEngine) Play() {
 func (e *elementEngine) Pause() { e.el.Call("pause") }
 
 func (e *elementEngine) Seek(d time.Duration) {
-	if e.state == media.Ended {
-		e.state = media.Ready
+	if e.state == ui.VideoEnded {
+		e.state = ui.VideoReady
 	}
 	e.el.Set("currentTime", d.Seconds())
 }
@@ -264,6 +264,6 @@ func (e *elementEngine) Close() error {
 	if e.blob != "" {
 		js.Global().Get("URL").Call("revokeObjectURL", e.blob)
 	}
-	media.RemoveElement(e.native)
+	scene.RemoveElement(e.native)
 	return nil
 }

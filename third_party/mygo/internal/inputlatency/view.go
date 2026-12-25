@@ -84,6 +84,8 @@ func content() {
 			}
 			p.AnimationFrame()
 		})
+	case "ink":
+		inkContent()
 	case "drag":
 		// The box follows the pointer that presses it by its pose, which
 		// moves what it paints without laying anything out.

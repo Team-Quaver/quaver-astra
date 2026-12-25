@@ -1,6 +1,7 @@
 package richtext
 
 import (
+	"github.com/egoist/mygo/internal/l10n"
 	"time"
 
 	"github.com/egoist/mygo/internal/reactive"
@@ -23,7 +24,10 @@ import (
 // typed text gets and the next move of the caret forgets, as ⌘B does in
 // NSTextView.
 type Document struct {
-	text    Text
+	text Text
+	// step is what the edits being made name their step of undo, as
+	// l10n's undoStep selects it (naming), "" for none: an app's Edit.
+	step    string
 	anchor  int
 	caret   int
 	typing  *Attributes // nil: derived from the text at the caret
@@ -84,6 +88,9 @@ type undoStep struct {
 	// of one by one, as the edit did; nil past maxUndoParts (typing a
 	// while), for them to tell it of the region.
 	parts []change
+	// name says what the step did, for an Edit menu's "Undo Typing":
+	// the editor's own, in the app's language, or the app's (Edit.Name).
+	name string
 }
 
 // maxUndoParts is how many replacements a step of undo keeps: more than
@@ -321,6 +328,17 @@ type Edit struct {
 	step *undoStep
 }
 
+// Name names the step of undo the edit makes, as an Edit menu shows it:
+// "Undo " + Document.UndoName(), as NSUndoManager's action names do. The
+// editor names the steps it makes itself, in the app's language (Typing,
+// Paste, Format, …).
+//
+//	doc.Edit(func(e *richtext.Edit) {
+//		e.Name("Insert Signature")
+//		e.ReplaceString(n, n, signature, richtext.Attributes{})
+//	})
+func (e *Edit) Name(name string) { e.step.name = name }
+
 // Text returns the text as the edit's changes so far left it.
 func (e *Edit) Text() Text { return e.d.text }
 
@@ -461,6 +479,9 @@ func (d *Document) edit(join bool, fn func(e *Edit)) {
 		step = &d.undo[len(d.undo)-1]
 	} else {
 		d.undo = append(d.undo, undoStep{before: d.text, after: d.text, selBefore: [2]int{d.anchor, d.caret}, start: -1})
+		if d.step != "" {
+			d.undo[len(d.undo)-1].name = l10n.UndoStep(d.step)
+		}
 		step = &d.undo[len(d.undo)-1]
 	}
 	fn(&Edit{d: d, step: step})
@@ -529,6 +550,40 @@ func (d *Document) CanRedo() bool {
 	d.track()
 	defer d.unlock()
 	return len(d.redo) > 0
+}
+
+// UndoName and RedoName return the name of the step Undo and Redo would
+// take (Edit.Name, the editor's own), "" when there is none or it has no
+// name.
+func (d *Document) UndoName() string {
+	d.lock()
+	d.track()
+	defer d.unlock()
+	if n := len(d.undo); n > 0 {
+		return d.undo[n-1].name
+	}
+	return ""
+}
+
+func (d *Document) RedoName() string {
+	d.lock()
+	d.track()
+	defer d.unlock()
+	if n := len(d.redo); n > 0 {
+		return d.redo[n-1].name
+	}
+	return ""
+}
+
+// naming has the steps of undo the edits make until the returned func runs
+// named step, as l10n's undoStep selects it, unless one names them
+// already; the document is locked or the caller is the editor.
+func (d *Document) naming(step string) (done func()) {
+	old := d.step
+	if old == "" {
+		d.step = step
+	}
+	return func() { d.step = old }
 }
 
 // Undo takes back the last step of undo, and Redo the last step undone,

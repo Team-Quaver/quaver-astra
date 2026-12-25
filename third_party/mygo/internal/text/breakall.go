@@ -410,7 +410,7 @@ func (b *allBreaker) shapeSlice(start, end int) shapedLine {
 // fitWidth returns the width of l including span padding and any soft-hyphen
 // width if l breaks at a soft hyphen, excluding unrendered soft-hyphen advances.
 func (b *allBreaker) fitWidth(l shapedLine, end int) float32 {
-	w, pad := paddedWidth(l, b.text, b.spans)
+	w, pad := paddedWidth(l, b.text, b.spans, b.rtl)
 	if b.hy != nil {
 		for _, r := range l.runs {
 			for _, g := range r.glyphs {

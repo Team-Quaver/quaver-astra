@@ -48,11 +48,15 @@ func (b *Builder) SplitCorners() { b.cutCorners, b.contClips = (*Builder).addCor
 // clip's or split's scissor rectangle: as a nine-patch where the builder
 // splits corners (addCorners), else whole.
 func (b *Builder) addCut(in Instance, image uintptr, m scene.Affine) {
-	if b.cutCorners != nil && !b.NoCornerSplit {
-		b.cutCorners(b, in, image, m)
+	b.addCutPtr(&in, image, m)
+}
+
+func (b *Builder) addCutPtr(in *Instance, image uintptr, m scene.Affine) {
+	if b.cutCorners != nil && !b.NoCornerSplit && !m.Set && (continuous(in.Radii) || (in.Params[0] == 1 && continuous(in.Inner))) {
+		b.cutCorners(b, *in, image, m)
 		return
 	}
-	b.add(in, image, m)
+	b.addPtr(in, image, m)
 }
 
 // cornerLines returns where the pixels lie that the continuous corners
@@ -138,7 +142,7 @@ func cornersOf(in *Instance, m scene.Affine) (free, quad Scissor, weight int64, 
 func (b *Builder) addCorners(in Instance, image uintptr, m scene.Affine) {
 	f, quad, weight, ok := cornersOf(&in, m)
 	if !ok {
-		b.add(in, image, m)
+		b.addPtr(&in, image, m)
 		return
 	}
 	cur := &b.stack[len(b.stack)-1]
@@ -179,7 +183,7 @@ func (b *Builder) addCorners(in Instance, image uintptr, m scene.Affine) {
 	piece(between[0], true)
 	piece(between[1], true)
 	if n == 0 || saved <= pieceCost*int64(n-1) {
-		b.add(in, image, m)
+		b.addPtr(&in, image, m)
 		return
 	}
 	sq := in
@@ -189,9 +193,9 @@ func (b *Builder) addCorners(in Instance, image uintptr, m scene.Affine) {
 	for i, s := range pieces[:n] {
 		b.scissorBatches(s, true)
 		if twin[i] {
-			b.add(sq, image, m)
+			b.addPtr(&sq, image, m)
 		} else {
-			b.add(in, image, m)
+			b.addPtr(&in, image, m)
 		}
 	}
 }

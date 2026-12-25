@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/internal/uihook"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -12,7 +13,7 @@ import (
 // accessOf returns the node of the window's accessibility tree with the
 // role and, unless empty, the label.
 func accessOf(tt *tester, role ui.AccessRole, label string) (platform.AccessNode, bool) {
-	for _, n := range tt.Access().Nodes {
+	for _, n := range uihook.AccessTree(tt.Tester).Nodes {
 		if n.Role == role && (label == "" || n.Label == label) {
 			return n, true
 		}

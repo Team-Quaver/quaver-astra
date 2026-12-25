@@ -380,6 +380,38 @@ func (msgs Messages) Saturation() string {
 	return Catalog.Format(msgs.locale, "saturation", nil)
 }
 
+// Hue says "Hue"
+// in the language the app shows.
+//
+// Labels the slider of a color picker that sets the hue.
+func Hue() string {
+	return Catalog.Say("hue", nil)
+}
+
+// Hue says "Hue"
+// in the language of msgs.
+//
+// Labels the slider of a color picker that sets the hue.
+func (msgs Messages) Hue() string {
+	return Catalog.Format(msgs.locale, "hue", nil)
+}
+
+// Opacity says "Opacity"
+// in the language the app shows.
+//
+// Labels the slider of a color picker that sets how opaque the color is.
+func Opacity() string {
+	return Catalog.Say("opacity", nil)
+}
+
+// Opacity says "Opacity"
+// in the language of msgs.
+//
+// Labels the slider of a color picker that sets how opaque the color is.
+func (msgs Messages) Opacity() string {
+	return Catalog.Format(msgs.locale, "opacity", nil)
+}
+
 // Hex says "Hex"
 // in the language the app shows.
 //
@@ -394,6 +426,78 @@ func Hex() string {
 // Labels the field of a color picker that holds the color as hexadecimal.
 func (msgs Messages) Hex() string {
 	return Catalog.Format(msgs.locale, "hex", nil)
+}
+
+// Decrease says "Decrease"
+// in the language the app shows.
+//
+// Labels the button of a number field, shown as a minus sign, that steps
+// its value down.
+func Decrease() string {
+	return Catalog.Say("decrease", nil)
+}
+
+// Decrease says "Decrease"
+// in the language of msgs.
+//
+// Labels the button of a number field, shown as a minus sign, that steps
+// its value down.
+func (msgs Messages) Decrease() string {
+	return Catalog.Format(msgs.locale, "decrease", nil)
+}
+
+// Increase says "Increase"
+// in the language the app shows.
+//
+// Labels the button of a number field, shown as a plus sign, that steps its
+// value up.
+func Increase() string {
+	return Catalog.Say("increase", nil)
+}
+
+// Increase says "Increase"
+// in the language of msgs.
+//
+// Labels the button of a number field, shown as a plus sign, that steps its
+// value up.
+func (msgs Messages) Increase() string {
+	return Catalog.Format(msgs.locale, "increase", nil)
+}
+
+// Decrement says "Decrement"
+// in the language the app shows.
+//
+// Labels the down arrow of a stepper, the pair of small arrows beside a
+// field, which steps its value down.
+func Decrement() string {
+	return Catalog.Say("decrement", nil)
+}
+
+// Decrement says "Decrement"
+// in the language of msgs.
+//
+// Labels the down arrow of a stepper, the pair of small arrows beside a
+// field, which steps its value down.
+func (msgs Messages) Decrement() string {
+	return Catalog.Format(msgs.locale, "decrement", nil)
+}
+
+// Increment says "Increment"
+// in the language the app shows.
+//
+// Labels the up arrow of a stepper, the pair of small arrows beside a
+// field, which steps its value up.
+func Increment() string {
+	return Catalog.Say("increment", nil)
+}
+
+// Increment says "Increment"
+// in the language of msgs.
+//
+// Labels the up arrow of a stepper, the pair of small arrows beside a
+// field, which steps its value up.
+func (msgs Messages) Increment() string {
+	return Catalog.Format(msgs.locale, "increment", nil)
 }
 
 // Divider says "Divider"
@@ -2604,6 +2708,24 @@ func (msgs Messages) CopyAsMarkdown() string {
 	return Catalog.Format(msgs.locale, "copyAsMarkdown", nil)
 }
 
+// FootnoteBack says "Return to footnote reference"
+// in the language the app shows.
+//
+// Names the link in a Markdown footnote that returns to the place the
+// reader followed it from.
+func FootnoteBack() string {
+	return Catalog.Say("footnoteBack", nil)
+}
+
+// FootnoteBack says "Return to footnote reference"
+// in the language of msgs.
+//
+// Names the link in a Markdown footnote that returns to the place the
+// reader followed it from.
+func (msgs Messages) FootnoteBack() string {
+	return Catalog.Format(msgs.locale, "footnoteBack", nil)
+}
+
 // Image says "Image"
 // in the language the app shows.
 //
@@ -3298,6 +3420,22 @@ func (msgs Messages) NotAFolder() string {
 	return Catalog.Format(msgs.locale, "notAFolder", nil)
 }
 
+// Terminal says "Terminal"
+// in the language the app shows.
+//
+// Names a terminal to assistive technology when the app gives it no label.
+func Terminal() string {
+	return Catalog.Say("terminal", nil)
+}
+
+// Terminal says "Terminal"
+// in the language of msgs.
+//
+// Names a terminal to assistive technology when the app gives it no label.
+func (msgs Messages) Terminal() string {
+	return Catalog.Format(msgs.locale, "terminal", nil)
+}
+
 // ClearTerminal says "Clear"
 // in the language the app shows.
 //
@@ -3524,6 +3662,42 @@ func DesktopShortcut() string {
 // which puts a shortcut to the app on the desktop.
 func (msgs Messages) DesktopShortcut() string {
 	return Catalog.Format(msgs.locale, "desktopShortcut", nil)
+}
+
+// InstallerAppRunning says "{app} is running. Close it to continue?"
+// in the language the app shows.
+//
+// Asks the user whether the Windows installer or uninstaller may close the
+// running app before replacing or removing its files.
+func InstallerAppRunning(app string) string {
+	return Catalog.Say("installerAppRunning", map[string]any{"app": app})
+}
+
+// InstallerAppRunning says "{app} is running. Close it to continue?"
+// in the language of msgs.
+//
+// Asks the user whether the Windows installer or uninstaller may close the
+// running app before replacing or removing its files.
+func (msgs Messages) InstallerAppRunning(app string) string {
+	return Catalog.Format(msgs.locale, "installerAppRunning", map[string]any{"app": app})
+}
+
+// InstallerAppStillRunning says "{app} is still running. Quit it, then try again."
+// in the language the app shows.
+//
+// Shown by the Windows installer or uninstaller when the running app did
+// not close.
+func InstallerAppStillRunning(app string) string {
+	return Catalog.Say("installerAppStillRunning", map[string]any{"app": app})
+}
+
+// InstallerAppStillRunning says "{app} is still running. Quit it, then try again."
+// in the language of msgs.
+//
+// Shown by the Windows installer or uninstaller when the running app did
+// not close.
+func (msgs Messages) InstallerAppStillRunning(app string) string {
+	return Catalog.Format(msgs.locale, "installerAppStillRunning", map[string]any{"app": app})
 }
 
 // Selected says "selected"
@@ -3808,4 +3982,26 @@ func GuideDragHint() string {
 // next to the hand icon, telling the user to drag the app.
 func (msgs Messages) GuideDragHint() string {
 	return Catalog.Format(msgs.locale, "guideDragHint", nil)
+}
+
+// UndoStep says "{step, select, typing {Typing} paste {Paste} cut {Cut} deleteLines {Delete Lines} moveLines {Move Lines} duplicate {D…"
+// in the language the app shows.
+//
+// What a step of undo in a code editor did, as an Edit menu shows it after
+// "Undo" or "Redo" ("Undo Typing"), like NSUndoManager's action names:
+// typing, pasting, moving lines, replacing found text, accepting a
+// completion, formatting rich text, setting a link, and so on.
+func UndoStep(step string) string {
+	return Catalog.Say("undoStep", map[string]any{"step": step})
+}
+
+// UndoStep says "{step, select, typing {Typing} paste {Paste} cut {Cut} deleteLines {Delete Lines} moveLines {Move Lines} duplicate {D…"
+// in the language of msgs.
+//
+// What a step of undo in a code editor did, as an Edit menu shows it after
+// "Undo" or "Redo" ("Undo Typing"), like NSUndoManager's action names:
+// typing, pasting, moving lines, replacing found text, accepting a
+// completion, formatting rich text, setting a link, and so on.
+func (msgs Messages) UndoStep(step string) string {
+	return Catalog.Format(msgs.locale, "undoStep", map[string]any{"step": step})
 }

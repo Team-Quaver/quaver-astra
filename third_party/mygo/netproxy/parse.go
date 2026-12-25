@@ -50,6 +50,7 @@ func proxyURL(s string) (p *url.URL, direct bool) {
 // without its own proxy uses the SOCKS one. Entries are separated by
 // semicolons or spaces; the first one that applies wins.
 func winProxy(list, scheme string) *url.URL {
+	scheme = strings.ToLower(scheme)
 	var all, socks *url.URL
 	for _, e := range splitList(list) {
 		k, v, ok := strings.Cut(e, "=")
@@ -107,6 +108,9 @@ func winBypassed(list, host string) bool {
 		return false
 	}
 	ip, ipErr := netip.ParseAddr(host)
+	if ipErr == nil {
+		ip = ip.WithZone("").Unmap()
+	}
 	for _, e := range splitList(strings.ToLower(list)) {
 		if _, rest, ok := strings.Cut(e, "://"); ok {
 			e = rest
@@ -118,14 +122,14 @@ func winBypassed(list, host string) bool {
 			}
 		case strings.HasPrefix(e, "<"): // <-loopback>; loopback hosts never reach here
 		case strings.Contains(e, "/"):
-			if p, err := netip.ParsePrefix(e); err == nil && ipErr == nil && p.Contains(ip.Unmap()) {
+			if p, err := netip.ParsePrefix(e); err == nil && ipErr == nil && p.Contains(ip) {
 				return true
 			}
 		default:
 			if h, _, err := net.SplitHostPort(e); err == nil {
 				e = h // the port is not checked
 			}
-			e = strings.Trim(e, "[]")
+			e = strings.TrimSuffix(strings.Trim(e, "[]"), ".")
 			if strings.HasPrefix(e, ".") {
 				e = "*" + e
 			}
@@ -140,20 +144,29 @@ func winBypassed(list, host string) bool {
 // matchGlob reports whether s matches pattern, where * stands for any
 // characters, dots included.
 func matchGlob(pattern, s string) bool {
-	before, after, ok := strings.Cut(pattern, "*")
-	if !ok {
-		return pattern == s
-	}
-	if !strings.HasPrefix(s, before) {
-		return false
-	}
-	s = s[len(before):]
-	for i := 0; i <= len(s); i++ {
-		if matchGlob(after, s[i:]) {
-			return true
+	px, sx := 0, 0
+	star, match := -1, 0
+	for sx < len(s) {
+		switch {
+		case px < len(pattern) && pattern[px] == '*':
+			star = px
+			px++
+			match = sx
+		case px < len(pattern) && pattern[px] == s[sx]:
+			px++
+			sx++
+		case star >= 0:
+			px = star + 1
+			match++
+			sx = match
+		default:
+			return false
 		}
 	}
-	return false
+	for px < len(pattern) && pattern[px] == '*' {
+		px++
+	}
+	return px == len(pattern)
 }
 
 func splitList(s string) []string {

@@ -32,10 +32,11 @@ scroll position). Zero values of option fields are the defaults, those of Zed.
 `Focus()` to type in it immediately.
 
 Because `View` is retained, changing option fields on `st` after it is mounted
-takes effect when you call `st.Refresh()` (methods on `State` refresh
-automatically). Bindings that read `st.Version()`, `st.Selections()`,
-`st.Selection()`, `st.Cursor()`, `st.CursorPos()`, or `st.SelectedText()`
-follow edits and cursor moves automatically, as in a status bar:
+takes effect when you call `st.Refresh()` (methods that change the `State`
+refresh automatically, those that only read it don't). Bindings that read
+`st.Version()`, `st.Selections()`, `st.Selection()`, `st.Cursor()`,
+`st.CursorPos()`, or `st.SelectedText()` follow edits and cursor moves
+automatically, as in a status bar:
 
 ```go
 ui.Text(func() string {
@@ -72,6 +73,58 @@ Offsets count bytes of UTF-8, and a `Pos` is a 0-based line and byte column:
 `Pos` and `Offset` convert between them, and `Line`, `Slice`, and `String`
 read the text. `Set` replaces the text as an undoable edit, and `Reset`
 replaces it without history.
+
+Typing in a row is one step of undo, until the caret moves or a pause of
+300 ms; `EndGroup` ends the step where the app ends a burst of typing
+itself, as when it saves. `EditJoined` makes edits part of the step the
+last edit went into, which undo takes back with it, as a closing tag
+renamed with the opening one typed in; once undo, redo, `EndGroup`,
+`Reset` or a caret moved by the user has closed that step, they make one
+of their own. A save that writes a `Snapshot` while typing goes on passes
+it to `MarkSavedAt`, so that the text typed since leaves the buffer
+modified:
+
+```go
+s := buf.Snapshot()
+go func() {
+	if err := save(s); err == nil {
+		win.Update(func() { buf.MarkSavedAt(s) })
+	}
+}()
+```
+
+`OnEdit` tells a function of each version of the text, in order, as a
+language server kept in step needs: the text before and after it, and the
+ranges it replaced, whatever made it (an editor, undo, `Reset` or
+`EditRemote`). It is told after the edit, one call at a time, by the
+goroutine that made it, an editor's once the command or the typing that
+made it is done, before the edit's method returns. When another goroutine
+is telling the buffer's functions already, that one tells it as soon as
+it is made: before or after the edit's method returns, and between two
+edits of an editor's command. It may edit the buffer, which it hears of
+once it returns:
+
+```go
+off := buf.OnEdit(func(old, new editor.Snapshot, changes []editor.Change) {
+	server.DidChange(new.Version(), changes, new)
+})
+defer off()
+```
+
+Each step of undo has a name for an Edit menu's "Undo Typing", as
+NSUndoManager's action names: `UndoName` and `RedoName` return it, and ""
+for a step without one. The editor names the steps it makes in the
+window's language (Typing, Paste, Cut, Move Lines, Indent, Replace,
+Completion, …). An app names its own with `NameStep`, in `Transact` or
+after an `Edit`:
+
+```go
+buf.Transact(func() {
+	buf.NameStep("Rename Symbol")
+	buf.Edit(edits...)
+})
+undo.SetLabel("Undo " + buf.UndoName())
+```
 
 `EditRemote` applies edits made elsewhere (such as from another device or a
 merge) outside the undo history. Undo and redo keep working on the buffer's
@@ -207,21 +260,55 @@ st.OnInput = func(ev editor.InputEvent) bool {
   after a line's first start: as far in as the line (`WrapIndentSame`, the
   default), at the left edge (`WrapIndentNone`), or a level deeper
   (`WrapIndentDeeper`).
+- `TextAlign` places the rows of lines in that width: `style.Start` (the
+  default), `style.Center` or `style.End`, as a word processor aligns
+  paragraphs; `style.SpaceBetween` justifies them, widening the spaces
+  between the words of each row of a wrapped line but its last, and not of
+  a row with right-to-left text. The spaces a row ends with do not count, a row wider than the room stays at the
+  start, and indent guides show only at the start.
 - `LineNumbers` (`LineNumbersOn`, `LineNumbersRelative`, `LineNumbersOff`),
   `GutterDigits` (3 when zero), `GutterPadding` (the space between the
   gutter and the text: 4 DIPs with a gutter and 8 without when zero, none
-  when negative), `GutterMarks`, and `OnGutterClick`.
+  when negative), `GutterMarks`, and `OnGutterClick`. A `GutterMark` is a
+  dot in its `Color`, or with `Icon` set to `GutterError`, `GutterWarning`,
+  `GutterInfo` or `GutterBookmark` that icon, for which the gutter widens
+  (a bookmark beside another icon on its line is a small dot); its
+  `Tooltip` shows as an element's tooltip does while the pointer rests on
+  the mark. `GutterMarkColumn` keeps the icons' column from the start, so
+  the text does not move as the first is set; `GutterMarkHint` shows a
+  mark faintly on the line under the pointer that has none, offering one,
+  with its `Tooltip`; and `OnGutterMarkClick` gets a click in the icons'
+  column, which then does not reach `OnGutterClick`.
 - In `View`, `Theme.ActiveLineGutter` fills the gutter on lines with a caret,
   including wrapped rows. `DiffView` uses its diff gutter styling even when
   `DiffState.Editable` is enabled. `Theme.GutterBorder` draws a separator
   inside the gutter's right edge in place of the outermost indent guide. Both
   colors default to transparent.
+- `Theme.Transparent` leaves `Theme.Background` unpainted in `View` and
+  `DiffView`, so what the app draws behind them shows through. Keep
+  `Background` the color to expect there: the tints of changed lines are made
+  for it, and the pinned scope headers stay filled with it.
 - `LineBackgrounds` and `TextBackgrounds` fill lines or byte ranges under the
   text and selections; recompute them when `st.Version()` changes.
 - `TabSize` and `Indent` (`IndentAuto`, `IndentSpaces`, `IndentTabs`,
   `IndentDetect`, plus standalone `DetectIndent`).
 - `Whitespace` (`WhitespaceSelection`, `WhitespaceNone`, `WhitespaceAll`,
   `WhitespaceTrailing`, `WhitespaceBoundary`).
+- Invisible characters show as a space in a box of the theme's `Warning`
+  color, as VS Code's `editor.unicodeHighlight.invisibleCharacters` does:
+  controls but tab, format characters such as zero-width spaces and the
+  controls of bidirectional text, line and paragraph separators, and the
+  blanks VS Code lists. A right-to-left override then reorders nothing,
+  so code reads in the order a compiler reads it, which Trojan Source
+  (CVE-2021-42574) hides code from reviewers with. Spaces other than
+  U+0020 (the no-break space, U+2000 to U+200A, U+202F, U+205F) are
+  outlined where they are; the ideographic space U+3000 is not. What shapes
+  text shows as it is: joiners and non-joiners in Indic conjuncts and
+  joining scripts (RFC 5892's CONTEXTJ), emoji ZWJ sequences, variation
+  selectors after what they vary, a flag's tags, and a byte order mark
+  opening the text. Diffs box them on both sides, unified diffs in deleted
+  lines too. `NoInvisibleCharacters` (of `State` and `DiffState`) leaves
+  them all to the font.
 - `WrapGuides` (e.g. `[]int{80, 100}`) and `NoIndentGuides`.
 - `NoStickyScroll`: by default the header lines of the scopes around the
   view's top, five at most, stay there as it scrolls, as VS Code's sticky
@@ -255,10 +342,26 @@ st.OnInput = func(ev editor.InputEvent) bool {
   }
   ```
 
+- `ScrollMarks` adds bookmarks or other app marks to the vertical scroll bar.
+  Each `editor.ScrollMark` colors a zero-based, end-exclusive range of lines
+  `[Start, End)` (up to the first 2,000 marks). Update the ranges and call
+  `st.Refresh()` when editing moves the lines they refer to. Marks share a
+  lane with diagnostics, which draw over them:
+
+  ```go
+  st.ScrollMarks = []editor.ScrollMark{
+  	{Start: 24, End: 25, Color: bookmarkColor},
+  }
+  st.Refresh()
+  ```
+
 - `NoScrollbarCarets` hides the caret marks on the vertical scroll bar while
   keeping its thumb and the marks of changes, matches, and diagnostics.
 - `Font` (`editor.Font`) and `LineHeight` (13 DIP monospace, 1.5× by default).
 - `CursorShape` (`CursorBar`, `CursorBlock`, `CursorUnderline`, `CursorNone`).
+- `SmoothCaret` glides focused carets to nearby positions reached with the
+  keys. Edits, selection drags, scrolling jumps, and reduced motion place
+  the caret immediately.
 - `DiffBase` (`*editor.Buffer`) shows added/changed/deleted markers in the
   gutter (Cmd+F8 next change, Cmd+Alt+Z revert change).
 - `ChangeColumn` keeps room for those markers while `DiffBase` is not set, so

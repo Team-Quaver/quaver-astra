@@ -83,8 +83,11 @@ func (e *engine) extendUnderBottom() {
 				continue
 			}
 			n.h += b
-			x.contentH += b
+			if x.virt == nil {
+				x.contentH += b
+			}
 			x.under = b
+			e.extended = append(e.extended, movingRef{c, n.gen})
 			e.mark(c, dirtyPaint)
 			// Hit testing looks under the inset, past its ancestors' boxes.
 			for p := n.parent; p != 0; p = e.n(p).parent {
@@ -93,6 +96,33 @@ func (e *engine) extendUnderBottom() {
 		}
 	}
 	walk(e.root, 0)
+}
+
+// retract gives the scroll containers that go on under the insets the
+// boxes and content layout gave them, before it lays out again: one that
+// comes out as high as it was with an inset would keep the content that
+// went with it.
+func (e *engine) retract() {
+	for _, r := range e.extended {
+		n, x := e.n(r.id), e.ext[r.id]
+		if n.gen != r.gen || x == nil || x.under == 0 && x.underTop == 0 {
+			continue
+		}
+		if t := x.underTop; t != 0 {
+			n.y += t
+			for k := e.firstKid(r.id); k != 0; k = e.nextKid(k, r.id) {
+				e.n(k).y -= t
+			}
+		}
+		n.h -= x.under + x.underTop
+		if x.virt == nil {
+			x.contentH -= x.under + x.underTop
+		}
+		x.under, x.underTop = 0, 0
+		e.moved++
+		e.mark(r.id, dirtyPaint)
+	}
+	e.extended = e.extended[:0]
 }
 
 // titleScrollSurface is the surface whose bars follow the page's scroll,
@@ -140,6 +170,7 @@ func (e *engine) extendUnderTop() {
 			n.h += t
 			x.contentH += t
 			x.underTop = t
+			e.extended = append(e.extended, movingRef{c, n.gen})
 			for k := e.firstKid(c); k != 0; k = e.nextKid(k, c) {
 				e.n(k).y += t
 			}

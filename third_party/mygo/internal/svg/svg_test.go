@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -1333,6 +1334,231 @@ func TestKeyframesForwards(t *testing.T) {
 		d.Draw(im, Options{})
 		if at(im, 5, 5).A != 0 {
 			t.Errorf("%s: unexpectedly applied keyframe end state: %v", name, at(im, 5, 5))
+		}
+	}
+}
+
+// diffDOM describes how the documents parseXMLFast and parseXMLSlow
+// parsed differ, or returns "" when they are the same but for xmlns
+// attributes, which parseXMLFast leaves out and nothing reads.
+func diffDOM(a, b *elem, path string) string {
+	if (a == nil) != (b == nil) {
+		return fmt.Sprintf("%s: nil mismatch: fast=%v slow=%v", path, a == nil, b == nil)
+	}
+	if a == nil {
+		return ""
+	}
+	if a.name != b.name || a.text != b.text {
+		return fmt.Sprintf("%s: fast=(%q,%q) slow=(%q,%q)", path, a.name, a.text, b.name, b.text)
+	}
+	filter := func(in []attr) []attr {
+		var out []attr
+		for _, x := range in {
+			if x.name != "xmlns" {
+				out = append(out, x)
+			}
+		}
+		return out
+	}
+	if fa, fb := filter(a.attrs), filter(b.attrs); !slices.Equal(fa, fb) {
+		return fmt.Sprintf("%s: attrs fast=%v slow=%v", path, fa, fb)
+	}
+	if len(a.kids) != len(b.kids) {
+		return fmt.Sprintf("%s: kids len fast=%d slow=%d", path, len(a.kids), len(b.kids))
+	}
+	for i := range a.kids {
+		if d := diffDOM(a.kids[i], b.kids[i], fmt.Sprintf("%s/%s[%d]", path, a.name, i)); d != "" {
+			return d
+		}
+	}
+	return ""
+}
+
+func TestParseXMLFastMatchesSlow(t *testing.T) {
+	equalElem := func(t *testing.T, a, b *elem, path string) {
+		t.Helper()
+		if d := diffDOM(a, b, path); d != "" {
+			t.Fatal(d)
+		}
+	}
+
+	fastCases := []struct {
+		name string
+		src  string
+	}{
+		{"checkIcon", checkIcon},
+		{"gearIcon", gearIcon},
+		{"diagram", diagram},
+		{"bom-and-utf8-pi", "\xEF\xBB\xBF<?xml version=\"1.0\" encoding=\"UTF-8\"?><!-- comment --><svg viewBox='0 0 10 10'><rect width=\"5\" height=\"5\"/></svg>"},
+		{"self-closing-root", `<svg viewBox="0 0 10 10"/>`},
+		{"href-precedence", `<svg xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 10 10">
+			<use xlink:href="#a" href="#b"/>
+			<use href="#c" xlink:href="#d"/>
+			<use xlink:href="#e" xlink:href="#f"/>
+			<use href="#g" href="#h"/>
+		</svg>`},
+		{"xml-space-and-text", `<svg viewBox="0 0 10 10"><text xml:space="preserve">  a<tspan dx="1"> b </tspan>c  </text></svg>`},
+		{"multiline-attr", "<svg viewBox=\"0 0 10 10\"><path d=\"M0 0\n\tL10 10\"/></svg>"},
+		{"style-with-comment", `<svg viewBox="0 0 10 10"><style>/* c */ rect { fill: #f00 }</style><rect width="10" height="10"/></svg>`},
+	}
+	for _, tc := range fastCases {
+		t.Run("fast/"+tc.name, func(t *testing.T) {
+			fastRoot, ok := parseXMLFast([]byte(tc.src))
+			if !ok {
+				t.Fatalf("parseXMLFast returned ok=false, want true")
+			}
+			slowRoot, err := parseXMLSlow([]byte(tc.src))
+			if err != nil {
+				t.Fatalf("parseXMLSlow: %v", err)
+			}
+			equalElem(t, fastRoot, slowRoot, tc.name)
+		})
+	}
+
+	fallbackCases := []struct {
+		name string
+		src  string
+	}{
+		{"entity-text", `<svg viewBox="0 0 10 10"><text>a &amp; b</text></svg>`},
+		{"entity-attr", `<svg viewBox="0 0 10 10"><rect id="a&amp;b" width="5" height="5"/></svg>`},
+		{"cdata", `<svg viewBox="0 0 10 10"><style><![CDATA[rect { fill: red }]]></style><rect width="5" height="5"/></svg>`},
+		{"doctype", `<!DOCTYPE svg><svg viewBox="0 0 10 10"/>`},
+		{"latin1-pi", `<?xml version="1.0" encoding="ISO-8859-1"?><svg viewBox="0 0 10 10"/>`},
+		{"ns-elem", `<svg:svg xmlns:svg="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><svg:rect width="5" height="5"/></svg:svg>`},
+		{"unclosed", `<svg viewBox="0 0 10 10"><g></svg>`},
+		{"bad-tag", `<123/>`},
+		{"lt-in-attr", `<svg viewBox="0 0 10 10"><rect id="a<b"/></svg>`},
+		{"dashes-in-comment", `<svg viewBox="0 0 10 10"><!-- a -- b --></svg>`},
+		{"comment-ends-with-dash", `<svg viewBox="0 0 10 10"><!-- a ---></svg>`},
+		{"control-char", "<svg viewBox=\"0 0 10 10\"><rect id=\"a\x01\"/></svg>"},
+		{"nul", "<svg viewBox=\"0 0 10 10\"><text>a\x00b</text></svg>"},
+		{"invalid-utf8", "<svg viewBox=\"0 0 10 10\"><rect id=\"caf\xe9\"/></svg>"},
+		{"noncharacter", "<svg viewBox=\"0 0 10 10\"><text>\uFFFF</text></svg>"},
+		{"bad-attr-name", `<svg viewBox="0 0 10 10"><rect w$="1"/></svg>`},
+		{"bad-elem-name", `<svg viewBox="0 0 10 10"><re$ct/></svg>`},
+		{"cdata-end-in-text", `<svg viewBox="0 0 10 10"><text>a ]]> b</text></svg>`},
+		{"xml-1.1", `<?xml version="1.1"?><svg viewBox="0 0 10 10"/>`},
+		{"empty-pi", `<??><svg viewBox="0 0 10 10"/>`},
+		{"attr-ends-with-colon", `<svg a:=""/>`},
+		{"attr-two-colons", `<svg a:b:c=""/>`},
+		{"prefix-bound-to-empty", `<svg xmlns:p="" p:fill="red"/>`},
+		{"prefix-bound-to-xml", `<svg xmlns:p="http://www.w3.org/XML/1998/namespace"><text p:space="preserve"/></svg>`},
+	}
+	for _, tc := range fallbackCases {
+		t.Run("fallback/"+tc.name, func(t *testing.T) {
+			if _, ok := parseXMLFast([]byte(tc.src)); ok {
+				t.Fatalf("parseXMLFast returned ok=true, want fallback (false)")
+			}
+		})
+	}
+}
+
+func TestScannerNumberMatchesParseFloat(t *testing.T) {
+	cases := []struct {
+		in   string
+		num  string // prefix expected to be consumed
+		want bool
+	}{
+		{"0", "0", true},
+		{"-0", "-0", true},
+		{"+0", "+0", true},
+		{"42", "42", true},
+		{"-12.345", "-12.345", true},
+		{".5", ".5", true},
+		{"-.25", "-.25", true},
+		{"123456789012345", "123456789012345", true},
+		{"0.1234567891", "0.1234567891", true},
+		{"0.12345678901", "0.12345678901", true},
+		{"1234567890123456", "1234567890123456", true},
+		{"1e5", "1e5", true},
+		{"1e-5", "1e-5", true},
+		{"-1.5E+2", "-1.5E+2", true},
+		{"10em", "10", true},
+		{"10.5px", "10.5", true},
+		{"1e309", "", false},
+		{"abc", "", false},
+		{".", "", false},
+		{"-", "", false},
+	}
+	for _, tc := range cases {
+		p := scanner{s: tc.in}
+		got, ok := p.number()
+		if ok != tc.want {
+			t.Errorf("%q: ok=%v, want %v", tc.in, ok, tc.want)
+			continue
+		}
+		if !ok {
+			if p.i != 0 {
+				t.Errorf("%q: failed parse advanced i=%d", tc.in, p.i)
+			}
+			continue
+		}
+		if p.i != len(tc.num) {
+			t.Errorf("%q: consumed %q, want %q", tc.in, tc.in[:p.i], tc.num)
+		}
+		want, err := strconv.ParseFloat(tc.num, 64)
+		if err != nil {
+			t.Fatalf("%q: ParseFloat: %v", tc.num, err)
+		}
+		if math.Float64bits(got) != math.Float64bits(want) {
+			t.Errorf("%q: got %g (%016x), want %g (%016x)", tc.in, got, math.Float64bits(got), want, math.Float64bits(want))
+		}
+	}
+}
+
+// FuzzParseXMLFast checks that what parseXMLFast parses, encoding/xml
+// parses the same, so that it is only faster: on anything else it must
+// leave the document to parseXMLSlow.
+func FuzzParseXMLFast(f *testing.F) {
+	for _, src := range []string{
+		checkIcon, gearIcon, diagram,
+		"\xEF\xBB\xBF<?xml version=\"1.0\" encoding=\"UTF-8\"?><!-- c --><svg viewBox='0 0 10 10'><rect width=\"5\"/></svg>",
+		`<svg xmlns:xlink="http://www.w3.org/1999/xlink"><use xlink:href="#a" href="#b"/><use href="#c" xlink:href="#d"/></svg>`,
+		`<svg><text xml:space="preserve">  a<tspan dx="1"> b </tspan>c<!-- x -->d</text></svg>`,
+		"<svg  viewBox = \"0 0 10 10\"\n\t><rect\n width =\t'5'height=\"5\" /></svg\t>",
+		`<svg><style>g > rect { fill: red }</style><g><rect class="a b" id="c"/></g></svg>`,
+		`<svg><g><rect></g></svg>`,
+		`<svg><rect id="a&amp;b"/><![CDATA[x]]></svg>`,
+		`<?xml-stylesheet href="a.css"?><svg/>`,
+	} {
+		f.Add([]byte(src))
+	}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		fast, ok := parseXMLFast(data)
+		if !ok {
+			return
+		}
+		slow, err := parseXMLSlow(data)
+		if err != nil {
+			if fast != nil && fast.name == "svg" {
+				t.Fatalf("parseXMLFast parsed %q, which encoding/xml refuses: %v", data, err)
+			}
+			return
+		}
+		if d := diffDOM(fast, slow, "root"); d != "" {
+			t.Fatalf("%q: %s", data, d)
+		}
+	})
+}
+
+func TestParseDeclsImportantUnicode(t *testing.T) {
+	// Must not panic when strings.ToLower expands UTF-8 byte length past len(value)
+	// (U+023A 'Ⱥ' is 2 UTF-8 bytes, lowercasing to U+2C65 'ⱥ' which is 3 bytes).
+	src := `<svg viewBox="0 0 1 1"><rect style="--x: ` + strings.Repeat("Ⱥ", 12) + `!important; fill: #00f !IMPORTANT" width="1" height="1"/></svg>`
+	img := draw(t, src, 1, 1)
+	if got, want := at(img, 0, 0), (color.RGBA{0, 0, 255, 255}); got != want {
+		t.Errorf("fill = %v, want %v", got, want)
+	}
+	// Must slice at the true byte offset for both expanding (Ⱥ) and shrinking (İ, ẞ) runes.
+	for _, tc := range []struct{ decl, want string }{
+		{"font-family: 'Ⱥa' !important", "'Ⱥa'"},
+		{"font-family: 'İstanbul'!important", "'İstanbul'"},
+		{"font-family: 'ẞa'!important", "'ẞa'"},
+	} {
+		var got Font
+		drawWith(t, `<svg viewBox="0 0 10 10"><text style="`+tc.decl+`">a</text></svg>`, 10, 10, Options{Fonts: fontFonts{got: &got}})
+		if got.Family != tc.want {
+			t.Errorf("%s: family = %q, want %q", tc.decl, got.Family, tc.want)
 		}
 	}
 }

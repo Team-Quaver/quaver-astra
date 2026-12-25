@@ -51,6 +51,8 @@ const (
 
 // WebKit's.
 const (
+	spiSetClipsToVisibleRect = ""
+
 	spiDeveloperExtrasEnabled                 = ""
 	spiAllowFileAccessFromFileURLs            = ""
 	spiSetAllowsPictureInPictureMediaPlayback = ""
@@ -64,6 +66,14 @@ const (
 	spiSetHiddenPageCSSAnimationSuspensionEnabled      = ""
 	spiPageVisibilityBasedProcessSuppressionEnabled    = ""
 	spiSetPageVisibilityBasedProcessSuppressionEnabled = ""
+
+	spiFeatures                                    = ""
+	spiIsEnabledForFeature                         = ""
+	spiSetEnabledForFeature                        = ""
+	spiExperimentalFeatures                        = ""
+	spiIsEnabledForExperimentalFeature             = ""
+	spiSetEnabledForExperimentalFeature            = ""
+	spiPreferPageRenderingUpdatesNear60FPSEnabled  = ""
 
 	spiIsPlayingAudio         = ""
 	spiMediaMutedState        = ""
@@ -91,6 +101,7 @@ const (
 
 // AppKit's.
 const (
+	spiWantsKeyDownForEvent   = ""
 	spiCornerRadius           = ""
 	spiSetForceMainAppearance = ""
 	spiHasActiveAppearance    = ""

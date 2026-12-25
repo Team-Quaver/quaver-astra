@@ -21,6 +21,7 @@ import (
 
 	"github.com/egoist/mygo/internal/accelerator"
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/internal/surface"
 	"github.com/egoist/mygo/transfer"
 )
 
@@ -794,7 +795,9 @@ func (b WindowButtons) Empty() bool { return len(b.Start) == 0 && len(b.End) == 
 // layout (gtk-decoration-layout) decides, as it does for the buttons of a
 // hidden title bar (TitleBarStyle): none under a tiling Wayland compositor
 // that decorates windows itself, as Hyprland and Sway, which draw no
-// buttons, and none where the user emptied the layout, as
+// buttons (a stacking one that prefers server-side decorations, as xfwl4,
+// has them once a window has shown, from GTK 4.20), and none where the
+// user emptied the layout, as
 // users of tiling window managers on X11 do. OnUpdated tells when it
 // changes. It is safe from any goroutine; like the other calls that need
 // the running app, it panics on the main goroutine before App.Run.
@@ -928,7 +931,9 @@ func (g *GlobalShortcutModule) RegisterWith(acc string, opts GlobalShortcutOptio
 		g.onKeys[id] = opts.OnKeys
 	}
 	g.mu.Unlock()
-	if err := onMainValue(func() error { return backend().RegisterHotkey(id, acc, platform.HotkeyOptions{Name: opts.ID, Description: opts.Description}) }); err != nil {
+	if err := onMainValue(func() error {
+		return backend().RegisterHotkey(id, acc, platform.HotkeyOptions{Name: opts.ID, Description: opts.Description})
+	}); err != nil {
 		g.mu.Lock()
 		if g.byKey[key] == id {
 			delete(g.byKey, key)
@@ -1061,7 +1066,7 @@ type TrayOptions struct {
 	// rate whose unit changes ("60K", then "1.3M"). Otherwise only its
 	// digits share a width.
 	MonospacedTitle bool
-	ToolTip string
+	ToolTip         string
 	// Removable allows the user to remove the icon from the menu bar by
 	// dragging it out while holding ⌘ (macOS). Removal hides the icon
 	// without quitting the app (Visible becomes false and OnVisibleChange
@@ -1076,19 +1081,25 @@ type Tray struct {
 	native platform.Tray
 	// menu is the menu set last, which only the main thread reads and
 	// writes: calls of SetMenu reach it in the order they set menus.
-	menu         *Menu
-	onClick      listeners[func()]
-	onRight      listeners[func()]
-	onAppearance listeners[func()]
-	onFileDrag   listeners[func(bool)]
-	onFileDrop   listeners[func([]string)]
-	onVisible    listeners[func(bool)]
+	menu                 *Menu
+	id                   string
+	title                string
+	toolTip              string
+	removeFromAutomation func()
+	onClick              listeners[func()]
+	onRight              listeners[func()]
+	onMenuOpen           listeners[func()]
+	onAppearance         listeners[func()]
+	onFileDrag           listeners[func(bool)]
+	onFileDrop           listeners[func([]string)]
+	onVisible            listeners[func(bool)]
 }
 
 type trayHandler struct{ t *Tray }
 
 func (h trayHandler) Clicked()                    { fire(&h.t.onClick) }
 func (h trayHandler) RightClicked()               { fire(&h.t.onRight) }
+func (h trayHandler) MenuWillOpen()               { fire(&h.t.onMenuOpen) }
 func (h trayHandler) AppearanceChanged()          { fire(&h.t.onAppearance) }
 func (h trayHandler) FileDragOver(over bool)      { fire1(&h.t.onFileDrag, over) }
 func (h trayHandler) FilesDropped(paths []string) { fire1(&h.t.onFileDrop, paths) }
@@ -1102,7 +1113,7 @@ func NewTray(opts TrayOptions) (*Tray, error) {
 	} else if !App.IsReady() {
 		panic("mygo: NewTray called before the application is ready; create trays in App.WhenReady")
 	}
-	t := &Tray{menu: opts.Menu}
+	t := &Tray{id: opts.ID, title: opts.Title, toolTip: opts.ToolTip, menu: opts.Menu}
 	var err error
 	onMain(func() {
 		linkTrays()
@@ -1135,6 +1146,32 @@ func NewTray(opts TrayOptions) (*Tray, error) {
 		}
 		if opts.Menu != nil {
 			t.native.SetMenu(opts.Menu.snapshot())
+		}
+		if surface.TrayAutomate != nil {
+			tr := surface.TrayAutomation{
+				ID:      func() string { return t.id },
+				Title:   func() string { return t.title },
+				ToolTip: func() string { return t.toolTip },
+				Menu: func() *platform.Menu {
+					if t.menu == nil {
+						return nil
+					}
+					return t.menu.snapshot()
+				},
+				HasClick: func() bool { return t.onClick.len() > 0 },
+				Click: func() error {
+					if t.native == nil {
+						return errors.New("the tray is closed")
+					}
+					if t.onClick.len() == 0 {
+						return errors.New("the tray has no click handler")
+					}
+					fire(&t.onClick)
+					return nil
+				},
+				Invoke: func(id int) error { return t.invokeMenuItem(id) },
+			}
+			t.removeFromAutomation = surface.TrayAutomate(tr)
 		}
 	})
 	if err != nil {
@@ -1210,10 +1247,20 @@ func (t *Tray) OnFileDrop(fn func([]string)) func() { return t.onFileDrop.add(fn
 // digit, rather than ordinary spaces. Letters and punctuation keep their
 // own widths, so text that changes them changes the item's width, unless
 // the tray was made with TrayOptions.MonospacedTitle.
-func (t *Tray) SetTitle(title string) { t.do(func(n platform.Tray) { n.SetTitle(title) }) }
+func (t *Tray) SetTitle(title string) {
+	t.do(func(n platform.Tray) {
+		t.title = title
+		n.SetTitle(title)
+	})
+}
 
 // SetToolTip sets the hover text.
-func (t *Tray) SetToolTip(tip string) { t.do(func(n platform.Tray) { n.SetToolTip(tip) }) }
+func (t *Tray) SetToolTip(tip string) {
+	t.do(func(n platform.Tray) {
+		t.toolTip = tip
+		n.SetToolTip(tip)
+	})
+}
 
 // SetMenu sets the menu shown when the icon is clicked; nil removes it so
 // clicks reach OnClick.
@@ -1255,10 +1302,50 @@ func (t *Tray) Bounds() Rectangle {
 func (t *Tray) Destroy() {
 	onMain(func() {
 		if t.native != nil {
+			if t.removeFromAutomation != nil {
+				t.removeFromAutomation()
+				t.removeFromAutomation = nil
+			}
 			t.native.Destroy()
 			t.native = nil
 		}
 	})
+}
+
+func (t *Tray) invokeMenuItem(id int) error {
+	if t.native == nil {
+		return errors.New("the tray is closed")
+	}
+	m := t.menu.snapshot()
+	var item *platform.MenuItem
+	var find func(*platform.Menu)
+	find = func(menu *platform.Menu) {
+		if menu == nil || item != nil {
+			return
+		}
+		for _, it := range menu.Items {
+			if it.ID == id {
+				item = it
+				return
+			}
+			find(it.Submenu)
+		}
+	}
+	find(m)
+	if item == nil {
+		return fmt.Errorf("the tray has no menu item %d", id)
+	}
+	if !item.Enabled {
+		return errors.New("the tray menu item is disabled")
+	}
+	if item.Type == platform.MenuItemSeparator {
+		return errors.New("the tray menu item is a separator")
+	}
+	if item.Type == platform.MenuItemSubmenu || item.Submenu != nil {
+		return errors.New("the tray menu item is a submenu")
+	}
+	menuItemClicked(id, nil)
+	return nil
 }
 
 // OnClick is called when the icon is clicked and it has no menu. On Linux
@@ -1286,6 +1373,17 @@ func (t *Tray) activatable() {
 // OnRightClick is called when the icon is right-clicked, or Control-clicked
 // on macOS.
 func (t *Tray) OnRightClick(fn func()) (off func()) { return t.onRight.add(fn, false) }
+
+// OnMenuWillOpen is called on the main thread as the icon's menu opens,
+// for a menu that shows live state, as latencies or a sorted list, built
+// as it opens rather than pushed with SetMenu while it is closed: a SetMenu
+// or an item's Set method in fn changes the menu that opens. On macOS and
+// Windows the menu waits for fn; on Linux the panel asks as it opens the
+// menu (dbusmenu's AboutToShow) and shows the changes as they come. Give
+// the items of a menu made again the same MenuItem.ID: on Linux they keep
+// their places, so a menu that is open stays open. It is not called for an
+// icon with no menu (SetMenu(nil)).
+func (t *Tray) OnMenuWillOpen(fn func()) (off func()) { return t.onMenuOpen.add(fn, false) }
 
 // Dark reports whether the bar the icon shows on is dark: the macOS menu
 // bar, as AppKit tints its items (by the system's appearance, or the
@@ -1327,9 +1425,10 @@ func (t *Tray) OnVisibleChange(fn func(visible bool)) (off func()) {
 
 // NotificationOptions configures a desktop notification.
 type NotificationOptions struct {
-	// ID identifies the notification: App.OnNotificationClick receives
-	// it, also after the app has quit and been launched again, and showing
-	// a notification with the ID of one still shown replaces that one.
+	// ID identifies the notification: App.OnNotificationClick and
+	// App.OnNotificationAction receive it, also after the app has quit and
+	// been launched again, and showing a notification with the ID of one
+	// still shown replaces that one.
 	// Empty gives it an ID of its own.
 	ID       string
 	Title    string
@@ -1361,6 +1460,54 @@ type NotificationOptions struct {
 	// the communication fails, it shows the ordinary notification.
 	// Other platforms ignore Sender. NewNotification copies it and Avatar.
 	Sender *NotificationSender
+	// Actions are buttons on the notification, such as "Mark as read",
+	// in their order. The user's tap of one reaches the notification's
+	// OnAction and App.OnNotificationAction with the action's ID, removes
+	// the notification, and is no click: OnClick does not hear it. macOS
+	// shows them as the notification's buttons, through a category that
+	// MyGo registers for each set of actions before it adds the first
+	// notification with the set. Linux gives them to the desktop's
+	// notification service, which shows them as buttons where it can.
+	// iOS shows them as macOS does, with categories of the same names.
+	// Android adds them to the notification as its action buttons.
+	// Windows, whose notification-area balloons have no buttons, and
+	// browsers ignore them.
+	//
+	// NewNotification copies them, leaves out an action whose ID or Title
+	// is empty or whose ID an earlier one has, and keeps the first 3 of
+	// the rest, as phones show no more.
+	Actions []NotificationAction
+}
+
+// maxNotificationActions is the number of actions a notification keeps,
+// Android's limit.
+const maxNotificationActions = 3
+
+// NotificationAction is a button on a notification
+// (NotificationOptions.Actions).
+type NotificationAction struct {
+	// ID is what Notification.OnAction and App.OnNotificationAction
+	// receive when the user taps the action.
+	ID string
+	// Title is the button's label.
+	Title string
+	// Foreground marks an action that opens the app, as a click does.
+	// Without it the action is for the app to do in the background, such
+	// as marking a message read. macOS activates the app for it, and
+	// launches an app that is not running for any action. On Linux the
+	// app's listener presents its window, as for a click, with the
+	// activation token the notification service gave the tap, which the
+	// listener of a background action does not get. iOS and Android open
+	// the app for a Foreground action; for another one they start an app
+	// that is not running in the background, without showing it, and may
+	// end it soon after the listeners ran: work that takes longer holds
+	// Power.KeepRunning, from the listener, as Android lets an app start
+	// its foreground service right after the user tapped its notification.
+	Foreground bool
+	// Destructive marks an action that deletes or cannot be undone, for
+	// the systems that show such buttons apart: macOS and iOS show its
+	// title in red. Linux and Android ignore it.
+	Destructive bool
 }
 
 // NotificationLevel is how much a notification interrupts the user, as
@@ -1413,9 +1560,10 @@ type NotificationSender struct {
 
 // Notification is a desktop notification.
 type Notification struct {
-	id      string
-	opts    NotificationOptions
-	onClick listeners[func()]
+	id       string
+	opts     NotificationOptions
+	onClick  listeners[func()]
+	onAction listeners[func(string)]
 }
 
 var notifications struct {
@@ -1475,7 +1623,7 @@ func NotificationSendersSupported() bool {
 // which leaves WebView2 out, reports false.
 func WebViewAvailable() bool { return backend().WebViewAvailable() }
 
-var notificationImagesOnce sync.Once
+var notificationImagesOnce, notificationActionsOnce sync.Once
 
 // NewNotification creates a notification; call Show to display it.
 func NewNotification(opts NotificationOptions) *Notification {
@@ -1495,7 +1643,28 @@ func NewNotification(opts NotificationOptions) *Notification {
 		opts.Sender = &sender
 		enableNotificationSenders()
 	}
+	opts.Actions = notificationActions(opts.Actions)
+	if len(opts.Actions) > 0 {
+		notificationActionsOnce.Do(linkNotificationActions)
+	}
 	return &Notification{id: id, opts: opts}
+}
+
+// notificationActions returns a copy of actions without those whose ID or
+// Title is empty or whose ID an earlier one has, the first
+// maxNotificationActions of them.
+func notificationActions(actions []NotificationAction) []NotificationAction {
+	var out []NotificationAction
+	for _, a := range actions {
+		if len(out) == maxNotificationActions {
+			break
+		}
+		if a.ID == "" || a.Title == "" || slices.ContainsFunc(out, func(b NotificationAction) bool { return b.ID == a.ID }) {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
 }
 
 // ID returns the notification's ID: NotificationOptions.ID, or the one it
@@ -1557,6 +1726,9 @@ func (n *Notification) ShowContext(ctx context.Context) error {
 		}
 		if s := n.opts.Sender; s != nil {
 			note.Sender = &platform.NotificationSender{ID: s.ID, Name: s.Name, Avatar: s.Avatar}
+		}
+		for _, a := range n.opts.Actions {
+			note.Actions = append(note.Actions, platform.NotificationAction(a))
 		}
 		backend().ShowNotification(note, func(err error) {
 			complete(err, false)
@@ -1636,6 +1808,29 @@ func ClearNotifications() {
 
 // OnClick is called when the user clicks the notification.
 func (n *Notification) OnClick(fn func()) (off func()) { return n.onClick.add(fn, false) }
+
+// OnAction is called with the ID of the action
+// (NotificationOptions.Actions) the user taps on the notification, which
+// is gone then: the system removed it, or MyGo did.
+func (n *Notification) OnAction(fn func(action string)) (off func()) {
+	return n.onAction.add(fn, false)
+}
+
+// notificationAction reports the user's tap of an action: the
+// notification is gone, and a Notification showing its ID again is a new
+// one, which Close of this one must not remove.
+func notificationAction(id, action string) {
+	notifications.Lock()
+	n := notifications.byID[id]
+	delete(notifications.byID, id)
+	notifications.Unlock()
+	if n != nil {
+		fire1(&n.onAction, action)
+	}
+	for _, fn := range App.onNotificationAction.snapshot() {
+		fn(id, action)
+	}
+}
 
 func notificationClicked(id string) {
 	notifications.Lock()

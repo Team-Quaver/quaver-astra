@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -503,4 +504,66 @@ func TestTouchScrollInClickableInDraggable(t *testing.T) {
 	if off.Peek().Y != 0 || scroll.Y() >= yBefore {
 		t.Errorf("after pause+drag down: draggable %v, scroll %v (was %v)", off.Peek(), scroll.Y(), yBefore)
 	}
+}
+
+// What took a finger keeps it until it lifts: coming back to where it
+// went down, a little higher or lower, or going on across, it does not
+// lose the finger to what scrolls or drags around it.
+func TestTouchDragKeepsFinger(t *testing.T) {
+	t.Run("slider in a list", func(t *testing.T) {
+		value := NewSignal(0.0)
+		scroll := NewScrollState()
+		tt := NewTester(func() {
+			ScrollView().TrackScroll(scroll).Style(style.Width(200), style.Height(200)).Children(func() {
+				SliderBase(value, 0, 100).Style(style.Width(200), style.Height(80), style.NoShrink(true))
+				Box().Style(style.Height(1000), style.NoShrink(true))
+			})
+		}, 200, 200)
+		tt.FingerDown(Point{100, 60})
+		tt.FingerMove(Point{150, 60})
+		tt.FingerMove(Point{100, 40})
+		tt.FingerMove(Point{50, 40})
+		tt.FingerUp(Point{50, 40})
+		if value.Peek() != 25 || scroll.Y() != 0 {
+			t.Errorf("slider %v, scroll %v, want 25, 0", value.Peek(), scroll.Y())
+		}
+	})
+
+	t.Run("row in a list, from a button in it", func(t *testing.T) {
+		scroll := NewScrollState()
+		var kinds []PointerEventKind
+		tt := NewTester(func() {
+			ScrollView().TrackScroll(scroll).Style(style.Width(200), style.Height(200)).Children(func() {
+				Box().Style(style.Height(80), style.NoShrink(true)).DragAxis(style.Horizontal).
+					OnPointer(func(ev PointerEvent) { kinds = append(kinds, ev.Kind) }).Children(func() {
+					Box().Style(style.Width(style.Fill), style.Height(style.Fill)).OnClick(func() {})
+				})
+				Box().Style(style.Height(1000), style.NoShrink(true))
+			})
+		}, 200, 200)
+		tt.FingerDown(Point{100, 60})
+		tt.FingerMove(Point{150, 60})
+		tt.FingerMove(Point{100, 40})
+		tt.FingerUp(Point{100, 40})
+		if want := []PointerEventKind{PointerPress, PointerMove, PointerMove, PointerRelease}; !slices.Equal(kinds, want) || scroll.Y() != 0 {
+			t.Errorf("heard %v, want %v; scroll %v", kinds, want, scroll.Y())
+		}
+	})
+
+	t.Run("slider in a draggable sheet", func(t *testing.T) {
+		value := NewSignal(0.0)
+		off := NewSignal(Point{})
+		tt := NewTester(func() {
+			Box().Style(style.Width(200), style.Height(200)).Draggable(off, DraggableOptions{Axis: style.Vertical}).Children(func() {
+				SliderBase(value, 0, 100).Style(style.Width(200), style.Height(80))
+			})
+		}, 200, 200)
+		tt.FingerDown(Point{100, 40})
+		tt.FingerMove(Point{120, 40})
+		tt.FingerMove(Point{150, 120})
+		tt.FingerUp(Point{150, 120})
+		if value.Peek() != 75 || off.Peek().Y != 0 {
+			t.Errorf("slider %v, sheet %v, want 75, 0", value.Peek(), off.Peek().Y)
+		}
+	})
 }

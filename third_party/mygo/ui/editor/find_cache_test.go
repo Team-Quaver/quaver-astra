@@ -2,6 +2,7 @@ package editor
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -26,6 +27,22 @@ func BenchmarkEditorFindLogQuery(b *testing.B) {
 			}
 			b.ReportMetric(float64(len(log))/1e6, "MB-input")
 		})
+	}
+}
+
+func TestFindMovesMatchesThroughBatch(t *testing.T) {
+	f := finder{query: "id", matches: []diffRange{
+		{0, 2}, {4, 6}, {8, 10}, {12, 14}, {16, 18}, {20, 22},
+	}}
+	// An insertion touches the second match's end. A replacement
+	// starts at the fourth and spans the fifth. All three need a rescan.
+	f.moved([]change{
+		{oldStart: 6, oldEnd: 6, newStart: 6, newEnd: 9},
+		{oldStart: 12, oldEnd: 19, newStart: 15, newEnd: 16},
+	})
+	want := []diffRange{{0, 2}, {11, 13}, {17, 19}}
+	if !slices.Equal(f.matches, want) {
+		t.Fatalf("surviving matches = %v, want %v", f.matches, want)
 	}
 }
 

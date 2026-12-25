@@ -77,17 +77,28 @@ type Inline struct {
 
 // Inlines returns the inlines of block i, a paragraph, a heading or a
 // table cell, parsing them the first time.
+//
+// The inlines of a block parsed healed (Block.Healed), the end of a
+// streaming document, share one buffer that the next healed parse
+// reuses: they are valid until the document next changes, so copy them
+// to keep them longer.
 func (d *Document) Inlines(i int) []Inline {
-	b := &d.blocks[i]
-	if b.inlOK {
+	if b := &d.blocks[i]; b.inlOK {
 		return b.inl
 	}
+	return d.inlinesSlow(i)
+}
+
+// inlinesSlow is Inlines for a block not parsed yet, kept apart so
+// Inlines inlines.
+func (d *Document) inlinesSlow(i int) []Inline {
+	b := &d.blocks[i]
+	b.inlOK = true
 	switch b.Kind {
 	case Paragraph, Heading, TableCell:
 	default:
 		return nil
 	}
-	b.inlOK = true
 	if len(d.oldInl) != 0 && b.segB > b.segA && i != d.tail {
 		text, _ := d.contentOf(i)
 		at := int(d.segs[b.segA].start)
@@ -1362,7 +1373,15 @@ func (ip *inlineParser) flatten(d *Document, block, base, healFrom int, heal boo
 	}
 	m := d.sourceMap(block)
 	maxNodes := len(ip.nodes) - 1
-	if heal || maxNodes > inlSlabMax {
+	if heal {
+		clear(d.healedInl)
+		d.healedInl = ip.flattenInto(d, &m, base, healFrom, 0, d.healedInl[:0])
+		if len(d.healedInl) == 0 {
+			return nil
+		}
+		return d.healedInl[:len(d.healedInl):len(d.healedInl)]
+	}
+	if maxNodes > inlSlabMax {
 		out := make([]Inline, 0, maxNodes)
 		return ip.flattenInto(d, &m, base, healFrom, 0, out)
 	}

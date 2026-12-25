@@ -35,7 +35,7 @@ ui.Tree(roots,
 
 ## TreeRow
 
-`ui.TreeRow` embeds `ui.ListRow` (`Index()`, `Selected()`, `Element()`) and
+`ui.TreeRow` embeds `ui.ListRow` (`Index()`, `Selected()`, `Focused()`, `Element()`) and
 adds:
 
 - `r.Depth()` — nesting depth, `0` for root items;
@@ -57,8 +57,14 @@ adds:
 - `RowLabel(fn)` names items for type-ahead selection and assistive technology.
 - `RowHeight(h)` sets a fixed row height in DIPs, skipping per-row
   measurement.
+- `MoveAnimation(a)` makes the rows below an item glide as it opens and
+  closes; `RowStyle(s)` styles the rows over the tree's own look (with
+  `Prefix`, set in either order), with `s.Enter` and `s.Exit` in it for
+  the rows that come and go. `EstimatedRowHeight(h)` and `Overscan(n)` are a
+  [list](list.md)'s. All of these return the tree, so a chain goes on.
 - Because `*ui.TreeElement[T, K]` embeds `*ui.ListElement`, `ScrollTo`,
-  `ScrollBy`, and `Visible` work directly on it.
+  `ScrollBy`, and `Visible` work directly on it; other list methods do
+  too, but return the list, so call them last in a chain.
 
 ## Keyboard
 

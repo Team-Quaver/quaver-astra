@@ -176,12 +176,12 @@ func (c *compiler) marker(id string, sh *shape) *markerDef {
 
 	m := &markerDef{
 		w: c.length(el, "markerWidth", c.vw, 3), h: c.length(el, "markerHeight", c.vh, 3),
-		userUnits: strings.TrimSpace(el.attrs["markerUnits"]) == "userSpaceOnUse",
+		userUnits: strings.TrimSpace(el.attr("markerUnits")) == "userSpaceOnUse",
 	}
 	if m.w <= 0 || m.h <= 0 {
 		return nil
 	}
-	switch o := strings.TrimSpace(el.attrs["orient"]); o {
+	switch o := strings.TrimSpace(el.attr("orient")); o {
 	case "auto":
 		m.auto = true
 	case "auto-start-reverse":
@@ -190,8 +190,8 @@ func (c *compiler) marker(id string, sh *shape) *markerDef {
 		m.angle = parseAngle(o)
 	}
 	inner := &node{m: identity}
-	if vb, ok := parseViewBox(el.attrs["viewBox"]); ok {
-		inner.m = viewBoxTransform(vb, parseAspect(el.attrs["preserveAspectRatio"]), m.w, m.h)
+	if vb, ok := parseViewBox(el.attr("viewBox")); ok {
+		inner.m = viewBoxTransform(vb, parseAspect(el.attr("preserveAspectRatio")), m.w, m.h)
 		c.vw, c.vh = vb.w, vb.h
 	} else {
 		c.vw, c.vh = m.w, m.h

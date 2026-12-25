@@ -146,6 +146,49 @@ func TestReviewFindScopeMoves(t *testing.T) {
 	}
 }
 
+// The scope filter keeps matches inside one selection, without changing
+// which non-overlapping matches the search finds.
+func TestReviewFindScopeBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name, text, query string
+		want              []diffRange
+	}{
+		{"adjacent", "[a][b]--[ab]", "ab", []diffRange{{4, 6}}},
+		{"overlapping candidate", "a[aa]--[zz]", "aa", nil},
+		{"sparse", strings.Repeat("[abc] ", 32) + "[needle] needle", "needle", []diffRange{{128, 134}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ct := newEditorTest(t, "", tc.text)
+			ct.run(FindInSelection)
+			ct.st.SetFindQuery(FindQuery{Text: tc.query, CaseSensitive: true})
+			ct.st.FindMatches()
+			if got := ct.st.ed.find.matches; !slices.Equal(got, tc.want) {
+				t.Fatalf("matches = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A scope that collapsed during an edit is still a restriction, not a
+// request to search the entire buffer.
+func TestReviewFindScopeCollapsed(t *testing.T) {
+	ct := newEditorTest(t, "", "[a]-[a]")
+	ct.run(FindInSelection)
+	ct.st.SetFindQuery(FindQuery{Text: "a", CaseSensitive: true})
+	if n, _ := ct.st.FindMatches(); n != 2 {
+		t.Fatalf("initial matches = %d, want 2", n)
+	}
+	ct.st.Buffer.Edit(Edit{Start: 0, End: 3, Text: "a"})
+	ct.st.SetFindQuery(FindQuery{Text: "a", CaseSensitive: true})
+	if n, _ := ct.st.FindMatches(); n != 0 {
+		t.Fatalf("matches after collapsing selections = %d, want 0", n)
+	}
+	scope := ct.st.ed.find.scope
+	if len(scope) != 2 || !scope[0].empty() || !scope[1].empty() {
+		t.Fatalf("scope = %v, want two collapsed selections", scope)
+	}
+}
+
 // An editor scrolled down stays on the lines it shows as another editor
 // of the buffer adds lines above them.
 func TestReviewScrollAnchorMoves(t *testing.T) {
@@ -216,6 +259,22 @@ func TestReviewFarBehindEditor(t *testing.T) {
 	tt.Frame()
 	if got := b.SelectedText(); got != "second" {
 		t.Fatalf("b selects %q, want second", got)
+	}
+}
+
+func TestSingleLineSelection(t *testing.T) {
+	for _, cmd := range []Command{SortLines, SortLinesCaseInsensitive, ReverseLines, UniqueLines} {
+		t.Run(cmd.String(), func(t *testing.T) {
+			for _, text := range []string{"c\n[b\n]a\nc", "c\nb[b]b\na\nc", "c\n|b|\na\nc"} {
+				t.Run(text, func(t *testing.T) {
+					ct := newEditorTest(t, "", text)
+					if ct.st.Run(cmd) {
+						t.Errorf("%s changed %q", cmd, text)
+					}
+					ct.want(text)
+				})
+			}
+		})
 	}
 }
 
@@ -1048,5 +1107,43 @@ func TestMultiLineSelectionCoversLineEndHint(t *testing.T) {
 				t.Errorf("covers %v from the line's start, want %v: %+v", covered, want, rects)
 			}
 		})
+	}
+}
+
+// Ranges that meet a row's boundary still contribute its selection and
+// newline, while the caret belongs to the row containing its head.
+func TestReviewSelectionWindow(t *testing.T) {
+	sels := mergeSels([]sel{
+		{anchor: 25, head: 20, id: 1},
+		{anchor: 10, head: 15, id: 2},
+		{anchor: 5, head: 10, id: 3},
+		{anchor: 30, head: 30, id: 4},
+	})
+	for _, window := range []struct {
+		a, z          int
+		ranges, heads []int
+	}{
+		{0, 4, nil, nil},
+		{5, 10, []int{3, 2}, []int{3}},
+		{10, 15, []int{3, 2}, []int{3, 2}},
+		{15, 20, []int{2, 1}, []int{2, 1}},
+		{21, 25, []int{1}, nil},
+		{26, 29, nil, nil},
+		{30, 30, []int{4}, []int{4}},
+		{31, 40, nil, nil},
+	} {
+		ids := func(sels []sel) []int {
+			var out []int
+			for _, s := range sels {
+				out = append(out, s.id)
+			}
+			return out
+		}
+		if got := ids(selectionsIn(sels, window.a, window.z)); !slices.Equal(got, window.ranges) {
+			t.Errorf("ranges in [%d, %d] = %v, want %v", window.a, window.z, got, window.ranges)
+		}
+		if got := ids(selectionHeadsIn(sels, window.a, window.z)); !slices.Equal(got, window.heads) {
+			t.Errorf("heads in [%d, %d] = %v, want %v", window.a, window.z, got, window.heads)
+		}
 	}
 }

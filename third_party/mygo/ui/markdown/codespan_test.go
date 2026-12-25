@@ -91,26 +91,33 @@ func isRed(img *image.RGBA, x, y int) bool {
 // room.
 func TestTableCellWithCodeStaysOnOneLine(t *testing.T) {
 	const table = "| N | Iterative (`fibIter`) | Notes |\n|---|---|---|\n| 10 | 55 | The same in both |\n"
+	check := func(name string, o *Options) {
+		t.Helper()
+		tt := ui.NewTester(func() { View(table, o) }, 900, 300)
+		tt.Frame()
+		head, ok1 := tt.Find("Iterative (fibIter)")
+		body, ok2 := tt.Find("55")
+		if !ok1 || !ok2 {
+			t.Fatalf("%s: a cell was not found among %q", name, tt.Texts())
+		}
+		// A code span larger than the body's text (InlineCodeSize > 1) can
+		// grow its single line past the body's line height when the monospace
+		// font's natural height exceeds LineHeight; compare against the cell's
+		// own single-line height plus the row's padding.
+		ref := ui.NewTester(func() { View("**Iterative (`fibIter`)**\n\n55\n", o) }, 900, 300)
+		ref.Frame()
+		single, _ := ref.Find("Iterative (fibIter)")
+		plain, _ := ref.Find("55")
+		want := body.H + max(0, single.H-plain.H)
+		if head.H > want+1 {
+			t.Errorf("%s: the header cell is %.1f DIPs tall, want at most %.1f (body %.1f, single line %.1f): the cell with code wrapped",
+				name, head.H, want, body.H, single.H)
+		}
+	}
 	// A code font wider than the text's.
-	o := &Options{Theme: &Theme{CodeFont: "monospace", InlineCodeSize: 1.2}}
-	tt := ui.NewTester(func() { View(table, o) }, 900, 300)
-	tt.Frame()
-	head, ok1 := tt.Find("Iterative (fibIter)")
-	body, ok2 := tt.Find("55")
-	if !ok1 || !ok2 {
-		t.Fatalf("a cell was not found among %q", tt.Texts())
-	}
-	if head.H > body.H+1 {
-		t.Errorf("the header cell is %.1f DIPs tall and the one under it %.1f: the cell with code wrapped", head.H, body.H)
-	}
+	check("wide code font", &Options{Theme: &Theme{CodeFont: "monospace", InlineCodeSize: 1.2}})
 	// And with the stock theme, as reported.
-	tt = ui.NewTester(func() { View(table, nil) }, 900, 300)
-	tt.Frame()
-	head, _ = tt.Find("Iterative (fibIter)")
-	body, _ = tt.Find("55")
-	if head.H > body.H+1 {
-		t.Errorf("stock theme: the header cell is %.1f DIPs tall and the one under it %.1f", head.H, body.H)
-	}
+	check("stock theme", nil)
 }
 
 // A table makes a column as wide as the objects its cells draw, as math.
@@ -164,6 +171,17 @@ func TestCodeSpanMargin(t *testing.T) {
 	check("Call (`f`), then", "f", [2]float32{hug, hug})
 	check("请看`a`", "a", [2]float32{hug + gap, 0})
 	check("`a`就好", "a", [2]float32{0, hug + gap})
+	// Full-width punctuation draws its ink in one half of its cell, the
+	// other blank: the margin on the side its ink faces the code (#4086).
+	check("白底`Download for Windows`、深灰底`Read documentation`。", "Download for Windows", [2]float32{hug + gap, hug + gap})
+	check("白底`Download for Windows`、深灰底`Read documentation`。", "Read documentation", [2]float32{hug + gap, hug + gap})
+	check("甲、`b`。", "b", [2]float32{hug, hug + gap})
+	check("见（`a`）与「`b`」", "a", [2]float32{hug + gap, hug + gap})
+	check("见「`b`」", "b", [2]float32{hug + gap, hug + gap})
+	check("如下：`a`，", "a", [2]float32{hug, hug + gap})
+	check("`a`（注）", "a", [2]float32{0, hug})
+	check("等待`a`〜", "a", [2]float32{hug + gap, hug + gap})
+	check("イ・`a`・ロ", "a", [2]float32{hug, hug})
 	// Code split into spans, by HTML within it: one ground, with margins
 	// at its ends alone.
 	split := margins("看<code>ab<b>cd</b></code>吧", th)

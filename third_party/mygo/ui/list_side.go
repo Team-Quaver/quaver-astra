@@ -304,7 +304,7 @@ func (l *ListElement[T, K]) KeepFocus() *ListElement[T, K] {
 // SelectionTextColor says otherwise. Set it before the list shows.
 func (l *ListElement[T, K]) SelectionColor(c style.Color) *ListElement[T, K] {
 	l.selBg = c
-	l.setRowStyle(l.rowStyle)
+	l.setRowStyle()
 	return l
 }
 
@@ -314,7 +314,7 @@ func (l *ListElement[T, K]) SelectionColor(c style.Color) *ListElement[T, K] {
 // Set it before the list shows.
 func (l *ListElement[T, K]) SelectionTextColor(c style.Color) *ListElement[T, K] {
 	l.selText = c
-	l.setRowStyle(l.rowStyle)
+	l.setRowStyle()
 	return l
 }
 

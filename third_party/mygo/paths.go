@@ -120,6 +120,10 @@ func defaultPath(name PathName) (path string, create bool, err error) {
 		exe, err := os.Executable()
 		return exe, false, err
 	case PathDesktop, PathDocuments, PathDownloads, PathMusic, PathPictures, PathVideos:
+		// Where the user moved it on Windows, as the shell knows it.
+		if p := knownFolder(name); p != "" {
+			return p, false, nil
+		}
 		path, err := userDir(name)
 		return path, false, err
 	}

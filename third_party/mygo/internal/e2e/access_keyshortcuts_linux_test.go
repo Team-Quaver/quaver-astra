@@ -20,8 +20,8 @@ func TestAccessKeyShortcuts(t *testing.T) {
 	var frames atomic.Int32
 	view := func() {
 		ui.Row().Role(ui.RoleToolbar).Label("Tools").Style(style.Padding(20), style.Gap(10)).Draw(countFrames(&frames)).Children(func() {
-			ui.Button("Search").Access(keyShortcuts(ui.Ctrl, ui.KeyK))
-			ui.Button("Redo").Access(keyShortcuts(ui.Ctrl|ui.Shift, ui.KeyZ, ui.Ctrl, ui.KeyY))
+			ui.Button("Search").KeyShortcuts(ui.Ctrl, ui.KeyK)
+			ui.Button("Redo").KeyShortcuts(ui.Ctrl|ui.Shift, ui.KeyZ).KeyShortcuts(ui.Ctrl, ui.KeyY)
 			ui.Button("Share")
 		})
 	}

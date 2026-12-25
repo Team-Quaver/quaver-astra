@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -376,6 +377,38 @@ func TestWatcher(t *testing.T) {
 	expect(true, "removed resources")
 }
 
+// TestWatcherSet saves files before the watcher looks at them again: some
+// watched already, as a build that found a new import ends, and those of the
+// new package, while it was built and once the build handed over what to
+// watch.
+func TestWatcherSet(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	lib := filepath.Join(dir, "lib")
+	writeFiles(t, dir, map[string]string{"main.go": "package main", "old.go": "package main",
+		"lib/lib.go": "package lib", "lib/during.go": "package lib", "lib/before.go": "package lib"})
+	start := time.Now()
+	for name, at := range map[string]time.Time{"before.go": start.Add(-time.Second), "lib.go": start.Add(-time.Second), "during.go": start.Add(time.Second)} {
+		if err := os.Chtimes(filepath.Join(lib, name), at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := &watcher{}
+	w.set(&buildInputs{sourceDirs: []string{dir}})
+	writeFiles(t, dir, map[string]string{"main.go": "package main // edited", "new.go": "package main"})
+	if err := os.Remove(filepath.Join(dir, "old.go")); err != nil {
+		t.Fatal(err)
+	}
+	w.set(&buildInputs{sourceDirs: []string{dir, lib}, built: start})
+	writeFiles(t, lib, map[string]string{"lib.go": "package lib // edited"})
+	got := wait.For(t, "the edits reported", w.watch(t.Context(), time.Millisecond))
+	want := []string{filepath.Join(lib, "during.go"), filepath.Join(lib, "lib.go"),
+		filepath.Join(dir, "main.go"), filepath.Join(dir, "new.go"), filepath.Join(dir, "old.go")}
+	if !slices.Equal(got, want) {
+		t.Errorf("reported %v, want %v", got, want)
+	}
+}
+
 // TestReadDir lists a directory as os.ReadDir does, and lets others
 // delete it meanwhile, which a directory os.Open opened on Windows does
 // not.
@@ -401,6 +434,38 @@ func TestReadDir(t *testing.T) {
 	}
 	if _, err := readDir(dir); !os.IsNotExist(err) {
 		t.Errorf("readDir of a deleted directory: %v", err)
+	}
+}
+
+// TestListBuildInputsMissing writes what an app names but lacks, a package
+// it imports and files it embeds, which are inputs before they exist.
+func TestListBuildInputsMissing(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"go.mod": "module example.com/app\n\ngo 1.27\n", "main.go": `package main
+
+import (
+	"embed"
+
+	"example.com/app/internal/lib"
+	"example.com/apple"
+)
+
+//go:embed words.txt all:assets img/*.png
+var files embed.FS
+
+func main() { lib.Do(files); apple.Do() }
+`})
+	in, err := listBuildInputs(&Config{root: dir, Main: "."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"internal/lib/lib.go", "words.txt", "assets/icons/a.svg", "img/a.png"} {
+		before := snapshot(in)
+		writeFiles(t, dir, map[string]string{name: "x"})
+		if maps.Equal(before, snapshot(in)) {
+			t.Errorf("writing %s changes no input", name)
+		}
 	}
 }
 

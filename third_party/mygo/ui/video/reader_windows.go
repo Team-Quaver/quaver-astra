@@ -49,9 +49,16 @@ var (
 	mfMTMinimumDisplayAperture                  = guid{0xd7388766, 0x18fe, 0x48c6, [8]byte{0xa1, 0x77, 0xee, 0x89, 0x48, 0x67, 0xc8, 0xc4}}
 	mfMTYUVMatrix                               = guid{0x3e23d450, 0x2c75, 0x4d25, [8]byte{0xa0, 0x0e, 0xb9, 0x16, 0x70, 0xd1, 0x23, 0x27}}
 	mfMTVideoNominalRange                       = guid{0xc21b8ee5, 0xb956, 0x4071, [8]byte{0x8d, 0xaf, 0x32, 0x5e, 0xdf, 0x5c, 0xab, 0x11}}
+	mfMTMPEG2Profile                            = guid{0xad76a80b, 0x2d5c, 0x4e0b, [8]byte{0xb3, 0x75, 0x64, 0xe5, 0x20, 0x13, 0x70, 0x36}}
+	mfMTMPEGSequenceHeader                      = guid{0x3c036de7, 0x3ad0, 0x4c9e, [8]byte{0x92, 0x16, 0xee, 0x6d, 0x6a, 0xc2, 0x1c, 0xb3}}
 	mfPDDuration                                = guid{0x6c990d33, 0xbb8e, 0x477a, [8]byte{0x85, 0x98, 0x0d, 0x5d, 0x96, 0xfc, 0xd8, 0x8a}}
 	mfMediaTypeVideo                            = guid{0x73646976, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
 	mfVideoFormatNV12                           = guid{0x3231564e, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
+	mfVideoFormatH264                           = guid{0x34363248, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
+	mfVideoFormatH264ES                         = guid{0x3f40f4f0, 0x5622, 0x4ff8, [8]byte{0xb6, 0xd8, 0xa1, 0x7a, 0x58, 0x4b, 0xee, 0x5e}}
+	mfVideoFormatAVC1                           = guid{0x31435641, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
+	mfVideoFormatAVC1Lower                      = guid{0x31637661, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
+	mfVideoFormatAVC3Lower                      = guid{0x33637661, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
 	iidIMF2DBuffer                              = guid{0x7dc9d5f9, 0x9ed9, 0x44ec, [8]byte{0x9b, 0xbf, 0x06, 0x00, 0xbb, 0x58, 0x9f, 0xbb}}
 	iidIMF2DBuffer2                             = guid{0x33ae5ea6, 0x4316, 0x436f, [8]byte{0x8d, 0xdd, 0xd7, 0x3d, 0x22, 0xf8, 0x29, 0xec}}
 	guidNull                                    = guid{}
@@ -59,11 +66,13 @@ var (
 
 // The methods of the interfaces, by their places in the vtables.
 const (
-	attrGetUINT32 = 7
-	attrGetUINT64 = 8
-	attrGetBlob   = 15
-	attrSetUINT64 = 22
-	attrSetGUID   = 24
+	attrGetUINT32   = 7
+	attrGetUINT64   = 8
+	attrGetGUID     = 10
+	attrGetBlobSize = 14
+	attrGetBlob     = 15
+	attrSetUINT64   = 22
+	attrSetGUID     = 24
 
 	readerSetStreamSelection        = 4
 	readerGetNativeMediaType        = 5
@@ -90,7 +99,11 @@ const (
 
 	mfReaderError                   = 0x1  // MF_SOURCE_READERF_ERROR
 	mfReaderEndOfStream             = 0x2  // MF_SOURCE_READERF_ENDOFSTREAM
-	mfReaderCurrentMediaTypeChanged = 0x10 // MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED
+	mfReaderCurrentMediaTypeChanged = 0x20 // MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED
+
+	// maxEmptyReads bounds consecutive ReadSample calls that return S_OK
+	// with neither a sample nor ENDOFSTREAM, guarding against broken MFTs.
+	maxEmptyReads = 256
 
 	vtI8  = 20
 	vtUI8 = 21
@@ -376,6 +389,11 @@ func newFrameReader(path string, o ReaderOptions) (frameReader, error) {
 		r.close()
 		return nil, errors.New("video: no video track in " + path)
 	}
+	if err := checkUnsupportedVideoType(native, path); err != nil {
+		free(&native)
+		r.close()
+		return nil, err
+	}
 	var size, rate uint64
 	call(native, attrGetUINT64, uintptr(unsafe.Pointer(&mfMTFrameSize)), uintptr(unsafe.Pointer(&size)))
 	r.inf.w, r.inf.h = int(size>>32), int(uint32(size))
@@ -557,6 +575,7 @@ func (r *mfReader) frame(t time.Duration, dw, dh int) (*ui.YUVImage, time.Durati
 		}
 	}
 	moved := false
+	emptyReads := 0
 	for {
 		if r.next == 0 && !r.ended {
 			var stream, flags uint32
@@ -573,7 +592,13 @@ func (r *mfReader) frame(t time.Duration, dw, dh int) (*ui.YUVImage, time.Durati
 			if flags&mfReaderEndOfStream != 0 && r.next == 0 {
 				r.ended = true
 			} else if r.next == 0 {
+				emptyReads++
+				if emptyReads > maxEmptyReads {
+					return nil, 0, errors.New("video: the decoder produced no pictures")
+				}
 				continue // a gap, or a change of type
+			} else {
+				emptyReads = 0
 			}
 			r.nextPTS = time.Duration(ts)*100 - r.origin
 		}
@@ -800,6 +825,39 @@ func (r *mfReader) currentType() uintptr {
 func (r *mfReader) drop() {
 	free(&r.cur)
 	free(&r.next)
+}
+
+func isH264Subtype(sub guid) bool {
+	return sub == mfVideoFormatH264 || sub == mfVideoFormatH264ES ||
+		sub == mfVideoFormatAVC1 || sub == mfVideoFormatAVC1Lower || sub == mfVideoFormatAVC3Lower
+}
+
+// checkUnsupportedVideoType rejects H.264 profiles (10-bit, 4:2:2, 4:4:4) that
+// Windows Media Foundation's built-in H.264 decoder does not support and can
+// stall indefinitely on during ReadSample.
+func checkUnsupportedVideoType(native uintptr, path string) error {
+	var sub guid
+	if hr := call(native, attrGetGUID, uintptr(unsafe.Pointer(&mfMTSubtype)), uintptr(unsafe.Pointer(&sub))); failed(hr) || !isH264Subtype(sub) {
+		return nil
+	}
+	var prof uint32
+	if hr := call(native, attrGetUINT32, uintptr(unsafe.Pointer(&mfMTMPEG2Profile)), uintptr(unsafe.Pointer(&prof))); !failed(hr) && prof != 0 {
+		return errUnsupportedWindowsH264(prof)
+	}
+	var n uint32
+	if hr := call(native, attrGetBlobSize, uintptr(unsafe.Pointer(&mfMTMPEGSequenceHeader)), uintptr(unsafe.Pointer(&n))); !failed(hr) && n > 0 && n <= 64<<10 {
+		hdr := make([]byte, n)
+		var got uint32
+		if hr := call(native, attrGetBlob, uintptr(unsafe.Pointer(&mfMTMPEGSequenceHeader)), uintptr(unsafe.Pointer(&hdr[0])), uintptr(len(hdr)), uintptr(unsafe.Pointer(&got))); !failed(hr) && got > 0 {
+			if p, ok := h264SequenceHeaderProfile(hdr[:min(int(got), len(hdr))]); ok {
+				return errUnsupportedWindowsH264(uint32(p))
+			}
+		}
+	}
+	if p, ok := mp4H264Profile(path); ok {
+		return errUnsupportedWindowsH264(uint32(p))
+	}
+	return nil
 }
 
 func (r *mfReader) close() error {

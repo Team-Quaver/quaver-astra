@@ -16,6 +16,8 @@
  * @module
  */
 
+import { pageRuntime } from "./page";
+
 /** A part of a parsed message. */
 export type MessagePart =
   | string
@@ -641,12 +643,11 @@ export interface Catalog<M> {
 }
 
 /**
- * Returns the language the page shows: the app's, which the MyGo runtime
- * holds (`window.mygo.locale`, set before the page's scripts run), else
+ * Returns the app's language from the MyGo runtime, falling back to
  * the browser's first preferred language.
  */
 export function currentLocale(): string {
-  const rt = (globalThis as { mygo?: { locale?: unknown } }).mygo;
+  const rt: { locale?: unknown } | undefined = pageRuntime();
   const locale = typeof rt?.locale === "function" ? (rt.locale as () => unknown)() : rt?.locale;
   if (typeof locale === "string" && locale !== "") return locale;
   if (typeof navigator !== "undefined") return navigator.languages?.[0] ?? navigator.language ?? "";

@@ -184,6 +184,7 @@ type snippetSession struct {
 }
 
 func (ed *editor) insertSnippet(s *Snippet, edits []Edit) bool {
+	defer ed.naming("snippet")()
 	if ed.o.readOnly {
 		return false
 	}

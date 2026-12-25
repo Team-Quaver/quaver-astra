@@ -422,6 +422,255 @@ func TestInteractiveGlassAnimates(t *testing.T) {
 	}
 }
 
+// Only finger and pen presses light an interactive glass; a mouse press
+// grows it without a light, and each press lights its own point.
+func TestInteractiveGlassLightsOnlyTouchAndPen(t *testing.T) {
+	tt := ui.NewTester(func() {
+		ui.Box().Style(filled(style.RGB(0, 0, 0))).Children(func() {
+			ui.Box().Style(at(20, 50, 360, 100, 20)).Material(Glass{Interactive: true}).Children(func() {
+				ui.ButtonBase().Label("inside").Style(style.Width(style.Fill), style.Height(style.Fill)).OnClick(func() {})
+			})
+		})
+	}, 400, 200)
+	tt.SetScale(2)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Frame()
+	left := func() int { return pixelAt(tt.Image(), 100, 200)[0] }
+	right := func() int { return pixelAt(tt.Image(), 660, 200)[0] }
+	even := func(what string) {
+		if d := left() - right(); d < -3 || d > 3 {
+			t.Fatalf("%s: sides differ by %d, not even", what, d)
+		}
+	}
+	even("at rest")
+
+	// A mouse grows the glass as AppKit's does, without the touch light.
+	tt.Press(ui.Point{X: 50, Y: 100}, 0)
+	tt.Frame()
+	even("mouse press")
+	tt.Release(ui.Point{X: 50, Y: 100})
+	tt.Frame()
+
+	// A pen lights the finger-side light at the press point.
+	tt.UsePointer(ui.PointerPen, 0.8)
+	tt.Press(ui.Point{X: 50, Y: 100}, 0)
+	tt.Frame()
+	if lit := left() - right(); lit <= 5 {
+		t.Errorf("pen press on the left lights it by %d, not more than the right side", lit)
+	}
+	tt.Release(ui.Point{X: 50, Y: 100})
+	tt.Frame()
+	tt.UsePointer(ui.PointerMouse, 0)
+
+	// A finger on a child lights the glass under the press, and a later
+	// press on the other side moves the light there rather than reusing
+	// the first press's point.
+	tt.FingerDown(ui.Point{X: 50, Y: 100})
+	if lit := left() - right(); lit <= 5 {
+		t.Errorf("finger press on the left lights it by %d, not more than the right side", lit)
+	}
+	tt.FingerUp(ui.Point{X: 50, Y: 100})
+	even("finger released")
+	tt.FingerDown(ui.Point{X: 330, Y: 100})
+	if lit := right() - left(); lit <= 5 {
+		t.Errorf("finger press on the right lights it by %d, not more than the left side", lit)
+	}
+	tt.FingerUp(ui.Point{X: 330, Y: 100})
+}
+
+// A finger press lights the glass quickly, then fades on release and asks
+// for no frames once it has settled.
+func TestInteractiveGlassTouchGlowAnimates(t *testing.T) {
+	tt := ui.NewTester(func() {
+		ui.Box().Style(filled(style.RGB(0, 0, 0))).Children(func() {
+			ui.Box().Style(at(50, 50, 200, 54, 20)).Material(Glass{Interactive: true}).OnClick(func() {})
+		})
+	}, 300, 160)
+	tt.SetScale(2)
+	tt.Frame()
+	atPress := func() int { return pixelAt(tt.Image(), 160, 154)[0] }
+	far := func() int { return pixelAt(tt.Image(), 360, 154)[0] }
+	before := atPress() - far()
+	tt.FingerDown(ui.Point{X: 80, Y: 77})
+	tt.Advance(45 * time.Millisecond)
+	rising := atPress() - far()
+	tt.Advance(100 * time.Millisecond)
+	held := atPress() - far()
+	if !(before < rising && rising < held && held > 5) {
+		t.Errorf("the press light goes %d, %d, %d while held; want a quick rise above 5", before, rising, held)
+	}
+	tt.FingerUp(ui.Point{X: 80, Y: 77})
+	tt.Advance(120 * time.Millisecond)
+	fading := atPress() - far()
+	if fading >= held {
+		t.Errorf("the releasing light is %d, not below the held %d", fading, held)
+	}
+	tt.Advance(600 * time.Millisecond)
+	if d := atPress() - far(); d < -3 || d > 3 {
+		t.Errorf("after fading the sides differ by %d, not even", d)
+	}
+	if tt.FrameRequested() {
+		t.Error("the faded press light asks for frames")
+	}
+}
+
+// Retargeting a spring after an idle gap does not count the idle time as
+// movement toward the new target.
+func TestSpringRetargetAfterIdle(t *testing.T) {
+	var s spring
+	t0 := time.Unix(0, 0)
+	s.init(0, t0)
+	if v := s.at(1, 0.1, t0.Add(10*time.Millisecond), false); v != 0 {
+		t.Fatalf("retargeted value = %g, want 0", v)
+	}
+	if v := s.at(1, 0.1, t0.Add(200*time.Millisecond), false); v < .99 {
+		t.Fatalf("held value after 190 ms = %g, want near 1", v)
+	}
+	// Release after a long hold with no intermediate paints: the fade
+	// starts at 1 instead of jumping to 0.
+	if v := s.at(0, 0.5, t0.Add(3*time.Second), false); abs32(v-1) > .001 {
+		t.Fatalf("release value after a long hold = %g, want 1", v)
+	}
+	if v := s.at(0, 0.5, t0.Add(3*time.Second+16*time.Millisecond), false); v < .95 || v > 1 {
+		t.Fatalf("release value 16 ms later = %g, want between .95 and 1", v)
+	}
+	// A new press after a long idle starts from 0 and rises, rather than
+	// counting the idle gap as part of its 0.1 s rise.
+	if v := s.at(1, 0.1, t0.Add(13*time.Second), false); abs32(v) > .001 {
+		t.Fatalf("new press after idle = %g, want 0", v)
+	}
+	if v := s.at(1, 0.1, t0.Add(13*time.Second+16*time.Millisecond), false); v < .1 || v > .5 {
+		t.Fatalf("new press 16 ms later = %g, want between .1 and .5", v)
+	}
+}
+
+// The press light stays inside the glass's rounded corners.
+func TestInteractiveGlassTouchGlowClipped(t *testing.T) {
+	tt := ui.NewTester(func() {
+		ui.Box().Style(filled(style.RGB(0, 0, 0))).Children(func() {
+			ui.Box().Style(at(50, 50, 100, 100, 50)).Material(Glass{Interactive: true}).OnClick(func() {})
+		})
+	}, 200, 200)
+	tt.SetScale(2)
+	tt.SetDark(true)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Frame()
+	outside := pixelAt(tt.Image(), 104, 104)[0]
+	tt.FingerDown(ui.Point{X: 75, Y: 75})
+	if got := pixelAt(tt.Image(), 150, 150)[0]; got <= 20 {
+		t.Errorf("the glass at the press is %d, not lit", got)
+	}
+	if got := pixelAt(tt.Image(), 104, 104)[0]; got > outside+3 {
+		t.Errorf("the light at the rounded corner is %d, over the background %d", got, outside)
+	}
+	tt.FingerUp(ui.Point{X: 75, Y: 75})
+}
+
+// After release, the finger glow spreads to four times its radius while
+// fading, reaching points outside the held falloff.
+func TestInteractiveGlassTouchGlowSpreads(t *testing.T) {
+	tt := ui.NewTester(func() {
+		ui.Box().Style(filled(style.RGB(0, 0, 0))).Children(func() {
+			ui.Box().Style(at(50, 50, 250, 60, 20)).Material(Glass{Interactive: true}).OnClick(func() {})
+		})
+	}, 360, 160)
+	tt.SetScale(2)
+	tt.SetDark(true)
+	tt.Frame()
+	near := func() int { return pixelAt(tt.Image(), 380, 160)[0] }
+	far := func() int { return pixelAt(tt.Image(), 570, 160)[0] }
+	tt.FingerDown(ui.Point{X: 100, Y: 80})
+	tt.Advance(150 * time.Millisecond)
+	held := near() - far()
+	tt.FingerUp(ui.Point{X: 100, Y: 80})
+	tt.Advance(100 * time.Millisecond)
+	if spread := near() - far(); spread <= held+4 {
+		t.Errorf("the spreading light beyond the held falloff is %d, held was %d", spread, held)
+	}
+	tt.Advance(700 * time.Millisecond)
+	if tt.FrameRequested() {
+		t.Error("the settled press light asks for frames")
+	}
+}
+
+// The touch light follows UIKit's size, appearance and release spread.
+func TestPressLightParameters(t *testing.T) {
+	for _, c := range []struct {
+		short float32
+		dark  bool
+		want  float32
+	}{
+		{44, true, 0.75 * 0.3},
+		{160, true, 0.75 * 0.2},
+		{44, false, 0.40 * 0.3},
+		{160, false, 0.40 * 0.2},
+	} {
+		if got := pressLightAlpha(c.short, c.dark); abs32(got-c.want) > 1e-6 {
+			t.Errorf("pressLightAlpha(%g, dark=%v) = %g, want %g", c.short, c.dark, got, c.want)
+		}
+	}
+	if r := pressLightRadius(54, 0); abs32(r-81) > 1e-6 {
+		t.Errorf("pressLightRadius at rest = %g, want 81", r)
+	}
+	if r := pressLightRadius(54, 1); abs32(r-324) > 1e-6 {
+		t.Errorf("pressLightRadius spread = %g, want 324", r)
+	}
+	if r := pressLightRadius(200, 0); r != 160 {
+		t.Errorf("large pressLightRadius = %g, want the 160-point cap", r)
+	}
+	// Measured on iOS 27's simulator: 0.3448 on a 120-point circle.
+	for _, c := range []struct{ short, want float32 }{{34, 1}, {44, 1}, {120, 0.3448}, {160, 0}, {300, 0}} {
+		if got := bigGlowOpacity(c.short); abs32(got-c.want) > 1e-4 {
+			t.Errorf("bigGlowOpacity(%g) = %g, want %g", c.short, got, c.want)
+		}
+	}
+}
+
+// A finger on a small glass lifts all of it, beyond the press light's
+// reach, as UIKit's big glow does; a large glass lights only around the
+// press.
+func TestInteractiveGlassBigGlow(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		w, h    float32
+		lifts   bool
+		farX    int
+		farY    int
+		pressAt ui.Point
+	}{
+		{"small", 300, 44, true, 2 * (20 + 290), 2 * (20 + 22), ui.Point{X: 30, Y: 42}},
+		{"large", 300, 200, false, 2 * (20 + 250), 2 * (20 + 150), ui.Point{X: 30, Y: 30}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tt := ui.NewTester(func() {
+				ui.Box().Style(filled(style.RGB(0, 0, 0))).Children(func() {
+					ui.Box().Style(at(20, 20, c.w, c.h, 16)).Material(Glass{Interactive: true}).OnClick(func() {})
+				})
+			}, 340, 240)
+			tt.SetScale(2)
+			tt.SetDark(true)
+			tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+			tt.Frame()
+			// A mouse press grows the glass without any glow: what a
+			// finger adds is measured against it.
+			tt.Press(c.pressAt, 0)
+			tt.Frame()
+			mouse := pixelAt(tt.Image(), c.farX, c.farY)[0]
+			tt.Release(c.pressAt)
+			tt.Frame()
+			tt.FingerDown(c.pressAt)
+			finger := pixelAt(tt.Image(), c.farX, c.farY)[0]
+			tt.FingerUp(c.pressAt)
+			if c.lifts && finger <= mouse+2 {
+				t.Errorf("far from the press the glass is %d under a finger and %d under a mouse: want it lifted", finger, mouse)
+			}
+			if !c.lifts && (finger-mouse > 1 || mouse-finger > 1) {
+				t.Errorf("far from the press the glass is %d under a finger and %d under a mouse: want it the same", finger, mouse)
+			}
+		})
+	}
+}
+
 // Panes close together merge into one surface; far apart, they do not.
 // The glass follows the panes as they lay out anew.
 func TestGroupMergesNearPanes(t *testing.T) {

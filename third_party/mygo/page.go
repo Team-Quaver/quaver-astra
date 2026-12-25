@@ -404,16 +404,21 @@ func nrgba(c platform.Color) color.NRGBA { return color.NRGBA{R: c.R, G: c.G, B:
 
 // PageOptions configure the web page of a window.
 type PageOptions struct {
+	// RuntimeName is the property of window that holds the MyGo runtime.
+	// For example, "desktop" makes it available as window.desktop and leaves
+	// window.mygo to the page. An empty or unavailable name uses "mygo".
+	// The name does not affect which pages may call Go (TrustedOrigins).
+	RuntimeName string
 	// PreloadScript is JavaScript injected into every page before the
-	// page's own scripts, after window.mygo is available.
+	// page's own scripts, after the runtime is available.
 	PreloadScript string
 	// PreloadAllFrames runs PreloadScript in the page's iframes too, of
-	// every origin, as they start; window.mygo isn't there. A browser
+	// every origin, as they start; the runtime isn't there. A browser
 	// sees with it what a player embedded from another site loads.
 	PreloadAllFrames bool
 	// TrustedOrigins lists extra origins, such as "https://example.com",
 	// whose pages may call bound Go methods. By default only the app's own
-	// content can: custom schemes registered with Protocol, file: and
+	// content can: custom schemes handled with package protocol, file: and
 	// about: pages, and loopback dev servers during development. "*"
 	// trusts every origin.
 	TrustedOrigins []string
@@ -529,6 +534,28 @@ type PageOptions struct {
 	//
 	//	Page: mygo.PageOptions{Autoplay: mygo.AutoplayAllow}
 	Autoplay Autoplay
+	// HighRefreshRate lets the page render at the display's refresh rate
+	// on ProMotion and high-refresh external displays instead of capping
+	// rendering updates and requestAnimationFrame near 60 FPS, which
+	// WebKit does by default to save power. It is off by default, as
+	// higher frame rates use more GPU time and battery, and it is a
+	// preference rather than a guaranteed frame rate:
+	//
+	//   - macOS: disables WebKit's PreferPageRenderingUpdatesNear60FPSEnabled
+	//     feature on WKPreferences before the web view is created, through
+	//     WebKit's private _features and _setEnabled:forFeature: methods (or
+	//     _experimentalFeatures on older macOS), looked up with
+	//     respondsToSelector:; nothing where WebKit doesn't answer them, or
+	//     in a mygo_appstore build. Never called unless an app sets
+	//     HighRefreshRate.
+	//   - Linux: disables WebKitGTK's PreferPageRenderingUpdatesNear60FPS
+	//     feature (webkit_settings_set_feature_enabled, WebKitGTK 2.42 or
+	//     later; nothing before).
+	//   - Windows: nothing; WebView2 already follows the display's refresh
+	//     rate.
+	//   - iOS and Android: nothing; Android's WebView already follows the
+	//     display's refresh rate, and iOS has no public WKWebView API for it.
+	HighRefreshRate bool
 
 	// SessionState brings back a page as Page.SessionState saved it, in
 	// place of the window's or web view's URL: its back/forward list,

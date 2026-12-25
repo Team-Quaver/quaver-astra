@@ -55,7 +55,7 @@ func loadSession(dir, name string) (*session, error) {
 	}
 	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("no session %q: run mygo-automation open --socket <path> first", name)
+		return nil, fmt.Errorf("no session %q: run mygo-automation open --pid <pid> or open --socket <path> first", name)
 	}
 	if err != nil {
 		return nil, err

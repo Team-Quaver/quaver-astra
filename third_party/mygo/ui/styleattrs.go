@@ -623,7 +623,10 @@ func (el Element) baseStyle(attrs ...style.Attr) Element {
 // BaseStyle sets the element's own style, which Style merges over, as a
 // widget's: for a component outside package ui that makes an element its
 // caller styles, as a chart's plot and its area. It replaces the base
-// style set before it, and stays under what Style sets, before or after.
+// style set before it, and stays under what Style sets, before or after:
+// a Width or Height Style sets takes the place of its MaxWidth or
+// MaxHeight along that axis, unless it is a size of the content (Auto,
+// MinContent, MaxContent, Fit).
 // As a widget's, its paddings, gaps and sizes are made for a Spacing of 4
 // and scale with the window's theme's (Theme.Spacing). Its attributes
 // are constants: properties, states and bundles of them.

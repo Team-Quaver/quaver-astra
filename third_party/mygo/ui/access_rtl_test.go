@@ -36,7 +36,7 @@ func TestAccessRoleNoneDividerProgress(t *testing.T) {
 	}
 	p.Set(0.75)
 	tt.Frame()
-	if n := accessNode(t, tt.Access(), RoleProgress, "Load"); n.Now != 0.75 {
+	if n := accessNode(t, tt.accessTree(), RoleProgress, "Load"); n.Now != 0.75 {
 		t.Errorf("the progress bar reads %v, want 0.75", n.Now)
 	}
 }

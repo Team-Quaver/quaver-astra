@@ -243,6 +243,10 @@ func pressStyle() style.Attr {
 	return style.Pressed(style.Background(style.Palette.SurfacePressed))
 }
 
+// insideRing is the offset of the focus ring of what reaches the edges of
+// the window, or of a box that clips it: inside its own edge.
+const insideRing = -2
+
 // press gives a row or a button the look of a press of the current look.
 func press(el ui.Element) ui.Element {
 	if Current() == Material {

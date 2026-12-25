@@ -31,9 +31,15 @@ type Answer struct {
 	Password string `json:"password,omitempty"`
 }
 
+type attemptEntry struct {
+	id  string
+	gen uint64
+}
+
 type Attempts struct {
-	seen  map[string]struct{}
-	order []string
+	seen  map[string]uint64
+	order []attemptEntry
+	next  uint64
 }
 
 // maxTrackedAttempts far exceeds Chromium's per-proxy socket limit (32), so
@@ -71,15 +77,19 @@ func (a *Attempts) Answer(id string, c Challenge, endpoint, user, password strin
 		return cancel
 	}
 	if a.seen == nil {
-		a.seen = map[string]struct{}{}
+		a.seen = map[string]uint64{}
 	}
 	for len(a.order) >= maxTrackedAttempts {
 		oldest := a.order[0]
+		a.order[0] = attemptEntry{}
 		a.order = a.order[1:]
-		delete(a.seen, oldest)
+		if a.seen[oldest.id] == oldest.gen {
+			delete(a.seen, oldest.id)
+		}
 	}
-	a.seen[id] = struct{}{}
-	a.order = append(a.order, id)
+	a.next++
+	a.seen[id] = a.next
+	a.order = append(a.order, attemptEntry{id: id, gen: a.next})
 	return Answer{Response: "ProvideCredentials", Username: user, Password: password}
 }
 

@@ -10,10 +10,9 @@ import (
 )
 
 // vkDrawer draws frames with Vulkan, without a window, and reads them
-// back from memory the CPU reads.
+// back directly from mapped host-cached memory (zero extra CPU copy).
 type vkDrawer struct {
 	f    *vulkan.Frames
-	pix  []byte
 	w, h int
 }
 
@@ -37,13 +36,8 @@ func newGPUDrawer(w, h int, required bool) (drawer, error) {
 }
 
 func (d *vkDrawer) submit(s *scene.Scene) error { return d.f.Draw(s) }
-
-func (d *vkDrawer) pixels() ([]byte, error) {
-	if n := d.w * d.h * 4; len(d.pix) != n {
-		d.pix = make([]byte, n)
-	}
-	return d.pix, d.f.Read(d.pix)
-}
+func (d *vkDrawer) pixels() ([]byte, error)     { return d.f.Pixels() }
+func (d *vkDrawer) pixelsPrev() ([]byte, error) { return d.f.PixelsPrev() }
 
 func (d *vkDrawer) name() string { return "Vulkan (" + d.f.Name() + ")" }
 func (d *vkDrawer) release()     { d.f.Release() }

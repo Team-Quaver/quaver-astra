@@ -58,51 +58,58 @@ const (
 	CallNotify                   = 52
 	CallRemoveNotification       = 53
 	CallRemoveAllNotifications   = 54
-	CallKeepAwake                = 55
-	CallKeepRunning              = 56
-	CallNetworkStatus            = 57
-	CallWatchNetwork             = 58
-	CallBattery                  = 59
-	CallSetSystemBars            = 60
-	CallSetOrientations          = 61
-	CallShare                    = 62
-	CallSaveFile                 = 63
-	CallClipboardImage           = 64
-	CallSetClipboardImage        = 65
-	CallPopupMenu                = 66
-	CallSetBarItems              = 67
-	CallPluginCall               = 68
-	CallAudioOpen                = 69
-	CallAudioWrite               = 70
-	CallAudioClose               = 71
-	CallHaptic                   = 72
-	CallRequestFrame             = 73
-	CallSetTextInput             = 74
-	CallSetCursor                = 75
-	CallAccessibilityChanged     = 76
-	CallAnnounce                 = 77
-	CallShowMenu                 = 78
-	CallHideMenu                 = 79
-	CallSetBackAvailable         = 80
-	CallShowMagnifier            = 81
-	CallHideMagnifier            = 82
-	CallTextMetrics              = 83
-	CallMeasureText              = 84
-	CallTextAdvances             = 85
-	CallMeasureTextRun           = 86
-	CallDrawText                 = 87
-	CallRegisterFont             = 88
-	CallSetFrameRate             = 89
-	CallSetTabTitle              = 90
-	CallPresentSheet             = 91
-	CallDismissSheet             = 92
-	CallSetSheetDetent           = 93
-	CallSetTitleScroll           = 94
-	CallPictureInPicture         = 95
-	CallReleasePictureInPicture  = 96
-	CallTogglePictureInPicture   = 97
-	CallPictureInPictureRestored = 98
-	CallSetAppBadge              = 99
+	CallNotificationActionDone   = 55
+	CallKeepAwake                = 56
+	CallKeepRunning              = 57
+	CallNetworkStatus            = 58
+	CallWatchNetwork             = 59
+	CallBattery                  = 60
+	CallSetSystemBars            = 61
+	CallSetOrientations          = 62
+	CallShare                    = 63
+	CallSaveFile                 = 64
+	CallClipboardImage           = 65
+	CallSetClipboardImage        = 66
+	CallPopupMenu                = 67
+	CallSetBarItems              = 68
+	CallPluginCall               = 69
+	CallAudioOpen                = 70
+	CallAudioWrite               = 71
+	CallAudioClose               = 72
+	CallHaptic                   = 73
+	CallRequestFrame             = 74
+	CallSetTextInput             = 75
+	CallSetCursor                = 76
+	CallAccessibilityChanged     = 77
+	CallAnnounce                 = 78
+	CallShowMenu                 = 79
+	CallHideMenu                 = 80
+	CallSetBackAvailable         = 81
+	CallShowMagnifier            = 82
+	CallHideMagnifier            = 83
+	CallTextMetrics              = 84
+	CallMeasureText              = 85
+	CallTextAdvances             = 86
+	CallMeasureTextRun           = 87
+	CallDrawText                 = 88
+	CallRegisterFont             = 89
+	CallSetFrameRate             = 90
+	CallSetTabTitle              = 91
+	CallPresentSheet             = 92
+	CallDismissSheet             = 93
+	CallSetSheetDetent           = 94
+	CallSetTitleScroll           = 95
+	CallPictureInPicture         = 96
+	CallReleasePictureInPicture  = 97
+	CallTogglePictureInPicture   = 98
+	CallPictureInPictureRestored = 99
+	CallSetAppBadge              = 100
+	CallNewDataStore             = 101
+	CallCloseDataStore           = 102
+	CallListCookies              = 103
+	CallSetCookie                = 104
+	CallDeleteCookie             = 105
+	CallClearSiteData            = 106
 )
 
 // Numbers of events.
@@ -151,32 +158,34 @@ const (
 	EventNotifyDone              = 42
 	EventSecretResult            = 43
 	EventNotificationClicked     = 44
-	EventFrame                   = 45
-	EventSurfaceChanged          = 46
-	EventSurfaceDestroyed        = 47
-	EventTouch                   = 48
-	EventScroll                  = 49
-	EventKey                     = 50
-	EventTextReplace             = 51
-	EventTextMark                = 52
-	EventTextUnmark              = 53
-	EventTextDelete              = 54
-	EventTextSelect              = 55
-	EventTextCommand             = 56
-	EventTextState               = 57
-	EventTextRange               = 58
-	EventTextBounds              = 59
-	EventTextIndexAt             = 60
-	EventTextInputEnded          = 61
-	EventAccessibilityTree       = 62
-	EventAccessibilityAction     = 63
-	EventSheetDismissed          = 64
-	EventSheetDetent             = 65
-	EventScrollsAt               = 66
-	EventPictureInPictureChanged = 67
-	EventPictureInPictureRestore = 68
-	EventOpenShare               = 69
-	EventStackPopAttempt         = 70
+	EventNotificationAction      = 45
+	EventFrame                   = 46
+	EventSurfaceChanged          = 47
+	EventSurfaceDestroyed        = 48
+	EventTouch                   = 49
+	EventScroll                  = 50
+	EventKey                     = 51
+	EventTextReplace             = 52
+	EventTextMark                = 53
+	EventTextUnmark              = 54
+	EventTextDelete              = 55
+	EventTextSelect              = 56
+	EventTextCommand             = 57
+	EventTextState               = 58
+	EventTextRange               = 59
+	EventTextBounds              = 60
+	EventTextIndexAt             = 61
+	EventTextInputEnded          = 62
+	EventAccessibilityTree       = 63
+	EventAccessibilityAction     = 64
+	EventSheetDismissed          = 65
+	EventSheetDetent             = 66
+	EventScrollsAt               = 67
+	EventPictureInPictureChanged = 68
+	EventPictureInPictureRestore = 69
+	EventOpenShare               = 70
+	EventStackPopAttempt         = 71
+	EventSiteDataDone            = 72
 )
 
 // AppInfo is the app's bundle and the system's settings, asked once at start.
@@ -339,7 +348,7 @@ func (m *Log) Encode(w *Writer) {
 // Wait reports whether the caller waits for the host to run it.
 func (*Log) Wait() bool { return false }
 
-// CreateWindow is the screen's content: a web view, or a surface for native UI.
+// CreateWindow is the screen's content: a web view, in the data store Store (NewDataStore; 0 for the default one), or a surface for native UI.
 type CreateWindow struct {
 	ID                     int
 	Surface                bool
@@ -360,6 +369,7 @@ type CreateWindow struct {
 	Parent                 int
 	ViewType               string
 	ViewArgs               string
+	Store                  int
 }
 
 func (m *CreateWindow) Encode(w *Writer) {
@@ -383,6 +393,7 @@ func (m *CreateWindow) Encode(w *Writer) {
 	w.Int(m.Parent)
 	w.String(m.ViewType)
 	w.String(m.ViewArgs)
+	w.Int(m.Store)
 }
 
 // Wait reports whether the caller waits for the host to run it.
@@ -1118,14 +1129,18 @@ func (m *SecretDeleteReply) Decode(r *Reader) {
 
 // Notify is a local notification; NotifyDone answers once the system has it.
 type Notify struct {
-	Req            int
-	NotificationID string
-	Title          string
-	Subtitle       string
-	Body           string
-	Group          string
-	Silent         bool
-	Level          int
+	Req               int
+	NotificationID    string
+	Title             string
+	Subtitle          string
+	Body              string
+	Group             string
+	Silent            bool
+	Level             int
+	ActionIDs         []string
+	ActionTitles      []string
+	ActionForeground  []bool
+	ActionDestructive []bool
 }
 
 func (m *Notify) Encode(w *Writer) {
@@ -1138,6 +1153,10 @@ func (m *Notify) Encode(w *Writer) {
 	w.String(m.Group)
 	w.Bool(m.Silent)
 	w.Int(m.Level)
+	w.Strings(m.ActionIDs)
+	w.Strings(m.ActionTitles)
+	w.Bools(m.ActionForeground)
+	w.Bools(m.ActionDestructive)
 }
 
 // Wait reports whether the caller waits for the host to run it.
@@ -1164,6 +1183,19 @@ func (m *RemoveAllNotifications) Encode(w *Writer) {
 
 // Wait reports whether the caller waits for the host to run it.
 func (*RemoveAllNotifications) Wait() bool { return false }
+
+// NotificationActionDone is Go's listeners for NotificationAction Req ran; the host may finish the system's completion handler or broadcast.
+type NotificationActionDone struct {
+	Req int
+}
+
+func (m *NotificationActionDone) Encode(w *Writer) {
+	w.Uvarint(CallNotificationActionDone)
+	w.Int(m.Req)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*NotificationActionDone) Wait() bool { return false }
 
 // KeepAwake is keeps the screen on while the app shows.
 type KeepAwake struct {
@@ -1664,7 +1696,7 @@ func (m *HideMagnifier) Encode(w *Writer) {
 // Wait reports whether the caller waits for the host to run it.
 func (*HideMagnifier) Wait() bool { return false }
 
-// TextMetrics is the metrics of a font (Android's Paint): ascent and descent, x-height, underline and strikethrough.
+// TextMetrics is the metrics of a font (Android's Paint): ascent and descent, x-height and cap height, underline and strikethrough.
 type TextMetrics struct {
 	Family string
 	Size   float64
@@ -1687,6 +1719,7 @@ type TextMetricsReply struct {
 	Ascent             float64
 	Descent            float64
 	XHeight            float64
+	CapHeight          float64
 	UnderlinePosition  float64
 	UnderlineThickness float64
 	StrikePosition     float64
@@ -1696,6 +1729,7 @@ func (m *TextMetricsReply) Decode(r *Reader) {
 	m.Ascent = r.Float()
 	m.Descent = r.Float()
 	m.XHeight = r.Float()
+	m.CapHeight = r.Float()
 	m.UnderlinePosition = r.Float()
 	m.UnderlineThickness = r.Float()
 	m.StrikePosition = r.Float()
@@ -2064,6 +2098,136 @@ func (m *SetAppBadge) Encode(w *Writer) {
 
 // Wait reports whether the caller waits for the host to run it.
 func (*SetAppBadge) Wait() bool { return false }
+
+// NewDataStore is a website data store of a session: kept on disk under ID, a UUID, unless Ephemeral; Store numbers it, Error says why there is none.
+type NewDataStore struct {
+	ID        string
+	Ephemeral bool
+}
+
+func (m *NewDataStore) Encode(w *Writer) {
+	w.Uvarint(CallNewDataStore)
+	w.String(m.ID)
+	w.Bool(m.Ephemeral)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*NewDataStore) Wait() bool { return true }
+
+type NewDataStoreReply struct {
+	Store int
+	Error string
+}
+
+func (m *NewDataStoreReply) Decode(r *Reader) {
+	m.Store = r.Int()
+	m.Error = r.String()
+}
+
+// CloseDataStore is the end of the app's use of a store, which goes once no web view uses it.
+type CloseDataStore struct {
+	Store int
+}
+
+func (m *CloseDataStore) Encode(w *Writer) {
+	w.Uvarint(CallCloseDataStore)
+	w.Int(m.Store)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*CloseDataStore) Wait() bool { return false }
+
+// ListCookies is the store's cookies as lines of a Set-Cookie header's form (name=value; domain=…; path=…; expires=…; secure; httponly; samesite=…): every cookie, or with URL those a request to it sends.
+type ListCookies struct {
+	Req   int
+	Store int
+	URL   string
+}
+
+func (m *ListCookies) Encode(w *Writer) {
+	w.Uvarint(CallListCookies)
+	w.Int(m.Req)
+	w.Int(m.Store)
+	w.String(m.URL)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*ListCookies) Wait() bool { return false }
+
+// SetCookie is a cookie to set, Name=Value with the Attributes of a Set-Cookie header (Path, SameSite, and Domain, Expires, Secure and HttpOnly when set) as a response from URL would; the other fields are what the cookie must be, which a store checks where it parses the attributes itself.
+type SetCookie struct {
+	Req        int
+	Store      int
+	URL        string
+	Name       string
+	Value      string
+	Attributes string
+	Domain     string
+	Path       string
+	Secure     bool
+	HTTPOnly   bool
+	SameSite   string
+}
+
+func (m *SetCookie) Encode(w *Writer) {
+	w.Uvarint(CallSetCookie)
+	w.Int(m.Req)
+	w.Int(m.Store)
+	w.String(m.URL)
+	w.String(m.Name)
+	w.String(m.Value)
+	w.String(m.Attributes)
+	w.String(m.Domain)
+	w.String(m.Path)
+	w.Bool(m.Secure)
+	w.Bool(m.HTTPOnly)
+	w.String(m.SameSite)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*SetCookie) Wait() bool { return false }
+
+// DeleteCookie is the cookie of Name, Domain and Path to delete, if any; a store that can only set cookies sets Name= with the Attributes, which expire it, as a response from URL.
+type DeleteCookie struct {
+	Req        int
+	Store      int
+	URL        string
+	Name       string
+	Domain     string
+	Path       string
+	Attributes string
+}
+
+func (m *DeleteCookie) Encode(w *Writer) {
+	w.Uvarint(CallDeleteCookie)
+	w.Int(m.Req)
+	w.Int(m.Store)
+	w.String(m.URL)
+	w.String(m.Name)
+	w.String(m.Domain)
+	w.String(m.Path)
+	w.String(m.Attributes)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*DeleteCookie) Wait() bool { return false }
+
+// ClearSiteData is the data of Types (platform.SiteData) to delete from the store, whatever its age.
+type ClearSiteData struct {
+	Req   int
+	Store int
+	Types int
+}
+
+func (m *ClearSiteData) Encode(w *Writer) {
+	w.Uvarint(CallClearSiteData)
+	w.Int(m.Req)
+	w.Int(m.Store)
+	w.Int(m.Types)
+}
+
+// Wait reports whether the caller waits for the host to run it.
+func (*ClearSiteData) Wait() bool { return false }
 
 // ReadyEvent is the app finished launching.
 type ReadyEvent struct {
@@ -2598,6 +2762,19 @@ func (m *NotificationClickedEvent) Decode(r *Reader) {
 	m.NotificationID = r.String()
 }
 
+// NotificationActionEvent is the user tapped the action Action of a notification, which the host removed; nonzero Req asks Go to answer with NotificationActionDone once the listeners ran.
+type NotificationActionEvent struct {
+	Req            int
+	NotificationID string
+	Action         string
+}
+
+func (m *NotificationActionEvent) Decode(r *Reader) {
+	m.Req = r.Int()
+	m.NotificationID = r.String()
+	m.Action = r.String()
+}
+
 // FrameEvent is the display refreshes: draw a frame if one was asked for; Time is the target presentation timestamp in seconds of the host's monotonic clock, or 0.
 type FrameEvent struct {
 	ID   int
@@ -2643,7 +2820,7 @@ type SurfaceDestroyedReply struct {
 func (m *SurfaceDestroyedReply) Encode(w *Writer) {
 }
 
-// TouchEvent is a finger, a pen or a mouse: Phase is "down", "move", "up" or "cancel", Kind "touch", "pen" or "mouse"; Time is seconds of the host's monotonic clock, and pen angles are degrees.
+// TouchEvent is a finger, a pen or a mouse: Phase is "down", "move", "up" or "cancel", Kind "touch", "pen" or "mouse"; Buttons has bits for the primary, the secondary and the middle one, Time is seconds of the host's monotonic clock, pen angles are degrees, and Mods is the modifier keys held.
 type TouchEvent struct {
 	ID       int
 	Pointer  int
@@ -2657,6 +2834,7 @@ type TouchEvent struct {
 	TiltX    int
 	TiltY    int
 	Twist    int
+	Mods     int
 }
 
 func (m *TouchEvent) Decode(r *Reader) {
@@ -2672,9 +2850,10 @@ func (m *TouchEvent) Decode(r *Reader) {
 	m.TiltX = r.Int()
 	m.TiltY = r.Int()
 	m.Twist = r.Int()
+	m.Mods = r.Int()
 }
 
-// ScrollEvent is a mouse's or a trackpad's scrolling, in DIPs.
+// ScrollEvent is a mouse's or a trackpad's scrolling, in DIPs, with the modifier keys held.
 type ScrollEvent struct {
 	ID      int
 	X       float64
@@ -2683,6 +2862,7 @@ type ScrollEvent struct {
 	DY      float64
 	Precise bool
 	Phase   string
+	Mods    int
 }
 
 func (m *ScrollEvent) Decode(r *Reader) {
@@ -2693,9 +2873,10 @@ func (m *ScrollEvent) Decode(r *Reader) {
 	m.DY = r.Float()
 	m.Precise = r.Bool()
 	m.Phase = r.String()
+	m.Mods = r.Int()
 }
 
-// KeyEvent is a hardware keyboard's key: Down, its name (as ui names keys) and the text it types.
+// KeyEvent is a hardware keyboard's key: Down, its name (as ui names keys), the text it types, and Code, its place on the keyboard: a USB HID usage on iOS, Linux's evdev code on Android, 0 for none.
 type KeyEvent struct {
 	ID       int
 	Down     bool
@@ -2703,6 +2884,7 @@ type KeyEvent struct {
 	Text     string
 	Mods     int
 	Repeated bool
+	Code     int
 }
 
 func (m *KeyEvent) Decode(r *Reader) {
@@ -2712,6 +2894,7 @@ func (m *KeyEvent) Decode(r *Reader) {
 	m.Text = r.String()
 	m.Mods = r.Int()
 	m.Repeated = r.Bool()
+	m.Code = r.Int()
 }
 
 type KeyReply struct {
@@ -3088,6 +3271,21 @@ type StackPopAttemptEvent struct {
 func (m *StackPopAttemptEvent) Decode(r *Reader) {
 	m.ID = r.Int()
 	m.Key = r.String()
+}
+
+// SiteDataDoneEvent is the answer to a call of a website data store: Cookies are ListCookies' lines; Unsupported tells the store cannot do what was asked.
+type SiteDataDoneEvent struct {
+	Req         int
+	Cookies     []string
+	Error       string
+	Unsupported bool
+}
+
+func (m *SiteDataDoneEvent) Decode(r *Reader) {
+	m.Req = r.Int()
+	m.Cookies = r.Strings()
+	m.Error = r.String()
+	m.Unsupported = r.Bool()
 }
 
 // EventWaits reports whether the host waits for the reply of event op.

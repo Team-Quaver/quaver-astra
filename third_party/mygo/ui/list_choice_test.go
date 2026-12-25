@@ -400,3 +400,87 @@ func TestListSelectKeyNoRowHas(t *testing.T) {
 		t.Errorf("the items that came to have the key: cursor %d, %v", i, ok)
 	}
 }
+
+// With Toggles a click checks a row in or out of the choice with no key
+// held, and Shift still extends; with ToggleAt only a click where it says
+// (a check box at the row's start) does, and one past it chooses the row
+// alone.
+func TestListToggles(t *testing.T) {
+	items := NewSignalFunc([]string{"a", "b", "c", "d"}, nil)
+	set := NewSet[string]()
+	toggles := NewSignal(true)
+	tt := NewTester(func() {
+		Show(toggles, func() {
+			List(items, func(s string) string { return s }, func(s string, r ListRow) {
+				Text("Row " + s)
+			}).RowHeight(24).SelectMany(set).Toggles()
+		}, func() {
+			List(items, func(s string) string { return s }, func(s string, r ListRow) {
+				Text("Row " + s)
+			}).RowHeight(24).SelectMany(set).ToggleAt(func(s string, at Point) bool { return at.X < 20 })
+		})
+	}, 300, 300)
+	tt.Click("Row a")
+	tt.Click("Row c")
+	tt.Click("Row b")
+	tt.Click("Row a")
+	if got := set.PeekKeys(); !slices.Equal(sortedKeys(got), []string{"b", "c"}) {
+		t.Fatalf("toggled a, c, b, a: chose %v", got)
+	}
+	tt.HoldModifiers(Shift)
+	tt.Click("Row d")
+	tt.HoldModifiers(0)
+	// From a, clicked last, as after a Cmd-click.
+	if got := set.PeekKeys(); !slices.Equal(sortedKeys(got), []string{"a", "b", "c", "d"}) {
+		t.Fatalf("Shift-click on d: chose %v", got)
+	}
+	tt.Click("Row a")
+	toggles.Set(false)
+	tt.Frame()
+	r, _ := tt.Find("Row a")
+	tt.ClickAt(Point{r.X + 5, r.Y + r.H/2})
+	if got := set.PeekKeys(); !slices.Equal(sortedKeys(got), []string{"a", "b", "c", "d"}) {
+		t.Fatalf("on the box of a: chose %v", got)
+	}
+	tt.ClickAt(Point{150, r.Y + r.H/2})
+	if got := set.PeekKeys(); !slices.Equal(got, []string{"a"}) {
+		t.Errorf("past the box of a: chose %v", got)
+	}
+}
+
+func sortedKeys(k []string) []string {
+	k = slices.Clone(k)
+	slices.Sort(k)
+	return k
+}
+
+// A row that is a Group shows its cells' GroupPressed looks while it is
+// pressed, and not once the pointer lets go; the press still chooses the
+// row.
+func TestListRowGroupPressed(t *testing.T) {
+	items := NewSignalFunc([]string{"a", "b"}, nil)
+	sel := NewSignal("")
+	tt := NewTester(func() {
+		List(items, func(s string) string { return s }, func(s string, r ListRow) {
+			r.Element().Group()
+			Box().Label("mark " + s).Style(style.Of(style.Width(10), style.Height(10), style.GroupPressed(style.Opacity(0.5))))
+			Text("Row " + s)
+		}).RowHeight(24).Select(sel)
+	}, 300, 300)
+	pressed := func() bool {
+		o, _ := tt.e.paintStyle(tt.find("mark b")).Opacity.Value()
+		return o == 0.5
+	}
+	r, _ := tt.Find("Row b")
+	tt.Press(r.Center(), 0)
+	if !pressed() {
+		t.Fatal("not pressed as its row was")
+	}
+	tt.Release(r.Center())
+	if pressed() {
+		t.Error("still pressed after the release")
+	}
+	if sel.Peek() != "b" {
+		t.Errorf("the press chose %q", sel.Peek())
+	}
+}

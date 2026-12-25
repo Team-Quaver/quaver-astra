@@ -663,33 +663,58 @@ func (m *Image) Resize(w, h int) {
 // FitRadii scales corner radii down so that adjacent ones fit along each
 // side of r, as CSS does; renderers apply it before drawing.
 func FitRadii(r Rect, radii [4]float32) [4]float32 {
+	if radii == [4]float32{} {
+		return [4]float32{}
+	}
+	return fitRadiiGeneral(r, radii)
+}
+
+//go:noinline
+func fitRadiiGeneral(r Rect, radii [4]float32) [4]float32 {
+	r0, r1, r2, r3 := radii[0], radii[1], radii[2], radii[3]
+	if r0 == r1 && r0 == r2 && r0 == r3 && r0 >= 0 && r0+r0 <= r.W && r0+r0 <= r.H {
+		return [4]float32{r0, r0, r0, r0}
+	}
 	f := float32(1)
-	if s := radii[0] + radii[1]; s > r.W && s > 0 {
+	if s := r0 + r1; s > r.W && s > 0 {
 		f = min(f, r.W/s)
 	}
-	if s := radii[3] + radii[2]; s > r.W && s > 0 {
+	if s := r3 + r2; s > r.W && s > 0 {
 		f = min(f, r.W/s)
 	}
-	if s := radii[0] + radii[3]; s > r.H && s > 0 {
+	if s := r0 + r3; s > r.H && s > 0 {
 		f = min(f, r.H/s)
 	}
-	if s := radii[1] + radii[2]; s > r.H && s > 0 {
+	if s := r1 + r2; s > r.H && s > 0 {
 		f = min(f, r.H/s)
 	}
-	for i := range radii {
-		radii[i] = max(radii[i]*f, 0)
+	if f == 1 && r0 >= 0 && r1 >= 0 && r2 >= 0 && r3 >= 0 {
+		return [4]float32{r0, r1, r2, r3}
 	}
-	return radii
+	return [4]float32{max(r0*f, 0), max(r1*f, 0), max(r2*f, 0), max(r3*f, 0)}
 }
 
 // Corners returns radii as renderers take them: fitted to r (FitRadii),
 // and negative for continuous corners.
 func Corners(r Rect, radii [4]float32, continuous bool) [4]float32 {
-	radii = FitRadii(r, radii)
-	if continuous {
-		for i := range radii {
-			radii[i] = -radii[i]
+	if radii == [4]float32{} {
+		return [4]float32{}
+	}
+	return cornersGeneral(r, radii, continuous)
+}
+
+//go:noinline
+func cornersGeneral(r Rect, radii [4]float32, continuous bool) [4]float32 {
+	r0, r1, r2, r3 := radii[0], radii[1], radii[2], radii[3]
+	if r0 == r1 && r0 == r2 && r0 == r3 && r0 >= 0 && r0+r0 <= r.W && r0+r0 <= r.H {
+		if continuous {
+			r0 = -r0
 		}
+		return [4]float32{r0, r0, r0, r0}
+	}
+	radii = fitRadiiGeneral(r, radii)
+	if continuous {
+		radii[0], radii[1], radii[2], radii[3] = -radii[0], -radii[1], -radii[2], -radii[3]
 	}
 	return radii
 }

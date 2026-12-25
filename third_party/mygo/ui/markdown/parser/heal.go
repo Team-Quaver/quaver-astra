@@ -17,7 +17,9 @@ func (ip *inlineParser) heal(s string) (string, int, bool) {
 	s = trimTrailingMarkers(s)
 	from := len(s)
 	// A link whose destination is being written: [text](http…
-	s += pendingLink(s)
+	if pl := pendingLink(s); pl != "" {
+		s += pl
+	}
 	// A code span not closed.
 	if ticks := openCodeSpan(s); ticks > 0 {
 		run := 0
@@ -27,7 +29,11 @@ func (ip *inlineParser) heal(s string) (string, int, bool) {
 		if run >= ticks || run == 0 {
 			run = 0
 		}
-		s += strings.Repeat("`", ticks-run)
+		if n := ticks - run; n == 1 {
+			s += "`"
+		} else {
+			s += strings.Repeat("`", n)
+		}
 	}
 	// The closing tildes of strikethrough half written: ~~struck~.
 	if strings.HasSuffix(s, "~") && !strings.HasSuffix(s, "~~") && strings.Contains(s, "~~") {
@@ -38,39 +44,50 @@ func (ip *inlineParser) heal(s string) (string, int, bool) {
 	// without its bracket.
 	ip.run(s)
 	type opener struct {
-		at     int
-		closer string
+		at int
+		c  byte
+		n  int
 	}
-	var open []opener
+	var openBuf [8]opener
+	open := openBuf[:0]
 	// Math not closed, by $$ or a single $ (ExtDollarMath), runs to the
 	// end: what follows is TeX, whose _ and * open no emphasis.
-	math, closer := len(s), ""
+	math, mathN := len(s), 0
 	if ip.ext&ExtMath != 0 && ip.openMath >= 0 {
-		math, closer = ip.openMath, "$$"
+		math, mathN = ip.openMath, 2
 	}
 	if ip.ext&ExtDollarMath != 0 && ip.openDollar >= 0 && ip.openDollar < math {
-		math, closer = ip.openDollar, "$"
+		math, mathN = ip.openDollar, 1
 	}
-	if closer != "" {
-		open = append(open, opener{math, closer})
+	if mathN > 0 {
+		open = append(open, opener{math, '$', mathN})
 	}
 	for _, d := range ip.leftover {
 		if d.c == '*' && wordInside(s, d.at, d.orig) || d.c == '~' && d.orig == 1 || d.at > math {
 			continue // 2*3, a tilde for "about", as ~200, or TeX
 		}
-		open = append(open, opener{d.at, strings.Repeat(string(d.c), d.n)})
+		open = append(open, opener{d.at, d.c, d.n})
 	}
 	if ip.lastB >= 0 && ip.nodes[ip.br[ip.lastB].node].start < math {
 		ip.hide = ip.nodes[ip.br[ip.lastB].node].start
 	}
-	if len(open) == 0 && ip.hide < 0 {
-		return s, from, true
+	if len(open) == 0 {
+		return s, from, ip.hide < 0
 	}
-	slices.SortStableFunc(open, func(a, b opener) int { return b.at - a.at })
+	if len(open) > 1 {
+		slices.SortStableFunc(open, func(a, b opener) int { return b.at - a.at })
+	}
+	extra := 0
+	for _, o := range open {
+		extra += o.n
+	}
 	var b strings.Builder
+	b.Grow(len(s) + extra)
 	b.WriteString(s)
 	for _, o := range open {
-		b.WriteString(o.closer)
+		for range o.n {
+			b.WriteByte(o.c)
+		}
 	}
 	return b.String(), from, false
 }
@@ -128,6 +145,9 @@ func closesSpan(s string, n int) bool { return openCodeSpan(s) == n }
 // written at the end of s, after ](, or nothing: the parentheses it
 // opened, and the link's, or > and ) for one in angle brackets.
 func pendingLink(s string) string {
+	if strings.IndexByte(s, '(') < 0 {
+		return ""
+	}
 	k := strings.LastIndex(s, "](")
 	if k < 0 || !strings.Contains(s[:k], "[") {
 		return ""
@@ -159,12 +179,18 @@ func pendingLink(s string) string {
 			return ""
 		}
 	}
+	if depth == 0 {
+		return ")"
+	}
 	return strings.Repeat(")", depth+1)
 }
 
 // openCodeSpan returns the length of the run of backticks opening a code
 // span that s leaves open, or 0.
 func openCodeSpan(s string) int {
+	if strings.IndexByte(s, '`') < 0 {
+		return 0
+	}
 	for i := 0; i < len(s); i++ {
 		switch s[i] {
 		case '\\':

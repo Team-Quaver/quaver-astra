@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"image"
 	"slices"
+	"sync/atomic"
 )
 
 // MaxAtlasSize is the largest width and height an Atlas grows to.
@@ -44,9 +45,13 @@ type shelf struct{ y, h, x int }
 // behind uploads the whole atlas.
 const atlasLog = 512
 
+// A renderer can draw scenes with different atlases of the same size
+// and version, so generations must be distinct across atlases too.
+var lastAtlasGeneration atomic.Uint64
+
 // NewAtlas returns an empty w×h atlas of bpp bytes per pixel.
 func NewAtlas(bpp, w, h int) *Atlas {
-	return &Atlas{BPP: bpp, W: w, H: h, Pix: make([]byte, w*h*bpp), gen: 1, top: h}
+	return &Atlas{BPP: bpp, W: w, H: h, Pix: make([]byte, w*h*bpp), gen: lastAtlasGeneration.Add(1), top: h}
 }
 
 // Generation changes when the atlas is resized, reset or repacked, which
@@ -96,25 +101,32 @@ func (a *Atlas) AllocTransient(w, h int) (x, y int, ok bool) {
 	return a.alloc(&a.transient, true, w, h)
 }
 
+func shelfHeight(ph, avail int) int {
+	// A shelf a little taller than its first bitmap takes the next
+	// ones, which are often a little taller (larger text, shapes).
+	step := max(4, ph/8)
+	return min((ph+step-1)/step*step, avail)
+}
+
 func (a *Atlas) alloc(shelves *[]shelf, up bool, w, h int) (x, y int, ok bool) {
 	pw, ph := w+1, h+1
 	if pw > a.W || ph > a.H {
 		return 0, 0, false
 	}
+	// Tall narrow bitmaps (such as thin vertical rules) share an existing
+	// taller shelf rather than opening another full-width shelf of their own.
+	maxH := ph + ph/4 + 2
+	if ph >= 32 && pw*4 <= ph {
+		maxH = ph * 4
+	}
 	best := -1
 	for i, s := range *shelves {
-		if s.h >= ph && s.h <= ph+ph/4+2 && a.W-s.x >= pw && (best < 0 || s.h < (*shelves)[best].h) {
+		if s.h >= ph && s.h <= maxH && a.W-s.x >= pw && (best < 0 || s.h < (*shelves)[best].h) {
 			best = i
 		}
 	}
-	if best < 0 {
-		if a.bottom+ph > a.top {
-			return 0, 0, false
-		}
-		// A shelf a little taller than its first bitmap takes the next
-		// ones, which are often a little taller (larger text, shapes).
-		step := max(4, ph/8)
-		sh := min((ph+step-1)/step*step, a.top-a.bottom)
+	if best < 0 && a.bottom+ph <= a.top {
+		sh := shelfHeight(ph, a.top-a.bottom)
 		y := a.bottom
 		if up {
 			a.top -= sh
@@ -125,10 +137,106 @@ func (a *Atlas) alloc(shelves *[]shelf, up bool, w, h int) (x, y int, ok bool) {
 		*shelves = append(*shelves, shelf{y: y, h: sh})
 		best = len(*shelves) - 1
 	}
+	if best < 0 {
+		// No vertical space remains for a new shelf: reuse the unused right
+		// side of the shortest existing shelf in this zone that fits (pw, ph),
+		// splitting it horizontally when meaningful height remains so short
+		// bitmaps (such as glyphs) can pack beside a tall narrow mask.
+		for i, s := range *shelves {
+			if s.h >= ph && a.W-s.x >= pw &&
+				(best < 0 || s.h < (*shelves)[best].h || s.h == (*shelves)[best].h && s.x < (*shelves)[best].x) {
+				best = i
+			}
+		}
+		if best >= 0 {
+			s := &(*shelves)[best]
+			sh := shelfHeight(ph, s.h)
+			if s.h-sh >= 4 {
+				x, y = s.x, s.y
+				s.y += sh
+				s.h -= sh
+				*shelves = append(*shelves, shelf{y: y, h: sh, x: x + pw})
+				return x, y, true
+			}
+		}
+	}
+	if best < 0 {
+		// Extend a frontier shelf into the unallocated middle when taller
+		// bitmaps arrive after shorter ones.
+		for i := range *shelves {
+			s := &(*shelves)[i]
+			frontier := (!up && s.y+s.h == a.bottom) || (up && s.y == a.top)
+			if !frontier || s.h >= ph || a.W-s.x < pw || a.top-a.bottom < ph-s.h {
+				continue
+			}
+			sh := shelfHeight(ph, s.h+(a.top-a.bottom))
+			delta := sh - s.h
+			if up {
+				s.y -= delta
+				a.top -= delta
+			} else {
+				a.bottom += delta
+			}
+			s.h = sh
+			best = i
+			break
+		}
+	}
+	if best < 0 {
+		return 0, 0, false
+	}
 	s := &(*shelves)[best]
 	x, y = s.x, s.y
 	s.x += pw
 	return x, y, true
+}
+
+// CanPack reports whether an atlas of w×h pixels can hold kept lasting
+// rectangles (packed tallest-first, as Repack places them) together with
+// additional lasting and transient rectangles allocated afterward.
+func CanPack(w, h int, kept, lasting, transient []image.Point) bool {
+	plan := Atlas{W: w, H: h, top: h}
+	if len(kept) > 0 {
+		sorted := true
+		for i := 1; i < len(kept); i++ {
+			a, b := kept[i-1], kept[i]
+			if a.Y < b.Y || a.Y == b.Y && a.X < b.X {
+				sorted = false
+				break
+			}
+		}
+		if sorted {
+			for _, r := range kept {
+				if _, _, ok := plan.Alloc(r.X, r.Y); !ok {
+					return false
+				}
+			}
+		} else {
+			order := make([]int, len(kept))
+			for i := range order {
+				order[i] = i
+			}
+			slices.SortFunc(order, func(i, j int) int {
+				return cmp.Or(cmp.Compare(kept[j].Y, kept[i].Y), cmp.Compare(kept[j].X, kept[i].X))
+			})
+			for _, i := range order {
+				if _, _, ok := plan.Alloc(kept[i].X, kept[i].Y); !ok {
+					return false
+				}
+			}
+		}
+	}
+	for _, r := range lasting {
+		if _, _, ok := plan.Alloc(r.X, r.Y); !ok {
+			return false
+		}
+	}
+	for _, r := range transient {
+		if _, _, ok := plan.AllocTransient(r.X, r.Y); !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // ResetTransient frees the rectangles AllocTransient reserved.
@@ -179,10 +287,10 @@ func (a *Atlas) Grow() bool {
 	return true
 }
 
-// Repack frees the atlas and allocates rects, lasting rectangles of it,
-// again, tallest first, moving their pixels along. It returns where each
-// went, or false, changing nothing, when they do not fit.
-func (a *Atlas) Repack(rects []image.Rectangle) ([]image.Point, bool) {
+// Repack allocates rects, lasting rectangles of the atlas, again in w×h
+// pixels, tallest first. It returns where each went, or false, changing
+// nothing, when they do not fit.
+func (a *Atlas) Repack(rects []image.Rectangle, w, h int) ([]image.Point, bool) {
 	order := make([]int, len(rects))
 	for i := range order {
 		order[i] = i
@@ -190,7 +298,7 @@ func (a *Atlas) Repack(rects []image.Rectangle) ([]image.Point, bool) {
 	slices.SortFunc(order, func(i, j int) int {
 		return cmp.Or(cmp.Compare(rects[j].Dy(), rects[i].Dy()), cmp.Compare(rects[j].Dx(), rects[i].Dx()))
 	})
-	plan := Atlas{W: a.W, H: a.H, top: a.H}
+	plan := Atlas{W: w, H: h, top: h}
 	pos := make([]image.Point, len(rects))
 	for _, i := range order {
 		x, y, ok := plan.Alloc(rects[i].Dx(), rects[i].Dy())
@@ -199,6 +307,29 @@ func (a *Atlas) Repack(rects []image.Rectangle) ([]image.Point, bool) {
 		}
 		pos[i] = image.Pt(x, y)
 	}
+	if w == a.W && h == a.H {
+		a.move(rects, pos)
+	} else {
+		// Copy straight into the new bitmap, releasing the old one.
+		pix := make([]byte, w*h*a.BPP)
+		for i, r := range rects {
+			row := r.Dx() * a.BPP
+			for j := range r.Dy() {
+				dst := ((pos[i].Y+j)*w + pos[i].X) * a.BPP
+				src := ((r.Min.Y+j)*a.W + r.Min.X) * a.BPP
+				copy(pix[dst:][:row], a.Pix[src:][:row])
+			}
+		}
+		a.W, a.H, a.Pix = w, h, pix
+	}
+	a.shelves, a.bottom = plan.shelves, plan.bottom
+	a.ResetTransient()
+	a.changedAll()
+	return pos, true
+}
+
+// move repacks in place, saving the rectangles before overwriting them.
+func (a *Atlas) move(rects []image.Rectangle, pos []image.Point) {
 	saved := make([][]byte, len(rects))
 	for i, r := range rects {
 		row := r.Dx() * a.BPP
@@ -215,10 +346,6 @@ func (a *Atlas) Repack(rects []image.Rectangle) ([]image.Point, bool) {
 			copy(a.Pix[((pos[i].Y+j)*a.W+pos[i].X)*a.BPP:][:row], saved[i][j*row:][:row])
 		}
 	}
-	a.shelves, a.bottom = plan.shelves, plan.bottom
-	a.ResetTransient()
-	a.changedAll()
-	return pos, true
 }
 
 // Reset empties the atlas: every allocation becomes invalid.
@@ -230,9 +357,26 @@ func (a *Atlas) Reset() {
 	a.changedAll()
 }
 
+// ResetTo empties the atlas and resizes it to w×h: every allocation becomes
+// invalid, and any larger backing buffer is let go.
+func (a *Atlas) ResetTo(w, h int) {
+	if a.W != w || a.H != h {
+		a.W, a.H = w, h
+		a.Pix = make([]byte, w*h*a.BPP)
+	} else {
+		clear(a.Pix)
+	}
+	a.shelves = nil
+	a.transient = nil
+	a.bottom = 0
+	a.top = h
+	a.log = nil
+	a.changedAll()
+}
+
 // changedAll makes renderers upload the whole atlas.
 func (a *Atlas) changedAll() {
-	a.gen++
+	a.gen = lastAtlasGeneration.Add(1)
 	a.version++
 	a.log = a.log[:0]
 }

@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 
@@ -103,6 +104,32 @@ func TestDiffWrapCacheLifetime(t *testing.T) {
 	d.prepare()
 	if cache.lines != nil || !cache.text.Same(rope.Text{}) {
 		t.Fatal("cache retained when wrap disabled")
+	}
+}
+
+// Lines wrapped on the new side leave the old one room beside them, which
+// goes as wrapping is turned off: the sides line up again.
+func TestDiffSidesLineUpAsWrapIsTurnedOff(t *testing.T) {
+	long := "// add returns the sum of a and b, which the callers print to the terminal."
+	view := func(wrap bool) (*DiffState, *tester) {
+		d := &DiffState{Old: NewBuffer("a\n// short\nc\n"), New: NewBuffer("a\n" + long + "\nc\n"), Layout: DiffSplit, Wrap: wrap}
+		tt := newTester(func() { DiffView(d).Style(fillStyle) }, 600, 200)
+		tt.Frame()
+		return d, tt
+	}
+	d, tt := view(true)
+	top := d.LineTop(DiffNew, 2)
+	d.Wrap = false
+	d.Refresh()
+	tt.Frame()
+	if got := d.LineTop(DiffNew, 2); got >= top {
+		t.Fatalf("the line under the long one is at %v, was at %v: the long one is to have wrapped", got, top)
+	}
+	if a, b := d.LineTop(DiffOld, 2), d.LineTop(DiffNew, 2); a != b {
+		t.Errorf("the old line is at %v, the new one at %v", a, b)
+	}
+	if _, fresh := view(false); !bytes.Equal(tt.Image().Pix, fresh.Image().Pix) {
+		t.Error("does not look as a viewer opened without wrapping")
 	}
 }
 

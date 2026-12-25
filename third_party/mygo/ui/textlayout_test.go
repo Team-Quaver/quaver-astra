@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"math"
 	"testing"
 
 	"github.com/egoist/mygo/internal/text"
@@ -27,8 +28,17 @@ func TestShapedLineHeight(t *testing.T) {
 	if y := y2 - y0; y < 39 || y > 41 {
 		t.Errorf("the second line's caret is %v below the first, want 40", y)
 	}
-	if m := (Font{Size: 20}).Metrics(); m.Ascent <= 0 || m.Descent <= 0 || m.Ascent+m.Descent+m.LineGap >= 40 {
+	m := (Font{Size: 20}).Metrics()
+	if m.Ascent <= 0 || m.Descent <= 0 || m.Ascent+m.Descent+m.LineGap >= 40 {
 		t.Errorf("a font's metrics %+v", m)
+	}
+	if m.XHeight <= 0 || m.XHeight >= m.CapHeight || m.CapHeight >= m.Ascent {
+		t.Errorf("a font's x-height and cap height are not 0 < x < cap < ascent: %+v", m)
+	}
+	// About twice as high at twice the size: optical sizes (SF Pro's,
+	// Inter's) may change the font's proportions a little.
+	if m2 := (Font{Size: 40}).Metrics(); math.Abs(float64(m2.CapHeight/m.CapHeight-2)) > 0.1 {
+		t.Errorf("the cap height at 40 is %v, at 20 %v: want about twice", m2.CapHeight, m.CapHeight)
 	}
 }
 

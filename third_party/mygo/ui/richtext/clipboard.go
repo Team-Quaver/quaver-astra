@@ -6,13 +6,13 @@ import (
 	"errors"
 	"iter"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/internal/rope"
 	"github.com/egoist/mygo/transfer"
 )
 
@@ -77,18 +77,77 @@ var (
 	process  = rand.Text()
 )
 
-// encodeClip returns t in the clipboard's format.
-func encodeClip(t Text, paras []Paragraph) []byte {
-	name := process + "-" + strconv.FormatUint(copyName.Add(1), 36)
-	if old, ok := lastCopy.Load().(string); ok {
-		copies.Delete(old)
+// estimateClipSizes estimates the byte sizes of t's JSON and HTML encodings
+// and reports whether t contains quotations or code blocks that require
+// multi-paragraph lookahead when encoding HTML.
+func estimateClipSizes(copyName string, t Text) (jsonEst, htmlEst int, complex bool) {
+	sum := rope.Sum(t.text)
+	jsonEst = 32 + len(copyName) + sum.Bytes
+	htmlEst = len(`<meta charset="utf-8">`) + sum.Bytes
+	seqEach(t.seq(), 0, func(_ int, p *richPara) bool {
+		jsonEst += 36 + len(p.style.CodeInfo) + len(p.style.Columns) + len(p.style.ID)
+		htmlEst += 16
+		if p.style.Quote || p.style.CodeBlock {
+			complex = true
+		}
+		rc := paraContentRuns(p)
+		if rc > 0 {
+			addAttr := func(a *Attributes) {
+				jsonEst += 36 + len(a.Font) + len(a.Link) + len(a.Tag)
+				htmlEst += 16
+				if a.Weight != 0 {
+					jsonEst += 16
+				}
+				if a.Italic {
+					jsonEst += 16
+				}
+				if a.Link != "" {
+					jsonEst += 16
+					htmlEst += len(a.Link) + 16
+				}
+				if a.Attachment != nil {
+					jsonEst += 64 + len(a.Attachment.Name) + len(a.Attachment.URL)
+				}
+			}
+			if p.runs.left == nil {
+				for j := range rc {
+					addAttr(&p.runs.items[j].a)
+				}
+			} else {
+				seen := 0
+				seqEach(p.runs, 0, func(_ int, r *attrRun) bool {
+					addAttr(&r.a)
+					seen++
+					return seen < rc
+				})
+			}
+		}
+		return true
+	})
+	return max(64, jsonEst), htmlEst, complex
+}
+
+func appendClipParagraphJSON(buf []byte, st ParagraphStyle, runs []Run, dropID bool) ([]byte, error) {
+	if dropID {
+		st.ID = ""
 	}
-	copies.Store(name, t)
-	lastCopy.Store(name)
-	// IDs are the app's, of paragraphs where they are: a paste makes
-	// new ones (Text.Replace).
-	b, _ := marshalClipJSON(name, slices.All(paras), len(paras), true)
-	return b
+	buf = append(buf, `{"style":`...)
+	buf = appendParagraphStyleJSON(buf, st)
+	if len(runs) > 0 {
+		buf = append(buf, `,"runs":[`...)
+		var err error
+		for i, r := range runs {
+			if i > 0 {
+				buf = append(buf, ',')
+			}
+			buf, err = appendClipRunJSON(buf, r)
+			if err != nil {
+				return nil, err
+			}
+		}
+		buf = append(buf, ']')
+	}
+	return append(buf, '}'), nil
 }
 
 // MarshalJSON writes t as JSON, as the clipboard's Format holds it, to
@@ -96,7 +155,42 @@ func encodeClip(t Text, paras []Paragraph) []byte {
 // Attachments keep their names, URLs and sizes; images and drawings are
 // the app's to save.
 func (t Text) MarshalJSON() ([]byte, error) {
-	return marshalClipJSON("", t.Paragraphs(), t.ParagraphCount(), false)
+	jsonEst, _, _ := estimateClipSizes("", t)
+	return marshalTextClipJSONSized("", t, jsonEst, false)
+}
+
+func marshalTextClipJSONSized(copyName string, t Text, capHint int, dropID bool) ([]byte, error) {
+	buf := make([]byte, 0, max(64, capHint))
+	buf = append(buf, '{')
+	if copyName != "" {
+		buf = append(buf, `"copy":`...)
+		buf = appendJSONString(buf, copyName, false)
+		buf = append(buf, ',')
+	}
+	buf = append(buf, `"paragraphs":[`...)
+	var cur seqCursor[richPara]
+	cur.init(t.seq(), 0)
+	var runsBuf [16]Run
+	var err error
+	rope.TextOf(t.text).EachLine(0, t.ParagraphCount(), func(idx int, _ int, line string) bool {
+		p := cur.next()
+		if p == nil {
+			return false
+		}
+		if idx > 0 {
+			buf = append(buf, ',')
+		}
+		var runs []Run
+		if p.n > 0 && len(line) > 0 {
+			runs = appendParaRuns(runsBuf[:0], p, line)
+		}
+		buf, err = appendClipParagraphJSON(buf, p.style, runs, dropID)
+		return err == nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return append(buf, "]}"...), nil
 }
 
 // UnmarshalJSON reads what MarshalJSON wrote.
@@ -113,7 +207,6 @@ func (t *Text) UnmarshalJSON(b []byte) error {
 // clipText without allocating intermediate clip structs or invoking
 // reflection-based json.Marshal.
 func marshalClipJSON(copyName string, paras iter.Seq2[int, Paragraph], n int, dropID bool) ([]byte, error) {
-	// Estimate ~96 bytes per paragraph to avoid early slice growth.
 	buf := make([]byte, 0, max(64, n*96))
 	buf = append(buf, '{')
 	if copyName != "" {
@@ -129,29 +222,12 @@ func marshalClipJSON(copyName string, paras iter.Seq2[int, Paragraph], n int, dr
 			buf = append(buf, ',')
 		}
 		firstPara = false
-		st := p.Style
-		if dropID {
-			st.ID = ""
+		buf, err = appendClipParagraphJSON(buf, p.Style, p.Runs, dropID)
+		if err != nil {
+			return nil, err
 		}
-		buf = append(buf, `{"style":`...)
-		buf = appendParagraphStyleJSON(buf, st)
-		if len(p.Runs) > 0 {
-			buf = append(buf, `,"runs":[`...)
-			for i, r := range p.Runs {
-				if i > 0 {
-					buf = append(buf, ',')
-				}
-				buf, err = appendClipRunJSON(buf, r)
-				if err != nil {
-					return nil, err
-				}
-			}
-			buf = append(buf, ']')
-		}
-		buf = append(buf, '}')
 	}
-	buf = append(buf, "]}"...)
-	return buf, nil
+	return append(buf, "]}"...), nil
 }
 
 func appendParagraphStyleJSON(buf []byte, s ParagraphStyle) []byte {
@@ -305,16 +381,18 @@ func appendClipRunJSON(buf []byte, r Run) ([]byte, error) {
 		if sep {
 			buf = append(buf, ',')
 		}
-		buf = append(buf, `"color":`...)
-		buf = appendJSONString(buf, cssColor(a.Color), false)
+		buf = append(buf, `"color":"`...)
+		buf = appendCSSColor(buf, a.Color)
+		buf = append(buf, '"')
 		sep = true
 	}
 	if a.Background.A > 0 {
 		if sep {
 			buf = append(buf, ',')
 		}
-		buf = append(buf, `"background":`...)
-		buf = appendJSONString(buf, cssColor(a.Background), false)
+		buf = append(buf, `"background":"`...)
+		buf = appendCSSColor(buf, a.Background)
+		buf = append(buf, '"')
 		sep = true
 	}
 	if a.Code {
@@ -409,6 +487,15 @@ func appendJSONFloat32(buf []byte, v float32) ([]byte, error) {
 	return buf, nil
 }
 
+// jsonSpecial marks ASCII bytes that require escaping in HTML-safe JSON strings.
+var jsonSpecial = [128]bool{
+	0x00: true, 0x01: true, 0x02: true, 0x03: true, 0x04: true, 0x05: true, 0x06: true, 0x07: true,
+	0x08: true, 0x09: true, 0x0a: true, 0x0b: true, 0x0c: true, 0x0d: true, 0x0e: true, 0x0f: true,
+	0x10: true, 0x11: true, 0x12: true, 0x13: true, 0x14: true, 0x15: true, 0x16: true, 0x17: true,
+	0x18: true, 0x19: true, 0x1a: true, 0x1b: true, 0x1c: true, 0x1d: true, 0x1e: true, 0x1f: true,
+	'"': true, '&': true, '<': true, '>': true, '\\': true,
+}
+
 // appendJSONString appends s as a JSON string matching encoding/json's
 // escaping (including HTML-safe <, >, & and U+2028/U+2029). When
 // lineSepToLF is true, U+2028 (LineSeparator) is written as \n.
@@ -419,7 +506,7 @@ func appendJSONString(buf []byte, s string, lineSepToLF bool) []byte {
 	for i := 0; i < len(s); {
 		b := s[i]
 		if b < utf8.RuneSelf {
-			if b >= 0x20 && b != '\\' && b != '"' && b != '<' && b != '>' && b != '&' {
+			if !jsonSpecial[b] {
 				i++
 				continue
 			}
@@ -519,9 +606,95 @@ func (c clipText) text() Text {
 	return TextOf(paras...)
 }
 
+const (
+	objReplUTF8 = string(ObjectReplacement) // EF BF BC
+	lineSepUTF8 = string(LineSeparator)     // E2 80 A8
+)
+
 // PlainText returns t as plain text, its attachments left out.
 func (t Text) PlainText() string {
-	return newlines(strings.ReplaceAll(t.String(), string(ObjectReplacement), ""))
+	sum := rope.Sum(t.text)
+	if sum.Bytes == 0 {
+		return ""
+	}
+	if sum.Bytes == sum.Runes {
+		return rope.TextOf(t.text).String()
+	}
+	var b strings.Builder
+	b.Grow(sum.Bytes)
+	rope.Chunks(t.text, 0, sum.Bytes, func(chunk string) bool {
+		writePlainChunk(&b, chunk)
+		return true
+	})
+	return b.String()
+}
+
+func (t Text) plainTextBytes() []byte {
+	sum := rope.Sum(t.text)
+	if sum.Bytes == 0 {
+		return nil
+	}
+	buf := make([]byte, 0, sum.Bytes)
+	if sum.Bytes == sum.Runes {
+		rope.Chunks(t.text, 0, sum.Bytes, func(chunk string) bool {
+			buf = append(buf, chunk...)
+			return true
+		})
+		return buf
+	}
+	rope.Chunks(t.text, 0, sum.Bytes, func(chunk string) bool {
+		buf = appendPlainChunk(buf, chunk)
+		return true
+	})
+	return buf
+}
+
+func writePlainChunk(b *strings.Builder, s string) {
+	hasObj := strings.Contains(s, objReplUTF8)
+	hasSep := strings.Contains(s, lineSepUTF8)
+	if !hasObj && !hasSep {
+		b.WriteString(s)
+		return
+	}
+	// U+FFFC is EF BF BC; U+2028 is E2 80 A8.
+	start := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if hasObj && c == 0xef && i+2 < len(s) && s[i+1] == 0xbf && s[i+2] == 0xbc {
+			b.WriteString(s[start:i])
+			i += 2
+			start = i + 1
+		} else if hasSep && c == 0xe2 && i+2 < len(s) && s[i+1] == 0x80 && s[i+2] == 0xa8 {
+			b.WriteString(s[start:i])
+			b.WriteByte('\n')
+			i += 2
+			start = i + 1
+		}
+	}
+	b.WriteString(s[start:])
+}
+
+func appendPlainChunk(buf []byte, s string) []byte {
+	hasObj := strings.Contains(s, objReplUTF8)
+	hasSep := strings.Contains(s, lineSepUTF8)
+	if !hasObj && !hasSep {
+		return append(buf, s...)
+	}
+	start := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if hasObj && c == 0xef && i+2 < len(s) && s[i+1] == 0xbf && s[i+2] == 0xbc {
+			buf = append(buf, s[start:i]...)
+			i += 2
+			start = i + 1
+		} else if hasSep && c == 0xe2 && i+2 < len(s) && s[i+1] == 0x80 && s[i+2] == 0xa8 {
+			buf = append(buf, s[start:i]...)
+			buf = append(buf, '\n')
+			i += 2
+			start = i + 1
+		}
+	}
+	return append(buf, s[start:]...)
 }
 
 // newlines writes the line breaks within paragraphs (LineSeparator) of s
@@ -545,15 +718,86 @@ func lineBreaks(s string) string {
 	return lineBreaksReplacer.Replace(s)
 }
 
+// registerCopy stores t in copies under a fresh process-unique name and
+// removes the previous copy from this process.
+func registerCopy(t Text) string {
+	name := process + "-" + strconv.FormatUint(copyName.Add(1), 36)
+	if old, ok := lastCopy.Load().(string); ok {
+		copies.Delete(old)
+	}
+	copies.Store(name, t)
+	lastCopy.Store(name)
+	return name
+}
+
 // clipboardData returns t as the clipboard takes it: in the format of
 // the editor, as HTML and as plain text.
 func clipboardData(t Text) transfer.Data {
-	// Both encoders need the same paragraphs. Walk the rope only once
-	// to split the selection into styled runs.
-	paras := t.collectParagraphs()
+	name := registerCopy(t)
+	jsonEst, htmlEst, complex := estimateClipSizes(name, t)
+	if complex {
+		clipJSON, _ := marshalTextClipJSONSized(name, t, jsonEst, true)
+		return transfer.New(transfer.NewItem(
+			transfer.Bytes(Format, clipJSON),
+			transfer.Bytes(transfer.HTML, paragraphsHTMLBytesSized(t.collectParagraphs(), htmlEst)),
+			transfer.Bytes(transfer.Text, t.plainTextBytes()),
+		))
+	}
+	// Stream JSON, HTML and plain text in a single pass over the rope so no
+	// intermediate []Paragraph/[]Run is allocated and cross-leaf lines are
+	// assembled at most once.
+	sum := rope.Sum(t.text)
+	jsonBuf := make([]byte, 0, jsonEst)
+	jsonBuf = append(jsonBuf, `{"copy":`...)
+	jsonBuf = appendJSONString(jsonBuf, name, false)
+	jsonBuf = append(jsonBuf, `,"paragraphs":[`...)
+	var htmlEnc simpleHTMLEncoder
+	htmlEnc.init(htmlEst)
+	var plainBuf []byte
+	ascii := sum.Bytes == sum.Runes
+	if sum.Bytes > 0 {
+		plainBuf = make([]byte, 0, sum.Bytes)
+	}
+	var cur seqCursor[richPara]
+	cur.init(t.seq(), 0)
+	var runsBuf [16]Run
+	var jsonErr error
+	rope.TextOf(t.text).EachLine(0, t.ParagraphCount(), func(idx int, _ int, line string) bool {
+		p := cur.next()
+		if p == nil {
+			return false
+		}
+		var runs []Run
+		if p.n > 0 && len(line) > 0 {
+			runs = appendParaRuns(runsBuf[:0], p, line)
+		}
+		if jsonErr == nil {
+			if idx > 0 {
+				jsonBuf = append(jsonBuf, ',')
+			}
+			jsonBuf, jsonErr = appendClipParagraphJSON(jsonBuf, p.style, runs, true)
+		}
+		htmlEnc.writePara(p.style, runs)
+		if sum.Bytes > 0 {
+			if idx > 0 {
+				plainBuf = append(plainBuf, '\n')
+			}
+			if ascii {
+				plainBuf = append(plainBuf, line...)
+			} else {
+				plainBuf = appendPlainChunk(plainBuf, line)
+			}
+		}
+		return true
+	})
+	if jsonErr != nil {
+		jsonBuf = nil
+	} else {
+		jsonBuf = append(jsonBuf, "]}"...)
+	}
 	return transfer.New(transfer.NewItem(
-		transfer.Bytes(Format, encodeClip(t, paras)),
-		transfer.Bytes(transfer.HTML, []byte(paragraphsHTML(paras))),
-		transfer.Bytes(transfer.Text, []byte(t.PlainText())),
+		transfer.Bytes(Format, jsonBuf),
+		transfer.Bytes(transfer.HTML, htmlEnc.finish()),
+		transfer.Bytes(transfer.Text, plainBuf),
 	))
 }

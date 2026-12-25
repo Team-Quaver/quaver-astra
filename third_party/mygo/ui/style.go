@@ -303,6 +303,11 @@ type cstyle struct {
 	// font. It is painted on whole device pixels, one at least; a
 	// negative width hides the caret, as a field drawing its own does.
 	CaretWidth float32
+	// TextBoxTrim trims the top of the element's text's first line and
+	// the bottom of its last to the edges TextBoxEdge gives, as CSS's
+	// text-box-trim. It is not inherited. TextBoxEdge is inherited.
+	TextBoxTrim style.TextTrim
+	TextBoxEdge style.TextEdges
 
 	// The styles merged over this one while the element is hovered,
 	// pressed, has the focus, has the focus the keyboard gave it, is
@@ -853,9 +858,8 @@ func (e *engine) sweepStyles() {
 	})
 }
 
-// A styleHolder is a node's widget or view that keeps ids of styles its
-// elements may not hold meanwhile, as a list keeps its rows' for the rows
-// it makes later: it passes each to keep.
+// A styleHolder keeps style IDs that elements may not hold, such as a
+// list's row styles or a drag preview's look. It passes each to keep.
 type styleHolder interface {
 	eachStyleID(t *styleTable)
 }
@@ -876,10 +880,13 @@ func (t *styleTable) keep(id *uint32) {
 
 // eachStyleID passes each id of a style the window holds to keep, but
 // the inspector's: its elements' and their layers', and those of the
-// widgets and views that keep their own (styleHolder). A sweep keeps
-// them, and compaction moves them (compactStyles).
+// widgets, views and gestures that keep their own (styleHolder). A sweep
+// keeps them, and compaction moves them (compactStyles).
 func (e *engine) eachStyleID() {
 	t := &e.styles
+	if e.gesture != nil {
+		e.gesture.eachStyleID(t)
+	}
 	for i := range e.nodes {
 		n := &e.nodes[i]
 		t.keep(&n.base)
@@ -1498,7 +1505,8 @@ func textDiff(a, b *cstyle) uint32 {
 		a.Italic != b.Italic || a.LineHeight != b.LineHeight || a.LetterSpacing != b.LetterSpacing ||
 		a.TextAlign != b.TextAlign || a.MaxLines != b.MaxLines || a.NoWrap != b.NoWrap || a.SingleLine != b.SingleLine ||
 		a.FixedLineHeight != b.FixedLineHeight || a.FontFeatures != b.FontFeatures || a.TabSize != b.TabSize ||
-		a.Balance != b.Balance || a.Pretty != b.Pretty || a.BreakAll != b.BreakAll || a.Ellipsis != b.Ellipsis || a.BaselineShift != b.BaselineShift {
+		a.Balance != b.Balance || a.Pretty != b.Pretty || a.BreakAll != b.BreakAll || a.Ellipsis != b.Ellipsis || a.BaselineShift != b.BaselineShift ||
+		a.TextBoxTrim != b.TextBoxTrim || a.TextBoxEdge != b.TextBoxEdge {
 		d |= dirtyText | dirtyLayout | dirtyPaint | dirtyInherit
 	}
 	if a.TextColor != b.TextColor || a.Underline != b.Underline || a.Strikethrough != b.Strikethrough ||

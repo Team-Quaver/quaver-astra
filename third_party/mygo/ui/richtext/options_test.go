@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/internal/uihook"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -558,8 +559,8 @@ func TestAccessTextRuns(t *testing.T) {
 	doc.SetSelection(6, 10)
 	tt.Frame()
 	var n *platform.AccessNode
-	for i := range tt.Access().Nodes {
-		if a := &tt.Access().Nodes[i]; a.Role == ui.RoleTextField {
+	for i := range uihook.AccessTree(tt).Nodes {
+		if a := &uihook.AccessTree(tt).Nodes[i]; a.Role == ui.RoleTextField {
 			n = a
 		}
 	}
@@ -599,7 +600,7 @@ func TestAccessTextRuns(t *testing.T) {
 	doc.SetSelection(5, 5)
 	doc.InsertText("!")
 	tt.Frame()
-	for _, a := range tt.Access().Nodes {
+	for _, a := range uihook.AccessTree(tt).Nodes {
 		if a.Role == ui.RoleTextField && a.Value != "Title!\nSome bold and a link." {
 			t.Errorf("after typing, the value is %q", a.Value)
 		}

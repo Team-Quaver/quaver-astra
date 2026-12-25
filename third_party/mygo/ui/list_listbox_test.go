@@ -49,7 +49,7 @@ func TestListBoxBuiltByHand(t *testing.T) {
 	if x.Role != platform.RoleListItem || x.States&platform.AccessSelected == 0 || y.States&platform.AccessSelected != 0 || y.States&platform.AccessSelectable == 0 {
 		t.Errorf("the options read %+v and %+v", x, y)
 	}
-	if f := tt.Access().Focus; f != x.ID {
+	if f := tt.accessTree().Focus; f != x.ID {
 		t.Errorf("assistive technology is on %d, not the active option %d", f, x.ID)
 	}
 	if y.Actions&platform.ActionFocus != 0 || y.Actions&platform.ActionPress == 0 {
@@ -58,8 +58,8 @@ func TestListBoxBuiltByHand(t *testing.T) {
 	tt.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: y.ID, Action: platform.AccessPress})
 	tt.Frame()
 	wantFocus(t, tt, "message")
-	if own.Peek() != 1 || clicks != 1 || tt.Access().Focus != y.ID {
-		t.Errorf("pressing own-y: chose %d with %d clicks, assistive technology on %d", own.Peek(), clicks, tt.Access().Focus)
+	if own.Peek() != 1 || clicks != 1 || tt.accessTree().Focus != y.ID {
+		t.Errorf("pressing own-y: chose %d with %d clicks, assistive technology on %d", own.Peek(), clicks, tt.accessTree().Focus)
 	}
 	if y, _ := accessNodeOf(tt, "own-y"); y.States&platform.AccessSelected == 0 {
 		t.Errorf("pressed, own-y reads %v", y.States)

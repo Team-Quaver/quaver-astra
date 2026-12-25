@@ -124,7 +124,7 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
         case .ended, .cancelled, .failed: phase = "cancel"
         default: phase = "move"
         }
-        Go.send(Event.touch(id: id, pointer: 0, phase: phase, kind: "mouse", x: Double(p.x), y: Double(p.y), pressure: 0, buttons: 0, time: CACurrentMediaTime(), tiltX: 0, tiltY: 0, twist: 0))
+        Go.send(Event.touch(id: id, pointer: 0, phase: phase, kind: "mouse", x: Double(p.x), y: Double(p.y), pressure: 0, buttons: 0, time: CACurrentMediaTime(), tiltX: 0, tiltY: 0, twist: 0, mods: mods(g.modifierFlags)))
     }
 
     private var wheelLast = CGPoint.zero
@@ -140,7 +140,7 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
         let t = g.translation(in: self)
         let p = g.location(in: self)
         // Against the fingers, as what it moves is the view down the content.
-        Go.send(Event.scroll(id: id, x: Double(p.x), y: Double(p.y), dx: Double(wheelLast.x - t.x), dy: Double(wheelLast.y - t.y), precise: true, phase: ""))
+        Go.send(Event.scroll(id: id, x: Double(p.x), y: Double(p.y), dx: Double(wheelLast.x - t.x), dy: Double(wheelLast.y - t.y), precise: true, phase: "", mods: mods(g.modifierFlags)))
         wheelLast = t
     }
 
@@ -305,7 +305,12 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
 
     // Fingers.
 
-    private func sendOne(_ touch: UITouch, sample: UITouch, _ phase: String) {
+    /// mods is the modifier keys held, as Go's platform.Modifiers.
+    private func mods(_ f: UIKeyModifierFlags) -> Int {
+        (f.contains(.shift) ? 1 : 0) | (f.contains(.control) ? 2 : 0) | (f.contains(.alternate) ? 4 : 0) | (f.contains(.command) ? 8 : 0)
+    }
+
+    private func sendOne(_ touch: UITouch, sample: UITouch, _ phase: String, with e: UIEvent?) {
         let key = ObjectIdentifier(touch)
         var n = fingers[key]
         if n == nil {
@@ -324,7 +329,8 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
         let pressure = sample.maximumPossibleForce > 0 ? Double(sample.force / sample.maximumPossibleForce) : 0
         let angles = penAngles(sample)
         Go.send(Event.touch(id: id, pointer: n!, phase: phase, kind: kind, x: Double(p.x), y: Double(p.y),
-                            pressure: pressure, buttons: 1, time: sample.timestamp, tiltX: angles.tiltX, tiltY: angles.tiltY, twist: angles.twist))
+                            pressure: pressure, buttons: max(e?.buttonMask.rawValue ?? 0, 1), time: sample.timestamp,
+                            tiltX: angles.tiltX, tiltY: angles.tiltY, twist: angles.twist, mods: mods(e?.modifierFlags ?? [])))
         if phase == "up" || phase == "cancel" { fingers[key] = nil }
     }
 
@@ -344,9 +350,9 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
         return (tiltX, tiltY, twist)
     }
 
-    private func send(_ touches: Set<UITouch>, _ phase: String) {
+    private func send(_ touches: Set<UITouch>, _ phase: String, with e: UIEvent?) {
         for t in touches {
-            sendOne(t, sample: t, phase)
+            sendOne(t, sample: t, phase, with: e)
         }
     }
 
@@ -356,24 +362,24 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
         if let all = e?.allTouches {
             let live = Set(all.map { ObjectIdentifier($0) })
             for (key, n) in fingers where !live.contains(key) {
-                Go.send(Event.touch(id: id, pointer: n, phase: "cancel", kind: "touch", x: 0, y: 0, pressure: 0, buttons: 0, time: CACurrentMediaTime(), tiltX: 0, tiltY: 0, twist: 0))
+                Go.send(Event.touch(id: id, pointer: n, phase: "cancel", kind: "touch", x: 0, y: 0, pressure: 0, buttons: 0, time: CACurrentMediaTime(), tiltX: 0, tiltY: 0, twist: 0, mods: mods(e?.modifierFlags ?? [])))
                 fingers[key] = nil
             }
         }
         // A finger landing anywhere puts the edit menu away, as UIKit's text
         // views do; one on the menu reaches the menu, not this view.
         hideEditMenu()
-        send(t, "down")
+        send(t, "down", with: e)
         requestFrame()
     }
     override func touchesMoved(_ t: Set<UITouch>, with e: UIEvent?) {
         for touch in t {
             if let coalesced = e?.coalescedTouches(for: touch), coalesced.count > 1 {
                 for sample in coalesced {
-                    sendOne(touch, sample: sample, "move")
+                    sendOne(touch, sample: sample, "move", with: e)
                 }
             } else {
-                sendOne(touch, sample: touch, "move")
+                sendOne(touch, sample: touch, "move", with: e)
             }
         }
         // Arm this refresh on the main thread so CADisplayLink.tick queues
@@ -382,28 +388,34 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
         requestFrame()
     }
     override func touchesEnded(_ t: Set<UITouch>, with e: UIEvent?) {
-        send(t, "up")
+        send(t, "up", with: e)
         requestFrame()
     }
     override func touchesCancelled(_ t: Set<UITouch>, with e: UIEvent?) {
-        send(t, "cancel")
+        send(t, "cancel", with: e)
         requestFrame()
     }
 
     // A hardware keyboard's keys.
 
     private static let keyNames: [UIKeyboardHIDUsage: String] = [
-        .keyboardReturnOrEnter: "Enter", .keyboardEscape: "Escape", .keyboardDeleteOrBackspace: "Backspace",
+        .keyboardReturnOrEnter: "Enter", .keypadEnter: "Enter", .keyboardEscape: "Escape", .keyboardDeleteOrBackspace: "Backspace",
         .keyboardTab: "Tab", .keyboardSpacebar: "Space", .keyboardDeleteForward: "Delete", .keyboardHome: "Home",
         .keyboardEnd: "End", .keyboardPageUp: "PageUp", .keyboardPageDown: "PageDown", .keyboardLeftArrow: "ArrowLeft",
         .keyboardRightArrow: "ArrowRight", .keyboardUpArrow: "ArrowUp", .keyboardDownArrow: "ArrowDown",
     ]
 
-    private func keys(_ presses: Set<UIPress>, down: Bool) -> Set<UIPress> {
+    /// Set while the keys the content left go on up the responders, by way
+    /// of the window's view controller, which has seen them (ScreenController).
+    private(set) var passing = false
+
+    /// keys sends keys to the content, and returns those it left.
+    func keys(_ presses: Set<UIPress>, with e: UIPressesEvent?, down: Bool) -> Set<UIPress> {
         var rest = Set<UIPress>()
         for p in presses {
             guard let k = p.key else { rest.insert(p); continue }
-            let named = SurfaceWindow.keyNames[k.keyCode]
+            let f = k.keyCode.rawValue - UIKeyboardHIDUsage.keyboardF1.rawValue
+            let named = (0..<12).contains(f) ? "F\(f + 1)" : SurfaceWindow.keyNames[k.keyCode]
             let plain = k.modifierFlags.isDisjoint(with: [.command, .control])
             // A key typed while an input method composes is the input
             // method's, as Enter choosing a candidate or Escape giving the
@@ -417,12 +429,8 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
             // text that comes as text, and answers it handled.
             let typing = editing && plain && (named == nil || k.keyCode == .keyboardSpacebar)
             let name = named ?? k.charactersIgnoringModifiers
-            var mods = 0
-            if k.modifierFlags.contains(.shift) { mods |= 1 }
-            if k.modifierFlags.contains(.control) { mods |= 2 }
-            if k.modifierFlags.contains(.alternate) { mods |= 4 }
-            if k.modifierFlags.contains(.command) { mods |= 8 }
-            let handled = Go.answer(Event.key(id: id, down: down, key: name, text: k.characters, mods: mods, repeated: false)) {
+            // The event's: a modifier's own still has it held as it goes up.
+            let handled = Go.answer(Event.key(id: id, down: down, key: name, text: k.characters, mods: mods(e?.modifierFlags ?? k.modifierFlags), repeated: false, code: k.keyCode.rawValue)) {
                 KeyReply(&$0).handled
             } ?? false
             if typing || !handled { rest.insert(p) }
@@ -431,13 +439,19 @@ final class SurfaceWindow: HostWindow, UITextInput, UIPointerInteractionDelegate
     }
 
     override func pressesBegan(_ presses: Set<UIPress>, with e: UIPressesEvent?) {
-        let rest = keys(presses, down: true)
-        if !rest.isEmpty { super.pressesBegan(rest, with: e) }
+        let rest = keys(presses, with: e, down: true)
+        guard !rest.isEmpty else { return }
+        passing = true
+        super.pressesBegan(rest, with: e)
+        passing = false
     }
 
     override func pressesEnded(_ presses: Set<UIPress>, with e: UIPressesEvent?) {
-        let rest = keys(presses, down: false)
-        if !rest.isEmpty { super.pressesEnded(rest, with: e) }
+        let rest = keys(presses, with: e, down: false)
+        guard !rest.isEmpty else { return }
+        passing = true
+        super.pressesEnded(rest, with: e)
+        passing = false
     }
 
     // The keyboard.

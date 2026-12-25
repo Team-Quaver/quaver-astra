@@ -1254,7 +1254,7 @@ var methodHints = map[string]string{
 	"Highlighted":          "Highlighted is gone: a menu item's .OnHighlight(fn), a combobox's Highlighted()",
 	"HandleTextInput":      "HandleTextInput is gone: el.TextInputClient(client), or el.TextClient(tc)",
 	"TextCaret":            "TextCaret is gone: the text client reports its caret (el.TextInputClient, el.TextClient)",
-	"InputMethod":          "InputMethod is gone: el.TextInputClient(client), or el.TextClient(tc)",
+	"InputMethod":          "InputMethod is a method of *ui.TextInputElement and *ui.TextAreaElement: call it on what ui.TextInput / ui.TextArea returns (before Style); an editor of its own: el.TextInputClient(client), whose NoInputMethod keeps input methods out",
 	"ReplaceText":          "ReplaceText is a method of *ui.TextInputElement and *ui.TextAreaElement: call it on what ui.TextInput / ui.TextArea returns (before Style)",
 	"Composing":            "Composing is a method of *ui.TextInputElement and *ui.TextAreaElement: call it on what ui.TextInput / ui.TextArea returns (before Style)",
 	"ItemKey":              "ItemKey is gone: a collection's key is its second argument (ui.List(items, key, row))",
@@ -1626,14 +1626,20 @@ func (m *migration) rewriteSelector(sel *ast.SelectorExpr) ast.Expr {
 	return sel
 }
 
-func (m *migration) rewriteCall(call *ast.CallExpr) (out ast.Expr) {
-	fun := call.Fun
+// callee is the function a call calls, without the type arguments written
+// out: one (ui.NewMemo[int]) or several (ui.NewAsync[string, []string]).
+func callee(fun ast.Expr) ast.Expr {
 	switch ix := fun.(type) {
 	case *ast.IndexExpr:
-		fun = ix.X
+		return ix.X
 	case *ast.IndexListExpr:
-		fun = ix.X
+		return ix.X
 	}
+	return fun
+}
+
+func (m *migration) rewriteCall(call *ast.CallExpr) (out ast.Expr) {
+	fun := callee(call.Fun)
 	// Drop the context, keeping its key on the element.
 	ui := m.isUI(fun, "")
 	index, component := m.component(fun)
@@ -1663,7 +1669,7 @@ func (m *migration) rewriteCall(call *ast.CallExpr) (out ast.Expr) {
 		if name == "Text" {
 			textf(call)
 		}
-		m.pointerArgs(call)
+		m.pointerArgs(call, name)
 		if (name == "ShapeText" || name == "ShapeRichText" || name == "ShapeRichTextWith") && len(call.Args) >= 2 {
 			// The font a text is laid out in is a ui.Style in 1.0.
 			if st, ok := m.fontStyle(call.Args[1]); ok {
@@ -1753,14 +1759,9 @@ var pointerHints = map[string]string{
 	"Breadcrumbs":  "ui.Breadcrumbs takes a function in 1.0, not a pointer: ui.Breadcrumbs(items, func(i int) { … }) runs it with the crumb chosen",
 }
 
-// pointerArgs leaves a TODO at a call of ui given a pointer: 1.0's
-// widgets bind signals.
-func (m *migration) pointerArgs(call *ast.CallExpr) {
-	fun := call.Fun
-	if ix, ok := fun.(*ast.IndexExpr); ok {
-		fun = ix.X
-	}
-	name := fun.(*ast.SelectorExpr).Sel.Name
+// pointerArgs leaves a TODO at a call of ui's function name given a
+// pointer: 1.0's widgets bind signals.
+func (m *migration) pointerArgs(call *ast.CallExpr, name string) {
 	if pointerFuncs[name] {
 		return
 	}
@@ -2131,10 +2132,7 @@ func (m *migration) inHandler(n ast.Node) bool {
 		if !ok {
 			continue
 		}
-		fun := call.Fun
-		if ix, ok := fun.(*ast.IndexExpr); ok {
-			fun = ix.X // ui.Watch[int]
-		}
+		fun := callee(call.Fun) // ui.Watch[int]
 		if sel, ok := fun.(*ast.SelectorExpr); ok {
 			if strings.HasPrefix(sel.Sel.Name, "On") || sel.Sel.Name == "Post" || sel.Sel.Name == "After" || m.isUI(sel, "Shortcut") {
 				return true
@@ -2149,7 +2147,7 @@ func (m *migration) inHandler(n ast.Node) bool {
 
 // afterFrame are the functions of ui that run those given them as state
 // changes, which the old ui had not: what is in them was written for 1.0.
-var afterFrame = map[string]bool{"Effect": true, "Watch": true, "WatchFunc": true, "Dynamic": true, "DynamicOn": true}
+var afterFrame = map[string]bool{"Effect": true, "Watch": true, "WatchFunc": true, "Dynamic": true, "DynamicOn": true, "DynamicOnFunc": true}
 
 // takesEvent reports whether a function has a parameter that is one of
 // ui's events, as ui.KeyEvent: it runs as one comes, not every frame.
@@ -2424,10 +2422,7 @@ func (m *migration) makesElements(n ast.Node) bool {
 			return true
 		}
 		if call, ok := x.(*ast.CallExpr); ok {
-			fun := call.Fun
-			if ix, ok := fun.(*ast.IndexExpr); ok {
-				fun = ix.X
-			}
+			fun := callee(call.Fun)
 			if sel, ok := fun.(*ast.SelectorExpr); ok && m.isUI(sel, "") && sel.Sel.Name != "Current" && token.IsExported(sel.Sel.Name) {
 				if r := sel.Sel.Name[0]; r >= 'A' && r <= 'Z' && !styleNames[sel.Sel.Name] {
 					found = true

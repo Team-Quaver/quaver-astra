@@ -228,28 +228,13 @@ func (ed *editor) followSticky() {
 	}
 }
 
-// hashSticky adds what the band shows to h.
-func (ed *editor) hashSticky(h *hasher) {
-	if len(ed.sticky) == 0 {
-		return
+// stickyKeys returns the rowKey of each line pinned, as the band paints
+// the text and the gutter of its row.
+func (ed *editor) stickyKeys() (keys [stickyRows]uint64) {
+	for i, line := range ed.sticky {
+		keys[i] = ed.rowKey(line, ed.view.heights.geometry(line))
 	}
-	h.bool(ed.o.keepFoldMarkers)
-	v := &ed.view
-	cur := v.text.LineOf(ed.primary().head)
-	for _, line := range ed.sticky {
-		l := v.line(line)
-		h.int(line)
-		h.str(l.disp)
-		if v.bracketColors {
-			depth, _ := ed.bracketDepth(line)
-			h.int(depth)
-		}
-		for _, t := range l.toks {
-			h.int(t.End)
-			h.int(int(t.Kind))
-		}
-		h.bool(line == cur)
-	}
+	return keys
 }
 
 // paintSticky draws the pinned headers over the top of the view, r the
@@ -284,7 +269,7 @@ func (ed *editor) paintSticky(p *ui.Painter, r ui.Rect) {
 			g.below = g.rows + float64(v.lineHeight)
 			at := r
 			at.Y = y - float32(g.rows-ed.scrollY)
-			f := frame{activeLines: map[int]bool{line: line == cur}}
+			f := frame{activeLines: map[int]bool{line: line == cur}, primaryLine: cur}
 			ed.paintGutterLine(p, at, &f, line, g)
 		}
 	})

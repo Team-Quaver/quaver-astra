@@ -12,8 +12,9 @@ android {
     defaultConfig {
         externalNativeBuild {
             cmake {
-                // SQLite's amalgamation downloads once, for every ABI.
-                arguments += "-DSQLITE_DOWNLOADS=" + layout.buildDirectory.dir("sqlite").get().asFile.path
+                // SQLite's amalgamation downloads once, for every ABI. The
+                // path has forward slashes, as CMake wants on Windows too.
+                arguments += "-DSQLITE_DOWNLOADS=" + layout.buildDirectory.dir("sqlite").get().asFile.invariantSeparatorsPath
             }
         }
     }

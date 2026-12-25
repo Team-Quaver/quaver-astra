@@ -91,6 +91,13 @@ keyboard, Android's autofill the code of an SMS, a browser
 The code comes in as one insertion and fills every box. A phone shows its
 number pad, or its letters with `Alphanumeric`.
 
+A code no message holds, as a PIN the user chose, turns that off:
+
+```go
+ui.OneTimeCodeInput(pin).Length(4).Masked(true).
+	Autofill(ui.AutofillNone).Label("PIN")
+```
+
 ## Right to left
 
 The boxes stay left to right in a right-to-left window, as codes are

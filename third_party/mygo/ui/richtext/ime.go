@@ -247,9 +247,13 @@ func (ed *editor) UnmarkText() {
 }
 
 // SetTextSelection selects range r of the text, as an on-screen
-// keyboard's cursor does.
+// keyboard's cursor does. The selection it has already keeps what is
+// composed, as Android's setSelection keeps the composing span.
 func (ed *editor) SetTextSelection(r ui.TextInputRange) {
 	ed.sync()
+	if ed.compose != "" && (ui.TextInputRange{Start: min(r.Start, r.End), End: max(r.Start, r.End)}) == ed.Selection().Range {
+		return
+	}
 	ed.commitCompose()
 	ed.hasDesired = false
 	ed.doc.coalesce = false

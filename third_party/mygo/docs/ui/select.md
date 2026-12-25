@@ -25,8 +25,10 @@ ui.Select(plan, plans).Label("Plan")
 
 The popup shows above the select where there is no room below it, scrolls
 when there are more options than the window has room for, and gives the
-focus back to the select as it closes. To react to a change, read the
-signal in a binding, `ui.Watch` or `ui.Effect`.
+focus back to the select as it closes. Long option lists (more than 50
+options) virtualize their rows automatically, making only the options in
+view. To react to a change, read the signal in a binding, `ui.Watch` or
+`ui.Effect`.
 
 For a long list that typing filters, use a [combobox](combobox.md); for a
 few options shown at once, a [segmented control](segmented.md).
@@ -105,6 +107,29 @@ sel.Popup(func(panel ui.Element) {
 
 Pressing the select, moving to an option and releasing chooses it, as the
 system's pop-up buttons do.
+
+For long option lists, use `sel.Items(options, row)` inside `Popup`
+instead of looping `sel.Item`: only the options in view (and a couple
+beyond each edge) are made, laid out, shaped and exposed to assistive
+technology, while keyboard navigation, `Home`/`End`, `PageUp`/`PageDown`,
+type-ahead and opening on the chosen option still work over all options.
+Leave `s.Overflow(s.Scroll)` off the panel when using `Items`, as the
+option list scrolls itself and shrinks to the window's room or the
+panel's `MaxHeight`:
+
+```go
+sel.Popup(func(panel ui.Element) {
+	panel.Style(panelStyle, s.MaxHeight(280))
+	sel.Items(options, func(v string, item ui.Element) {
+		item.Style(optionStyle).Children(func() { ui.Text(v) })
+	}).RowHeight(28)
+})
+```
+
+The returned `*ui.OptionListElement[T]` offers `RowHeight`,
+`EstimatedRowHeight`, `Overscan`, `ItemLabel` (for type-ahead and
+accessible names on non-string or localized values) and `ItemDisabled`
+(to skip disabled options without mounting them).
 
 `ui.SelectBaseMultiple(selected)` is the same select choosing several
 values into a `*ui.Signal[[]T]`: choosing an option adds its value or

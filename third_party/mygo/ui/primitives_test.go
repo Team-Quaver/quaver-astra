@@ -31,7 +31,7 @@ func TestAccessStatesOfYourOwn(t *testing.T) {
 		})
 	}, 300, 300)
 	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
-	tree := tt.Access()
+	tree := tt.accessTree()
 	if h := accessNode(t, tree, RoleHeading, "Settings"); h.Level != 2 {
 		t.Errorf("heading level %d", h.Level)
 	}
@@ -77,7 +77,7 @@ func TestBusyAndCurrent(t *testing.T) {
 		})
 	}, 400, 300)
 	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
-	tree := tt.Access()
+	tree := tt.accessTree()
 	inbox := accessNode(t, tree, RoleText, "Inbox")
 	if inbox.Parent < 0 || tree.Nodes[inbox.Parent].Role != platform.RoleGroup || tree.Nodes[inbox.Parent].States&platform.AccessBusy == 0 {
 		t.Fatalf("the text is not in a busy group: %+v", inbox)
@@ -98,7 +98,7 @@ func TestBusyAndCurrent(t *testing.T) {
 	}
 	loading.Set(false)
 	tt.Frame()
-	tree = tt.Access()
+	tree = tt.accessTree()
 	for _, n := range tree.Nodes {
 		if n.ID == region || n.States&platform.AccessBusy != 0 {
 			t.Errorf("still busy: %+v", n)
@@ -134,7 +134,7 @@ func TestReadOnlyInput(t *testing.T) {
 		t.Errorf("copied %q", got)
 	}
 	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
-	field := accessNode(t, tt.Access(), RoleTextField, "name")
+	field := accessNode(t, tt.accessTree(), RoleTextField, "name")
 	if field.States&platform.AccessReadOnly == 0 || field.Actions&platform.ActionSetValue != 0 {
 		t.Errorf("assistive technology sees %+v", field)
 	}
@@ -288,7 +288,7 @@ func TestModalOverlayOfYourOwn(t *testing.T) {
 	if !tt.Focused("ok") {
 		t.Error("Tab left the dialog")
 	}
-	for _, n := range tt.Access().Nodes {
+	for _, n := range tt.accessTree().Nodes {
 		if n.Label == "outside" {
 			t.Error("assistive technology sees what is behind the dialog")
 		}
@@ -471,7 +471,7 @@ func TestSliderBaseSettings(t *testing.T) {
 	if h.Peek() != 100 {
 		t.Errorf("Right and Page Up by steps of 25 from 50: %v", h.Peek())
 	}
-	if n := accessNode(t, tt.Access(), platform.RoleSlider, "v"); n.States&platform.AccessVertical == 0 {
+	if n := accessNode(t, tt.accessTree(), platform.RoleSlider, "v"); n.States&platform.AccessVertical == 0 {
 		t.Error("the vertical slider is not vertical to assistive technology")
 	}
 	disabled.Set(true)
@@ -516,7 +516,7 @@ func TestRangeSteps(t *testing.T) {
 			ProgressBar(0.5).Label("progress")
 		})
 	}, 400, 400)
-	tree := tt.Access()
+	tree := tt.accessTree()
 	for _, c := range []struct {
 		role  platform.AccessRole
 		label string

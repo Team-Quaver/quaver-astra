@@ -225,8 +225,9 @@ func (l *remakeLog) track(d *dynamic) *remakeDyn {
 	return &remakeDyn{log: l, site: s, d: d}
 }
 
-// remakeNear is how many calls up a place is looked for first.
-const remakeNear = 4
+// remakeNear is how many calls up a place is looked for first: past
+// newDynamic, dynamicOn, dynamicOnKey and DynamicOn, the app's call.
+const remakeNear = 5
 
 // pcKey returns the bytes of pcs, a key of a map that indexing with
 // string(pcKey(pcs)) copies nothing of.
@@ -260,7 +261,7 @@ func dynamicSite(pcs []uintptr) (at string, found bool) {
 		if f.PC != 0 && !strings.Contains(f.Function, "internal/reactive.") && (!strings.Contains(f.Function, "mygo/ui.") || strings.HasSuffix(f.File, "_test.go")) {
 			return fmt.Sprintf("%s:%d", f.File, f.Line), true
 		}
-		if first == "" && f.PC != 0 && !strings.Contains(f.Function, "mygo/ui.Dynamic") && !strings.Contains(f.Function, "mygo/ui.newDynamic") {
+		if first == "" && f.PC != 0 && !strings.Contains(f.Function, "mygo/ui.Dynamic") && !strings.Contains(f.Function, "mygo/ui.dynamicOn") && !strings.Contains(f.Function, "mygo/ui.newDynamic") {
 			first = fmt.Sprintf("%s:%d", f.File, f.Line)
 		}
 		if !more {

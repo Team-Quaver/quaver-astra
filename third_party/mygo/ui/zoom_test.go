@@ -247,7 +247,7 @@ func TestZoomTellsTheWindowsCoordinates(t *testing.T) {
 		}
 		var w told
 		w.caret = tt.TextInputState().Caret
-		for _, n := range tt.Access().Nodes {
+		for _, n := range tt.accessTree().Nodes {
 			if n.Role == platform.RoleTextField {
 				w.field = n.Bounds
 			}

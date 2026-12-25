@@ -13,7 +13,7 @@ import (
 	"slices"
 	"strings"
 
-	"golang.org/x/net/publicsuffix"
+	"github.com/egoist/mygo/internal/publicsuffix"
 )
 
 // Type is a set of the kinds of resources of WebKit's resource-type.
@@ -173,8 +173,13 @@ func webKitRegexp(source string) error {
 			return errors.New("not ASCII")
 		case c == '\\':
 			i++
-			if i < len(source) && strings.IndexByte("dDwWsSbB", source[i]) >= 0 {
-				return fmt.Errorf("\\%c", source[i])
+			if i < len(source) {
+				if source[i] >= 0x80 {
+					return errors.New("not ASCII")
+				}
+				if strings.IndexByte("dDwWsSbB", source[i]) >= 0 {
+					return fmt.Errorf("\\%c", source[i])
+				}
 			}
 		case class:
 			class = c != ']'
@@ -336,18 +341,19 @@ func Parse(rules string) (*List, error) {
 			}
 			ru.types |= typ
 		}
+		var loadMask uint8
 		for _, name := range t.LoadType {
 			switch name {
 			case "first-party":
-				ru.loadType = firstParty
+				loadMask |= firstParty
 			case "third-party":
-				ru.loadType = thirdParty
+				loadMask |= thirdParty
 			default:
 				return nil, fmt.Errorf("rule %d: invalid load-type %q", i, name)
 			}
 		}
-		if len(t.LoadType) > 1 {
-			ru.loadType = anyParty
+		if loadMask == firstParty || loadMask == thirdParty {
+			ru.loadType = loadMask
 		}
 		if conditions := min(len(t.IfDomain), 1) + min(len(t.UnlessDomain), 1) + min(len(t.IfTopURL), 1) + min(len(t.UnlessTopURL), 1); conditions > 1 {
 			return nil, fmt.Errorf("rule %d: a trigger takes one of if-domain, unless-domain, if-top-url and unless-top-url", i)
@@ -373,10 +379,12 @@ func Parse(rules string) (*List, error) {
 			ru.topURL = append(ru.topURL, p)
 		}
 		if ru.action == hide || ru.action == ignorePrevious {
-			cosmetic = appendCosmetic(cosmetic, r.Trigger, cosmeticEntry{
-				URL: *t.URLFilter, Sensitive: t.CaseSensitive, IfDomain: t.IfDomain, UnlessDomain: t.UnlessDomain,
-				IfTopURL: t.IfTopURL, UnlessTopURL: t.UnlessTopURL, Ignore: ru.action == ignorePrevious,
-			}, r.Action.Selector)
+			if ru.types == 0 || ru.types&Document != 0 {
+				cosmetic = appendCosmetic(cosmetic, r.Trigger, cosmeticEntry{
+					URL: *t.URLFilter, Sensitive: t.CaseSensitive, IfDomain: t.IfDomain, UnlessDomain: t.UnlessDomain,
+					IfTopURL: t.IfTopURL, UnlessTopURL: t.UnlessTopURL, Ignore: ru.action == ignorePrevious,
+				}, r.Action.Selector)
+			}
 			if ru.action == hide {
 				continue
 			}

@@ -200,7 +200,7 @@ func (g *gallery) motion() {
 								for i, col := range motionColors[:3] {
 									ui.Column().Style(s.Width(80), s.Height(80), s.Padding(8), s.Justify(s.End), s.Radius(12), s.Background(col),
 										s.Cursor(s.CursorPointer), ui.Animate(shared(tileMatch{i}))).
-										Label(tileNames[i]).OnClick(func() { open.Set(i) }).Children(func() {
+										Role(ui.RoleButton).Label(tileNames[i]).OnClick(func() { open.Set(i) }).Children(func() {
 										ui.Text(tileNames[i]).Style(s.FontSize(12), s.FontWeight(s.Bold), s.TextColor(s.RGB(255, 255, 255)),
 											ui.Animate(shared(tileTitle{i}))).ContentTransition(tileMorph)
 									})

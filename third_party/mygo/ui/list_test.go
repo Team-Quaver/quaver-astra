@@ -783,7 +783,7 @@ func TestListAccessibility(t *testing.T) {
 		List(ints(1000), self, textRow).RowHeight(20).Select(sel).Label("Rows").
 			RowLabel(func(i int) string { return fmt.Sprint("Item ", i) })
 	}, 300, 400)
-	tree := tt.Access()
+	tree := tt.accessTree()
 	var list *platform.AccessNode
 	items := 0
 	for k := range tree.Nodes {
@@ -1038,5 +1038,60 @@ func TestListRowsTakePressesWhenUsed(t *testing.T) {
 		case choose && (sel.Peek() != 1 || presses != 0):
 			t.Errorf("a list choosing rows chose %d and saw %d presses, want row 1 and none", sel.Peek(), presses)
 		}
+	}
+}
+
+// After showing the visible rows the app can prepare the next ones for
+// Tab, without having to scroll, resize, or replace the list's items.
+func TestListUpdatesOverscanAfterShowing(t *testing.T) {
+	var l *ListElement[int, int]
+	tt := NewTester(func() {
+		l = List(ints(100), self, textRow).RowHeight(20).Overscan(0)
+	}, 300, 400)
+	defer tt.Close()
+	if _, ok := tt.Find("Row 20"); ok {
+		t.Fatal("built the first offscreen row before it was requested")
+	}
+	l.ScrollTo(30, style.Start)
+	tt.Frame()
+	l.Overscan(2)
+	tt.Frame()
+	if _, ok := tt.Find("Row 28"); !ok {
+		t.Fatal("no second row above the viewport")
+	}
+	if _, ok := tt.Find("Row 51"); !ok {
+		t.Fatal("no second row beyond the viewport for keyboard navigation")
+	}
+	l.Overscan(0)
+	tt.Frame()
+	if _, ok := tt.Find("Row 29"); ok {
+		t.Fatal("kept a row above the viewport")
+	}
+	if _, ok := tt.Find("Row 50"); ok {
+		t.Fatal("kept the first offscreen row after shrinking the window")
+	}
+	checkRows(t, l)
+}
+
+func TestListOverscanWithoutExtraRows(t *testing.T) {
+	shown := NewSignal(true)
+	var l *ListElement[int, int]
+	tt := NewTester(func() {
+		Show(shown, func() {
+			l = List(ints(5), self, textRow).RowHeight(20).Overscan(0)
+		})
+	}, 300, 400)
+	defer tt.Close()
+	before := tt.Stats()
+	l.Overscan(2)
+	tt.Frame()
+	if diff(tt.Stats(), before).Painted != 0 {
+		t.Error("repainted a list whose rows were all visible")
+	}
+	shown.Set(false)
+	tt.Frame()
+	l.Overscan(3)
+	if tt.e.needsFrame() {
+		t.Error("changing overscan on a removed list woke the window")
 	}
 }

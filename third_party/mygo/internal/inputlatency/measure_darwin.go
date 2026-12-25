@@ -225,10 +225,10 @@ var (
 	errResult error
 )
 
-func measure(m string, events, warmup, x, y, n int, glass bool) error {
-	boxes, onGlass = n, glass
+func measure(m string, events, warmup, x, y, n, strokes int, glass bool) error {
+	boxes, inkStrokes, onGlass = n, strokes, glass
 	switch m {
-	case "type", "scroll", "drag", "anim", "heavy":
+	case "type", "scroll", "drag", "anim", "heavy", "ink":
 	default:
 		return fmt.Errorf("unknown mode %q", m)
 	}
@@ -378,6 +378,30 @@ func run(events, warmup int) error {
 		measuring = true
 		mu.Unlock()
 		time.Sleep(time.Duration(float64(events) / refresh * float64(time.Second)))
+	case "ink":
+		// Draws sweeping strokes across the 512² tiled dry strokes, lifting
+		// every 60 samples so both wet Repaint and pen-up tile commits run.
+		stroke := 0
+		for n < warmup+events {
+			y0 := 60 + float64((stroke*53)%480)
+			x := 60.0
+			y := y0
+			mygo.RunOnMain(func() { sendMouse(1, x, y) })
+			time.Sleep(50 * time.Millisecond)
+			for i := range 60 {
+				if !next() {
+					break
+				}
+				x += 10
+				y = y0 + math.Sin(float64(i)*0.2)*28
+				px, py := x, y
+				inject(func() { sendMouse(6, px, py) })
+				time.Sleep(between(4, 12))
+			}
+			mygo.RunOnMain(func() { sendMouse(2, x, y) })
+			stroke++
+			time.Sleep(150 * time.Millisecond)
+		}
 	case "drag":
 		for n < warmup+events {
 			var x, y float64

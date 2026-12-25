@@ -116,7 +116,7 @@ func TestDiffViewerPatch(t *testing.T) {
 	if n := d.sides[0].number(1); n != 11 {
 		t.Fatalf("line 1 of the old text is line %d of the file", n)
 	}
-	if d.New.Language() == nil || !strings.HasPrefix(d.sides[1].blks[0].id.(string), "@@ -10,3 +10,3 @@") {
+	if d.New.Language() == nil || !strings.HasPrefix(d.sides[1].blks[0].id, "@@ -10,3 +10,3 @@") {
 		t.Fatalf("language %v, blocks %+v", d.New.Language(), d.sides[1].blks)
 	}
 }

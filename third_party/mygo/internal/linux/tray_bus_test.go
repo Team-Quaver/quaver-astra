@@ -426,6 +426,42 @@ func TestTrayOnBus(t *testing.T) {
 		t.Error("an event of no item succeeded")
 	}
 
+	// The menu opens: the app makes it again (Tray.OnMenuWillOpen), with
+	// new items of the same MenuItem.IDs, which keep their numbers, and
+	// the panel is told to read the layout again.
+	keyed := func(uid int, key string) *platform.MenuItem {
+		return &platform.MenuItem{ID: uid, Key: key, Label: key, Enabled: true, Visible: true}
+	}
+	tr.SetMenu(&platform.Menu{Items: []*platform.MenuItem{keyed(100, "ping"), keyed(101, "sort")}})
+	ping, sort := tr.menu.ids[100], tr.menu.ids[101]
+	h.willOpen = func() {
+		tr.SetMenu(&platform.Menu{Items: []*platform.MenuItem{keyed(201, "sort"), keyed(202, "new"), keyed(200, "ping")}})
+	}
+	aboutToShow := func(id int32) bool {
+		res, err := call(t, client, name, dbusMenuPath, dbusMenuInterface, "AboutToShow", tuple(gVariantNewInt32(id)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer gVariantUnref(res)
+		v := gVariantGetChildValue(res, 0)
+		defer gVariantUnref(v)
+		return gVariantGetBoolean(v)
+	}
+	if !aboutToShow(0) || h.opens != 1 {
+		t.Errorf("AboutToShow of the menu: %d opens, and the panel not told to update", h.opens)
+	}
+	if tr.menu.ids[200] != ping || tr.menu.ids[201] != sort || tr.menu.ids[202] == ping || tr.menu.ids[202] == sort {
+		t.Errorf("the items made again are numbered %v, want ping %d and sort %d kept", tr.menu.ids, ping, sort)
+	}
+	h.willOpen = nil
+	if aboutToShow(0) || h.opens != 2 {
+		t.Errorf("AboutToShow with the menu unchanged: %d opens, or the panel told to update", h.opens)
+	}
+	if aboutToShow(tr.menu.ids[200]) || h.opens != 2 {
+		t.Errorf("AboutToShow of an item that is no submenu told the app the menu opens")
+	}
+	tr.SetMenu(trayTestMenu(t))
+
 	// Activation: refused while no click has anywhere to go, which opens
 	// the menu.
 	activate := func() error {

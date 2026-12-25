@@ -6,7 +6,7 @@ package styleattr
 // words.
 const (
 	MaskWords = 3
-	NUnits    = 151
+	NUnits    = 153
 )
 
 // The units of a resolved style, by their names.
@@ -139,29 +139,31 @@ const (
 	UCaretColor          = 125
 	UPlaceholderColor    = 126
 	UCaretWidth          = 127
-	UHover               = 128
-	UPressed             = 129
-	UFocused             = 130
-	UFocusVisible        = 131
-	UDisabled            = 132
-	UChecked             = 133
-	UInvalid             = 134
-	UFocusWithin         = 135
-	UGroupHover          = 136
-	UGroupPressed        = 137
-	UGroupFocusWithin    = 138
-	UTransition          = 139
-	UEnter               = 140
-	UExit                = 141
-	UAutoRows            = 142
-	UAutoColumns         = 143
-	UAutoFlow            = 144
-	UOrder               = 145
-	UHitSlopTop          = 146
-	UHitSlopRight        = 147
-	UHitSlopBottom       = 148
-	UHitSlopLeft         = 149
-	UHitSlopFlags        = 150
+	UTextBoxTrim         = 128
+	UTextBoxEdge         = 129
+	UHover               = 130
+	UPressed             = 131
+	UFocused             = 132
+	UFocusVisible        = 133
+	UDisabled            = 134
+	UChecked             = 135
+	UInvalid             = 136
+	UFocusWithin         = 137
+	UGroupHover          = 138
+	UGroupPressed        = 139
+	UGroupFocusWithin    = 140
+	UTransition          = 141
+	UEnter               = 142
+	UExit                = 143
+	UAutoRows            = 144
+	UAutoColumns         = 145
+	UAutoFlow            = 146
+	UOrder               = 147
+	UHitSlopTop          = 148
+	UHitSlopRight        = 149
+	UHitSlopBottom       = 150
+	UHitSlopLeft         = 151
+	UHitSlopFlags        = 152
 )
 
 // UnitNames are the names of the units, which the inspector reads.
@@ -294,6 +296,8 @@ var UnitNames = [NUnits]string{
 	"CaretColor",
 	"PlaceholderColor",
 	"CaretWidth",
+	"TextBoxTrim",
+	"TextBoxEdge",
 	"Hover",
 	"Pressed",
 	"Focused",
@@ -320,4 +324,4 @@ var UnitNames = [NUnits]string{
 }
 
 // stateUnits are the bits of the units that are states.
-var stateUnits = [MaskWords]uint64{0x0, 0x0, 0x37ff}
+var stateUnits = [MaskWords]uint64{0x0, 0x0, 0xdffc}

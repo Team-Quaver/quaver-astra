@@ -4,6 +4,7 @@ package mygo
 
 import (
 	"errors"
+	"io"
 	"io/fs"
 	"log"
 	"os"
@@ -41,14 +42,70 @@ import (
 // in the builds of apps with updates alone (the build tag mygo_updates of
 // `mygo build`), so that the start of other apps does not carry it.
 
+// previousBeside reports whether the previous version of target is kept
+// beside target rather than inside it: macOS app bundles and Linux
+// AppImages, which are replaced as one entry.
+func previousBeside(target string) bool {
+	if runtime.GOOS == "darwin" || appImage() != "" {
+		return true
+	}
+	info, err := os.Stat(target)
+	return err == nil && !info.IsDir()
+}
+
 // previousDir is where an update keeps the version of the app at target it
 // replaced: a hidden directory in the app's on Linux and Windows, which no
-// list of the app's files names, and beside the bundle on macOS.
+// list of the app's files names, and beside the bundle on macOS or the
+// AppImage on Linux.
 func previousDir(target string) string {
-	if runtime.GOOS == "darwin" {
+	if previousBeside(target) {
 		return filepath.Join(filepath.Dir(target), "."+filepath.Base(target)+".previous")
 	}
 	return filepath.Join(target, ".mygo-previous")
+}
+
+// keepPreviousAppImage saves the AppImage at target into prev before an
+// update replaces it: by hard link when the file system allows it, else by
+// copying it. It reports whether the previous version was saved.
+func keepPreviousAppImage(prev, target string) bool {
+	if err := os.Mkdir(prev, 0o755); err != nil {
+		log.Printf("mygo: not keeping the previous version: %v", err)
+		return false
+	}
+	dst := filepath.Join(prev, filepath.Base(target))
+	if os.Link(target, dst) == nil {
+		return true
+	}
+	if err := copyAppImageFile(target, dst); err != nil {
+		log.Printf("mygo: not keeping the previous version: %v", err)
+		_ = os.RemoveAll(prev)
+		return false
+	}
+	return true
+}
+
+func copyAppImageFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	mode := fs.FileMode(0o755)
+	if info, err := in.Stat(); err == nil {
+		mode = info.Mode().Perm() | 0o111
+	}
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, in)
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Chmod(dst, mode)
 }
 
 // markPrevious marks the version kept in prev, from, as the one that
@@ -210,9 +267,13 @@ var deletingPrevious sync.WaitGroup
 // target that confirmUpdate moved aside and an app that quit did not finish
 // deleting.
 func removeConfirmedLeftovers(target string) {
-	olds, _ := filepath.Glob(previousDir(target) + ".old-*")
-	for _, p := range olds {
-		_ = os.RemoveAll(p)
+	prev := previousDir(target)
+	dir, prefix := filepath.Dir(prev), filepath.Base(prev)+".old-"
+	entries, _ := readDirBounded(dir)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), prefix) {
+			_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+		}
 	}
 }
 
@@ -299,6 +360,13 @@ func restorePrevious(prev, target string) error {
 		_ = os.RemoveAll(failed)
 		return nil
 	}
+	if previousBeside(target) {
+		if err := os.Rename(filepath.Join(prev, filepath.Base(target)), target); err != nil {
+			return err
+		}
+		_ = os.RemoveAll(prev)
+		return nil
+	}
 	entries, err := os.ReadDir(prev)
 	if err != nil {
 		return err
@@ -359,7 +427,11 @@ var startRestored = func(target string) bool {
 	if runtime.GOOS == "darwin" {
 		cmd = exec.Command("/usr/bin/open", append([]string{"-n"}, openArgs(target, args)...)...)
 	} else {
-		cmd = exec.Command(startExe, args...)
+		exe := startExe
+		if p := appImage(); p != "" {
+			exe = p
+		}
+		cmd = exec.Command(exe, args...)
 		cmd.Dir = startDir
 	}
 	if err := cmd.Start(); err != nil {

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"bytes"
 	"math"
 	"strings"
 	"testing"
@@ -91,7 +92,7 @@ func TestInlineElements(t *testing.T) {
 	}
 
 	tt.UseScreenReader()
-	tree := tt.Access()
+	tree := tt.accessTree()
 	// Each child reads in its place, by its name.
 	text := accessNode(t, tree, RoleText, para)
 	btn := accessNode(t, tree, RoleButton, "save")
@@ -151,6 +152,52 @@ func TestInlineFollows(t *testing.T) {
 	}
 }
 
+// The elements in a text follow the text style they inherit from it as it
+// changes: they look as in a text made with it.
+func TestInlineInherits(t *testing.T) {
+	for name, c := range map[string]struct{ from, to style.Attr }{
+		"font size":   {style.FontSize(14), style.FontSize(28)},
+		"line height": {style.LineHeight(1), style.LineHeight(2)},
+		"weight":      {style.FontWeight(400), style.FontWeight(700)},
+		"color":       {style.TextColor(style.RGB(0, 0, 0)), style.TextColor(style.RGB(255, 0, 0))},
+		"invisible":   {style.Invisible(false), style.Invisible(true)},
+	} {
+		on := NewSignal(false)
+		view := func(look func() style.Attr) func() {
+			return func() {
+				Column().Style(style.Align(style.Start)).Children(func() {
+					RichText(func() {
+						Text("words and ")
+						Box().Label("badge").Style(style.Padding(2, 6), style.Background(style.RGB(220, 220, 220))).Children(func() { Text("a badge") })
+					}).Style(style.Dynamic(look))
+					Text("below").Label("below")
+				})
+			}
+		}
+		kept := NewTester(view(func() style.Attr {
+			if on.Get() {
+				return c.to
+			}
+			return c.from
+		}), 400, 200)
+		kept.Frame()
+		on.Set(true)
+		kept.Frame()
+		fresh := NewTester(view(func() style.Attr { return c.to }), 400, 200)
+		fresh.Frame()
+		for _, s := range []string{"badge", "below"} {
+			got, _ := kept.Find(s)
+			want, _ := fresh.Find(s)
+			if got != want {
+				t.Errorf("%s: %s at %v, not %v", name, s, got, want)
+			}
+		}
+		if !bytes.Equal(kept.Image().Pix, fresh.Image().Pix) {
+			t.Errorf("%s: drawn otherwise than in a new text", name)
+		}
+	}
+}
+
 // What a text's lines cut, as MaxLines, hides, and shows again once it
 // fits; a child the app hid stays hidden.
 func TestInlineCut(t *testing.T) {
@@ -191,6 +238,40 @@ func TestInlineCut(t *testing.T) {
 	}
 	if _, ok := tt.Find("hid"); ok {
 		t.Error("the child the app hid shows")
+	}
+}
+
+// What a text's lines cut stops being drawn, and is drawn again once it
+// fits, inside a For or a Show too.
+func TestInlineCutPaints(t *testing.T) {
+	red := func() {
+		Box().Style(style.Width(70), style.Height(12), style.Background(style.RGB(255, 0, 0)))
+	}
+	for name, child := range map[string]func(){
+		"alone":     red,
+		"in a For":  func() { For([]int{1}, self, func(int) { red() }) },
+		"in a Show": func() { Show(NewSignal(true), red) },
+	} {
+		width := NewSignal(float32(200))
+		tt := NewTester(func() {
+			Column().Style(style.Align(style.Start)).Children(func() {
+				RichText(func() {
+					Text("a ")
+					child()
+				}).Style(style.Dynamic(func() style.Attr { return style.Of(style.MaxLines(1), style.Width(width.Get())) }))
+			})
+		}, 300, 100)
+		for _, w := range []float32{200, 60, 200} {
+			width.Set(w)
+			tt.Frame()
+			want := 0
+			if w == 200 {
+				want = 70 * 12
+			}
+			if n, _ := countPixels(tt.Image(), Rect{0, 0, 300, 100}, 1, isRed); n != want {
+				t.Errorf("%s, %v wide: %d red pixels, not %d", name, w, n, want)
+			}
+		}
 	}
 }
 
@@ -251,7 +332,7 @@ func TestInlineAccess(t *testing.T) {
 		})
 	}, 300, 200)
 	tt.UseScreenReader()
-	tree := tt.Access()
+	tree := tt.accessTree()
 	accessNode(t, tree, RoleText, "Total  42")
 	text := accessNode(t, tree, RoleText, "Open Open file now")
 	btn := accessNode(t, tree, RoleButton, "Open file")

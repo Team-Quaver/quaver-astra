@@ -199,6 +199,12 @@ func (p *Painter) FillRadialGradient(r Rect, g RadialGradient, radius float32) {
 	p.fillGradient(r, &g, p.radii(radius))
 }
 
+// FillRadialGradientRadii paints r with g, each corner rounded by its
+// radius, from the top-left clockwise, as FillRadii paints it.
+func (p *Painter) FillRadialGradientRadii(r Rect, g RadialGradient, radii [4]float32) {
+	p.fillGradient(r, &g, p.pixelRadii(radii))
+}
+
 // FillConicGradient paints r with g, its colors turning around a point of
 // it, its corners rounded by radius.
 func (p *Painter) FillConicGradient(r Rect, g ConicGradient, radius float32) {

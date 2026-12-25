@@ -470,10 +470,10 @@ func TestTabsBaseDisabledTabs(t *testing.T) {
 	if tab.Peek() != 0 {
 		t.Errorf("a click on the disabled Two chooses %d", tab.Peek())
 	}
-	if n := accessNode(t, tt.Access(), platform.RoleTab, "Two"); n.States&platform.AccessDisabled == 0 {
+	if n := accessNode(t, tt.accessTree(), platform.RoleTab, "Two"); n.States&platform.AccessDisabled == 0 {
 		t.Errorf("the disabled tab: %+v", n)
 	}
-	if n := accessNode(t, tt.Access(), platform.RoleTab, "One"); n.States&platform.AccessDisabled != 0 || n.States&platform.AccessChecked == 0 {
+	if n := accessNode(t, tt.accessTree(), platform.RoleTab, "One"); n.States&platform.AccessDisabled != 0 || n.States&platform.AccessChecked == 0 {
 		t.Errorf("the tab chosen: %+v", n)
 	}
 	// With the others disabled, the keys stay on the tab chosen.
@@ -547,7 +547,7 @@ func TestAccordionBase(t *testing.T) {
 		t.Error("Shift+Tab did not go into Privacy's content")
 	}
 	for i, name := range names {
-		if n := accessNode(t, tt.Access(), platform.RoleDisclosure, name); (n.States&platform.AccessExpanded != 0) != open[i].Peek() {
+		if n := accessNode(t, tt.accessTree(), platform.RoleDisclosure, name); (n.States&platform.AccessExpanded != 0) != open[i].Peek() {
 			t.Errorf("%s: %+v", name, n)
 		}
 	}
@@ -589,7 +589,7 @@ func TestCheckboxStateBase(t *testing.T) {
 		})
 	}, 200, 200)
 	states := func(label string) platform.AccessStates {
-		return accessNode(t, tt.Access(), platform.RoleCheckBox, label).States
+		return accessNode(t, tt.accessTree(), platform.RoleCheckBox, label).States
 	}
 	if s := states("all"); s&platform.AccessMixed == 0 || s&platform.AccessChecked != 0 {
 		t.Fatalf("some rows checked: states %b, not mixed", s)

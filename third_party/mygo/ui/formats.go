@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/i18n"
+	"github.com/egoist/mygo/internal/civil"
 	"github.com/egoist/mygo/internal/l10n"
 )
 
@@ -127,11 +128,12 @@ func dayOf(n int64) time.Time { return time.Unix(n*86400, 0).UTC() }
 // sameDay reports whether a and b fall on the same day.
 func sameDay(a, b time.Time) bool { return dayNumber(a) == dayNumber(b) }
 
-// withDay returns t on the day d, keeping its time of day and location.
+// withDay returns t on the day d, keeping its time of day, unless the
+// clocks skip it that day (civil.Time), and location.
 func withDay(t, d time.Time) time.Time {
 	y, m, day := d.Date()
 	h, mi, s := t.Clock()
-	return time.Date(y, m, day, h, mi, s, t.Nanosecond(), t.Location())
+	return civil.Time(y, m, day, h, mi, s, t.Nanosecond(), t.Location())
 }
 
 // lazy is a value made once, as it is first asked for: the looks of

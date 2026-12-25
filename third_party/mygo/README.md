@@ -44,8 +44,10 @@ memory and CPU use.
 - **A Go UI toolkit** for native UI: flexbox and grid layout, widgets, text
   editing with input methods, virtualized lists, SVG icons, animations,
   screen reader support, and views you test without a window; Liquid Glass
-  on every platform with the glass plugin; web pages inside native UI, under
-  the menus and dialogs it shows over them.
+  on every platform with the [glass plugin](docs/plugins/glass.md). On
+  macOS 26 and later, native glass can also sample a web view beneath it.
+  The shader on other platforms samples content drawn in the same frame.
+  Native menus and dialogs can appear over embedded web pages.
 - **Desktop APIs** for both: windows, menus, tray, dialogs, notifications,
   global shortcuts, deep links, file associations, recent documents, Now
   Playing and the media keys, the system accent color and accessibility
@@ -121,7 +123,7 @@ bun run dev
 An app of native UI needs Go alone:
 
 ```sh
-go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.14 init -template native my-app
+go run github.com/egoist/mygo/cmd/mygo@v1.0.0-beta.16 init -template native my-app
 cd my-app
 go tool mygo dev
 ```

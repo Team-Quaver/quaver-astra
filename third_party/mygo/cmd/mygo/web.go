@@ -67,7 +67,7 @@ func webPage(c *Config, wasm, icon string, dev bool, locale string) string {
     </style>
   </head>
   <body>
-    <svg class="spinner" viewBox="0 0 24 24" role="progressbar" aria-label="Loading">
+    <svg id="mygo-loading" class="spinner" viewBox="0 0 24 24" role="progressbar" aria-label="Loading">
       <g transform="translate(12 12)">
 `)
 	for i := range 12 {
@@ -465,9 +465,11 @@ func runWebDev(ctx context.Context, c *Config, port int, open bool, locale strin
 		case <-ctx.Done():
 			return nil
 		case paths := <-changes:
+			began := time.Now()
 			d.build(ctx, wasm, changeSummary(c.root, paths))
 			if c2, err := loadConfig(c.root); err == nil {
 				if in, err := listBuildInputs(c2); err == nil {
+					in.built = began
 					w.set(in)
 				}
 			}

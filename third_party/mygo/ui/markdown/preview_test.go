@@ -59,7 +59,7 @@ func TestViewPreview(t *testing.T) {
 			}
 			return "", false
 		},
-		OnLink: func(string) {},
+		OnLink: func(string) bool { return true },
 		Preview: func(dest string) func(tip ui.Element) {
 			asked = append(asked, dest)
 			if !strings.HasPrefix(dest, "/users/") {

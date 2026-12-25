@@ -69,6 +69,21 @@ ui.Column().
   	}).
   	OnDrop(func(c *Clip, _ ui.Point) { insert(c, insertAt.Peek()) })
   ```
+- **Start distance.** A drag starts once the pointer moves 4 DIPs, as
+  Windows' system drag threshold (`SM_CXDRAG`) and AppKit.
+  `Element.DragStartDistance(dips)` sets another for a source, so that a
+  click moving a little on a row that is both clicked and dragged stays a
+  click (GTK drags after 8 DIPs, Qt after 10).
+- **The copy's look.** The copy following the pointer paints at 0.75
+  opacity. `Element.DragLook(attrs...)` styles the copy alone, the
+  attributes merged over the element's own; one with an `s.Opacity` paints
+  at that opacity instead. Attributes that change its size or layout, or
+  that its children inherit, change nothing:
+
+  ```go
+  row.DragLook(s.Opacity(1), s.Background(s.Palette.Surface), s.Radius(6),
+  	s.Shadow(s.BoxShadow{Y: 4, Blur: 12, Color: s.RGBA(0, 0, 0, 0.25)}))
+  ```
 - **Canceling.** Escape cancels a drag in progress.
 - **Missed drops.** `Element.OnDragMissed(func(at ui.Point))` runs when a
   `Drag` value is released over no accepting target, with the release
@@ -95,6 +110,17 @@ ui.List(tasks, Task.Key, taskRow).
 	Reorder(func(rows []int, to int) {
 		tasks.Set(ui.MoveItems(tasks.Peek(), rows, to))
 	})
+```
+
+A row's element (`ListRow.Element`) takes `DragStartDistance` and
+`DragLook` as any source does:
+
+```go
+func taskRow(t Task, r ui.ListRow) {
+	ui.Text(t.Name)
+	r.Element().DragStartDistance(6).
+		DragLook(s.Opacity(1), s.Background(s.Palette.Surface), s.Shadow(s.BoxShadow{Y: 2, Blur: 8, Color: s.RGBA(0, 0, 0, 0.2)}))
+}
 ```
 
 ## Moving an element with the pointer
@@ -233,6 +259,12 @@ the system drag tracker. `Window.CancelDataDrag()` cancels a source owned
 by that window from any goroutine. `Window.StartDataDrag` starts a
 transfer directly from an active native pointer gesture; elements normally
 use `DragData` so the movement threshold applies.
+
+For downloads or generated files, call
+[`mygo.StartFileDrag`](../data-transfer.md#promised-files-in-finder-and-explorer)
+after the movement threshold. Finder and Explorer request the promised file
+contents after the drop. Keep download resources available until
+`FileDragOptions.OnRelease` runs.
 
 `Result.Operation` is the destination's final effect. `Canceled` means no
 drop occurred; `Escaped` distinguishes a drag the user canceled (Escape,

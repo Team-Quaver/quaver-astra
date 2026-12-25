@@ -420,6 +420,12 @@ func (v *voice) mix(out []float32, master float64, at, heard int64, rate int) bo
 	return ok
 }
 
+const (
+	modePass = iota
+	modeFull
+	modeInter
+)
+
 // play adds the voice's next frames to out and returns how many it moved
 // through its source for, and whether it is still active.
 func (v *voice) play(out []float32, master float64, rate int) (int, bool) {
@@ -429,13 +435,9 @@ func (v *voice) play(out []float32, master float64, rate int) (int, bool) {
 		// Stretched to the speed already.
 		effSpeed = 1
 	}
-	step := v.rate / float64(rate) * effSpeed
+	ratio := v.rate / float64(rate)
+	step := ratio * effSpeed
 	scale := max(step, 1.0)
-	const (
-		modePass = iota
-		modeFull
-		modeInter
-	)
 	mode, reach := modeInter, 0
 	if effSpeed == 1 && !v.fullAligned && v.phase == math.Trunc(v.phase) {
 		// A speed change left us exactly on a source frame.
@@ -475,7 +477,24 @@ func (v *voice) play(out []float32, master float64, rate int) (int, bool) {
 	case modeInter:
 		v.ft, v.fullPhase, v.fullAligned = nil, 0, false
 		reach = min(int(math.Ceil(interReach*scale)), maxReach)
+		// Give each row at least two uses in a full buffer.
+		if p := rowPeriod(step, reach); p != 0 && len(out)/channels >= 2*p {
+			return v.playRows(out, reach, ratio, effSpeed, scale, p)
+		}
 	}
+	return v.playFrames(out, mode, reach, ratio, effSpeed, scale, nil)
+}
+
+// Keep the row cache off the stack of voices that don't use it.
+func (v *voice) playRows(out []float32, reach int, ratio, effSpeed, scale float64, p int) (int, bool) {
+	rows := interRows{mask: p - 1}
+	return v.playFrames(out, modeInter, reach, ratio, effSpeed, scale, &rows)
+}
+
+func (v *voice) playFrames(out []float32, mode, reach int, ratio, effSpeed, scale float64, rows *interRows) (int, bool) {
+	// Keep the product in the same function as the phase update so that
+	// arm64 can still fuse the multiply and add as in the original loop.
+	step := ratio * effSpeed
 	// Pass-through needs no filter taps. Keep two frames ahead for the
 	// stretcher's position tags and the same underrun boundary on streams.
 	ahead := int64(max(reach, 2))
@@ -600,12 +619,20 @@ func (v *voice) play(out []float32, master float64, rate int) (int, bool) {
 					l, r = dotStereo(w, xl, xr)
 				}
 			}
-			v.fullPhase += ft.inStep
-			v.idx += int64(v.fullPhase / ft.phases)
-			v.fullPhase %= ft.phases
+			// Both terms are below phases, so there is at most one carry.
+			v.idx += int64(ft.whole)
+			v.fullPhase += ft.remainder
+			if v.fullPhase >= ft.phases {
+				v.fullPhase -= ft.phases
+				v.idx++
+			}
 			v.phase = float64(v.fullPhase) / float64(ft.phases)
 		case modeInter:
-			l, r = v.sampleInter(step, scale, reach)
+			if rows != nil {
+				l, r = v.sampleRow(rows, (i/2)&rows.mask, reach, scale)
+			} else {
+				l, r = v.sampleInter(step, scale, reach)
+			}
 			v.phase += step
 		}
 		left := l*v.gain[0] + r*v.gain[2]

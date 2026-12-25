@@ -31,7 +31,7 @@ ui.Tree(roots,
 
 ## TreeRow
 
-`ui.TreeRow` 内嵌 `ui.ListRow`（`Index()`、`Selected()`、`Element()`），并增加：
+`ui.TreeRow` 内嵌 `ui.ListRow`（`Index()`、`Selected()`、`Focused()`、`Element()`），并增加：
 
 - `r.Depth()`：嵌套深度，根条目为 `0`；
 - `r.Expanded()`：条目当前是否显示子条目（读取它的绑定会跟随该条目）；

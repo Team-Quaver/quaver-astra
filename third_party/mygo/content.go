@@ -297,8 +297,8 @@ func (h *windowHandler) SurfaceEvent(ev platform.SurfaceEvent) bool {
 					}
 					fileEvent.Files = paths
 				}
-				d.Formats = []transfer.Format{transfer.FileList}
 				if h.SurfaceEvent(fileEvent) {
+					d.Formats = []transfer.Format{transfer.FileList}
 					if ev.Kind == platform.DataDrop {
 						recordLocalDrop(d)
 					}

@@ -74,6 +74,9 @@ ui.Row().Direction(ui.LeftToRight).Children(func() {
 })
 ```
 
+The popovers, menus, tooltips and dialogs opened from inside it take its
+direction too.
+
 `c.Direction()` returns the direction of the element being made, for
 widgets of your own that draw what points along the line.
 

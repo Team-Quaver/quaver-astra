@@ -9,8 +9,8 @@ import "unsafe"
 // OffSet is the offset of a resolved style's mask of set units, Size
 // the size of a resolved style, on targets of 4-byte words.
 const (
-	OffSet uintptr = 700
-	Size   uintptr = 724
+	OffSet uintptr = 704
+	Size   uintptr = 728
 )
 
 // The offsets of the units.
@@ -143,29 +143,31 @@ const (
 	OffCaretColor          uintptr = 580
 	OffPlaceholderColor    uintptr = 592
 	OffCaretWidth          uintptr = 604
-	OffHover               uintptr = 608
-	OffPressed             uintptr = 612
-	OffFocused             uintptr = 616
-	OffFocusVisible        uintptr = 620
-	OffDisabled            uintptr = 624
-	OffChecked             uintptr = 628
-	OffInvalid             uintptr = 632
-	OffFocusWithin         uintptr = 636
-	OffGroupHover          uintptr = 640
-	OffGroupPressed        uintptr = 644
-	OffGroupFocusWithin    uintptr = 648
-	OffTransition          uintptr = 652
-	OffEnter               uintptr = 660
-	OffExit                uintptr = 664
-	OffAutoRows            uintptr = 668
-	OffAutoColumns         uintptr = 672
-	OffAutoFlow            uintptr = 676
-	OffOrder               uintptr = 678
-	OffHitSlopTop          uintptr = 680
-	OffHitSlopRight        uintptr = 684
-	OffHitSlopBottom       uintptr = 688
-	OffHitSlopLeft         uintptr = 692
-	OffHitSlopFlags        uintptr = 696
+	OffTextBoxTrim         uintptr = 608
+	OffTextBoxEdge         uintptr = 609
+	OffHover               uintptr = 612
+	OffPressed             uintptr = 616
+	OffFocused             uintptr = 620
+	OffFocusVisible        uintptr = 624
+	OffDisabled            uintptr = 628
+	OffChecked             uintptr = 632
+	OffInvalid             uintptr = 636
+	OffFocusWithin         uintptr = 640
+	OffGroupHover          uintptr = 644
+	OffGroupPressed        uintptr = 648
+	OffGroupFocusWithin    uintptr = 652
+	OffTransition          uintptr = 656
+	OffEnter               uintptr = 664
+	OffExit                uintptr = 668
+	OffAutoRows            uintptr = 672
+	OffAutoColumns         uintptr = 676
+	OffAutoFlow            uintptr = 680
+	OffOrder               uintptr = 682
+	OffHitSlopTop          uintptr = 684
+	OffHitSlopRight        uintptr = 688
+	OffHitSlopBottom       uintptr = 692
+	OffHitSlopLeft         uintptr = 696
+	OffHitSlopFlags        uintptr = 700
 )
 
 // Units are the units of a resolved style.
@@ -298,7 +300,8 @@ var Units = [NUnits]Unit{
 	{580, 12, UnitBytes},
 	{592, 12, UnitBytes},
 	{604, 4, UnitBytes},
-	{608, 4, UnitState},
+	{608, 1, UnitBytes},
+	{609, 2, UnitBytes},
 	{612, 4, UnitState},
 	{616, 4, UnitState},
 	{620, 4, UnitState},
@@ -309,18 +312,19 @@ var Units = [NUnits]Unit{
 	{640, 4, UnitState},
 	{644, 4, UnitState},
 	{648, 4, UnitState},
-	{652, 8, UnitInterface},
-	{660, 4, UnitState},
+	{652, 4, UnitState},
+	{656, 8, UnitInterface},
 	{664, 4, UnitState},
-	{668, 4, UnitPointer},
+	{668, 4, UnitState},
 	{672, 4, UnitPointer},
-	{676, 1, UnitBytes},
-	{678, 2, UnitBytes},
-	{680, 4, UnitBytes},
+	{676, 4, UnitPointer},
+	{680, 1, UnitBytes},
+	{682, 2, UnitBytes},
 	{684, 4, UnitBytes},
 	{688, 4, UnitBytes},
 	{692, 4, UnitBytes},
 	{696, 4, UnitBytes},
+	{700, 4, UnitBytes},
 }
 
 // Mem is a resolved style's memory: as large, with pointers where it
@@ -344,7 +348,7 @@ type Mem struct {
 	_ unsafe.Pointer
 	_ [3]uintptr
 	_ unsafe.Pointer
-	_ [11]uintptr
+	_ [12]uintptr
 	_ unsafe.Pointer
 	_ unsafe.Pointer
 	_ unsafe.Pointer

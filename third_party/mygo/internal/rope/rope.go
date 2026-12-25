@@ -260,6 +260,9 @@ func Split(n *Node, at int) (*Node, *Node) {
 func ReplaceBytes(n *Node, a, b int, s string) *Node {
 	total := Sum(n).Bytes
 	a, b = max(0, min(a, total)), max(0, min(b, total))
+	if a > b {
+		a, b = b, a
+	}
 	left, rest := Split(n, a)
 	_, right := Split(rest, b-a)
 	return Join(Join(left, Build(s)), right)
@@ -326,6 +329,9 @@ func ByteAfterRunes(n *Node, from, count int) int {
 
 // RuneOfUnit returns the rune holding UTF-16 unit index, or after it.
 func RuneOfUnit(n *Node, index int) int {
+	if index <= 0 {
+		return 0
+	}
 	offset := 0
 	for n != nil && n.left != nil {
 		if index < n.left.sum.Units {
@@ -427,7 +433,11 @@ func LineStart(n *Node, line int) int {
 
 // Read writes the bytes start to end to out.
 func Read(n *Node, start, end int, out *strings.Builder) {
-	if n == nil || start >= end {
+	if n == nil {
+		return
+	}
+	start, end = max(0, start), min(end, n.sum.Bytes)
+	if start >= end {
 		return
 	}
 	if n.left == nil {
@@ -447,18 +457,21 @@ func Read(n *Node, start, end int, out *strings.Builder) {
 // returns false.
 func Chunks(n *Node, a, b int, fn func(s string) bool) {
 	a, b = max(0, a), min(b, Sum(n).Bytes)
-	var walk func(n *Node, off int) bool
-	walk = func(n *Node, off int) bool {
-		if n == nil || off >= b || off+n.sum.Bytes <= a {
-			return true
-		}
-		if n.left == nil {
-			lo, hi := max(a-off, 0), min(b-off, len(n.text))
-			return fn(n.text[lo:hi])
-		}
-		return walk(n.left, off) && walk(n.right, off+n.left.sum.Bytes)
+	if a >= b {
+		return
 	}
-	walk(n, 0)
+	chunksWalk(n, 0, a, b, fn)
+}
+
+func chunksWalk(n *Node, off, a, b int, fn func(s string) bool) bool {
+	if n == nil || off >= b || off+n.sum.Bytes <= a {
+		return true
+	}
+	if n.left == nil {
+		lo, hi := max(a-off, 0), min(b-off, len(n.text))
+		return fn(n.text[lo:hi])
+	}
+	return chunksWalk(n.left, off, a, b, fn) && chunksWalk(n.right, off+n.left.sum.Bytes, a, b, fn)
 }
 
 // WriteTo writes the text to w, a chunk at a time.

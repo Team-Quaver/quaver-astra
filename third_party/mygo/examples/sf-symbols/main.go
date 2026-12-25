@@ -60,7 +60,7 @@ var (
 	toolbar = s.Of(s.Direction(s.Horizontal), s.Gap(12), s.Padding(16), s.Align(s.Center))
 	muted   = s.TextColor(s.Palette.TextMuted)
 	grid    = s.Of(s.Grow(1), s.Gap(10), s.Padding(0, 16, 16, 16))
-	cell    = s.Of(s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(10), s.Padding(6), s.Radius(8),
+	cell    = s.Of(s.Grow(1), s.AlignSelf(s.Stretch), s.Align(s.Center), s.Justify(s.Center), s.Gap(10), s.Padding(6), s.Radius(8),
 		s.Background(s.Palette.Surface), s.BorderWidth(1), s.BorderColor(s.Palette.Border))
 	stage = s.Of(s.Height(48), s.Align(s.Center), s.Justify(s.Center))
 	// The cell's width, with long names ending in an ellipsis: the

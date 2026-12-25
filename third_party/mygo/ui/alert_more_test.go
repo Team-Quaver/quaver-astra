@@ -92,8 +92,8 @@ func TestAlertDialogDestructive(t *testing.T) {
 	got = nil
 	tt = alertTester(open, &got, "Delete Notes?", "You can't undo this.", 500,
 		AlertButton{Label: "Erase", Destructive: true}, AlertButton{Label: "Erase All", Destructive: true})
-	panel := accessNode(t, tt.Access(), platform.RoleAlertDialog, "Delete Notes?")
-	if tt.Access().Focus != panel.ID {
+	panel := accessNode(t, tt.accessTree(), platform.RoleAlertDialog, "Delete Notes?")
+	if tt.accessTree().Focus != panel.ID {
 		t.Fatal("the focus is not on the alert")
 	}
 	if x := tt.e.x(tt.e.focused); tt.e.focusVisible && (x.ring == nil || !x.ring.hide) {
@@ -105,7 +105,7 @@ func TestAlertDialogDestructive(t *testing.T) {
 	}
 	for range 4 {
 		tt.Key(0, KeyTab)
-		if tt.Access().Focus == panel.ID {
+		if tt.accessTree().Focus == panel.ID {
 			t.Fatal("Tab stops on the alert")
 		}
 	}
@@ -142,9 +142,9 @@ func alertLayout(t *testing.T, w float32, title, message string, labels ...strin
 	}
 	var got []int
 	tt := alertTester(NewSignal(true), &got, title, message, w, buttons...)
-	panel = rectOf(accessNode(t, tt.Access(), platform.RoleAlertDialog, title).Bounds)
+	panel = rectOf(accessNode(t, tt.accessTree(), platform.RoleAlertDialog, title).Bounds)
 	for _, l := range labels {
-		boxes = append(boxes, rectOf(accessNode(t, tt.Access(), platform.RoleButton, l).Bounds))
+		boxes = append(boxes, rectOf(accessNode(t, tt.accessTree(), platform.RoleButton, l).Bounds))
 	}
 	return panel, boxes
 }
@@ -273,8 +273,8 @@ func TestToastAction(t *testing.T) {
 	if notes.Peek() != 2 || !tt.HasText("Note deleted") || !tt.HasText("Undo") {
 		t.Fatalf("after Delete: %d notes, %q", notes.Peek(), tt.Texts())
 	}
-	accessNode(t, tt.Access(), platform.RoleStatus, "Note deleted")
-	accessNode(t, tt.Access(), platform.RoleButton, "Undo")
+	accessNode(t, tt.accessTree(), platform.RoleStatus, "Note deleted")
+	accessNode(t, tt.accessTree(), platform.RoleButton, "Undo")
 	tt.MoveTo(box(t, tt, "Note deleted").Center())
 	tt.Advance(time.Minute)
 	if !tt.HasText("Note deleted") {

@@ -659,16 +659,25 @@ func TestSwipe(handle uintptr, back bool) (ok bool) {
 	return ok
 }
 
-// TestTrafficLights returns where the top-left corner of a window's close
+// TestWindowButtonPosition returns where the top-left corner of a standard window
 // button is, in points from the top-left corner of the window.
-func TestTrafficLights(handle uintptr) (x, y float64) {
+func TestWindowButtonPosition(handle, button uintptr) (x, y float64) {
 	win := id(handle)
-	btn := send(win, "standardWindowButton:", 0)
+	btn := send(win, "standardWindowButton:", button)
 	f := msgRect(btn, sel("frame"))
 	parent := send(btn, "superview")
 	a := msgPointFromView(parent, sel("convertPoint:toView:"), f.Origin, 0)
 	b := msgPointFromView(parent, sel("convertPoint:toView:"), NSPoint{f.Origin.X + f.Size.Width, f.Origin.Y + f.Size.Height}, 0)
 	return math.Min(a.X, b.X), msgRect(win, sel("frame")).Size.Height - math.Max(a.Y, b.Y)
+}
+
+// TestRelayoutTitlebar makes AppKit lay a window's title bar out again, as
+// starting or stopping a screen capture of it does.
+func TestRelayoutTitlebar(handle uintptr) {
+	win := id(handle)
+	send(win, "setTitleVisibility:", 0)
+	send(win, "setTitleVisibility:", 1)
+	send(win, "layoutIfNeeded")
 }
 
 // TestSetWindowAppearance gives a window its own dark or light appearance,
@@ -698,6 +707,30 @@ func TestPopoverAppearance(handle uintptr) (chrome, window, content string) {
 		return goString(send(a, "bestMatchFromAppearancesWithNames:", uintptr(nsArray(nsString("NSAppearanceNameAqua"), nsString("NSAppearanceNameDarkAqua")))))
 	}
 	return name(w.popover, "appearance"), name(w.win, "effectiveAppearance"), name(w.view, "effectiveAppearance")
+}
+
+// TestHideTrayItems moves the windows of the app's tray icons off the top of
+// their screens, as a menu bar that hides itself does, and returns what puts
+// them back, or nil when an icon is in no menu bar.
+func TestHideTrayItems() (restore func()) {
+	at := map[id]NSPoint{}
+	restore = func() {
+		for win, p := range at {
+			msgSetPoint(win, sel("setFrameOrigin:"), p)
+		}
+	}
+	for button := range theBackend.trays {
+		win := send(button, "window")
+		screen := send(win, "screen")
+		if win == 0 || screen == 0 {
+			restore()
+			return nil
+		}
+		p, s := msgRect(win, sel("frame")).Origin, msgRect(screen, sel("frame"))
+		at[win] = p
+		msgSetPoint(win, sel("setFrameOrigin:"), NSPoint{X: p.X, Y: s.Origin.Y + s.Size.Height})
+	}
+	return restore
 }
 
 // TestPopover returns the NSPopover a popover flyout shows in, 0 for none.
@@ -737,6 +770,17 @@ func TestSetPopoverAnchorAppearance(handle uintptr, dark bool) {
 func TestWebViewAttached(handle uintptr) bool {
 	w := theBackend.byNSWindow[id(handle)]
 	return w != nil && send(w.web, "window") == w.win
+}
+
+// TestWebViewInWindow reports whether the web view of index webView of a
+// window of native UI is in the window, as WebKit sees it.
+func TestWebViewInWindow(handle uintptr, webView int) bool {
+	w := theBackend.byNSWindow[id(handle)]
+	if w == nil || webView >= len(w.webViews) {
+		return false
+	}
+	v := w.webViews[webView]
+	return send(v.web, "window") == w.win
 }
 
 // TestTabFocusesLinks reports whether Tab reaches links and form controls
@@ -781,6 +825,33 @@ func TestBackgroundThrottlingOff(handle uintptr, webView bool) (off bool, settin
 		}
 	})
 	return off, settings
+}
+
+// TestHighRefreshRate reports whether the page of a window, or of its
+// web view at index webView (or the window's own page when webView < 0),
+// has WebKit's PreferPageRenderingUpdatesNear60FPSEnabled feature turned
+// off, and whether WebKit exposes that feature.
+func TestHighRefreshRate(handle uintptr, webView int) (enabled, supported bool) {
+	w := theBackend.byNSWindow[id(handle)]
+	if w != nil && webView >= 0 {
+		if webView >= len(w.webViews) {
+			return false, false
+		}
+		w = w.webViews[webView]
+	}
+	if w == nil || w.web == 0 {
+		return false, false
+	}
+	withPool(func() {
+		prefs := send(send(w.web, "configuration"), "preferences")
+		f, getSel, _ := findWebKitFeature(prefs, spiPreferPageRenderingUpdatesNear60FPSEnabled)
+		if f == 0 {
+			return
+		}
+		supported = true
+		enabled = !sendBool(prefs, getSel, uintptr(f))
+	})
+	return enabled, supported
 }
 
 // TestMockCaptureDevices gives a window's page WebKit's mock camera and

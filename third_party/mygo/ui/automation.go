@@ -10,9 +10,8 @@ import (
 	"github.com/egoist/mygo/internal/surface"
 )
 
-// automate hands the window's content to plugins/automation, when the app
-// links it and MYGO_AUTOMATION asks for it (surface.Automate). Production
-// builds leave it out, as they do the inspector.
+// automate hands the window's content to plugins/automation through
+// surface.Automate. Production builds leave it out with the inspector.
 func (h *windowHost) automate() {
 	if a := surface.Automate; a != nil {
 		a(h.conn, automated{h})

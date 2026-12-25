@@ -390,7 +390,7 @@ func TestModal(t *testing.T) {
 	if behind != 0 {
 		t.Fatal("a click reached the button behind the modal")
 	}
-	for _, n := range tt.Access().Nodes {
+	for _, n := range tt.accessTree().Nodes {
 		if n.Label == "Behind" {
 			t.Fatal("assistive technology sees what is behind the modal")
 		}

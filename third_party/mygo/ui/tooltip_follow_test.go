@@ -95,6 +95,108 @@ func TestTooltipFollowsPointerAlong(t *testing.T) {
 	}
 }
 
+// TestTooltipAtPointer: the tip of a wide row at the pointer shows
+// above the pointer where it is as the tip shows, and stays there while
+// the pointer moves on the row; shown again, after the pointer left, it
+// shows where the pointer is then; on another row, shown at once as the
+// pointer comes from the first, by the pointer there; for the keyboard
+// focus, above the middle of the row.
+func TestTooltipAtPointer(t *testing.T) {
+	tt := NewTester(func() {
+		Column().Style(style.Padding(80, 0)).Children(func() {
+			Button("First row").Style(style.Width(style.Fill)).Tooltip("First").TooltipAtPointer()
+			Button("Second row").Style(style.Width(style.Fill)).Tooltip("Second").TooltipAtPointer()
+		})
+	}, 400, 300)
+	above := func(text string, at Point) Rect {
+		t.Helper()
+		r := tipBox(t, tt, text, 8, 4)
+		if absf(r.X+r.W/2-at.X) > 0.5 || absf(r.Y+r.H+6-at.Y) > 0.5 {
+			t.Errorf("the tip %q is at %v, not above %v, centered", text, r, at)
+		}
+		return r
+	}
+	first := box(t, tt, "First row")
+	at := Point{first.X + 100, first.Y + first.H/2}
+	tt.MoveTo(at)
+	tt.Advance(time.Second)
+	r := above("First", at)
+	for _, dx := range []float32{40, 160} {
+		tt.MoveTo(Point{at.X + dx, at.Y + 2})
+		tt.Advance(16 * time.Millisecond)
+		if r2 := tipBox(t, tt, "First", 8, 4); r2 != r {
+			t.Errorf("the tip moved from %v to %v as the pointer moved on the row", r, r2)
+		}
+	}
+	// Away and back, at another x: where the pointer is now.
+	tt.MoveTo(Point{390, 290})
+	tt.Advance(time.Second)
+	at = Point{first.X + 250, first.Y + first.H/2}
+	tt.MoveTo(at)
+	tt.Advance(time.Second)
+	above("First", at)
+	// On to the next row, its tip shown at once: by the pointer there.
+	second := box(t, tt, "Second row")
+	at = Point{second.X + 60, second.Y + second.H/2}
+	tt.MoveTo(at)
+	tt.Advance(16 * time.Millisecond)
+	r = above("Second", at)
+	tt.MoveTo(Point{at.X + 120, at.Y})
+	tt.Advance(16 * time.Millisecond)
+	if r2 := tipBox(t, tt, "Second", 8, 4); r2 != r {
+		t.Errorf("the second row's tip moved from %v to %v as the pointer moved on it", r, r2)
+	}
+	// For the keyboard focus, above the middle of the row.
+	tt.MoveTo(Point{390, 290})
+	tt.Advance(time.Second)
+	tt.Key(0, KeyTab)
+	r = tipBox(t, tt, "First", 8, 4)
+	if r.Y+r.H > first.Y || absf(r.X+r.W/2-(first.X+first.W/2)) > 0.5 {
+		t.Errorf("the tip of the focus is at %v, not above the middle of %v", r, first)
+	}
+}
+
+// TestTooltipAtPointerAlong: a tip at the pointer along x alone shows
+// beside the element, as TooltipPlacement places it, at the pointer's x
+// as it showed; TooltipAtPointer after TooltipFollowsPointer has the tip
+// stay, and the other way round follow.
+func TestTooltipAtPointerAlong(t *testing.T) {
+	tt := NewTester(func() {
+		Column().Style(style.Padding(80, 0), style.Gap(40)).Children(func() {
+			Button("Along x").Style(style.Width(style.Fill), style.Height(60)).
+				Tooltip("Across").TooltipFollowsPointer().TooltipAtPointer(style.Horizontal).
+				TooltipPlacement(Placement{Side: SideBottom, Align: style.Start, Offset: 4})
+			Button("Follows").Style(style.Width(style.Fill)).
+				Tooltip("Follows tip").TooltipAtPointer().TooltipFollowsPointer()
+		})
+	}, 400, 300)
+	a := box(t, tt, "Along x")
+	at := Point{a.X + 120, a.Y + 10}
+	tt.MoveTo(at)
+	tt.Advance(time.Second)
+	r := tipBox(t, tt, "Across", 8, 4)
+	if absf(r.X-at.X) > 0.5 || absf(r.Y-(a.Y+a.H+4)) > 0.5 {
+		t.Errorf("with the pointer at %v, the tip is at %v, not below %v starting at the pointer", at, r, a)
+	}
+	tt.MoveTo(Point{at.X + 80, at.Y + 30})
+	tt.Advance(16 * time.Millisecond)
+	if r2 := tipBox(t, tt, "Across", 8, 4); r2 != r {
+		t.Errorf("the tip moved from %v to %v as the pointer moved on the element", r, r2)
+	}
+	tt.MoveTo(Point{390, 290})
+	tt.Advance(time.Second)
+	f := box(t, tt, "Follows")
+	at = Point{f.X + 100, f.Y + f.H/2}
+	tt.MoveTo(at)
+	tt.Advance(time.Second)
+	r = tipBox(t, tt, "Follows tip", 8, 4)
+	tt.MoveTo(Point{at.X + 100, at.Y})
+	tt.Advance(16 * time.Millisecond)
+	if r2 := tipBox(t, tt, "Follows tip", 8, 4); absf(r2.X-r.X-100) > 0.5 {
+		t.Errorf("the tip moved from %v to %v as the pointer moved 100 DIPs, not with it", r, r2)
+	}
+}
+
 // TestTooltipPlacement: TooltipPlacement places the tip on the side and
 // with the alignment it says, flipping where there is no room.
 func TestTooltipPlacement(t *testing.T) {

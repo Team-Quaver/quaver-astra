@@ -25,6 +25,7 @@ final class PermissionFlowPlugin: MyGoPlugin {
         let fn = unsafeBitCast(method_getImplementation(m), to: StatusFn.self)
         switch fn(c, sel, media as NSString) {
         case 0: return "notDetermined"
+        case 1: return "restricted"
         case 3: return "granted"
         default: return "denied"
         }
@@ -46,6 +47,7 @@ final class PermissionFlowPlugin: MyGoPlugin {
         let fn = unsafeBitCast(method_getImplementation(m), to: IntStatusFn.self)
         switch fn(c, sel, 2) { // read and write
         case 0: return "notDetermined"
+        case 1: return "restricted"
         case 3, 4: return "granted" // authorized, or limited
         default: return "denied"
         }
@@ -68,6 +70,7 @@ final class PermissionFlowPlugin: MyGoPlugin {
         let fn = unsafeBitCast(method_getImplementation(m), to: IntStatusFn.self)
         switch fn(c, sel, 0) {
         case 0: return "notDetermined"
+        case 1: return "restricted"
         case 3, 4: return "granted"
         default: return "denied"
         }

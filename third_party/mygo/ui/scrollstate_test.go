@@ -132,6 +132,42 @@ func TestTrackScrollRightToLeft(t *testing.T) {
 	}
 }
 
+// Right to left, a container that narrows or widens keeps as far from its
+// start at the right, as one that narrows left to right keeps its left.
+func TestResizeKeepsScrollRightToLeft(t *testing.T) {
+	for _, c := range []struct{ from, to, at, want float32 }{
+		{200, 150, 0, 0},
+		{200, 150, 100, 100},
+		{150, 200, 0, 0},
+		{150, 200, 100, 100},
+		{150, 200, 450, 400}, // At its end, there is less to scroll.
+		{700, 200, 0, 0},     // All of it showed.
+		{200, 700, 100, 0},
+	} {
+		s := NewScrollState()
+		tt := NewTester(func() {
+			Row().TrackScroll(s).Style(style.Height(50), style.Overflow(style.ScrollX)).Children(func() {
+				for range 10 {
+					Box().Style(style.Width(60), style.Height(50), style.NoShrink(true))
+				}
+			})
+		}, c.from, 50)
+		tt.SetDirection(RightToLeft)
+		tt.Frame()
+		s.ScrollTo(c.at, 0)
+		tt.Frame()
+		if s.X() != c.at {
+			t.Fatalf("%v wide: scrolled to %v, want %v", c.from, s.X(), c.at)
+		}
+		tt.Resize(c.to, 50)
+		tt.Frame()
+		if s.X() != c.want {
+			t.Errorf("from %v wide to %v, scrolled by %v: at %v, want %v", c.from, c.to, c.at, s.X(), c.want)
+		}
+		tt.Close()
+	}
+}
+
 // A List scrolls smoothly, with a ScrollState or to a row, and lands its
 // row in place.
 func TestListScrollAnimates(t *testing.T) {
@@ -289,6 +325,177 @@ func TestListInstantScrollStopsAGlide(t *testing.T) {
 		tt.Advance(time.Second)
 		if first, _ := l.Visible(); first != at || first == 500 {
 			t.Errorf("%s on the way: the list went on from row %d to %d", c.name, at, first)
+		}
+	}
+}
+
+// A layout that extends an ongoing scroll queues the new target between
+// frames. User input in that gap must also cancel the queued retarget.
+func TestTrackScrollWheelInterruptsRetarget(t *testing.T) {
+	for _, precise := range []bool{true, false} {
+		s := NewScrollState()
+		var view Element
+		tt := trackTester(s, &view)
+		a := Animation{Duration: 160 * time.Millisecond, Ease: Linear}
+		s.ScrollTo(0, 400, a)
+		tt.Frame()
+		tt.Advance(64 * time.Millisecond)
+		before := s.Y()
+		if !s.Scrolling() || before < 40 {
+			t.Fatalf("not scrolling, at %g", before)
+		}
+		s.ScrollTo(0, 600, a)
+		tt.Wheel(Point{50, 50}, 0, -40, precise, 0)
+		tt.Advance(time.Second)
+		if got := s.Y(); got != before-40 || s.Scrolling() {
+			t.Errorf("precise %v: retarget took the scroll back, got %g, want %g", precise, got, before-40)
+		}
+		tt.Close()
+	}
+}
+
+// A wheel event can arrive before the first layout that consumes ScrollTo.
+func TestTrackScrollWheelBeforeLayout(t *testing.T) {
+	for _, precise := range []bool{true, false} {
+		s := NewScrollState()
+		var view Element
+		tt := trackTester(s, &view)
+		tt.Frame()
+		s.ScrollTo(0, 600, Animation{Duration: 160 * time.Millisecond, Ease: Linear})
+		tt.Wheel(Point{50, 50}, 0, 40, precise, 0)
+		tt.Advance(time.Second)
+		if s.Y() != 40 || s.Scrolling() {
+			t.Errorf("precise %v: wheel stopped at %g, want 40", precise, s.Y())
+		}
+		tt.Close()
+	}
+}
+
+func TestTrackScrollThumbInterruptsRetarget(t *testing.T) {
+	s := NewScrollState()
+	var view Element
+	tt := trackTester(s, &view)
+	defer tt.Close()
+	tt.Frame()
+	a := Animation{Duration: 160 * time.Millisecond, Ease: Linear}
+	s.ScrollTo(0, 400, a)
+	tt.Frame()
+	tt.Advance(64 * time.Millisecond)
+	tt.MoveTo(Point{50, 50})
+	id := view.node()
+	thumb := tt.e.barGeometry(id, tt.e.absRect(id)).v
+	s.ScrollTo(0, 600, a)
+	tt.Press(Point{thumb.X + thumb.W/2, thumb.Y + thumb.H/2}, 0)
+	if tt.e.barDrag.id != id {
+		t.Fatal("missed the thumb")
+	}
+	held := s.Y()
+	tt.Advance(time.Second)
+	if s.Y() != held || s.Scrolling() {
+		t.Errorf("held thumb moved from %g to %g", held, s.Y())
+	}
+}
+
+func TestTrackScrollWheelKeepsOtherRequests(t *testing.T) {
+	first, second := NewScrollState(), NewScrollState()
+	tt := NewTester(func() {
+		for _, s := range []*ScrollState{first, second} {
+			ScrollView().TrackScroll(s).Style(style.Height(100)).Children(func() {
+				Box().Style(style.Height(1000))
+			})
+		}
+	}, 200, 200)
+	defer tt.Close()
+	tt.Frame()
+	first.ScrollTo(0, 300)
+	second.ScrollTo(0, 500, Animation{Duration: 160 * time.Millisecond, Ease: Linear})
+	tt.Wheel(Point{50, 50}, 0, 40, true, 0)
+	tt.Advance(time.Second)
+	if first.Y() != 300 || second.Y() != 500 {
+		t.Errorf("got %g, %g, want 300, 500", first.Y(), second.Y())
+	}
+}
+
+func TestListWheelInterruptsQueuedScroll(t *testing.T) {
+	s := NewScrollState()
+	tt := NewTester(func() {
+		l := List(ints(1000), self, func(int, ListRow) { Box().Style(style.Height(20)) }).RowHeight(20).Style(style.Grow(1))
+		l.TrackScroll(s)
+	}, 200, 100)
+	defer tt.Close()
+	tt.Frame()
+	tt.Wheel(Point{50, 50}, 0, 40, false, 0)
+	tt.Advance(32 * time.Millisecond)
+	s.ScrollTo(0, 600, Animation{Duration: 160 * time.Millisecond, Ease: Linear})
+	tt.Wheel(Point{50, 50}, 0, 40, false, 0)
+	tt.Advance(time.Second)
+	if !near(s.Y(), 80) || s.Scrolling() {
+		t.Errorf("wheel stopped at %g, want 80", s.Y())
+	}
+}
+
+// An element that scrolls no more, as a row of tabs that wraps or shows
+// whole in a wide window, shows what it holds from its start, where clicks
+// find it.
+func TestStopsScrolling(t *testing.T) {
+	for _, dir := range []Direction{LeftToRight, RightToLeft} {
+		for _, c := range []struct {
+			name     string
+			from, to style.OverflowMode
+		}{
+			{"sideways to visible", style.ScrollX, style.Visible},
+			{"sideways to clip", style.ScrollX, style.Clip},
+			{"sideways to down", style.ScrollX, style.Scroll},
+			{"down to visible", style.Scroll, style.Visible},
+			{"down to clip", style.Scroll, style.Clip},
+			{"down to sideways", style.Scroll, style.ScrollX},
+			{"both to down", style.ScrollBoth, style.Scroll},
+			{"both to sideways", style.ScrollBoth, style.ScrollX},
+			{"both to visible", style.ScrollBoth, style.Visible},
+		} {
+			t.Run(dir.String()+" "+c.name, func(t *testing.T) {
+				mode := NewSignal(c.from)
+				s := NewScrollState()
+				clicked := -1
+				tt := NewTester(func() {
+					Column().TrackScroll(s).Style(style.Width(200), style.Height(100),
+						style.Dynamic(func() style.Attr { return style.Overflow(mode.Get()) })).Children(func() {
+						for i := range 10 {
+							Box().Style(style.Width(600), style.Height(40), style.NoShrink(true)).OnClick(func() { clicked = i })
+						}
+					})
+				}, 200, 100)
+				defer tt.Close()
+				tt.SetDirection(dir)
+				tt.Frame()
+				var to Point
+				if c.from != style.Scroll {
+					to.X = 120
+				}
+				if c.from != style.ScrollX {
+					to.Y = 80
+				}
+				s.ScrollTo(to.X, to.Y)
+				tt.Frame()
+				if s.X() != to.X || s.Y() != to.Y {
+					t.Fatalf("scrolled to %v, %v, want %v", s.X(), s.Y(), to)
+				}
+				mode.Set(c.to)
+				tt.Frame()
+				if c.to != style.ScrollX {
+					to.X = 0
+				}
+				if c.to != style.Scroll {
+					to.Y = 0
+				}
+				if s.X() != to.X || s.Y() != to.Y {
+					t.Errorf("at %v, %v, want %v", s.X(), s.Y(), to)
+				}
+				tt.ClickAt(Point{X: 100, Y: 10})
+				if want := int(to.Y) / 40; clicked != want {
+					t.Errorf("a click on row %d reached %d", want, clicked)
+				}
+			})
 		}
 	}
 }

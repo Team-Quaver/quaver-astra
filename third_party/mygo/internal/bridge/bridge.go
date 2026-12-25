@@ -21,6 +21,8 @@ type Config struct {
 	Version  string `json:"version"`
 	// Secret prefixes every message the bridge posts.
 	Secret string `json:"secret"`
+	// RuntimeName is the public property on window, by default "mygo".
+	RuntimeName string `json:"runtimeName,omitempty"`
 	// Locale is the language the app shows, e.g. "zh-Hans", and Dir the
 	// direction it is written in, "ltr" or "rtl", which pages read as
 	// mygo.locale and mygo.dir from document start.
@@ -33,6 +35,10 @@ type Config struct {
 	// web view's handler of MyGo's schemes, instead of to the script
 	// message handler.
 	IPC *IPC `json:"ipc,omitempty"`
+	// Endpoint, as "/__mygo/", is where the app serves a browser tab of
+	// `mygo dev`, which talks to Go over HTTP rather than through a web
+	// view: it posts its messages to post, hears Go's at events.
+	Endpoint string `json:"endpoint,omitempty"`
 }
 
 // IPC is where the bridge posts its messages with fetch: to Path on the
@@ -52,6 +58,49 @@ func Script(cfg Config) string {
 	b, _ := json.Marshal(cfg)
 	return "(function(__MYGO_CONFIG__){\n" + source + "})(" + string(b) + ");"
 }
+
+// browserSource lends the bridge of a browser tab of `mygo dev` the
+// transport of browsers, which only the builds of mygo dev link.
+//
+//go:embed browser.js
+var browserSource string
+
+// BrowserScript returns the script a browser tab of `mygo dev` runs
+// before the bridge, whose Config names the tab's Endpoint.
+func BrowserScript() string { return browserSource }
+
+// consoleSource is the script of the pages whose console Go listens to,
+// which only apps that call Page.OnConsoleMessage link.
+//
+//go:embed console.js
+var consoleSource string
+
+// ConsoleConfig is passed to the console script as __MYGO_CONSOLE__.
+type ConsoleConfig struct {
+	// Secret prefixes every message the script posts, as Config's.
+	Secret string `json:"secret"`
+	// Max is the size of the largest message the script posts, in bytes
+	// of UTF-8, the secret left out: the script cuts the text, the stack
+	// and the URL to fit.
+	Max int `json:"max"`
+}
+
+// ConsoleScript returns the console script configured for one window: it
+// wraps the page's console methods and listens for its uncaught errors and
+// unhandled rejections, and posts each as a message
+// {"t":"console","l":level,"v":text,"u":url,"n":line,"c":column,"s":stack}.
+// It hooks a document once, wherever it is injected, and running again
+// unmutes the hook ConsoleMuteScript muted.
+func ConsoleScript(cfg ConsoleConfig) string {
+	b, _ := json.Marshal(cfg)
+	return "(function(__MYGO_CONSOLE__){\n" + consoleSource + "})(" + string(b) + ");"
+}
+
+// ConsoleMuteScript mutes the console script's hook in the page showing:
+// its wrappers stay, so that a page's own wrapper put over them since
+// keeps working, but call the console's methods alone, telling and
+// formatting nothing, until ConsoleScript runs in the page again.
+const ConsoleMuteScript = `(function(h){if(h)h.muted=true})(window[Symbol.for("mygo.console")]);`
 
 // TitleBarEvent tells a page of a window with a hidden title bar the room
 // the window controls take. The bridge keeps it in the --mygo-titlebar-*

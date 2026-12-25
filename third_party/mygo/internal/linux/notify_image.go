@@ -2,11 +2,7 @@
 
 package linux
 
-import (
-	"sync"
-
-	"github.com/egoist/mygo/internal/platform"
-)
+import "sync"
 
 // notificationImageHint is imageHint once LinkNotificationImages links
 // it: the backend's methods are linked into every app, and only call it.
@@ -20,9 +16,6 @@ var (
 	notifyImageOnce sync.Once
 
 	gVariantNewFixedArray     func(typ *byte, elements ptr, n, size uintptr) ptr
-	gdkPixbufScaleSimple      func(src ptr, w, h int32, interp int32) ptr
-	gdkPixbufGetWidth         func(p ptr) int32
-	gdkPixbufGetHeight        func(p ptr) int32
 	gdkPixbufGetRowstride     func(p ptr) int32
 	gdkPixbufGetHasAlpha      func(p ptr) bool
 	gdkPixbufGetBitsPerSample func(p ptr) int32
@@ -33,9 +26,6 @@ var (
 func loadNotifyImages() {
 	notifyImageOnce.Do(func() {
 		mustBind(libGLib, &gVariantNewFixedArray, "g_variant_new_fixed_array")
-		mustBind(libPixbuf, &gdkPixbufScaleSimple, "gdk_pixbuf_scale_simple")
-		mustBind(libPixbuf, &gdkPixbufGetWidth, "gdk_pixbuf_get_width")
-		mustBind(libPixbuf, &gdkPixbufGetHeight, "gdk_pixbuf_get_height")
 		mustBind(libPixbuf, &gdkPixbufGetRowstride, "gdk_pixbuf_get_rowstride")
 		mustBind(libPixbuf, &gdkPixbufGetHasAlpha, "gdk_pixbuf_get_has_alpha")
 		mustBind(libPixbuf, &gdkPixbufGetBitsPerSample, "gdk_pixbuf_get_bits_per_sample")
@@ -57,22 +47,11 @@ const notifyImageBox = 256
 // returns 0 for an image GdkPixbuf cannot decode.
 func imageHint(image []byte) ptr {
 	loadNotifyImages()
-	pix, err := pixbufFromPNG(image) // any format GdkPixbuf has a loader for
-	if err != nil {
+	pix, w, h := iconPixbuf(image, notifyImageBox)
+	if pix == 0 {
 		return 0
 	}
 	defer gObjectUnref(pix)
-	w, h := gdkPixbufGetWidth(pix), gdkPixbufGetHeight(pix)
-	if w > notifyImageBox || h > notifyImageBox {
-		fw, fh := platform.FitIcon(int(w), int(h), notifyImageBox)
-		const interpHyper = 3 // GDK_INTERP_HYPER, the finest when shrinking
-		scaled := gdkPixbufScaleSimple(pix, int32(fw), int32(fh), interpHyper)
-		if scaled == 0 {
-			return 0
-		}
-		defer gObjectUnref(scaled)
-		pix, w, h = scaled, int32(fw), int32(fh)
-	}
 	stride, bits, channels := gdkPixbufGetRowstride(pix), gdkPixbufGetBitsPerSample(pix), gdkPixbufGetNChannels(pix)
 	n := (h-1)*stride + w*((channels*bits+7)/8)
 	data := gVariantNewFixedArray(cs("y"), gdkPixbufGetPixels(pix), uintptr(n), 1)

@@ -23,7 +23,7 @@ import (
 // would: memos reading it fail too, and the nearest Errored shows its
 // fallback with the error, until it fetches again (a new key, Refresh, or
 // the Errored's reset): what reads it then waits for the answer, as for a
-// first value.
+// first value. Err reads the error without failing.
 //
 // Read outside any binding, memo or effect, as in a handler, Get gives
 // what Peek does: the value as it stands, the zero value before the
@@ -31,6 +31,9 @@ import (
 type Async[T any] struct {
 	a     *reactive.Async[T]
 	again func()
+	// later asks again once the fetch in flight lands (RefreshCoalesced),
+	// nil for an AsyncSource's.
+	later func()
 }
 
 // AsyncSource supplies the values of an Async. Call its methods on the
@@ -62,6 +65,18 @@ func (s *AsyncSource[T]) Reject(err error) {
 		panic("ui.AsyncSource.Reject called with a nil error")
 	}
 	s.value.a.Reject(err)
+}
+
+// Stale gives Err err while readers keep the value they have, as a list
+// that stays on screen while a refresh fails: IsPending no longer reports
+// an update, no Errored shows, and Err reports err until a value lands.
+// Before a first value, or after Reject, there is no value to keep, and
+// Stale is Reject. Stale panics if err is nil.
+func (s *AsyncSource[T]) Stale(err error) {
+	if err == nil {
+		panic("ui.AsyncSource.Stale called with a nil error")
+	}
+	s.value.a.Stale(err)
 }
 
 // SetPending says a newer value is on its way. A value already shown
@@ -136,11 +151,16 @@ func newAsync[K, T any](source func() K, fetch func(ctx context.Context, key K) 
 		disposed bool
 		keyed    bool
 		key      K
+		// queued is whether a RefreshCoalesced waits for the fetch in
+		// flight to land: a fetch started after it answers it.
+		queued bool
 	)
-	start := func(k K, question bool) {
+	var start func(k K, question bool)
+	start = func(k K, question bool) {
 		if cancel != nil {
 			cancel()
 		}
+		queued = false
 		seq++
 		mine := seq
 		ctx, stop := context.WithCancel(context.Background())
@@ -158,6 +178,9 @@ func newAsync[K, T any](source func() K, fetch func(ctx context.Context, key K) 
 					a.a.Reject(err)
 				} else {
 					a.a.Resolve(v)
+				}
+				if queued {
+					start(key, false)
 				}
 			})
 		}()
@@ -178,6 +201,15 @@ func newAsync[K, T any](source func() K, fetch func(ctx context.Context, key K) 
 		}
 	}
 	a.a.OnRetry(a.again)
+	a.later = func() {
+		if !disposed && keyed {
+			if cancel != nil {
+				queued = true
+			} else {
+				start(key, false)
+			}
+		}
+	}
 	reactive.NewWatch(func() K {
 		if source == nil {
 			var zero K
@@ -238,6 +270,25 @@ func (a *Async[T]) Peek() T {
 	return a.a.Peek()
 }
 
+// Err returns the error the last fetch failed with, or that its source
+// gave (AsyncSource.Reject or Stale), nil when none, and subscribes the
+// binding, memo or effect running to it. Reading it never stops what
+// reads it, as Get does after a failure: a banner bound to it shows the
+// error beside, or outside, the Errored that shows the failure.
+//
+//	ui.Text(func() string {
+//		if err := mail.Err(); err != nil {
+//			return "Couldn't refresh: " + err.Error()
+//		}
+//		return ""
+//	})
+func (a *Async[T]) Err() error {
+	if a == nil || a.a == nil {
+		return nil
+	}
+	return a.a.Error()
+}
+
 // Any returns the value as an any, tracked as Get is.
 func (a *Async[T]) Any() any { return a.Get() }
 
@@ -255,9 +306,29 @@ func (a *Async[T]) Format(f fmt.State, verb rune) {
 // Before the Async's source gave a key, as while it reads another Async
 // not ready, Refresh does nothing: its first key fetches. For an Async
 // made with NewAsyncSource, Refresh calls its OnRetry function, if set.
+// RefreshCoalesced lets the fetch in flight land instead.
 func Refresh[T any](a *Async[T]) {
 	reactive.CheckWrite()
 	if a != nil && a.again != nil {
+		a.again()
+	}
+}
+
+// RefreshCoalesced is Refresh for requests that come in bursts, as a
+// file watcher's or a push notification's: while a fetch is in flight it
+// lets it land, and then fetches once more, however many requests came
+// meanwhile, where Refresh cancels it and starts over, so that requests
+// coming faster than a slow fetch never let one land. With no fetch in
+// flight it fetches at once. For an Async made with NewAsyncSource it is
+// Refresh: the source decides how its work coalesces. Call it on the main
+// thread, as Refresh: from a watcher's goroutine, through Context.Post.
+func RefreshCoalesced[T any](a *Async[T]) {
+	reactive.CheckWrite()
+	switch {
+	case a == nil:
+	case a.later != nil:
+		a.later()
+	case a.again != nil:
 		a.again()
 	}
 }

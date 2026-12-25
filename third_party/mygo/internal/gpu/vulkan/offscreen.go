@@ -16,8 +16,10 @@ type Offscreen struct {
 	r      *Renderer
 	target *vkImage
 	// read holds the frames read back, the one Draw drew last at last.
-	read [2]*hostBuffer
-	last int
+	read     [2]*hostBuffer
+	readSlot [2]int
+	readSize [2]int
+	last     int
 	// Partial draws each frame only where it changed since the one
 	// before, as a window's renderer does, rather than whole.
 	Partial bool
@@ -96,8 +98,10 @@ func (o *Offscreen) Draw(s *scene.Scene) error {
 	i := (o.last + 1) % len(o.read)
 	n := uint64(s.Width * s.Height * o.bpp())
 	if b := o.read[i]; b == nil || b.size < n {
-		r.waitAll()
-		r.freeHostBuffer(b)
+		if b != nil {
+			r.waitAll()
+			r.freeHostBuffer(b)
+		}
 		b, err := r.newHostBuffer(n, true)
 		if err != nil {
 			o.read[i] = nil
@@ -113,6 +117,8 @@ func (o *Offscreen) Draw(s *scene.Scene) error {
 	if err != nil {
 		return err
 	}
+	o.readSlot[i] = r.inUse
+	o.readSize[i] = int(n)
 	o.last = i
 	// Images and canvases no frame drew for a while go, as a window's do:
 	// a video's frames may each have new ones.
@@ -131,22 +137,46 @@ func (r *Renderer) readBack(im *vkImage, buf uintptr, off uint64) {
 	call(r.d.vk.cmdPipelineBarrier, r.cb, stageTransfer, stageHost, 0, 1, uintptr(unsafe.Pointer(&mb)), 0, 0, 0, 0)
 }
 
+// Pixels waits only for the GPU frame Draw drew last and returns a direct
+// view of its mapped host buffer (zero copy), valid until the second
+// subsequent Draw reuses that buffer.
+func (o *Offscreen) Pixels() ([]byte, error) { return o.pixelsAt(o.last) }
+
+// PixelsPrev waits only for the GPU frame before the one Draw drew last and
+// returns a direct view of its mapped host buffer (zero copy), letting a
+// caller submit frame i before reading frame i-1.
+func (o *Offscreen) PixelsPrev() ([]byte, error) {
+	if o.last < 0 {
+		return nil, errors.New("vulkan: no frame to read")
+	}
+	return o.pixelsAt((o.last + 1) % len(o.read))
+}
+
+func (o *Offscreen) pixelsAt(i int) ([]byte, error) {
+	if o.r == nil || o.r.released {
+		return nil, errReleased
+	}
+	if i < 0 || i >= len(o.read) || o.read[i] == nil || o.target == nil {
+		return nil, errors.New("vulkan: no frame to read")
+	}
+	if err := o.r.waitSlot(o.readSlot[i]); err != nil {
+		return nil, err
+	}
+	return unsafe.Slice((*byte)(o.read[i].ptr), o.readSize[i]), nil
+}
+
 // Read waits for the GPU to finish the frame Draw drew last, and copies
 // its pixels into dst: premultiplied BGRA rows from the top, 4×width
 // bytes each, or, wide, RGBA rows of half floats.
 func (o *Offscreen) Read(dst []byte) error {
-	if o.last < 0 || o.target == nil {
-		return errors.New("vulkan: no frame to read")
+	pix, err := o.Pixels()
+	if err != nil {
+		return err
 	}
-	n := o.target.w * o.target.h * o.bpp()
-	if len(dst) < n {
+	if len(dst) < len(pix) {
 		return errors.New("vulkan: too small a buffer")
 	}
-	o.r.waitAll()
-	if o.r.err != nil {
-		return o.r.err
-	}
-	copy(dst[:n], unsafe.Slice((*byte)(o.read[o.last].ptr), n))
+	copy(dst[:len(pix)], pix)
 	return nil
 }
 
@@ -203,6 +233,13 @@ func (f *Frames) Draw(s *scene.Scene) error {
 	}
 	return f.o.Draw(s)
 }
+
+// Pixels waits for the last drawn frame and returns its zero-copy BGRA slice.
+func (f *Frames) Pixels() ([]byte, error) { return f.o.Pixels() }
+
+// PixelsPrev waits for the frame before the last drawn one and returns its
+// zero-copy BGRA slice.
+func (f *Frames) PixelsPrev() ([]byte, error) { return f.o.PixelsPrev() }
 
 // Read copies the pixels of the frame Draw drew last into dst:
 // premultiplied BGRA rows from the top, 4×w bytes each. It waits for the

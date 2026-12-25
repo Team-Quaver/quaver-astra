@@ -687,7 +687,7 @@ func TestFocusLeavesWhatExits(t *testing.T) {
 	if !tt.Focused("outside") {
 		t.Fatal("Tab went into what leaves")
 	}
-	for _, n := range tt.Access().Nodes {
+	for _, n := range tt.accessTree().Nodes {
 		if n.Label == "inside" {
 			t.Fatal("assistive technology reads what leaves")
 		}

@@ -34,8 +34,8 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/internal/jsexpr"
-	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/wait"
+	"github.com/egoist/mygo/protocol"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -107,11 +107,14 @@ window.run = async () => {
 };
 </script></body></html>`
 
+var appRoutes = http.NewServeMux()
+
 func TestMain(m *testing.M) {
 	if os.Getenv("MYGO_E2E") == "" {
 		fmt.Println("skipping e2e tests; set MYGO_E2E=1 to run them in a desktop session")
 		os.Exit(0)
 	}
+	takeEarlyInput()
 	if mode := os.Getenv("MYGO_E2E_CLIPBOARD_PEER"); mode != "" {
 		clipboardPeer(mode)
 		return
@@ -157,7 +160,7 @@ func TestMain(m *testing.M) {
 		return
 	}
 	mygo.Bind(Greeter{}, probe, streams, Bench{})
-	mux := http.NewServeMux()
+	mux := appRoutes
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
 		io.WriteString(w, page)
@@ -179,6 +182,7 @@ func TestMain(m *testing.M) {
 		io.WriteString(w, pipPage)
 	})
 	mux.HandleFunc("/session/", sessionPage)
+	mux.HandleFunc("/console/", consolePage)
 	mux.HandleFunc("/eval-errors", evalErrorsPage)
 	mux.HandleFunc("/cross-origin-frame", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
@@ -191,7 +195,7 @@ func TestMain(m *testing.M) {
 	usePlugins(mux)
 	useBench(mux)
 	useSchemeStreams(mux)
-	if err := mygo.Protocol.Handle("app", mux); err != nil {
+	if err := protocol.Handle("app", mux); err != nil {
 		panic(err)
 	}
 	// Another scheme, so another origin than app:// (TestSchemeCORS).
@@ -214,7 +218,7 @@ func TestMain(m *testing.M) {
 		w.Header().Set("Content-Type", "text/javascript")
 		io.WriteString(w, `fetch("/data").then(r => r.text()).then(t => parent.postMessage("script, " + t, "*"), e => parent.postMessage("fetch failed: " + e, "*"))`)
 	})
-	if err := mygo.Protocol.Handle("assets", assets); err != nil {
+	if err := protocol.Handle("assets", assets); err != nil {
 		panic(err)
 	}
 	mygo.App.OnWindowAllClosed(func() {})
@@ -236,6 +240,21 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	os.Exit(code)
+}
+
+// takeEarlyInput has WebView2's browser give a page the input that comes
+// before its first frame. Chromium holds back that frame of a page at an
+// http or https URL until it has something to show, and drops the input
+// that comes meanwhile without a word, that of the DevTools protocol
+// included: a test that clicks such a page as soon as its script ran lost
+// the click now and then. ChromeDriver starts Chrome with the same switch.
+// The processes the tests start inherit the variable, as a browser running
+// with other arguments refuses them its data.
+func takeEarlyInput() {
+	const name, flag = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--allow-pre-commit-input"
+	if args := os.Getenv(name); runtime.GOOS == "windows" && !strings.Contains(args, flag) {
+		os.Setenv(name, strings.TrimSpace(args+" "+flag))
+	}
 }
 
 // warmUp shows a page once before the tests, so that the first test to
@@ -582,6 +601,31 @@ func newWindow(t *testing.T, opts mygo.WindowOptions) *mygo.Window {
 	w := mygo.NewWindow(opts)
 	t.Cleanup(w.Destroy)
 	return w
+}
+
+func TestRuntimeName(t *testing.T) {
+	for _, name := range []string{"", "desktop", "__mygo", "location"} {
+		t.Run("name="+name, func(t *testing.T) {
+			w := newWindow(t, mygo.WindowOptions{Hidden: true, Page: mygo.PageOptions{
+				RuntimeName:   name,
+				PreloadScript: `window.atStart = window.desktop || window.mygo`,
+			}})
+			if err := w.Page().LoadURL("app://localhost/session/runtime"); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, w, "document.title === 'runtime'")
+			if name == "desktop" {
+				if mustEval(t, w, `window.atStart === window.desktop && !("mygo" in window)`) != true {
+					t.Fatal("the custom name should leave window.mygo free")
+				}
+			} else if mustEval(t, w, `window.atStart === window.mygo`) != true {
+				t.Fatal("empty and reserved names should use the default")
+			}
+			if got := mustEval(t, w, `window.atStart.call("Greeter.Greet", "page")`); got != "Hello, page!" {
+				t.Errorf("call through the runtime: %v", got)
+			}
+		})
+	}
 }
 
 func TestIPCAndProtocol(t *testing.T) {
@@ -4083,7 +4127,7 @@ func TestContentWindowValueText(t *testing.T) {
 	volume, steps := ui.NewSignal(30.0), ui.NewSignal(3.0)
 	view := func() {
 		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20), style.Gap(10)).Draw(countFrames(&frames)).Children(func() {
-			ui.Slider(volume, 0, 100).Label("Volume").Access(func(n *platform.AccessNode) { n.Value = "30 percent" })
+			ui.Slider(volume, 0, 100).Label("Volume").Value("30 percent")
 			ui.Slider(steps, 0, 10).Label("Steps")
 		})
 	}
@@ -4198,6 +4242,46 @@ func TestContentWindowTyping(t *testing.T) {
 	compose(w, "にほん", 3, false)
 	compose(w, "日本", 0, true)
 	eventually(t, "the composed text", func() bool { return text() == "héllo日本" })
+}
+
+// TestContentWindowComposingCommittedOnBlur clicks a button while an input
+// method composes in a text input: the input commits what is composed
+// before the button's OnClick runs, and the input method, told to give the
+// composition up as the focus left, types it no second time (#4090).
+func TestContentWindowComposingCommittedOnBlur(t *testing.T) {
+	var frames atomic.Int32
+	msg := ui.NewSignal("")
+	var sent []string // on the main thread
+	view := func() {
+		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20), style.Gap(20)).Draw(countFrames(&frames)).Children(func() {
+			ui.TextInput(msg).Style(style.Width(300))
+			ui.Button("Send").Style(style.Width(300)).OnClick(func() { sent = append(sent, msg.Peek()) })
+		})
+	}
+	state := func() (m string, s []string) {
+		mygo.RunOnMain(func() { m, s = msg.Peek(), slices.Clone(sent) })
+		return m, s
+	}
+	w := newWindow(t, mygo.WindowOptions{Title: "Composing", Width: 400, Height: 200, Content: ui.View(view)})
+	eventually(t, "a frame", func() bool { return frames.Load() > 0 })
+	if !clickAndType(w, 100, 34, "hi ") {
+		t.Skip("typing automation not available on this platform or input source")
+	}
+	eventually(t, "the typed text", func() bool { m, _ := state(); return m == "hi " })
+	if !compose(w, "にほん", 3, false) {
+		t.Skip("composing automation not available on this platform")
+	}
+	click(w, 100, 82)
+	eventually(t, "Send clicked", func() bool { _, s := state(); return len(s) > 0 })
+	if m, s := state(); m != "hi にほん" || s[0] != "hi にほん" {
+		t.Fatalf("sent %q, the input holds %q; want both %q", s[0], m, "hi にほん")
+	}
+	// Typed after it, at its end, the text has the composition once.
+	clickAndType(w, 300, 34, "!")
+	eventually(t, "the text typed after", func() bool { m, _ := state(); return strings.HasSuffix(m, "!") })
+	if m, _ := state(); m != "hi にほん!" {
+		t.Fatalf("the input holds %q, want %q", m, "hi にほん!")
+	}
 }
 
 // TestContentWindowComposingKeys presses Escape and Return in a dialog's

@@ -18,8 +18,10 @@ type rowHeights struct {
 	// ids are the indexes of the blocks with measured rows, in order.
 	ids    []int
 	blocks []*heights
-	// def is the estimate while no row is measured.
+	// def is the typical row height EstimatedRowHeight set, if any.
 	def float64
+	// hasDef reports that EstimatedRowHeight set def.
+	hasDef bool
 	// psum and pcount sum the heights and the counts of measured rows of
 	// the blocks before each, up to date unless dirty.
 	psum   []float64
@@ -100,19 +102,30 @@ func (hs *rowHeights) knownHeight(i int, gen uint32, width float32) (float64, bo
 
 // height returns the height of row i, measured or estimated.
 func (hs *rowHeights) height(i int) float64 {
+	return hs.heightWith(i, hs.estimate())
+}
+
+// heightWith returns row i's measured height, or est when it is not measured.
+func (hs *rowHeights) heightWith(i int, est float64) float64 {
 	if k, ok := hs.block(i / heightBlock); ok {
 		if blk := hs.blocks[k]; blk.known&(1<<(i%heightBlock)) != 0 {
 			return float64(blk.h[i%heightBlock])
 		}
 	}
-	return hs.estimate()
+	return est
 }
 
 // top returns how far below the top of row 0 row i starts, with gap
 // between rows.
 func (hs *rowHeights) top(i int, gap float64) float64 {
+	return hs.topWith(i, gap, hs.estimate())
+}
+
+// topWith returns where row i starts like top, taking each row not measured
+// to be est high.
+func (hs *rowHeights) topWith(i int, gap, est float64) float64 {
+	hs.index()
 	i = max(0, min(i, hs.n))
-	est := hs.estimate()
 	b, j := i/heightBlock, i%heightBlock
 	k, ok := hs.block(b)
 	y := hs.psum[k] + float64(b*heightBlock-hs.pcount[k])*est
@@ -129,6 +142,17 @@ func (hs *rowHeights) top(i int, gap float64) float64 {
 		y += float64(j) * est
 	}
 	return y + float64(i)*gap
+}
+
+// glideEstimate is the height a smooth ScrollTo takes rows it has not
+// measured to be: the one EstimatedRowHeight set when it was set, rather than
+// the average of measured rows, which one tall row such as a header skews;
+// else the average.
+func (hs *rowHeights) glideEstimate() float64 {
+	if hs.hasDef && hs.def > 0 {
+		return hs.def
+	}
+	return hs.estimate()
 }
 
 // rowAt returns the row at y below the top of row 0, with its gap.

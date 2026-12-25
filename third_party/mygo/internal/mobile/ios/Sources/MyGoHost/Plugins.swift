@@ -4,6 +4,7 @@
 // runs on the main thread.
 
 import UIKit
+import UserNotifications
 
 /// The result of a plugin's method: its answer, which JSON can encode, or an
 /// error.
@@ -43,6 +44,10 @@ public enum ApplicationEvent {
 
 /// What plugins have of the host.
 public enum PluginHost {
+    /// Decides whether a notification that arrives while the app is in front
+    /// shows, answering on any thread. Unset, notifications show as usual.
+    public static var presentation: ((UNNotification, @escaping (Bool) -> Void) -> Void)?
+
     private static var plugins: [String: MyGoPlugin] = [:]
 
     private static var viewMakers: [String: (Int, [String: Any]) -> UIView] = [:]

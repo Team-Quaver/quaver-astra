@@ -28,6 +28,7 @@ ui.TextArea(notes).
 - `Placeholder(s)` 在文本框为空时显示淡色文字；没有设置 `Label` 时，它也为辅助技术命名文本框。
 - `OnSubmit(fn)` 在 `TextInput` 中按 Enter 时运行 `fn`，在 `TextArea` 中则是按 Cmd+Enter（Windows 和 Linux 上为 Ctrl+Enter）时。
 - `ReadOnly(v)` 为 true 时禁止编辑文本，隐藏光标，但仍允许聚焦、选择、滚动和复制。它接受 `bool`，或给出它的信号、memo 或函数。
+- `InputMethod(v)` 设置系统输入法是否在字段中组字，默认开启。关闭后，按键输入键盘布局的字符，不进行组字，适合在开着拼音时由安全密钥输入一次性密码的字段；组字时关闭会丢弃正在组的字。它接受 `bool`，或给出它的信号、memo 或函数。浏览器无法关闭输入法，iOS 和 Android 会忽略它。
 - `Disabled(v)` 让文本框变灰，并阻止单击和聚焦。
 - `Style` 覆盖文本框的外观（内边距、宽度、高度、边框、聚焦时的边框颜色、字体）。
 
@@ -117,7 +118,7 @@ go func() { f, _ := os.Create(path); snap.WriteTo(f); f.Close() }()
 
 - 指针选择：单击放置光标，拖动或 Shift+单击选择，双击选择单词，三击选择段落，之后拖动可按单词或段落扩展选择。
 - 键盘导航：方向键按字素簇移动，macOS 上 Option+方向键（其他平台为 Ctrl+方向键）按单词移动，Home/End（macOS 上还有 Cmd+Left/Right）移到行的两端，Cmd+Up/Down（其他平台为 Ctrl+Home/End）移到文本的两端。加上 Shift 即可选择。在 `TextArea` 中，Up、Down、Page Up 和 Page Down 按换行后的行和页移动。在 macOS 上，Emacs 的 Control 键与系统文本框中一样可用：Control-A 和 -E 移到段落两端，-K 删除到段落末尾，-B、-F、-P、-N 移动，-H、-D 删除一个字符。
-- 剪贴板和历史：Cmd+A、C、X、V、Z 和 Shift+Cmd+Z（Windows 和 Linux 上还有 Ctrl+Y）分别是全选、复制、剪切、粘贴、撤销和重做。`TextInput` 会把粘贴文本中的换行替换为空格。
+- 剪贴板和历史：Cmd+A、C、X、V、Z 和 Shift+Cmd+Z（Windows 和 Linux 上还有 Ctrl+Y）分别是全选、复制、剪切、粘贴、撤销和重做。在 Windows 和 Linux 上，Ctrl+Insert、Shift+Insert 和 Shift+Delete 也分别是复制、粘贴和剪切；没有选中内容时，Shift+Delete 与 Delete 一样删除。`TextInput` 会把粘贴文本中的换行替换为空格。
 - 输入法（IME）：组合中的文本在光标处带下划线显示。和系统自己的文本框一样，系统的输入法能读取整个文本以及每一部分显示的位置：用于重新转换、把候选窗口放在单词下方，以及让屏幕键盘移动光标。一次组合输入是撤销历史中的一步。
 - “编辑”菜单的“撤销”“重做”“剪切”“拷贝”“粘贴”“删除”和“全选”作用于拥有焦点的文本框，能执行时才启用。它的上下文菜单包含平台的编辑命令；`ContextMenu` 替换这个菜单，`Menu.EditItems` 把这些命令放进应用自己的菜单：
 

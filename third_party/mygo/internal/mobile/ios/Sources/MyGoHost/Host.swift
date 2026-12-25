@@ -117,6 +117,9 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
                 return r
             }
             w = PluginViewWindow(id: c.id, view: v)
+        } else if DataStores.store(c.store) == nil {
+            r.error = "mygo: cannot create window: its session's store is closed"
+            return r
         } else {
             w = WebWindow(id: c.id, c)
         }
@@ -481,10 +484,92 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
                 }
             }
             let id = c.notificationID.isEmpty ? UUID().uuidString : c.notificationID
-            center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) { error in
-                Go.send(Event.notifyDone(req: c.req, error: error?.localizedDescription ?? ""))
+            self.withCategory(of: c) { category in
+                if let category { content.categoryIdentifier = category }
+                center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) { error in
+                    Go.send(Event.notifyDone(req: c.req, error: error?.localizedDescription ?? ""))
+                }
             }
         }
+    }
+
+    // A notification's actions are the actions of its category, which the
+    // app registers with the notification center before it adds the
+    // notification. MyGo makes a category of each set of actions, named
+    // for a hash of them as on macOS, and registers it the first time a
+    // notification of the run has the set. setNotificationCategories
+    // replaces all of the app's categories, so it is given those
+    // registered before, by MyGo, by an earlier run or by a plugin,
+    // together with MyGo's.
+
+    /// MyGo's categories of the run, by identifier; categoryQueue's alone,
+    /// which is suspended while it registers them.
+    private var categories: [String: UNNotificationCategory] = [:]
+    private let categoryQueue = DispatchQueue(label: "dev.mygo.notification-categories")
+
+    /// Calls then with the identifier of the category of c's actions once
+    /// it is registered, nil without actions, on a queue of its own.
+    private func withCategory(of c: NotifyCall, then: @escaping (String?) -> Void) {
+        if c.actionIDs.isEmpty {
+            then(nil)
+            return
+        }
+        let ident = Host.categoryIdentifier(c)
+        categoryQueue.async {
+            if self.categories[ident] != nil {
+                then(ident)
+                return
+            }
+            let actions = c.actionIDs.indices.map { i in
+                UNNotificationAction(identifier: c.actionIDs[i], title: i < c.actionTitles.count ? c.actionTitles[i] : c.actionIDs[i],
+                                     options: Host.actionOptions(c, i))
+            }
+            self.categories[ident] = UNNotificationCategory(identifier: ident, actions: actions, intentIdentifiers: [], options: [])
+            let ours = Array(self.categories.values)
+            // Nothing else runs on the queue until the center has them:
+            // asking for the categories after setting them waits for
+            // that, as a notification added before would show without
+            // its buttons.
+            self.categoryQueue.suspend()
+            let center = UNUserNotificationCenter.current()
+            center.getNotificationCategories { have in
+                var set = have.filter { c in !ours.contains { $0.identifier == c.identifier } }
+                set.formUnion(ours)
+                center.setNotificationCategories(set)
+                center.getNotificationCategories { _ in
+                    self.categoryQueue.resume()
+                    then(ident)
+                }
+            }
+        }
+    }
+
+    /// The UNNotificationActionOptions of c's action i.
+    private static func actionOptions(_ c: NotifyCall, _ i: Int) -> UNNotificationActionOptions {
+        var opts: UNNotificationActionOptions = []
+        if i < c.actionForeground.count, c.actionForeground[i] { opts.insert(.foreground) }
+        if i < c.actionDestructive.count, c.actionDestructive[i] { opts.insert(.destructive) }
+        return opts
+    }
+
+    /// The identifier of the category of c's actions, macOS's for the same
+    /// set (internal/darwin's categoryIdentifier): a 64-bit FNV-1a hash of
+    /// each action's ID, title and options, in base 36.
+    private static func categoryIdentifier(_ c: NotifyCall) -> String {
+        var h: UInt64 = 0xcbf2_9ce4_8422_2325
+        func add<S: Sequence>(_ bytes: S) where S.Element == UInt8 {
+            for b in bytes {
+                h ^= UInt64(b)
+                h = h &* 0x0000_0100_0000_01b3
+            }
+        }
+        for i in c.actionIDs.indices {
+            add(c.actionIDs[i].utf8)
+            add([0])
+            add((i < c.actionTitles.count ? c.actionTitles[i] : c.actionIDs[i]).utf8)
+            add([0, UInt8(truncatingIfNeeded: actionOptions(c, i).rawValue)])
+        }
+        return "mygo.actions." + String(h, radix: 36)
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent n: UNNotification,
@@ -494,12 +579,37 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
         if n.request.trigger is UNPushNotificationTrigger {
             PluginHost.applicationEvent(.pushMessage(n.request.content.userInfo))
         }
+        let options: UNNotificationPresentationOptions
         if #available(iOS 15.0, *), n.request.content.interruptionLevel == .passive {
             // A passive notification goes to Notification Center alone, also in the foreground.
-            done([.list])
+            options = [.list]
+        } else {
+            options = [.banner, .list, .sound]
+        }
+        guard let decide = PluginHost.presentation else {
+            done(options)
             return
         }
-        done([.banner, .list, .sound])
+        var answered = false
+        let finish: (Bool) -> Void = { show in
+            DispatchQueue.main.async {
+                guard !answered else { return }
+                answered = true
+                done(show ? options : [])
+            }
+        }
+        decide(n, finish)
+        // What isn't answered in time shows, as it would without the plugin.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { finish(true) }
+    }
+
+    /// Completion handlers of didReceiveNotificationResponse waiting for Go's
+    /// NotificationAction listeners to run (main thread only).
+    private var nextActionReq = 1
+    private var actionDone: [Int: () -> Void] = [:]
+
+    func notificationActionDone(_ c: NotificationActionDoneCall) {
+        actionDone.removeValue(forKey: c.req)?()
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
@@ -508,8 +618,31 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
         if n.request.trigger is UNPushNotificationTrigger {
             PluginHost.applicationEvent(.pushOpened(n.request.content.userInfo))
         }
-        Go.send(Event.notificationClicked(notificationID: n.request.identifier))
-        done()
+        let id = n.request.identifier
+        switch response.actionIdentifier {
+        case UNNotificationDefaultActionIdentifier:
+            Go.send(Event.notificationClicked(notificationID: id))
+            done()
+        case UNNotificationDismissActionIdentifier:
+            done()
+        default:
+            // One of the notification's actions. The system removes the
+            // notification as a rule; make sure. Hold done until Go's
+            // listeners ran (and any Power.KeepRunning call reached the UI
+            // thread ahead of NotificationActionDone), so iOS does not
+            // suspend a background-launched app before they run.
+            center.removeDeliveredNotifications(withIdentifiers: [id])
+            let deliver = {
+                let req = self.nextActionReq
+                self.nextActionReq += 1
+                self.actionDone[req] = done
+                Go.send(Event.notificationAction(req: req, notificationID: id, action: response.actionIdentifier))
+                DispatchQueue.main.asyncAfter(deadline: .now() + 25) {
+                    self.actionDone.removeValue(forKey: req)?()
+                }
+            }
+            if Thread.isMainThread { deliver() } else { DispatchQueue.main.async(execute: deliver) }
+        }
     }
 
     func removeNotification(_ c: RemoveNotificationCall) {

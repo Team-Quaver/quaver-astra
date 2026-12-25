@@ -7,9 +7,6 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"runtime"
-	"strings"
 	"testing"
 
 	"github.com/egoist/mygo"
@@ -21,7 +18,7 @@ import (
 // plugin without entering App.Run leaves no socket behind, while a live
 // listener at the path remains reachable.
 func TestAutomationDoesNotListenBeforeRun(t *testing.T) {
-	path := automationTestSocketPath(t)
+	path := socketPath(t)
 	if err := runAutomationBeforeRunHelper(path); err != nil {
 		t.Fatalf("helper process: %v", err)
 	}
@@ -29,7 +26,6 @@ func TestAutomationDoesNotListenBeforeRun(t *testing.T) {
 		t.Fatalf("socket created before App.Run: %v", err)
 	}
 
-	path = automationTestSocketPath(t)
 	l, err := listen(path)
 	if err != nil {
 		t.Fatal(err)
@@ -75,7 +71,6 @@ func TestAutomationKeepsEarlyAttachment(t *testing.T) {
 	if !a.listen(path) {
 		t.Fatal("listener did not start")
 	}
-	close(a.ready)
 
 	c, err := net.Dial("unix", path)
 	if err != nil {
@@ -96,34 +91,12 @@ func (lifecycleAutomated) AutomationTree() (*platform.AccessTree, map[uint64]any
 func (lifecycleAutomated) FramePending() bool { return false }
 func (lifecycleAutomated) Settle()            {}
 
-func automationTestSocketPath(t *testing.T) string {
-	t.Helper()
-	dir := os.TempDir()
-	if runtime.GOOS == "darwin" {
-		dir = "/tmp"
-	}
-	path := filepath.Join(dir, fmt.Sprintf("mygo-automation-before-run-%d.sock", os.Getpid()))
-	t.Cleanup(func() { os.Remove(path) })
-	return path
-}
-
 func runAutomationBeforeRunHelper(path string) error {
 	cmd := exec.Command(os.Args[0], "-test.run=^TestAutomationBeforeRunHelper$")
-	cmd.Env = automationTestEnv(path)
+	cmd.Env = append(os.Environ(), "MYGO_AUTOMATION="+path, "MYGO_AUTOMATION_HELPER=1")
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%w\n%s", err, output)
 	}
 	return nil
-}
-
-func automationTestEnv(path string) []string {
-	env := make([]string, 0, len(os.Environ())+2)
-	for _, value := range os.Environ() {
-		if strings.HasPrefix(value, "MYGO_AUTOMATION=") || strings.HasPrefix(value, "MYGO_AUTOMATION_HELPER=") {
-			continue
-		}
-		env = append(env, value)
-	}
-	return append(env, "MYGO_AUTOMATION="+path, "MYGO_AUTOMATION_HELPER=1")
 }

@@ -98,7 +98,7 @@ func TestSidebar(t *testing.T) {
 	}
 	// Assistive technology: a tree whose item chosen has the focus, the
 	// items chosen among others, named by what they show.
-	tree := tt.Access()
+	tree := tt.accessTree()
 	side := accessNode(t, tree, platform.RoleTree, "")
 	docs := accessNode(t, tree, platform.RoleTreeItem, "Documents")
 	if side.States&platform.AccessSelectable == 0 || docs.Level != 2 || docs.States&platform.AccessChecked == 0 || tree.Focus != docs.ID ||
@@ -123,11 +123,11 @@ func TestSidebar(t *testing.T) {
 		t.Error("expanding Locations")
 	}
 	// Focusing an item chooses it, the sidebar taking the focus.
-	mac := accessNode(t, tt.Access(), platform.RoleTreeItem, "Macintosh HD")
+	mac := accessNode(t, tt.accessTree(), platform.RoleTreeItem, "Macintosh HD")
 	tt.e.accessAction(platform.SurfaceEvent{Kind: platform.AccessAction, ID: mac.ID, Action: platform.AccessFocus})
 	tt.Frame()
-	if place.Peek() != "mac" || tt.Access().Focus != accessNode(t, tt.Access(), platform.RoleTreeItem, "Macintosh HD").ID {
-		t.Errorf("focusing Macintosh HD chose %q, the focus on %d", place.Peek(), tt.Access().Focus)
+	if place.Peek() != "mac" || tt.accessTree().Focus != accessNode(t, tt.accessTree(), platform.RoleTreeItem, "Macintosh HD").ID {
+		t.Errorf("focusing Macintosh HD chose %q, the focus on %d", place.Peek(), tt.accessTree().Focus)
 	}
 	if got := tt.Untracked(); len(got) != 0 {
 		t.Errorf("untracked reads: %q", got)
@@ -208,7 +208,7 @@ func TestSidebarSectionAction(t *testing.T) {
 		t.Fatal("no button named New Feed")
 	}
 	// The items still read as the section's, under its title.
-	tree := tt.Access()
+	tree := tt.accessTree()
 	if n := accessNode(t, tree, platform.RoleTreeItem, "Lists"); n.Level != 2 {
 		t.Errorf("Lists in a section with an action: level %d, want 2", n.Level)
 	}
@@ -275,7 +275,7 @@ func TestSidebarReactiveLabels(t *testing.T) {
 	if !tt.HasText("Zebra") || tt.HasText("Documents") || !tt.HasText("All Zebra") {
 		t.Errorf("item labels did not update: %q", tt.Texts())
 	}
-	tree := tt.Access()
+	tree := tt.accessTree()
 	accessNode(t, tree, platform.RoleTreeItem, "Pinned")
 	accessNode(t, tree, platform.RoleTreeItem, "Streams")
 	accessNode(t, tree, platform.RoleTreeItem, "Zebra 2")

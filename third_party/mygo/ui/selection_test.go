@@ -368,7 +368,7 @@ func TestListChoiceOfSeveralFollowsItsItems(t *testing.T) {
 	tt.Key(Shift, KeyDown)
 	sbChosen(t, set, "c", "d", "e", "f")
 	var shown []string
-	for _, n := range tt.Access().Nodes {
+	for _, n := range tt.accessTree().Nodes {
 		if n.Role == platform.RoleListItem && n.States&platform.AccessSelected != 0 {
 			shown = append(shown, n.Label)
 		}
@@ -509,7 +509,7 @@ func TestTableChoosesSeveral(t *testing.T) {
 	clickWith(tt, "File 3", Shift)
 	clickWith(tt, "File 6", Cmd)
 	sbChosen(t, set, 1, 2, 3, 6)
-	if n := accessNode(t, tt.Access(), platform.RoleTable, ""); n.States&platform.AccessMultiselectable == 0 {
+	if n := accessNode(t, tt.accessTree(), platform.RoleTable, ""); n.States&platform.AccessMultiselectable == 0 {
 		t.Errorf("the table: %+v", n)
 	}
 }
@@ -519,7 +519,7 @@ func TestAccessibilityOfListsChoosingSeveral(t *testing.T) {
 	tt := NewTester(sbSeveral(set, nil), 300, 400)
 	tt.Click("Row 2")
 	clickWith(tt, "Row 4", Shift)
-	tree := tt.Access()
+	tree := tt.accessTree()
 	if l := accessNode(t, tree, platform.RoleList, ""); l.States&platform.AccessMultiselectable == 0 {
 		t.Errorf("the list: %+v", l)
 	}

@@ -32,6 +32,37 @@ func TestErroredBody(t *testing.T) {
 	}
 }
 
+// failsToClose is a cleanup that panics, by a name to find in a stack.
+//
+//go:noinline
+func failsToClose() { panic("boom") }
+
+// A cleanup that panics as what it is of goes, among others, fails with
+// the stack where it did, as any code (#4487).
+func TestErroredCleanupStack(t *testing.T) {
+	tab := NewSignal(0)
+	var got error
+	NewTester(func() {
+		Errored(func(err error, reset func()) { got = err }, func() {
+			TabPanels(tab, func() {
+				Row().Children(func() {
+					OnCleanup(func() {})
+					Text("one")
+					OnCleanup(failsToClose)
+				})
+			}, func() { Text("two") })
+		})
+	}, 200, 200)
+	tab.Set(1)
+	var pe *PanicError
+	if !errors.As(got, &pe) || pe.Value != "boom" {
+		t.Fatalf("fallback got %#v, want a *PanicError of boom", got)
+	}
+	if !strings.Contains(string(pe.Stack), "failsToClose") {
+		t.Errorf("the stack does not say which cleanup panicked:\n%s", pe.Stack)
+	}
+}
+
 // A binding deep inside that panics later shows the fallback, while the
 // content stays alive behind it: it shows again by itself as what
 // panicked runs again without panicking, and reset runs it again by hand.

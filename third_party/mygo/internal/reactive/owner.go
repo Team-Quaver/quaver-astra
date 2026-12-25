@@ -533,7 +533,7 @@ func (o *Owner) Dispose() {
 // disposeOwned disposes what o owns and runs its cleanups, keeping o.
 // They run untracked, belonging to no owner, whatever runs as o goes. A
 // cleanup that panics does not keep the others from running, nor what o
-// owns from going; the first panic goes on once they have.
+// owns from going; the first panic goes on once they have (lastFirst).
 func (o *Owner) disposeOwned() {
 	if len(o.owned) == 0 && len(o.cleanups) == 0 {
 		return
@@ -551,47 +551,69 @@ func (o *Owner) disposeOwned() {
 		}
 		rt.observer, rt.owner, rt.ownerNode, rt.untracked, rt.owned = prevObs, prevOwner, prevNode, prevUntracked, prevOwned
 	}()
-	var first any
-	for i := len(o.owned) - 1; i >= 0; i-- {
-		o.owned[i].dispose(&first)
+	if len(o.owned) == 0 {
+		o.runCleanups()
+		return
 	}
-	clear(o.owned)
-	o.owned, o.dead = o.owned[:0], 0
-	if len(o.cleanups) > 0 {
-		cleanups := o.cleanups
-		o.cleanups = nil
-		for i := len(cleanups) - 1; i >= 0; i-- {
-			runCleanup(cleanups[i], &first)
+	// What it owns goes first, and then its cleanups run.
+	lastFirst(2, func(step int) {
+		if step == 1 {
+			lastFirst(len(o.owned), func(i int) { o.owned[i].dispose() })
+			return
 		}
-		clear(cleanups)
-		if o.cleanups == nil {
-			o.cleanups = cleanups[:0]
-		}
+		clear(o.owned)
+		o.owned, o.dead = o.owned[:0], 0
+		o.runCleanups()
+	})
+}
+
+// runCleanups runs the cleanups of o, the last first.
+func (o *Owner) runCleanups() {
+	if len(o.cleanups) == 0 {
+		return
 	}
-	if first != nil {
-		panic(first)
+	cleanups := o.cleanups
+	o.cleanups = nil
+	lastFirst(len(cleanups), func(i int) { cleanups[i]() })
+	clear(cleanups)
+	if o.cleanups == nil {
+		o.cleanups = cleanups[:0]
 	}
 }
 
-// dispose disposes t, keeping in first the first panic of a cleanup.
-func (t ownedThing) dispose(first *any) {
-	defer recoverInto(first)
+// lastFirst calls fn with n-1 down to 0. One that panics keeps none of the
+// others from running: they do on top of its panic, not after recovering
+// it, so that what recovers it at last, as an error boundary or an app's
+// crash log, finds in the stack where it was. What else panics is dropped.
+func lastFirst(n int, fn func(i int)) {
+	if n == 1 {
+		fn(0)
+		return
+	}
+	defer func() {
+		for n > 0 {
+			n--
+			quietly(fn, n)
+		}
+	}()
+	for n > 0 {
+		n--
+		fn(n)
+	}
+}
+
+// quietly calls fn with i, dropping its panic.
+func quietly(fn func(i int), i int) {
+	defer func() { recover() }()
+	fn(i)
+}
+
+// dispose disposes t.
+func (t ownedThing) dispose() {
 	if t.owner != nil {
 		t.owner.Dispose()
 	} else {
 		disposeNode(t.n)
-	}
-}
-
-// runCleanup runs fn, keeping in first the first panic.
-func runCleanup(fn func(), first *any) {
-	defer recoverInto(first)
-	fn()
-}
-
-func recoverInto(first *any) {
-	if r := recover(); r != nil && *first == nil {
-		*first = r
 	}
 }
 

@@ -47,17 +47,27 @@ func (c *Config) appResources(goos, goarch string) ([]resource, error) {
 // cache, as resources: both architectures of a universal macOS app, which
 // combine into one file.
 func (c *Config) natives(goos, goarch string) ([]source, error) {
+	return c.nativesForTarget(goos, goarch, goos)
+}
+
+// nativesForTarget is natives using targetPrefix instead of goos when
+// looking up manifest keys (e.g. "ios-simulator" for ios-simulator-arm64).
+func (c *Config) nativesForTarget(goos, goarch, targetPrefix string) ([]source, error) {
 	pkgs, err := c.nativePackages(goos, goarch)
 	if err != nil {
 		return nil, err
 	}
-	return c.nativesOf(pkgs, goos, goarch)
+	return c.nativesOfTarget(pkgs, goos, goarch, targetPrefix)
 }
 
 // nativesOf returns the native libraries of pkgs for goos/goarch, as
 // natives: those of native modules in the language that implements them
 // there, but Swift.
 func (c *Config) nativesOf(pkgs []nativePackage, goos, goarch string) ([]source, error) {
+	return c.nativesOfTarget(pkgs, goos, goarch, goos)
+}
+
+func (c *Config) nativesOfTarget(pkgs []nativePackage, goos, goarch, targetPrefix string) ([]source, error) {
 	var list []source
 	seen := map[string]bool{}
 	for _, p := range pkgs {
@@ -71,7 +81,7 @@ func (c *Config) nativesOf(pkgs []nativePackage, goos, goarch string) ([]source,
 			}
 			seen[l.Name] = true
 			pick := func(goarch string) (string, string, error) {
-				target := goos + "-" + goarch
+				target := targetPrefix + "-" + goarch
 				name := l.FileName(goos, goarch)
 				f, ok := l.Files[target]
 				if p.builds(l, f, ok) {
@@ -79,7 +89,11 @@ func (c *Config) nativesOf(pkgs []nativePackage, goos, goarch string) ([]source,
 					return name, path, err
 				}
 				if !ok {
-					return "", "", fmt.Errorf("%s needs %s, which has no build for %s", p.dir, l.Name, strings.Replace(target, "-", "/", 1))
+					return "", "", &missingNativeError{
+						pkgDir:  p.dir,
+						library: l.Name,
+						target:  targetPrefix + "/" + goarch,
+					}
 				}
 				path, err := fetchNative(f)
 				return f.Name, path, err
@@ -107,6 +121,18 @@ func (c *Config) nativesOf(pkgs []nativePackage, goos, goarch string) ([]source,
 		}
 	}
 	return list, nil
+}
+
+// missingNativeError reports that a plugin's native library has no build
+// for the requested platform target.
+type missingNativeError struct {
+	pkgDir  string
+	library string
+	target  string
+}
+
+func (e *missingNativeError) Error() string {
+	return fmt.Sprintf("%s needs %s, which has no build for %s", e.pkgDir, e.library, e.target)
 }
 
 // nativePackage is a package that names native libraries.

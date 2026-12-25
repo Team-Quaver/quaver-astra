@@ -14,8 +14,7 @@ import (
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
 
-	"github.com/egoist/mygo/internal/media"
-	"github.com/egoist/mygo/internal/scene"
+	"github.com/egoist/mygo/ui"
 )
 
 // On macOS, AVFoundation plays the video: an AVPlayer, which decodes in
@@ -38,35 +37,23 @@ var (
 	msgCMTime              func(obj objc.ID, s objc.SEL) cmTime
 	msgHasNewBuffer        func(obj objc.ID, s objc.SEL, t cmTime) bool
 	msgCopyBuffer          func(obj objc.ID, s objc.SEL, t cmTime, display uintptr) uintptr
-	msgSeek                func(obj objc.ID, s objc.SEL, t, before, after cmTime)
+	msgSeek                func(obj objc.ID, s objc.SEL, t, before, after cmTime, done objc.Block)
 	msgSetFloat32          func(obj objc.ID, s objc.SEL, v float32)
 	msgFloat32             func(obj objc.ID, s objc.SEL) float32
 	msgSetBool             func(obj objc.ID, s objc.SEL, v bool)
 	msgInt                 func(obj objc.ID, s objc.SEL) int
 	msgBool                func(obj objc.ID, s objc.SEL) bool
 
-	caCurrentMediaTime          func() float64
-	cmMediaSubType              func(desc uintptr) uint32
-	cvBufferRelease             func(buf uintptr)
-	cvBufferRetain              func(buf uintptr) uintptr
-	cvBufferGetAttachment       func(buf, key, mode uintptr) uintptr
-	cvPixelBufferGetWidth       func(buf uintptr) uint
-	cvPixelBufferGetHeight      func(buf uintptr) uint
-	cvPixelBufferGetPixelFormat func(buf uintptr) uint32
-	cvPixelBufferLock           func(buf uintptr, flags uint64) int32
-	cvPixelBufferUnlock         func(buf uintptr, flags uint64) int32
-	cvPixelBufferPlaneBase      func(buf uintptr, plane uint) unsafe.Pointer
-	cvPixelBufferPlaneStride    func(buf uintptr, plane uint) uint
-	cfEqual                     func(a, b uintptr) bool
-	dispatchQueueCreate         func(label string, attr uintptr) uintptr
-	poolPush                    func() uintptr
-	poolPop                     func(pool uintptr)
+	caCurrentMediaTime  func() float64
+	cmMediaSubType      func(desc uintptr) uint32
+	dispatchQueueCreate func(label string, attr uintptr) uintptr
+	poolPush            func() uintptr
+	poolPop             func(pool uintptr)
 
-	// The constants of CoreVideo and AVFoundation the engine compares
-	// and passes.
-	cvMatrixKey, cvMatrix709, cvMatrix601, cvMatrix2020 uintptr
-	cvPixelFormatKey, cvMetalCompatibilityKey           uintptr
-	avMediaTypeVideo, avPlayedToEnd                     uintptr
+	// The constants of AVFoundation the engine compares and passes;
+	// CoreVideo's are picture_darwin.go's, with its functions.
+	cvPixelFormatKey, cvMetalCompatibilityKey uintptr
+	avMediaTypeVideo, avPlayedToEnd           uintptr
 
 	// endObserver is told that an item played to its end, for every
 	// engine: items has the engine of each item.
@@ -169,7 +156,6 @@ func loadAVFoundation() error {
 		open("/System/Library/Frameworks/Foundation.framework/Foundation")
 		av := open("/System/Library/Frameworks/AVFoundation.framework/AVFoundation")
 		cv := open("/System/Library/Frameworks/CoreVideo.framework/CoreVideo")
-		cf := open("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
 		qc := open("/System/Library/Frameworks/QuartzCore.framework/QuartzCore")
 		cm := open("/System/Library/Frameworks/CoreMedia.framework/CoreMedia")
 		sys := open("/usr/lib/libSystem.B.dylib")
@@ -198,24 +184,12 @@ func loadAVFoundation() error {
 		purego.RegisterFunc(&msgBool, msgSend)
 		purego.RegisterLibFunc(&caCurrentMediaTime, qc, "CACurrentMediaTime")
 		purego.RegisterLibFunc(&cmMediaSubType, cm, "CMFormatDescriptionGetMediaSubType")
-		purego.RegisterLibFunc(&cvBufferRelease, cv, "CVBufferRelease")
-		purego.RegisterLibFunc(&cvBufferRetain, cv, "CVBufferRetain")
-		purego.RegisterLibFunc(&cvBufferGetAttachment, cv, "CVBufferGetAttachment")
-		purego.RegisterLibFunc(&cvPixelBufferGetWidth, cv, "CVPixelBufferGetWidth")
-		purego.RegisterLibFunc(&cvPixelBufferGetHeight, cv, "CVPixelBufferGetHeight")
-		purego.RegisterLibFunc(&cvPixelBufferGetPixelFormat, cv, "CVPixelBufferGetPixelFormatType")
-		purego.RegisterLibFunc(&cvPixelBufferLock, cv, "CVPixelBufferLockBaseAddress")
-		purego.RegisterLibFunc(&cvPixelBufferUnlock, cv, "CVPixelBufferUnlockBaseAddress")
-		purego.RegisterLibFunc(&cvPixelBufferPlaneBase, cv, "CVPixelBufferGetBaseAddressOfPlane")
-		purego.RegisterLibFunc(&cvPixelBufferPlaneStride, cv, "CVPixelBufferGetBytesPerRowOfPlane")
-		purego.RegisterLibFunc(&cfEqual, cf, "CFEqual")
 		purego.RegisterLibFunc(&dispatchQueueCreate, sys, "dispatch_queue_create")
 		purego.RegisterLibFunc(&poolPush, objcLib, "objc_autoreleasePoolPush")
 		purego.RegisterLibFunc(&poolPop, objcLib, "objc_autoreleasePoolPop")
-		cvMatrixKey = constant(cv, "kCVImageBufferYCbCrMatrixKey")
-		cvMatrix709 = constant(cv, "kCVImageBufferYCbCrMatrix_ITU_R_709_2")
-		cvMatrix601 = constant(cv, "kCVImageBufferYCbCrMatrix_ITU_R_601_4")
-		cvMatrix2020 = constant(cv, "kCVImageBufferYCbCrMatrix_ITU_R_2020")
+		if err := loadCoreVideo(); err != nil {
+			panic(err)
+		}
 		cvPixelFormatKey = constant(cv, "kCVPixelBufferPixelFormatTypeKey")
 		cvMetalCompatibilityKey = constant(cv, "kCVPixelBufferMetalCompatibilityKey")
 		avMediaTypeVideo = constant(av, "AVMediaTypeVideo")
@@ -263,22 +237,32 @@ type avEngine struct {
 	done                 chan struct{}
 
 	// buf is the CVPixelBuffer that Frame last returned, retained, and
-	// surface the surface showing it.
-	buf     uintptr
-	surface *scene.Surface
-	w, h    int
+	// pic the picture of it, which keeps its own reference to it.
+	buf  uintptr
+	pic  ui.VideoPicture
+	w, h int
 	// interval is Interval's, which the watching goroutine reads once
 	// the item is ready to play: 0 until it has.
 	interval atomic.Int64
 	// ends counts the times AVFoundation said the item played to its end
 	// (itemPlayedToEnd), and endsSeen, under mu, those the watching
-	// goroutine took, or a seek passed over.
+	// goroutine took, or a seek passed over. AVFoundation may say an end
+	// of the time before a seek after it, as the seek is not done (seeks
+	// counts those) or once it is, and none again as the video plays on
+	// past its end: poll takes an end once no seek is pending and the
+	// item's time reached its duration (fileEnd).
 	ends     atomic.Uint64
 	endsSeen uint64
+	seeks    atomic.Int32
+	// fileEnd is whether the item ends at its duration, as a file's does,
+	// its time at it or past it once it played to its end: the watching
+	// goroutine sets it as it reads the video track, which a stream's
+	// asset has none of, its end short of its duration.
+	fileEnd atomic.Bool
 
 	mu    sync.Mutex
 	wake  func()
-	state media.State
+	state ui.VideoState
 	err   error
 	// playing is whether the app plays it, loop whether it plays again
 	// at its end, which the watching goroutine sees.
@@ -295,7 +279,7 @@ type avEngine struct {
 	pictured atomic.Bool
 }
 
-func newEngine(s source) (media.Engine, error) {
+func newEngine(s source) (ui.VideoEngine, error) {
 	if err := loadAVFoundation(); err != nil {
 		return nil, err
 	}
@@ -367,6 +351,9 @@ func (e *avEngine) watch() {
 	// for again while none was taken: a frame woken may build before the
 	// output has it at the frame's time, or while none of the window shows.
 	var wokeFirst time.Time
+	// seeking is whether a seek was not done at the last tick: once it is,
+	// the picture there is due, which a paused player gives with no wake.
+	seeking := false
 	for {
 		select {
 		case <-e.quit:
@@ -378,7 +365,12 @@ func (e *avEngine) watch() {
 		before, beforeErr, follows := e.state, e.err, e.follows
 		e.poll()
 		changed := e.state != before || e.err != beforeErr || e.follows != follows
-		loading := e.state == media.Loading
+		inFlight := e.seeks.Load() > 0
+		if seeking && !inFlight {
+			changed = true
+		}
+		seeking = inFlight
+		loading := e.state == ui.VideoLoading
 		wake := e.wake
 		e.mu.Unlock()
 		ready := msgInt(e.item, sel("status")) == avStatusReadyToPlay
@@ -414,7 +406,7 @@ func (e *avEngine) poll() {
 	}
 	switch msgInt(e.item, sel("status")) {
 	case avStatusFailed:
-		e.state = media.Failed
+		e.state = ui.VideoFailed
 		msg := "AVFoundation could not play the video"
 		if err := send(e.item, "error"); err != 0 {
 			msg = goString(send(err, "localizedDescription"))
@@ -425,27 +417,27 @@ func (e *avEngine) poll() {
 	default:
 		return // loading
 	}
-	if e.state == media.Failed {
+	if e.state == ui.VideoFailed {
 		// It stays failed, its player paused: no picture comes.
 		return
 	}
-	if e.noPicture != nil && e.state == media.Loading {
+	if e.noPicture != nil && e.state == ui.VideoLoading {
 		// Its sound plays, and no picture comes.
-		e.state, e.err = media.Failed, e.noPicture
+		e.state, e.err = ui.VideoFailed, e.noPicture
 		send(e.player, "pause")
 		return
 	}
-	if e.state == media.Loading && e.ends.Load() != e.endsSeen && !e.outputHasPicture() && !e.pictured.Load() {
+	if e.state == ui.VideoLoading && e.ends.Load() != e.endsSeen && !e.outputHasPicture() && !e.pictured.Load() {
 		// It played to its end, and the output never had a picture of
 		// it: AVFoundation plays H.264 in AVI tagged avc1 so on macOS 27,
 		// and MJPEG in AVI on macOS 26, their tracks decodable. The
 		// output is asked first: Frame, which may take its picture
 		// meanwhile, said so before taking it.
-		e.state, e.err = media.Failed, errors.New("video: the system played the video to its end without a picture")
+		e.state, e.err = ui.VideoFailed, errors.New("video: the system played the video to its end without a picture")
 		send(e.player, "pause")
 		return
 	}
-	if e.state == media.Loading && e.buf == 0 {
+	if e.state == ui.VideoLoading && e.buf == 0 {
 		// Ready once its first picture shows (Frame).
 		return
 	}
@@ -454,20 +446,20 @@ func (e *avEngine) poll() {
 	// of it, at the end of its media, as its playlist may give more time
 	// than its segments hold. An end said as the player paused waits for
 	// it to play again.
-	if n := e.ends.Load(); n != e.endsSeen && e.playing {
+	if n := e.ends.Load(); n != e.endsSeen && e.playing && e.seeks.Load() == 0 && (!e.fileEnd.Load() || e.Position() >= e.Duration()) {
 		e.endsSeen = n
 		if e.loop {
 			e.seek(0)
 			msgSetFloat32(e.player, sel("setRate:"), e.rate)
 			return
 		}
-		if e.state != media.Ended {
-			e.state = media.Ended
+		if e.state != ui.VideoEnded {
+			e.state = ui.VideoEnded
 			send(e.player, "pause")
 		}
 		return
 	}
-	if e.state == media.Ended {
+	if e.state == ui.VideoEnded {
 		return
 	}
 	if on := msgFloat32(e.player, sel("rate")) != 0; on != e.playing {
@@ -475,9 +467,9 @@ func (e *avEngine) poll() {
 		e.follows++
 	}
 	if e.playing && msgInt(e.player, sel("timeControlStatus")) == avWaitingToPlay {
-		e.state = media.Buffering
+		e.state = ui.VideoBuffering
 	} else {
-		e.state = media.Ready
+		e.state = ui.VideoReady
 	}
 }
 
@@ -495,7 +487,7 @@ func (e *avEngine) SetWake(wake func()) {
 	e.mu.Unlock()
 }
 
-func (e *avEngine) Frame(t time.Time) (media.Picture, bool, bool) {
+func (e *avEngine) Frame(t time.Time) (ui.VideoPicture, bool, bool) {
 	defer pooled()()
 	// The picture due as the frame shows, and never one from before now:
 	// a Tester's clock stands still, and the player's runs on.
@@ -505,9 +497,13 @@ func (e *avEngine) Frame(t time.Time) (media.Picture, bool, bool) {
 	if e.buf == 0 && msgInt(e.item, sel("status")) != avStatusReadyToPlay {
 		// The output may have a picture before the item knows its
 		// duration: ready is both.
-		return media.Picture{}, false, false
+		return ui.VideoPicture{}, false, false
 	}
-	if msgHasNewBuffer(e.output, sel("hasNewPixelBufferForItemTime:"), at) {
+	// While a seek is not done, the output's pictures may be of the time
+	// before it, decoded before or played on from there, and nothing
+	// tells those from the one sought: the one showing stays, and the
+	// window looks again once the seek is done (watch).
+	if (e.buf == 0 || e.seeks.Load() == 0) && msgHasNewBuffer(e.output, sel("hasNewPixelBufferForItemTime:"), at) {
 		e.pictured.Store(true)
 		if buf := msgCopyBuffer(e.output, sel("copyPixelBufferForItemTime:itemTimeForDisplay:"), at, 0); buf != 0 {
 			// What drew the last one holds it still (the renderer's
@@ -517,63 +513,20 @@ func (e *avEngine) Frame(t time.Time) (media.Picture, bool, bool) {
 			}
 			e.buf, changed = buf, true
 			e.w, e.h = int(cvPixelBufferGetWidth(buf)), int(cvPixelBufferGetHeight(buf))
-			m := matrixOf(buf)
-			if cvPixelBufferGetPixelFormat(buf) == pixelFormat420f {
-				m += scene.FullRange
-			}
-			e.surface = &scene.Surface{Format: scene.SurfaceNV12, Matrix: m, Native: buf}
+			// The picture keeps a reference of its own, which it releases
+			// once no renderer draws it.
+			e.pic = PicturePixelBuffer(buf)
 			e.mu.Lock()
-			if e.state == media.Loading {
-				e.state = media.Ready
+			if e.state == ui.VideoLoading {
+				e.state = ui.VideoReady
 			}
 			e.mu.Unlock()
 		}
 	}
 	if e.buf == 0 {
-		return media.Picture{}, false, false
+		return ui.VideoPicture{}, false, false
 	}
-	s, w, h := e.surface, e.w, e.h
-	return media.Picture{Surface: s, W: w, H: h, RGBA: func(dst []byte) []byte { return pixelBufferRGBA(s, dst, w, h) }}, changed, true
-}
-
-// matrixOf is the YUV matrix a pixel buffer's attachment says, or for
-// none that of its size.
-func matrixOf(buf uintptr) scene.YUVMatrix {
-	if m := cvBufferGetAttachment(buf, cvMatrixKey, 0); m != 0 {
-		switch {
-		case cfEqual(m, cvMatrix709):
-			return scene.BT709
-		case cfEqual(m, cvMatrix601):
-			return scene.BT601
-		case cfEqual(m, cvMatrix2020):
-			return scene.BT2020
-		}
-	}
-	if cvPixelBufferGetHeight(buf) >= 720 {
-		return scene.BT709
-	}
-	return scene.BT601
-}
-
-// pixelBufferRGBA converts the frame of a surface's pixel buffer, for
-// the CPU renderer, reading its planes in memory.
-func pixelBufferRGBA(s *scene.Surface, dst []byte, w, h int) []byte {
-	buf := s.Native
-	if buf == 0 || cvPixelBufferLock(buf, 1) != 0 { // kCVPixelBufferLock_ReadOnly
-		return nil
-	}
-	defer cvPixelBufferUnlock(buf, 1)
-	rows := [2]int{h, (h + 1) / 2}
-	var planes scene.Surface
-	planes.Format, planes.Matrix = s.Format, s.Matrix
-	for p := range 2 {
-		base, stride := cvPixelBufferPlaneBase(buf, uint(p)), int(cvPixelBufferPlaneStride(buf, uint(p)))
-		if base == nil {
-			return nil
-		}
-		planes.Planes[p] = scene.Plane{Pix: unsafe.Slice((*byte)(base), stride*rows[p]), Stride: stride}
-	}
-	return planes.RGBA(dst, w, h)
+	return e.pic, changed, true
 }
 
 // videoTrack reads the video track: the interval, half the time a
@@ -595,6 +548,7 @@ func (e *avEngine) videoTrack() (interval time.Duration, noPicture error) {
 		}
 		return interval, nil
 	}
+	e.fileEnd.Store(true)
 	track := send(tracks, "firstObject")
 	if fps := msgFloat32(track, sel("nominalFrameRate")); fps > 1 {
 		// Asked for twice as often, so that a frame shows at the
@@ -631,7 +585,7 @@ func (e *avEngine) Interval() time.Duration {
 	return time.Second / 60
 }
 
-func (e *avEngine) State() (media.State, error) {
+func (e *avEngine) State() (ui.VideoState, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.state, e.err
@@ -652,12 +606,12 @@ func (e *avEngine) Position() time.Duration {
 func (e *avEngine) Play() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.state == media.Failed {
+	if e.state == ui.VideoFailed {
 		return // its player stays paused
 	}
 	e.playing = true
-	if e.state == media.Ended {
-		e.state = media.Ready
+	if e.state == ui.VideoEnded {
+		e.state = ui.VideoReady
 		e.seek(0)
 	}
 	msgSetFloat32(e.player, sel("setRate:"), e.rate)
@@ -673,8 +627,8 @@ func (e *avEngine) Pause() {
 func (e *avEngine) Seek(d time.Duration) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.state == media.Ended {
-		e.state = media.Ready
+	if e.state == ui.VideoEnded {
+		e.state = ui.VideoReady
 	}
 	e.seek(d)
 }
@@ -683,7 +637,10 @@ func (e *avEngine) Seek(d time.Duration) {
 func (e *avEngine) seek(d time.Duration) {
 	e.endsSeen = e.ends.Load()
 	zero := cmTime{Flags: cmTimeValid, Timescale: 1}
-	msgSeek(e.player, sel("seekToTime:toleranceBefore:toleranceAfter:"), cmTimeOf(d), zero, zero)
+	e.seeks.Add(1)
+	done := objc.NewBlock(func(objc.Block, bool) { e.seeks.Add(-1) })
+	msgSeek(e.player, sel("seekToTime:toleranceBefore:toleranceAfter:completionHandler:"), cmTimeOf(d), zero, zero, done)
+	done.Release()
 }
 
 func (e *avEngine) SetLoop(loop bool) {
@@ -700,7 +657,7 @@ func (e *avEngine) SetRate(r float64) {
 	if objc.Send[bool](e.player, sel("respondsToSelector:"), sel("setDefaultRate:")) {
 		msgSetFloat32(e.player, sel("setDefaultRate:"), e.rate)
 	}
-	if e.playing && e.state != media.Ended && e.state != media.Failed {
+	if e.playing && e.state != ui.VideoEnded && e.state != ui.VideoFailed {
 		msgSetFloat32(e.player, sel("setRate:"), e.rate)
 	}
 }
@@ -726,10 +683,7 @@ func (e *avEngine) Followed() (playing, changed bool) {
 
 // The players of package ui reach these by type assertions, which fail
 // without a word when a method changes.
-var (
-	_ media.NativePlayer = (*avEngine)(nil)
-	_ media.Follower     = (*avEngine)(nil)
-)
+var ()
 
 func (e *avEngine) SetVolume(v float64) { msgSetFloat32(e.player, sel("setVolume:"), float32(v)) }
 
@@ -764,9 +718,8 @@ func (e *avEngine) Close() error {
 	}
 	pop()
 	if e.buf != 0 {
-		buf := e.buf
-		e.buf = 0
-		runtime.AddCleanup(e.surface, func(b uintptr) { cvBufferRelease(b) }, buf)
+		cvBufferRelease(e.buf)
+		e.buf, e.pic = 0, ui.VideoPicture{}
 	}
 	return nil
 }

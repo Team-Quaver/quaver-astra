@@ -55,6 +55,7 @@ class PushPlugin : MyGoPlugin {
                     }
                 }
             }
+            "setPresentation" -> reply.success(null)
             "listenOpened" -> {
                 // What Firebase opens the app with, as the user tapped a notification.
                 listening = true

@@ -283,6 +283,9 @@ func infoPlist(c *Config, executable, icon, iconName string) []byte {
 	}
 	var docs []any
 	for _, fa := range c.FileAssociations {
+		if !fa.appliesTo("darwin") {
+			continue
+		}
 		role := fa.Role
 		if role == "" {
 			role = "Editor"
@@ -348,6 +351,12 @@ func writePlistValue(b *bytes.Buffer, v any, indent string) {
 			writePlistValue(b, v[k], indent+"\t")
 		}
 		b.WriteString(indent + "</dict>\n")
+	case []string:
+		b.WriteString(indent + "<array>\n")
+		for _, x := range v {
+			fmt.Fprintf(b, "%s\t<string>%s</string>\n", indent, esc(x))
+		}
+		b.WriteString(indent + "</array>\n")
 	case []any:
 		b.WriteString(indent + "<array>\n")
 		for _, x := range v {

@@ -392,3 +392,20 @@ func TestNoInputMethod(t *testing.T) {
 	ct.tt.Frame()
 	ct.want("abに|")
 }
+
+// A keyboard that sets the selection it already has while composing, as
+// WeType's voice input does between its partial results on Android, keeps
+// the composition: the next result replaces it rather than following it.
+func TestKeyboardKeepsCompositionAtItsSelection(t *testing.T) {
+	ct := newEditorTest(t, "", "|")
+	ed := &ct.st.ed
+	for _, s := range []string{"语", "语音", "语音输入", "语音输入。"} {
+		n := len([]rune(s))
+		ed.SetMarkedText(nil, s, ui.TextInputRange{Start: n, End: n})
+		ed.SetTextSelection(ed.Selection().Range)
+		ct.tt.Frame()
+	}
+	ed.ReplaceText(nil, "语音输入。")
+	ct.tt.Frame()
+	ct.want("语音输入。|")
+}

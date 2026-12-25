@@ -124,11 +124,12 @@ func TestInlineCodeSizeWithoutTheme(t *testing.T) {
 func TestViewOnLinkSetsAnchor(t *testing.T) {
 	anchor := ui.NewSignal("")
 	var clicked []string
-	o := &Options{Anchor: anchor.Get, OnLink: func(dest string) {
+	o := &Options{Anchor: anchor.Get, OnLink: func(dest string) bool {
 		clicked = append(clicked, dest)
 		if strings.HasPrefix(dest, "#") {
 			anchor.Set(dest)
 		}
+		return true
 	}}
 	source := "[Jump](#target) [File](next.md)\n\n" + strings.Repeat("A paragraph before the destination.\n\n", 30) + "# Target\n\nDestination.\n"
 	scroll := ui.NewScrollState()
@@ -160,7 +161,10 @@ func TestViewCodeLinkStreaming(t *testing.T) {
 			asked++
 			return "file:" + code, strings.Contains(code, "/")
 		},
-		OnLink: func(dest string) { opened = append(opened, dest) },
+		OnLink: func(dest string) bool {
+			opened = append(opened, dest)
+			return true
+		},
 	}
 	src := ui.NewSignal("")
 	tt := ui.NewTester(func() { Stream(src, false, o) }, 600, 400)

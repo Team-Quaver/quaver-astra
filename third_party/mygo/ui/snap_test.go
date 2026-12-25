@@ -667,3 +667,33 @@ func TestSnapPagedOnePlaceAFlick(t *testing.T) {
 		t.Errorf("a mandatory strip flung to %v: the test's flick is too slow", m.X())
 	}
 }
+
+func TestSnapWheelInterruptsQueuedScroll(t *testing.T) {
+	s := NewScrollState()
+	tt := NewTester(cardStrip(s, style.SnapMandatory, 10, 150, style.Start), 400, 200)
+	defer tt.Close()
+	tt.Frame()
+	s.ScrollTo(600, 0, Animation{Duration: 160 * time.Millisecond, Ease: Linear})
+	notch(tt, Point{200, 50}, 40, 0)
+	settle(tt)
+	if s.X() != 150 {
+		t.Errorf("wheel snapped to %v, want 150", s.X())
+	}
+}
+
+func TestSnapPagedLiftInterruptsQueuedScroll(t *testing.T) {
+	s := NewScrollState()
+	tt := NewTester(cardStrip(s, style.SnapPaged, 10, 150, style.Start), 400, 200)
+	defer tt.Close()
+	tt.FingerDown(Point{300, 50})
+	for x := float32(280); x >= 180; x -= 20 {
+		tt.Advance(16 * time.Millisecond)
+		tt.FingerMove(Point{x, 50})
+	}
+	s.ScrollTo(600, 0, Animation{Duration: 160 * time.Millisecond, Ease: Linear})
+	tt.FingerUp(Point{180, 50})
+	settle(tt)
+	if s.X() != 150 {
+		t.Errorf("flick snapped to %v, want 150", s.X())
+	}
+}

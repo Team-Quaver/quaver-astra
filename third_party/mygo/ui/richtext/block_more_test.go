@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/internal/uihook"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -369,7 +370,7 @@ func TestBlockKeptInTextOrder(t *testing.T) {
 	}
 	// Tab goes through them in the text's order too.
 	var got []string
-	for _, n := range tt.Access().Nodes {
+	for _, n := range uihook.AccessTree(tt).Nodes {
 		if n.Role == ui.RoleGroup && strings.HasPrefix(n.Label, "Card ") {
 			got = append(got, n.Label)
 		}

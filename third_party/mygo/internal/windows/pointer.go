@@ -3,6 +3,7 @@
 package windows
 
 import (
+	"math"
 	"slices"
 	"time"
 	"unsafe"
@@ -15,13 +16,14 @@ import (
 // that handle none: the surface reads its samples from them, which the
 // mouse messages that follow deliver (penMessage). A finger's it
 // takes (fingerMessage), so that DefWindowProc makes no mouse of the first
-// finger, and gives them to a platform.TouchGesture: a finger dragging
-// scrolls, two pinch, a tap clicks and press and hold right-clicks, as on
-// Linux. A finger landing on a web view embedded in the content is left
-// to DefWindowProc, whose mouse messages the web view gets
-// (forwardMouse), as is one landing on a drag region of a title bar the
-// content draws, whose press moves the window. Every finger is also sent
-// on its own (sendFinger), for the views that follow each.
+// finger, and forwards PointerDown/Move/Up/Leave with Touch: true (as
+// mobile and web do) so ui's touch engine handles taps, panning, flings,
+// long presses, and interactive controls like sliders directly; two
+// fingers send PointerZoom. A finger landing on a web view embedded in
+// the content is left to DefWindowProc, whose mouse messages the web view
+// gets (forwardMouse), as is one landing on a drag region of a title bar
+// the content draws, whose press moves the window. Every finger is also
+// sent on its own (sendFinger), for the views that follow each.
 var (
 	procGetCurrentInputMessageSource = user32.NewProc("GetCurrentInputMessageSource")
 	procGetMessageExtraInfo          = user32.NewProc("GetMessageExtraInfo")
@@ -421,38 +423,156 @@ func (s *surface) sendFinger(m uint32, wp uintptr, x, y, pressure float64) {
 	s.send(platform.SurfaceEvent{Kind: kind, ID: uint64(loword(wp)), X: x, Y: y, Mods: mods(), Pressure: pressure, Width: s.toDIP(w), Height: s.toDIP(h)})
 }
 
-// fingerMessage gives a finger's WM_POINTERDOWN, UPDATE or UP, at x, y in
-// DIPs, pressing with pressure at time t, to the surface's gesture, and
-// sends the finger and what the gesture makes of it. It reports whether
-// it took the message: a finger landing on an embedded web view, or on a
-// drag region of the content (platform.DragRegionAt), it leaves to
-// DefWindowProc, whose mouse the web view gets, or which moves the window
-// as the mouse's press does there.
+// touchTracker tracks active fingers on a Windows surface so the primary
+// finger forwards real Touch: true PointerDown/Move/Up/Leave events (matching
+// mobile and web) while two fingers emit PointerZoom.
+type touchTracker struct {
+	fingers   []touchPoint
+	primary   uintptr
+	touching  bool
+	clicks    int
+	pinchDist float64
+}
+
+type touchPoint struct {
+	id   uintptr
+	x, y float64
+}
+
+func (tr *touchTracker) find(id uintptr) int {
+	return slices.IndexFunc(tr.fingers, func(f touchPoint) bool { return f.id == id })
+}
+
+func (tr *touchTracker) holds(id uintptr) bool { return tr.find(id) >= 0 }
+
+func (tr *touchTracker) reset() {
+	tr.fingers = tr.fingers[:0]
+	tr.primary, tr.touching, tr.clicks, tr.pinchDist = 0, false, 0, 0
+}
+
+func (tr *touchTracker) spread() float64 {
+	if len(tr.fingers) < 2 {
+		return 0
+	}
+	a, b := tr.fingers[0], tr.fingers[1]
+	return math.Hypot(a.x-b.x, a.y-b.y)
+}
+
+func (tr *touchTracker) center() (float64, float64) {
+	a, b := tr.fingers[0], tr.fingers[1]
+	return (a.x + b.x) / 2, (a.y + b.y) / 2
+}
+
+// fingerMessage forwards a finger's WM_POINTERDOWN, UPDATE or UP, at x, y
+// in DIPs, pressing with pressure at time t, as both raw Touch events
+// (sendFinger) and Touch: true pointer events matching mobile and web.
+// Two fingers cancel an active press and emit PointerZoom. It reports
+// whether it took the message: a finger landing on an embedded web view,
+// or on a drag region of the content (platform.DragRegionAt), is left to
+// DefWindowProc.
 func (s *surface) fingerMessage(m uint32, wp uintptr, x, y, pressure float64, t uint32) bool {
 	sampleTime := s.sample.time
 	id := uintptr(loword(wp))
-	var evs []platform.SurfaceEvent
+	tr := &s.touch
 	switch {
 	case m == wmPointerDown:
 		if hiword(wp)&pointerMessageFlagPrimary != 0 {
 			// The first finger of new touches: no other is down,
 			// whatever ended unseen.
-			s.touch.Reset()
+			if tr.touching {
+				s.cancelTouchPointer()
+			}
+			tr.reset()
 		}
-		if !s.touch.Holds(id) && s.leavesFinger(x, y) {
+		if !tr.holds(id) && s.leavesFinger(x, y) {
 			return false
 		}
-		evs = s.touch.Begin(id, x, y, t)
-	case !s.touch.Holds(id):
+		if i := tr.find(id); i >= 0 {
+			tr.fingers[i].x, tr.fingers[i].y = x, y
+		} else {
+			tr.fingers = append(tr.fingers, touchPoint{id: id, x: x, y: y})
+		}
+		s.sendFinger(m, wp, x, y, pressure)
+		if len(tr.fingers) == 2 {
+			if tr.touching {
+				s.cancelTouchPointer()
+			}
+			tr.pinchDist = tr.spread()
+			return true
+		}
+		if len(tr.fingers) > 2 {
+			return true
+		}
+		tr.primary, tr.touching = id, true
+		// A press focuses the surface, as a click does, and counts its
+		// presses as a mouse's, in the window's pixels, though taps land
+		// further apart.
+		scale := float64(s.dpi()) / 96
+		ms, _, _ := procGetDoubleClickTime.Call()
+		w, h := systemMetric(smCxDoubleClk, s.hwnd), systemMetric(smCyDoubleClk, s.hwnd)
+		dc := platform.DoubleClick{Time: time.Duration(ms) * time.Millisecond, DX: max(float64(w)/2, platform.TouchSlop*scale), DY: max(float64(h)/2, platform.TouchSlop*scale)}
+		tr.clicks = s.clicks.Press(0, x*scale, y*scale, t, dc)
+		s.takeKeyboard()
+		mod := mods()
+		s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: x, Y: y, Mods: mod, Touch: true, Pointer: platform.PointerTouch, Pressure: pressure, Time: sampleTime, TouchTime: sampleTime / 1000})
+		s.send(platform.SurfaceEvent{Kind: platform.PointerDown, X: x, Y: y, Button: 0, Clicks: tr.clicks, Mods: mod, Touch: true, Pointer: platform.PointerTouch, Pressure: pressure, Time: sampleTime, TouchTime: sampleTime / 1000})
+		return true
+
+	case !tr.holds(id):
 		return false
+
 	case m == wmPointerUpdate:
-		evs = s.touch.Move(id, x, y)
+		if hiword(wp)&pointerMessageFlagInContact == 0 {
+			return true
+		}
+		f := &tr.fingers[tr.find(id)]
+		f.x, f.y = x, y
+		s.sendFinger(m, wp, x, y, pressure)
+		if len(tr.fingers) == 2 {
+			d := tr.spread()
+			if tr.pinchDist > 0 && d > 0 && d != tr.pinchDist {
+				cx, cy := tr.center()
+				mod := mods()
+				s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: cx, Y: cy, Mods: mod, Touch: true, Pointer: platform.PointerTouch, Pressure: pressure, Time: sampleTime, TouchTime: sampleTime / 1000})
+				s.send(platform.SurfaceEvent{Kind: platform.PointerZoom, X: cx, Y: cy, Scale: d / tr.pinchDist, Mods: mod, Touch: true, Pointer: platform.PointerTouch})
+			}
+			tr.pinchDist = d
+			return true
+		}
+		if tr.touching && id == tr.primary {
+			s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: x, Y: y, Mods: mods(), Touch: true, Pointer: platform.PointerTouch, Pressure: pressure, Time: sampleTime, TouchTime: sampleTime / 1000})
+		}
+		return true
+
 	default:
-		evs = s.touch.End(id, x, y, t, pointerCanceled(wp))
+		s.sendFinger(m, wp, x, y, pressure)
+		i := tr.find(id)
+		tr.fingers = slices.Delete(tr.fingers, i, i+1)
+		if len(tr.fingers) == 2 {
+			tr.pinchDist = tr.spread()
+		} else if len(tr.fingers) < 2 {
+			tr.pinchDist = 0
+		}
+		if !tr.touching || id != tr.primary {
+			return true
+		}
+		if pointerCanceled(wp) {
+			s.cancelTouchPointer()
+			return true
+		}
+		clicks := tr.clicks
+		tr.touching, tr.clicks = false, 0
+		s.send(platform.SurfaceEvent{Kind: platform.PointerUp, X: x, Y: y, Button: 0, Clicks: clicks, Mods: mods(), Touch: true, Pointer: platform.PointerTouch, Pressure: pressure, Time: sampleTime, TouchTime: sampleTime / 1000})
+		s.send(platform.SurfaceEvent{Kind: platform.PointerLeave, Touch: true})
+		return true
 	}
-	s.sendFinger(m, wp, x, y, pressure)
-	s.sendTouch(evs, pressure, t, sampleTime)
-	return true
+}
+
+func (s *surface) cancelTouchPointer() {
+	s.touch.touching = false
+	s.touch.clicks = 0
+	s.send(platform.SurfaceEvent{Kind: platform.PointerUp, X: -1e6, Y: -1e6, Touch: true, Pointer: platform.PointerTouch, Canceled: true})
+	s.send(platform.SurfaceEvent{Kind: platform.PointerLeave, Touch: true})
 }
 
 // leavesFinger reports whether a finger landing at x, y is left to
@@ -467,36 +587,26 @@ func (s *surface) leavesFinger(x, y float64) bool {
 	return s.send(platform.SurfaceEvent{Kind: platform.DragRegionAt, X: x, Y: y})
 }
 
-// touchCaptureLost ends with no tap the finger of a
+// touchCaptureLost ends without a click the finger of a
 // WM_POINTERCAPTURECHANGED, whose window took it, and reports whether it
-// was the gesture's.
+// was tracked.
 func (s *surface) touchCaptureLost(wp uintptr) bool {
 	id := uintptr(loword(wp))
-	if !s.touch.Holds(id) {
+	tr := &s.touch
+	i := tr.find(id)
+	if i < 0 {
 		return false
 	}
-	s.sendTouch(s.touch.End(id, 0, 0, 0, true), 0, 0, 0)
-	return true
-}
-
-// sendTouch sends the events of the gesture, by a finger pressing with
-// pressure at time t: a tap focuses the surface, as a click does, and
-// counts its presses as a mouse's, though taps land further apart.
-func (s *surface) sendTouch(evs []platform.SurfaceEvent, pressure float64, t uint32, sampleTime float64) {
-	for _, ev := range evs {
-		ev.Mods = mods()
-		ev.Pointer, ev.Pressure, ev.Time = platform.PointerTouch, pressure, sampleTime
-		if ev.Kind == platform.PointerDown {
-			s.takeKeyboard()
-			// The count is in the window's pixels, as the mouse's.
-			scale := float64(s.dpi()) / 96
-			ms, _, _ := procGetDoubleClickTime.Call()
-			w, h := systemMetric(smCxDoubleClk, s.hwnd), systemMetric(smCyDoubleClk, s.hwnd)
-			dc := platform.DoubleClick{Time: time.Duration(ms) * time.Millisecond, DX: max(float64(w)/2, platform.TouchSlop*scale), DY: max(float64(h)/2, platform.TouchSlop*scale)}
-			ev.Clicks = s.clicks.Press(ev.Button, ev.X*scale, ev.Y*scale, t, dc)
-		}
-		s.send(ev)
+	tr.fingers = slices.Delete(tr.fingers, i, i+1)
+	if len(tr.fingers) == 2 {
+		tr.pinchDist = tr.spread()
+	} else if len(tr.fingers) < 2 {
+		tr.pinchDist = 0
 	}
+	if tr.touching && id == tr.primary {
+		s.cancelTouchPointer()
+	}
+	return true
 }
 
 // touchContact returns the size of a finger's contact with the screen,

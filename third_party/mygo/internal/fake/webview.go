@@ -101,9 +101,11 @@ func (s *Surface) Press(x, y float64) *WebView {
 	return nil
 }
 
+// Focus gives the web view the keyboard while it shows: a view out of the
+// window takes none.
 func (v *WebView) Focus() {
 	v.mu.Lock()
-	v.Focused = true
+	v.Focused = v.Shown
 	v.mu.Unlock()
 }
 

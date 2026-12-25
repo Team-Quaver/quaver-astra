@@ -223,3 +223,46 @@ func TestTrayImageSizeAccessibilityAndFileDropView(t *testing.T) {
 		t.Fatalf("dropView not cleaned up on disable: dropView=%v map=%d", tr.dropView, len(trayDropViews))
 	}
 }
+
+// trayOpenHandler is a tray's handler that runs willOpen as its menu opens.
+type trayOpenHandler struct {
+	platform.TrayHandler
+	opens    int
+	willOpen func()
+}
+
+func (h *trayOpenHandler) MenuWillOpen() {
+	h.opens++
+	if h.willOpen != nil {
+		h.willOpen()
+	}
+}
+
+// TestTrayMenuMadeAsItOpens checks that the app is told as a tray's menu
+// opens, before it is built, so that the menu it sets then is the one that
+// shows, and that a menu it takes away then is not built.
+func TestTrayMenuMadeAsItOpens(t *testing.T) {
+	_, tr := testTray(t)
+	h := &trayOpenHandler{}
+	tr.h = h
+	tr.SetMenu(&platform.Menu{Items: []*platform.MenuItem{{ID: 2101, Label: "Stale", Visible: true, Enabled: true}}})
+	menu := tr.nsMenu
+	h.willOpen = func() {
+		tr.SetMenu(&platform.Menu{Items: []*platform.MenuItem{{ID: 2102, Label: "Fresh", Visible: true, Enabled: true}}})
+	}
+	delegate := send(menu, "delegate")
+	send(delegate, "menuNeedsUpdate:", uintptr(menu))
+	if got := itemTitle0(menu); h.opens != 1 || got != "Fresh" {
+		t.Fatalf("the menu opened with %q after %d MenuWillOpen, want Fresh after 1", got, h.opens)
+	}
+	send(delegate, "menuDidClose:", uintptr(menu))
+	drainMainQueue()
+
+	retain(menu)
+	defer release(menu)
+	h.willOpen = func() { tr.SetMenu(nil) }
+	send(delegate, "menuNeedsUpdate:", uintptr(menu))
+	if n := sendInt(menu, "numberOfItems"); h.opens != 2 || n != 0 {
+		t.Fatalf("a menu taken away as it opened has %d items", n)
+	}
+}

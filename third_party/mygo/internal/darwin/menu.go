@@ -169,12 +169,19 @@ func registerMenuTarget() {
 	// whether the mouse or the keyboard moved it.
 	//
 	// It builds a tray's menu too, from the menu the app set last, as AppKit
-	// is about to show it (menuNeedsUpdate:), and frees its items once it
-	// closed (trayMenus).
+	// is about to show it (menuNeedsUpdate:), once the app was told it opens
+	// (MenuWillOpen), and frees its items once it closed (trayMenus).
 	classDef("MyGoMenuHighlight", "NSObject", nil, []objc.MethodDef{
 		method("menuNeedsUpdate:", func(self id, _ objc.SEL, menu id) {
 			if t := trayMenus[menu]; t != nil {
-				t.fillMenu()
+				// The app may make the menu again as it opens
+				// (Tray.OnMenuWillOpen), or take it away.
+				if t.h != nil {
+					t.h.MenuWillOpen()
+				}
+				if trayMenus[menu] == t {
+					t.fillMenu()
+				}
 			}
 		}),
 		method("menu:willHighlightItem:", func(self id, _ objc.SEL, menu, item id) {

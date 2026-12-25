@@ -203,7 +203,7 @@ func TestComboboxInlineScrollAndAccessibility(t *testing.T) {
 		t.Fatalf("the field controls %v, want the inline list %d", in.Controls, list.ID)
 	}
 	f, ok := accessNodeOf(tt, "Option 00")
-	if !ok || tt.Access().Focus != f.ID || f.PosInSet != 1 || f.SetSize != 40 {
+	if !ok || tt.accessTree().Focus != f.ID || f.PosInSet != 1 || f.SetSize != 40 {
 		t.Fatalf("initial accessible choice %+v", f)
 	}
 	first, _ := tt.Find("Option 00")

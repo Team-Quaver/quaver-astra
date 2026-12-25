@@ -64,6 +64,7 @@ peaks, frameCount, err := audio.ReadPeaks(d, framesPerPeak)
 | `SetPreservesPitch(true)` | 在任何速度下保持音高，如同 HTML 媒体的 `preservesPitch`：1.5× 的语音仍是录制时的嗓音 |
 | `SetLoop(true)` | 在结尾重新开始，没有间隙 |
 | `SetLoopRange(start, end)` | 从 `end` 循环回 `start`：一首曲子的前奏播放一次，然后是它的循环（`end` 为 0 表示结尾） |
+| `SetLoopFrames(start, end)` | 用源音频的帧数指定同样的循环区间，`end` 是不播放的第一帧 |
 | `SetPrimary(true)` | 输出按这个播放器的采样率播放，采样率变化时重新打开 |
 
 设置方法都返回播放器，以便链式调用。音量变化、暂停和继续都在 5 ms 内渐变，所以不会有咔嗒声。`audio.SetVolume` 设置所有声音的音量。
@@ -146,6 +147,26 @@ if err := s.WriteWAV(f); err != nil {
 ```
 
 写入时超出 -1 到 1 的采样（混音过载时会有）会被截断，而不是回绕（回绕会爆音），不是数字的采样是静音。
+
+### WAV 循环标记
+
+`ReadWAVLoop` 接收实现 `io.ReaderAt` 的 WAV 文件，从 `smpl` 元数据中读取循环。它会检查采样数据前后的块，并保留文件的读取位置。它选取第一个按整帧正向无限循环的区间，将 WAV 包含末帧的写法转成 `SetLoopFrames` 使用的右开区间。没有匹配的标记时，起点和终点都返回 0。
+
+```go
+start, end, err := audio.ReadWAVLoop(file)
+if err != nil {
+	return err
+}
+music, err := audio.OpenStream(file)
+if err != nil {
+	return err
+}
+if end > start {
+	music.SetLoopFrames(start, end)
+	music.Seek(0) // 丢弃设置循环前预读的帧
+}
+music.Play()
+```
 
 ### MP4
 

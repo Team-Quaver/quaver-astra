@@ -172,7 +172,7 @@ func (b *Builder) planBands(whole Scissor, outer *rounded, holes []rounded) bool
 	}
 	clamp := func(y int32) int32 { return min(max(y, top), bottom) }
 	hTop, hBottom, mTop, mBottom = clamp(hTop), clamp(hBottom), clamp(mTop), clamp(mBottom)
-	plan := func(out []band, k int32) []band {
+	plan := func(out []band, k, mTop, mBottom int32) []band {
 		add := func(y0, y1 int32) {
 			if y0 >= y1 {
 				return
@@ -217,18 +217,28 @@ func (b *Builder) planBands(whole Scissor, outer *rounded, holes []rounded) bool
 		add(hBottom, bottom)
 		return out
 	}
-	// As many bands across the corners as pay for their draw calls: twice
-	// as many while that costs less, each of minBandRows rows or more.
+	// As many bands across the corners as pay for their draw calls: none
+	// (one band from hTop to hBottom, whose hole is what the holes cover in
+	// all of its rows, corners included: a short shape's four strips, where
+	// bands across its corners take eight, #4134), then one and twice as
+	// many while that costs less, each of minBandRows rows or more.
 	best, found := whole.area()+bandCost, false
-	last := int64(math.MaxInt64)
-	rows := max(mTop-hTop, hBottom-mBottom)
-	for k := int32(1); k <= 32 && (k == 1 || rows/k >= minBandRows); k *= 2 {
-		b.bandsTry = plan(b.bandsTry[:0], k)
+	try := func(k, mTop, mBottom int32) int64 {
+		b.bandsTry = plan(b.bandsTry[:0], k, mTop, mBottom)
 		c := bandsCost(b.bandsTry)
 		if c < best {
 			best, found = c, true
 			b.bands, b.bandsTry = b.bandsTry, b.bands
 		}
+		return c
+	}
+	if hTop < hBottom {
+		try(0, hTop, hBottom)
+	}
+	last := int64(math.MaxInt64)
+	rows := max(mTop-hTop, hBottom-mBottom)
+	for k := int32(1); k <= 32 && (k == 1 || rows/k >= minBandRows); k *= 2 {
+		c := try(k, mTop, mBottom)
 		if c >= last {
 			break
 		}

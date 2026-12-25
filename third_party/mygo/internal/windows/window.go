@@ -63,6 +63,11 @@ type window struct {
 	// (newWindowRequested).
 	reloadAdopted bool
 
+	// sharing is what Share shows the share window for (share.go), and
+	// shareCleanup forgets it as the window goes.
+	sharing      *sharing
+	shareCleanup func()
+
 	minW, minH, maxW, maxH int // DIPs
 	aspect                 float64
 	sizing                 func(r *rect, edge uint32) // set by SetAspectRatio, so only apps that call it link the aspect math
@@ -129,7 +134,19 @@ type window struct {
 	placement        platform.WebViewPlacement
 	pageAt           [2]float32
 	pageScale        [2]float32
-	corners          uintptr
+	// band is where the page of a web view with ScrollToContainer taller
+	// than tallestPage shows from, in pixels, as it last told; bandKept
+	// tells that bandScript keeps it at bandAsked, banding that it was
+	// asked and has not answered, bandWorld is the world bandScript told
+	// from, in the page shown, and bandGen counts the pages it told from,
+	// to drop an answer of the page before.
+	band      float32
+	bandAsked float32
+	banding   bool
+	bandKept  bool
+	bandWorld int
+	bandGen   int
+	corners   uintptr
 	// effect fades the page itself, where the placement says it does not
 	// show whole, which the clip visual's sub-tree is composed by.
 	effect         uintptr
@@ -201,6 +218,21 @@ type window struct {
 	// flyout for another app's window, which draws the window inactive
 	// though the flyout still shows (keepsActive).
 	flyoutLeft bool
+
+	// fileChooserIntercept is whether Page.OnFileChooser wants CDP file
+	// chooser interception on this page; fileChooserActive is what was
+	// last acknowledged by WebView2, fileChooserSubscribed whether
+	// Page.fileChooserOpened has a receiver, fileChooserInFlight whether
+	// a CDP toggle is currently in flight, fileChooserWaiters callbacks
+	// waiting for the toggle to settle, and fileChooserGen counts
+	// navigations and choosers so a deferred dialog does not write into a
+	// stale document or superseded request.
+	fileChooserIntercept  bool
+	fileChooserActive     bool
+	fileChooserSubscribed bool
+	fileChooserInFlight   bool
+	fileChooserWaiters    []func()
+	fileChooserGen        uint64
 }
 
 func (b *Backend) NewWindow(o *platform.WindowOptions, h platform.WindowHandler) (platform.Window, error) {
@@ -304,6 +336,11 @@ func (b *Backend) NewWindow(o *platform.WindowOptions, h platform.WindowHandler)
 	}
 	if b.appMenu != nil && w.hasAppMenu() {
 		w.installMenu(b.appMenu)
+		if o.UseContentSize && w.menuShown() {
+			// The menu bar just took its room from the page, which
+			// placeInitially had given its size without one.
+			w.placeInitially()
+		}
 	}
 	if o.Modal && w.parent != nil {
 		procEnableWindow.Call(w.parent.hwnd, 0)
@@ -444,12 +481,12 @@ func (w *window) keepLimits() {
 }
 
 // limitsPx returns the window's minimum and maximum sizes in pixels at
-// dpi, 0 where it has none. A window sized by its content
-// (UseContentSize) has them for its content, as Electron's windows that
-// use their content size do: the frame around it is added.
+// dpi, 0 where it has none. A window with ContentLimits has them for its
+// content, as Electron's windows that use their content size do: the
+// frame around it is added.
 func (w *window) limitsPx(dpi int) (minW, minH, maxW, maxH int32) {
 	var frameW, frameH int32
-	if w.opts.UseContentSize {
+	if w.opts.ContentLimits {
 		frameW, frameH = w.frameSize(dpi)
 	}
 	lim := func(v int, frame int32) int32 {
@@ -462,13 +499,15 @@ func (w *window) limitsPx(dpi int) (minW, minH, maxW, maxH int32) {
 }
 
 // frameSize returns the room the frame takes around the client area, in
-// pixels: what the window has now, and for a minimized one, whose client
-// area is empty, what AdjustWindowRectEx gives.
+// pixels: what the window has now, and what AdjustWindowRectEx gives
+// (addFrame) for a minimized one, whose client area is empty, and for one
+// without a caption, which has DefWindowProc's whole title bar until
+// placeInitially has Windows compute its frame again.
 func (w *window) frameSize(dpi int) (int32, int32) {
 	if w.hwnd == 0 {
 		return 0, 0
 	}
-	if iconic, _, _ := procIsIconic.Call(w.hwnd); iconic == 0 {
+	if iconic, _, _ := procIsIconic.Call(w.hwnd); iconic == 0 && !w.captionless() {
 		var wr, cr rect
 		procGetWindowRect.Call(w.hwnd, uintptr(unsafe.Pointer(&wr)))
 		procGetClientRect.Call(w.hwnd, uintptr(unsafe.Pointer(&cr)))
@@ -1297,6 +1336,10 @@ func (w *window) cleanup() {
 		w.bgBrush = 0
 	}
 	w.freeIcons()
+	if w.shareCleanup != nil {
+		w.shareCleanup()
+		w.shareCleanup = nil
+	}
 	delete(w.b.windows, w.hwnd)
 }
 
@@ -1385,7 +1428,7 @@ func (w *window) ContentBounds() platform.Rect {
 }
 
 // SetMinimumSize limits the window's size, or its content's with
-// UseContentSize. A window already smaller grows (keepLimits).
+// ContentLimits. A window already smaller grows (keepLimits).
 func (w *window) SetMinimumSize(s platform.Size) {
 	w.minW, w.minH = s.Width, s.Height
 	w.keepLimits()
@@ -1434,6 +1477,9 @@ func (w *window) SetResizable(v bool) {
 		bits |= wsMaximizeBox
 	}
 	w.setStyle(bits, v)
+	if v {
+		w.newEdges()
+	}
 	w.fitStyle()
 	if w.captionless() && w.shadow && w.opts.Flyout == nil {
 		// Without borders, the window needs its frame extended for its

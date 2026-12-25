@@ -41,10 +41,13 @@ element's base style). Where the system has no symbol of the name (on
 another OS, or an older macOS) it draws its fallback, or nothing, at the
 same size.
 
+In a row aligned by baselines (`s.Align(s.Baseline)`) a symbol sits on
+the text's baseline as SwiftUI's do: its middle goes halfway up the
+capital letters of the theme's font at its size.
+
 What it doesn't do, unlike SwiftUI: follow the text color of the element
-it is in (it takes the theme's, or `Color`), sit on the baseline of text
-beside it, or draw multicolor and hierarchical symbols in more than one
-color.
+it is in (it takes the theme's, or `Color`), or draw multicolor and
+hierarchical symbols in more than one color.
 
 ## Names
 

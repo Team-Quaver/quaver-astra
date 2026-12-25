@@ -100,6 +100,12 @@ Set `SystemAudio: true` in `Options` to capture desktop/system output audio:
 | Browsers (`js/wasm`) | `getUserMedia` + `AudioWorklet` | `getDisplayMedia` audio track |
 | iOS / Android | `AVAudioEngine` / `AudioRecord` (`mygo-plugin.json`) | — |
 
+On iOS, `BuiltInMic: true` records from the device's own microphone even
+with a Bluetooth headset connected: the session leaves out Bluetooth
+hands-free (HFP), so what the app plays keeps its quality while it records.
+`Start` fails with `ErrNoDevice` when the built-in microphone can't be used.
+Other platforms ignore it.
+
 On macOS, requesting microphone access requires `NSMicrophoneUsageDescription`
 in `macos.infoPlist` (`mygo.config.ts`), and CoreAudio Process Tap requires
 `NSAudioCaptureUsageDescription`. On iOS, `mygo-plugin.json` supplies a default

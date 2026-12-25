@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/internal/linux"
+	"github.com/egoist/mygo/internal/wait"
 )
 
 // The title buttons over a page with a hidden title bar are styled as the
@@ -29,8 +30,21 @@ headerbar windowcontrols button.minimize:hover, .titlebar windowcontrols button.
 	t.Cleanup(func() { mygo.RunOnMain(remove) })
 	w := newWindow(t, mygo.WindowOptions{Width: 400, Height: 240, TitleBarStyle: mygo.TitleBarHidden})
 	var names []string
-	mygo.RunOnMain(func() { names = linux.TestTitleButtons(w.NativeHandle()) })
+	var c linux.TitleBarCompositor
+	// The buttons, or a window that heard what its compositor lets it do:
+	// a stacking compositor that prefers server-side decorations has the
+	// buttons once a window hears it (#4120).
+	wait.Poll(func() bool {
+		mygo.RunOnMain(func() {
+			names = linux.TestTitleButtons(w.NativeHandle())
+			c = linux.TestTitleBarCompositor(w.NativeHandle())
+		})
+		return len(names) > 0 || c.Known
+	})
 	if len(names) == 0 {
+		if c.Tiles {
+			t.Skip("a tiling compositor decorates windows itself, without buttons")
+		}
 		t.Fatal("no title buttons over the page")
 	}
 	for _, name := range names {

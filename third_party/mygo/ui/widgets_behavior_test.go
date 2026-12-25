@@ -166,7 +166,7 @@ func TestTextEditPlaceholderReadOnlyBlur(t *testing.T) {
 	ro.Set(false)
 	tt.Frame()
 	// A composition replacing the text, through the platform's client,
-	// left as the focus goes.
+	// committed as the focus goes.
 	text.Set("ab")
 	tt.Focus("New")
 	in.ed.setSelection(0, 2)
@@ -177,8 +177,12 @@ func TestTextEditPlaceholderReadOnlyBlur(t *testing.T) {
 	in.ed.ReplaceText(nil, "x")
 	tt.Frame()
 	tt.Command("undo")
-	if text.Peek() != "" {
+	if text.Peek() != "n" {
 		t.Errorf("undo left %q: what was typed after the composition joined its step", text.Peek())
+	}
+	tt.Command("undo")
+	if text.Peek() != "ab" {
+		t.Errorf("undo of the composition left %q, want the text it replaced", text.Peek())
 	}
 }
 

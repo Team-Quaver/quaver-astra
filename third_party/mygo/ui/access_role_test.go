@@ -16,7 +16,7 @@ func TestTextKeepsItsRole(t *testing.T) {
 	}, 200, 100)
 	tt.Frame()
 	want := map[string]platform.AccessRole{"Apples": platform.RoleRowHeader, "$40": RoleDeletion, "Plain": RoleText}
-	for _, n := range tt.Access().Nodes {
+	for _, n := range tt.accessTree().Nodes {
 		if r, ok := want[n.Label]; ok && n.Role != r {
 			t.Errorf("%q is read as role %v, want %v", n.Label, n.Role, r)
 		}

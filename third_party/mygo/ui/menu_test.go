@@ -160,7 +160,7 @@ func TestMenuButton(t *testing.T) {
 	if tt.Menu() == nil {
 		t.Error("Down opened no menu")
 	}
-	for _, n := range tt.Access().Nodes {
+	for _, n := range tt.accessTree().Nodes {
 		if n.Label == "Edit" && n.Role != RoleMenuButton {
 			t.Errorf("Edit's role is %v", n.Role)
 		}

@@ -167,8 +167,8 @@ func TestComboboxBaseNoMatches(t *testing.T) {
 		t.Errorf("the keys chose %q, text %q", chosen, text.Peek())
 	}
 	cb, _ := accessNodeOf(tt, "Font")
-	if cb.Role != platform.RoleComboBox || cb.States&platform.AccessExpanded == 0 || tt.Access().Focus != cb.ID {
-		t.Errorf("the combobox %+v, the focus on %d", cb, tt.Access().Focus)
+	if cb.Role != platform.RoleComboBox || cb.States&platform.AccessExpanded == 0 || tt.accessTree().Focus != cb.ID {
+		t.Errorf("the combobox %+v, the focus on %d", cb, tt.accessTree().Focus)
 	}
 	if n, ok := accessNodeOf(tt, "popup"); !ok || n.Role != platform.RoleList {
 		t.Errorf("the popup reads as %+v", n)
@@ -393,8 +393,8 @@ func TestComboboxScrollsPastHighlight(t *testing.T) {
 		tt.Key(0, KeyUp)
 	}
 	var hi platform.AccessNode
-	for _, n := range tt.Access().Nodes {
-		if n.ID == tt.Access().Focus {
+	for _, n := range tt.accessTree().Nodes {
+		if n.ID == tt.accessTree().Focus {
 			hi = n
 		}
 	}

@@ -17,7 +17,8 @@ import (
 // let go past the window's edge, they go to a row's OnDragMissed when it
 // has one, as to tear them out into a window of their own. Dropped where
 // they are, nothing moves. With MoveAnimation, the rows
-// glide to their new places.
+// glide to their new places. The items may change meanwhile: the rows
+// dragged that are still there move, from where they are by then.
 //
 // A press on a row chosen among several chooses it alone as it is
 // released, not pressed, so that dragging the rows chosen keeps them.
@@ -41,11 +42,11 @@ func (l *ListElement[T, K]) Reorder(move func(rows []int, to int)) *ListElement[
 		takes: func(v any) bool { d, ok := v.(*rowDrag); return ok && d.list == l.id },
 		drop: func(v any, at Point) {
 			d := v.(*rowDrag)
-			to := l.dropAt(at)
-			if len(d.rows) == 1 && (to == d.rows[0] || to == d.rows[0]+1) {
+			rows, to := d.rows(), l.dropAt(at)
+			if len(rows) == 0 || len(rows) == 1 && (to == rows[0] || to == rows[0]+1) {
 				return
 			}
-			move(d.rows, to)
+			move(rows, to)
 		},
 	})
 	e.drops().formatsDirty = true
@@ -82,13 +83,21 @@ func MoveItems[T any](items []T, rows []int, to int) []T {
 // reorderRow makes row r drag the rows to reorder.
 func (l *ListElement[T, K]) reorderRow(r *vrow[T, K]) {
 	r.element().DragFrom(func() any {
-		return &rowDrag{e: l.c.e, list: l.id, rows: l.dragged(r.i), at: l.dropAt, line: l.lineAt, scroll: l.v.scrollBy, user: l.v.noteUser}
+		rows := l.dragged(r)
+		if rows == nil {
+			return nil
+		}
+		return &rowDrag{e: l.c.e, list: l.id, n: len(rows), rows: l.ch.follow(rows), at: l.dropAt, line: l.lineAt, scroll: l.v.scrollBy, user: l.v.noteUser}
 	})
 }
 
-// dragged returns the rows a drag from row i moves: those chosen when it
-// is one of them, else row i.
-func (l *ListElement[T, K]) dragged(i int) []int {
+// dragged returns the rows a drag from row r moves: those chosen when it
+// is one of them, else r, and none when its item is gone.
+func (l *ListElement[T, K]) dragged(r *vrow[T, K]) []int {
+	i, ok := l.v.current(r)
+	if !ok {
+		return nil
+	}
 	set := l.ch.set
 	if set == nil || !set.PeekHas(l.ch.key(i)) {
 		return []int{i}
@@ -152,7 +161,9 @@ func (l *ListElement[T, K]) lineAt(p Point) (line, box Rect) {
 type rowDrag struct {
 	e    *engine
 	list nodeID
-	rows []int
+	// n is how many rows are dragged, and rows returns their indexes now.
+	n    int
+	rows func() []int
 	at   func(Point) int
 	line func(Point) (Rect, Rect)
 	// scroll scrolls the list; p is where the pointer is, speed how fast
@@ -240,7 +251,7 @@ func paintDragCount(p *Painter, at Point, n int, corner *Rect) {
 
 func (d *rowDrag) dragPaint(p *Painter) {
 	// A badge counts the rows dragged.
-	paintDragCount(p, d.p, len(d.rows), nil)
+	paintDragCount(p, d.p, d.n, nil)
 	dr := d.e.madeDrops()
 	if dr == nil || dr.valueOver != d.list {
 		return

@@ -1,10 +1,13 @@
 package ui
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/egoist/mygo/internal/platform"
+	"github.com/egoist/mygo/internal/scene"
 	"github.com/egoist/mygo/internal/surface"
+	"github.com/egoist/mygo/internal/text"
 )
 
 // trimmingGPU is a GPU renderer that gives back what its frames took
@@ -53,5 +56,50 @@ func TestIdleTrims(t *testing.T) {
 	}
 	if h.idleArmed {
 		t.Error("idle rearmed with no frame since")
+	}
+}
+
+// One window goes idle while another has built a frame for a capture
+// that its surface has yet to show. The latter must paint again before
+// presenting: its glyphs refer to the atlases before they shrank.
+func TestIdleShrinksSharedAtlases(t *testing.T) {
+	sys := text.New()
+	sys.MaskAtlas = scene.NewAtlas(1, 4096, 4096)
+	sys.ColorAtlas = scene.NewAtlas(4, 2048, 2048)
+	a := newHeldHost(t, false, nil)
+	nested := false
+	b := newHeldHost(t, false, func(*heldHost) {
+		Box().Children(func() { Text("Hello") }).DrawOver(func(*Painter, Rect) {
+			nested = true
+			a.idle()
+		})
+	})
+	for _, h := range []*heldHost{a, b} {
+		h.e.text = sys
+		h.conn.Post = nil
+		t.Cleanup(h.detach)
+	}
+	a.frame()
+	a.lastPresent = a.lastPresent.Add(-frameIdle)
+	b.size()
+	_, _, want := b.capture()
+	if !nested || !b.unshown {
+		t.Fatal("no frame waiting to show after a nested idle")
+	}
+	if sys.MaskAtlas.W != 4096 || sys.ColorAtlas.W != 2048 {
+		t.Fatal("idle moved glyphs during another window's paint")
+	}
+	a.idle()
+	for _, atlas := range []*scene.Atlas{sys.MaskAtlas, sys.ColorAtlas} {
+		if len(atlas.Pix) != 4<<20 {
+			t.Errorf("idle atlas holds %d bytes, want 4 MiB", len(atlas.Pix))
+		}
+	}
+	b.frame()
+	if b.e.atlasesMoved() || b.unshown {
+		t.Error("the pending frame was not painted and shown with the smaller atlases")
+	}
+	if _, _, got := b.capture(); !bytes.Equal(got, want) {
+		t.Error("the window's text changed after shrinking the atlases")
 	}
 }

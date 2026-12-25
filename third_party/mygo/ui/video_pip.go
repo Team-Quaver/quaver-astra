@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"github.com/egoist/mygo/internal/media"
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/reactive"
 )
@@ -33,7 +32,7 @@ func (p *VideoPlayer) TogglePictureInPicture() {
 	st := p.pipState()
 	st.used = true
 	p.syncPiP()
-	if np, ok := p.eng.(media.NativePlayer); ok && st.surface != nil {
+	if np, ok := p.eng.(videoNativePlayer); ok && st.surface != nil {
 		st.surface.TogglePictureInPicture(np.NativePlayer())
 	}
 }
@@ -68,7 +67,7 @@ func (p *VideoPlayer) syncPiP() {
 	if st == nil || !st.used || p.closed || p.e == nil {
 		return
 	}
-	np, ok := p.eng.(media.NativePlayer)
+	np, ok := p.eng.(videoNativePlayer)
 	h, _ := p.e.host.(pipSurfaceHost)
 	if !ok || h == nil {
 		return
@@ -102,7 +101,7 @@ func (p *VideoPlayer) placePiP(e *engine) {
 	if st == nil || st.surface == nil || st.win != e || p.closed {
 		return
 	}
-	np := p.eng.(media.NativePlayer)
+	np := p.eng.(videoNativePlayer)
 	if r, ok := p.pipFrame(e); ok && r != st.frame {
 		st.frame = r
 		st.surface.SetPictureInPicture(np.NativePlayer(), r, st.auto, videoPiPHandler{p})
@@ -130,7 +129,7 @@ func (p *VideoPlayer) releasePiP() {
 	if st == nil || st.surface == nil {
 		return
 	}
-	if np, ok := p.eng.(media.NativePlayer); ok {
+	if np, ok := p.eng.(videoNativePlayer); ok {
 		st.surface.ReleasePictureInPicture(np.NativePlayer())
 	}
 	st.surface = nil
@@ -167,5 +166,5 @@ func (h videoPiPHandler) PictureInPictureRestore() {
 			return
 		}
 	}
-	st.surface.PictureInPictureRestored(p.eng.(media.NativePlayer).NativePlayer())
+	st.surface.PictureInPictureRestored(p.eng.(videoNativePlayer).NativePlayer())
 }

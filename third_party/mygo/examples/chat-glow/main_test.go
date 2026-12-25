@@ -68,6 +68,27 @@ func TestTypeAndStop(t *testing.T) {
 	}
 }
 
+// Screen readers find the suggestions and the send button as buttons,
+// named by what they do, the send button's name following the assistant.
+func TestButtonsReadAsButtons(t *testing.T) {
+	a := newApp()
+	tt := ui.NewTester(a.view, 860, 700)
+	for _, q := range suggestions {
+		if _, ok := tt.AccessByRole(ui.RoleButton, q); !ok {
+			t.Errorf("no button %q", q)
+		}
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, "Send"); !ok {
+		t.Error("no button Send")
+	}
+	tt.Type("Hello there")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if _, ok := tt.AccessByRole(ui.RoleButton, "Stop"); !ok {
+		t.Error("no button Stop while the assistant thinks")
+	}
+}
+
 // splitWords keeps the spaces and line breaks, which joined give the text
 // back.
 func TestSplitWords(t *testing.T) {

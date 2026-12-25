@@ -319,6 +319,8 @@ var (
 	alignNames       = []string{"Start", "Center", "End", "Stretch", "SpaceBetween", "SpaceAround", "SpaceEvenly", "Baseline"}
 	positionNames    = []string{"Relative", "Absolute", "Sticky"}
 	borderStyleNames = []string{"Solid", "Dashed"}
+	textTrimNames    = []string{"TrimNone", "TrimStart", "TrimEnd", "TrimBoth"}
+	textEdgeNames    = []string{"EdgeText", "EdgeCap", "EdgeEx", "EdgeAlphabetic", "EdgeIdeographic"}
 	anchorNames      = []string{"AnchorTopLeft", "AnchorTop", "AnchorTopRight", "AnchorLeft", "AnchorCenter", "AnchorRight",
 		"AnchorBottomLeft", "AnchorBottom", "AnchorBottomRight", "AnchorTopStart", "AnchorStart", "AnchorBottomStart",
 		"AnchorTopEnd", "AnchorEnd", "AnchorBottomEnd"}

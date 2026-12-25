@@ -55,6 +55,8 @@ frame over a picture or a badge over an icon; `Draw` paints before them.
   `p.FillConicGradient(r, ui.ConicGradient{…}, radius)` fill with the
   other kinds, as an element's `Gradient` does (see
   [Styling](styling.md#gradients-shadows-and-corners)).
+  `p.FillRadialGradientRadii(r, g, radii)` gives each corner its own
+  radius, as `p.FillRadii` does.
 - `p.Border(r, c, width, radius)` draws an inside border, and
   `p.StrokeDashed(r, c, radius, width)` a dashed one, as a drop zone's.
 - `p.Shadow(r, radius, x, y, blur, spread, c)` casts a box shadow, and
@@ -233,9 +235,14 @@ glyph's `X` and paint with `p.Glyphs(glyphs, x, baselineY, color)`.
 `p.GlyphShadow(glyphs, x, baselineY, color, dx, dy, blur, shadow)`,
 painted before them, casts their shadow as `ui.TextShadow` casts text's;
 call it once per shadow, the last first, for several, as CSS's
-`text-shadow`.
-`font.Metrics()` returns `Ascent`, `Descent` and `LineGap`; `p.Scale()`
-returns device pixels per DIP. `ui.Shape` does not cache its output, so
+`text-shadow`. `p.GlyphStroke(glyphs, x, baselineY, color, width, stroke)`
+strokes their outlines as `ui.TextStroke` strokes text's: painted before
+them, half the stroke shows around them; after, it covers their edges
+too, as CSS's `-webkit-text-stroke`.
+`font.Metrics()` returns `Ascent`, `Descent` and `LineGap`, and
+`CapHeight` and `XHeight`, how high a capital H and an x reach above the
+baseline (estimated where the font doesn't say); `p.Scale()` returns
+device pixels per DIP. `ui.Shape` does not cache its output, so
 keep the slice when painting across frames.
 
 ## Images and icons
@@ -371,7 +378,10 @@ Inside `Draw`:
   only what shows.
 - `p.Hovered()` and `p.Pressed()` report the pointer state of the element
   being painted and schedule a repaint automatically when those states
-  change, without any binding.
+  change, without any binding. `p.PressedAt()` also returns where the press
+  began in the element's local DIPs, including a press inside one of its
+  children, and `p.PressedBy()` reports whether a mouse, pen or finger is
+  pressing it. Both schedule a repaint as the press changes.
 - `p.Preferences()` reports `ReduceMotion`, `ReduceTransparency` and
   `HighContrast`, and `p.Theme()` is the theme the element paints in: a
   `ui.Themed`'s inside one.

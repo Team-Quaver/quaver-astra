@@ -33,6 +33,15 @@ func TestKeyForScancode(t *testing.T) {
 	}
 }
 
+// KeyForCode names the keys KeyForScancode does, by their HID usages.
+func TestKeyForCode(t *testing.T) {
+	for scan := range uint16(256) {
+		if got, want := KeyForCode(KeyCodeForEvdev(scan)), KeyForScancode(scan); got != want {
+			t.Errorf("scancode %d: got %v, want %v", scan, got, want)
+		}
+	}
+}
+
 func TestKeyByPosition(t *testing.T) {
 	for _, c := range []struct {
 		name          string

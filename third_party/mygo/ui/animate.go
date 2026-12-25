@@ -134,6 +134,9 @@ func (p *Painter) Transform(m Matrix, fn func()) {
 	if !t.Set {
 		t = scene.Affine{A: 1, D: 1, Set: true}
 	}
+	if _, _, ok := t.Translation(); ok {
+		scene.FoldTranslations() // renderers draw it as what doesn't move
+	}
 	p.xf = p.xf.Mul(t)
 	p.clip = posedClip(p.clip, m.scene(1))
 	defer func() { p.xf, p.clip = xf, clip }()

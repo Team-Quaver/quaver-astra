@@ -1,6 +1,8 @@
 package editor
 
 import (
+	"bytes"
+	"image"
 	"math"
 	"reflect"
 	"strings"
@@ -117,6 +119,32 @@ func TestMinimapDragScrollsEditorContinuously(t *testing.T) {
 	tt.Frame()
 	if state.ScrollY() >= before {
 		t.Fatalf("a click after a drag retained stale gesture state: scroll=%v", state.ScrollY())
+	}
+}
+
+// A finger dragging down the minimap scrolls the editor, not a sheet or
+// row around it that drags the same way.
+func TestMinimapFingerInDraggable(t *testing.T) {
+	state := &State{Buffer: NewBuffer(strings.Repeat("value\n", 200))}
+	off := ui.NewSignal(ui.Point{})
+	tt := newTester(func() {
+		ui.Box().Style(fillStyle).Draggable(off, ui.DraggableOptions{Axis: style.Vertical}).Children(func() {
+			ui.Row().Style(fillStyle).Children(func() {
+				View(state).Style(style.Grow(1), style.Height(style.Fill))
+				Minimap(state).Style(style.Width(86), style.Height(style.Fill))
+			})
+		})
+	}, 400, 500)
+	tt.Frame()
+	p := center(t, state, 0)
+	tt.FingerDown(p)
+	for d := float32(3); d <= 60; d += 3 {
+		tt.FingerMove(ui.Point{X: p.X, Y: p.Y + d})
+	}
+	tt.FingerUp(ui.Point{X: p.X, Y: p.Y + 60})
+	tt.Frame()
+	if state.ScrollY() == 0 || off.Peek() != (ui.Point{}) {
+		t.Errorf("editor scrolled to %v, row moved %v, want a scroll and the row still", state.ScrollY(), off.Peek())
 	}
 }
 
@@ -305,5 +333,35 @@ func TestMinimapShownOfLongLine(t *testing.T) {
 	got := minimapShown(long)
 	if len(got) > 240 || len(got) < 237 || !strings.HasPrefix(long, got) || !strings.HasSuffix(got, "界") {
 		t.Errorf("got %d bytes", len(got))
+	}
+}
+
+// The tabs of a minimap are as wide as the editor's once TabSize changes.
+func TestMinimapFollowsTheTabSize(t *testing.T) {
+	source := strings.Repeat("\t\tvalue\n", 20)
+	state := &State{Buffer: NewBuffer(source), TabSize: 2}
+	tt := besideMinimap(state)
+	before := tt.Image()
+	state.TabSize = 8
+	state.Refresh()
+	tt.Frame()
+	tt.Frame()
+	got := tt.Image()
+	want := besideMinimap(&State{Buffer: NewBuffer(source), TabSize: 8}).Image()
+	// The minimap alone: the editor is at its left.
+	minimap := func(img *image.RGBA) []byte {
+		b := img.Bounds()
+		b.Min.X = b.Max.X - b.Dx()*86/400
+		var pix []byte
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			pix = append(pix, img.Pix[img.PixOffset(b.Min.X, y):img.PixOffset(b.Max.X-1, y)+4]...)
+		}
+		return pix
+	}
+	if bytes.Equal(minimap(before), minimap(want)) {
+		t.Fatal("the tab size shows nowhere in the minimap")
+	}
+	if !bytes.Equal(minimap(got), minimap(want)) {
+		t.Fatal("the minimap kept the tabs it had")
 	}
 }

@@ -113,11 +113,17 @@ func TestFileArgs(t *testing.T) {
 		t.Errorf("fileArgs = %q, want %q", got, want)
 	}
 	var opened []string
+	var batches [][]string
+	offBatch := App.OnOpenFiles(func(paths []string) { batches = append(batches, paths) })
 	off := App.OnOpenFile(func(p string) { opened = append(opened, p) })
-	onMain(func() { deliverArgs([]string{"a.md"}, dir) })
+	onMain(func() { deliverArgs([]string{"a.md", fileURL}, dir) })
 	off()
-	if len(opened) != 1 {
-		t.Errorf("OnOpenFile got %q", opened)
+	offBatch()
+	if !slices.Equal(opened, want) {
+		t.Errorf("OnOpenFile got %q, want %q", opened, want)
+	}
+	if len(batches) != 1 || !slices.Equal(batches[0], want) {
+		t.Errorf("OnOpenFiles got %q, want [%q]", batches, want)
 	}
 }
 

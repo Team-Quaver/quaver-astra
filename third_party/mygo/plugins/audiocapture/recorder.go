@@ -186,6 +186,7 @@ func (r *Recorder) Start() error {
 
 	req := StreamRequest{
 		DeviceID:      r.opts.DeviceID,
+		BuiltInMic:    r.opts.BuiltInMic,
 		SystemAudio:   r.opts.SystemAudio,
 		ExcludePIDs:   append([]int(nil), r.opts.ExcludePIDs...),
 		Format:        r.format,

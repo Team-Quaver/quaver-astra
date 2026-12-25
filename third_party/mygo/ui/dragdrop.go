@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/internal/raster"
+	sa "github.com/egoist/mygo/internal/styleattr"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/transfer"
 )
 
@@ -19,9 +21,14 @@ import (
 // press, it lifts the source, which then drags as it moves, as Android's
 // lists and Flutter's reorder theirs.
 
-// dragStart is how far the pointer pressing a source moves before it
-// drags.
+// dragStart is how far, in DIPs, the pointer pressing a source moves
+// before it drags, unless the source says (DragStartDistance): 4, as
+// Windows' SM_CXDRAG and AppKit's drags of a view.
 const dragStart = 4
+
+// dragOpacity is the opacity of the copy of a source following the
+// pointer, unless its DragLook sets one.
+const dragOpacity = 0.75
 
 // Drag makes the element the source of value, dragged within the window
 // once the pointer pressing the element moves a few DIPs: a copy of the
@@ -84,6 +91,40 @@ func (el Element) OnDragMissed(fn func(at Point)) Element {
 	return el
 }
 
+// DragStartDistance sets how far, in DIPs, the pointer pressing the
+// element moves before it drags what it stands for (Drag, DragData): 4
+// by default, as Windows' system drag threshold (SM_CXDRAG) and AppKit.
+// A longer distance keeps a slightly moving click a click, as on rows
+// that are both clicked and reordered; GTK drags after 8 and Qt after 10.
+func (el Element) DragStartDistance(dips float32) Element {
+	if s := el.dragSource(); s != nil {
+		s.start = max(dips, 0)
+	}
+	return el
+}
+
+// DragLook styles the copy of the element that follows the pointer as
+// it drags its value within the window (Drag), the attributes merged over
+// the element's own: a Background, Shadow and Radius to show it lifted as
+// a card. The copy paints at an opacity of 0.75 unless the look sets an
+// Opacity. Attributes that change the element's size or layout, or that
+// its children inherit, change nothing; the attributes are constants.
+//
+//	row.DragLook(s.Opacity(1), s.Background(s.Palette.Surface), s.Radius(6),
+//		s.Shadow(s.BoxShadow{Y: 4, Blur: 12, Color: s.RGBA(0, 0, 0, 0.25)}))
+func (el Element) DragLook(attrs ...style.Attr) Element {
+	if s := el.dragSource(); s != nil {
+		t := &el.c.e.styles
+		m := t.take()
+		for _, x := range attrs {
+			t.decodeConst(m, x)
+		}
+		s.look, s.looks = t.internp(m), len(attrs) > 0
+		t.give()
+	}
+	return el
+}
+
 // OnDragging runs fn with true as the element starts dragging what it
 // stands for (Drag, DragData), and with false as the drag ends.
 func (el Element) OnDragging(fn func(bool)) Element {
@@ -102,6 +143,12 @@ type dragSource struct {
 	options  transfer.DragOptions
 	missed   func(Point)
 	dragging func(bool)
+	// start is how far the pointer moves before it drags (0: dragStart);
+	// look is the style of its copy, when looks says it has one
+	// (DragLook).
+	start float32
+	look  uint32
+	looks bool
 }
 
 // dragger follows the drags of a window's sources.
@@ -109,15 +156,33 @@ type dragger struct {
 	e       *engine
 	sources map[nodeID]*dragSource
 	// The press of a source: src, and where the pointer pressed it.
-	src  nodeID
-	gen  uint32
-	from Point
+	src   nodeID
+	gen   uint32
+	from  Point
+	start float32
 	// active is the drag going on.
 	active *valueDrag
 	// at is where the pointer drags it, and scrolling cancels the step
 	// of the container it scrolls near an edge (autoScroll).
 	at        Point
 	scrolling func()
+	// copied is the element whose copy the last frame painted, of
+	// generation copiedGen, which the next paints anew (beforePaint).
+	copied    nodeID
+	copiedGen uint32
+}
+
+// eachStyleID keeps the looks of drag sources and the copy in flight.
+// The source may have changed its look since the drag started.
+func (d *dragger) eachStyleID(t *styleTable) {
+	for _, s := range d.sources {
+		if s.looks {
+			t.keep(&s.look)
+		}
+	}
+	if a := d.active; a != nil && a.looks {
+		t.keep(&a.look)
+	}
 }
 
 // valueDrag is what is dragged.
@@ -141,6 +206,12 @@ type valueDrag struct {
 	// layers are the layers the copy paints into (Painter.copies), kept
 	// for the drag.
 	layers map[*effectState]*effectState
+	// look is the style of the copy merged over its source's, when looks
+	// says it has one (DragLook), and style the two merged, which the copy
+	// paints with.
+	look  uint32
+	looks bool
+	style cstyle
 }
 
 // shownValue is a value dragged with what shows of it beyond the copy of
@@ -209,8 +280,11 @@ func (d *dragger) press(p Point, button int) {
 		if e.n(id).flags&flagDisabled != 0 {
 			return
 		}
-		if d.source(id) != nil {
-			d.src, d.gen, d.from = id, e.n(id).gen, p
+		if s := d.source(id); s != nil {
+			d.src, d.gen, d.from, d.start = id, e.n(id).gen, p, dragStart
+			if s.start > 0 {
+				d.start = s.start
+			}
 			return
 		}
 		if e.n(id).flags&flagTextInput != 0 {
@@ -241,7 +315,7 @@ func (d *dragger) move(p Point) bool {
 	if d.src == 0 {
 		return false
 	}
-	if dx, dy := p.X-d.from.X, p.Y-d.from.Y; dx*dx+dy*dy < dragStart*dragStart {
+	if dx, dy := p.X-d.from.X, p.Y-d.from.Y; dx*dx+dy*dy < d.start*d.start {
 		return false
 	}
 	id := d.src
@@ -269,7 +343,7 @@ func (d *dragger) move(p Point) bool {
 	if !e.n(id).lifted {
 		from = e.unpose(e.n(id).parent, d.from)
 	}
-	a := &valueDrag{src: id, gen: d.gen, value: value, shower: shower, off: Point{from.X - r.X, from.Y - r.Y}, scope: e.scopedTheme(id)}
+	a := &valueDrag{src: id, gen: d.gen, value: value, shower: shower, off: Point{from.X - r.X, from.Y - r.Y}, scope: e.scopedTheme(id), look: s.look, looks: s.looks}
 	d.active = a
 	if s.dragging != nil {
 		e.handle(func() { s.dragging(true) })
@@ -507,9 +581,9 @@ func (d *dragger) escape() bool {
 
 // paint paints a copy of the element dragging its value under the
 // pointer, above the rest. The copy paints the element's nodes anew,
-// which then paint anew in the next frame too, in the theme of the Themed
-// around it, as in place, and into layers of its own: the element's
-// layers keep what the frame draws in place.
+// which then paint anew in the next frame too (beforePaint), in the theme
+// of the Themed around it, as in place, and into layers of its own: the
+// element's layers keep what the frame draws in place.
 func (d *dragger) paint(p *Painter) {
 	a := d.active
 	e := d.e
@@ -522,8 +596,18 @@ func (d *dragger) paint(p *Painter) {
 	if a.layers == nil {
 		a.layers = map[*effectState]*effectState{}
 	}
-	p.opacity, p.clip, p.copying, p.copies = 0.75, Rect{0, 0, e.width, e.height}, true, a.layers
+	p.opacity, p.clip, p.copying, p.copies = dragOpacity, Rect{0, 0, e.width, e.height}, true, a.layers
 	if c, ok := a.shower.(copyless); !ok || !c.noCopy() {
+		if a.looks {
+			// Its look paints over its own style; an opacity of the
+			// look's takes the place of the copy's.
+			t := &e.styles
+			a.style = *t.get(t.merged(n.rstyle, a.look))
+			if t.get(a.look).has(sa.UOpacity) {
+				p.opacity = 1
+			}
+			e.looked, e.look = a.src, &a.style
+		}
 		if !a.kept {
 			a.scope = e.scopedTheme(a.src)
 		}
@@ -533,19 +617,29 @@ func (d *dragger) paint(p *Painter) {
 			e.theme = e.drawnScoped(a.scope)
 		}
 		p.node(a.src, at.X-n.x, at.Y-n.y, [3]int32{}, [3]int32{}, false)
-		e.theme = savedTheme
+		e.theme, e.looked, e.look = savedTheme, 0, nil
 	}
 	p.opacity, p.copying, p.copies = saved, false, nil
 	if s := a.shower; s != nil {
 		s.dragPaint(p)
 	}
 	p.clip = savedClip
-	e.taint(a.src)
+	d.copied, d.copiedGen = a.src, a.gen
 }
 
-// taint has id and what is inside it paint anew in the next frame,
-// without asking for one, as what it painted last is not where the node
-// keeps it.
+// beforePaint has the element whose copy the last frame painted paint anew
+// in this one, as what it painted last is not where its nodes keep it. The
+// copy does not mark it as it paints: that would ask for a frame after
+// each, for as long as the drag lasts.
+func (d *dragger) beforePaint() {
+	if d.copied != 0 && d.e.alive(d.copied, d.copiedGen) {
+		d.e.taint(d.copied)
+	}
+	d.copied = 0
+}
+
+// taint marks id and what is inside it to paint anew, without asking for
+// a frame.
 func (e *engine) taint(id nodeID) {
 	var walk func(nodeID)
 	walk = func(id nodeID) {

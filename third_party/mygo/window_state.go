@@ -145,7 +145,7 @@ func restoreWindowState(key string, p *platform.WindowOptions) {
 // earlier versions' were in the scale of the window's display.
 func restoreWindowStateFrom(st WindowState, p *platform.WindowOptions, b platform.Backend) {
 	r := Rectangle{st.X, st.Y, st.Width, st.Height}
-	p.UseContentSize = false
+	p.UseContentSize = false // the state's size is the frame's; the limits stay the content's (ContentLimits)
 	p.Maximized, p.FullScreen = st.Maximized, st.FullScreen
 	p.Width, p.Height = r.Width, r.Height
 	pixels := platform.Rect{X: st.PixelX, Y: st.PixelY, Width: st.PixelWidth, Height: st.PixelHeight}

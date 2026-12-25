@@ -377,7 +377,7 @@ func (r *Renderer) upload(n int) (buf uintptr, off uint64, b []byte, err error) 
 
 // uploadImage records copying rectangles of pix, rows of stride bytes of
 // pixels of bpp bytes, from x, y to dx, dy in im, leaving im to be
-// sampled.
+// sampled, though without some of them where it fails.
 func (r *Renderer) uploadImage(im *vkImage, pix []byte, stride, bpp int, rects []rectXYWH) error {
 	if len(rects) == 0 {
 		return nil
@@ -387,6 +387,7 @@ func (r *Renderer) uploadImage(im *vkImage, pix []byte, stride, bpp int, rects [
 		row := rc.w * bpp
 		buf, off, dst, err := r.upload(row * rc.h)
 		if err != nil {
+			r.barrier(im, layoutShaderRead)
 			return err
 		}
 		for y := range rc.h {

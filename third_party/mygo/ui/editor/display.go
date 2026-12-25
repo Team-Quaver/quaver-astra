@@ -18,17 +18,20 @@ import (
 
 // block is a row of a view that is not a line of its text.
 type block struct {
-	line   int  // the line it is attached to
-	below  bool // below the line, else above it
-	height float32
-	kind   blockKind
+	line int // the line it is attached to
 	// For deleted lines (blockDeleted), the lines of the other text it
 	// shows; for spacers and separators, what they stand for; for an
 	// app's (blockApp), its id and its index in view.blocks.
 	from, to int
-	// id identifies an annotation; hunk the diff hunk it belongs to.
-	id   any
-	hunk int
+	// hunk is the diff hunk the block belongs to; idNum distinguishes
+	// separators and annotations without boxing integers into id.
+	hunk  int
+	idNum int
+	// id holds string headers for blockHeader.
+	id     string
+	height float32
+	kind   blockKind
+	below  bool // below the line, else above it
 	// sticky keeps the block when its line is hidden, as the separator
 	// of the lines a diff collapses does.
 	sticky bool
@@ -65,6 +68,7 @@ type heights struct {
 	hiddenRows []int
 	wraps      wrapRows
 	wrapsSeen  uint64 // the version of wraps the spans' rows count
+	version    uint64 // incremented each time update rebuilds the tables
 	dirty      bool
 	// blocks owns a value snapshot: callers may reuse their row buffer.
 	// scratch sorts changed input without reflection or new allocations.
@@ -82,22 +86,23 @@ type wrapRows struct {
 	tree    []int32  // Fenwick tree of the extra rows
 	stale   bool     // the tree needs building
 	known   int      // lines measured
+	nonzero int      // lines with extra > 0
 }
 
 const wrapUnknown = 0xffff
 
 func (w *wrapRows) reset(n int, on bool) {
 	w.on = on
+	w.version++
 	if !on {
-		w.extra, w.tree = nil, nil
+		w.extra, w.tree, w.nonzero = nil, nil, 0
 		return
 	}
 	w.extra = slices.Grow(w.extra[:0], n)[:n]
 	for i := range w.extra {
 		w.extra[i] = wrapUnknown
 	}
-	w.stale, w.known = true, 0
-	w.version++
+	w.stale, w.known, w.nonzero = true, 0, 0
 }
 
 func (w *wrapRows) rows(line int) int {
@@ -117,14 +122,23 @@ func (w *wrapRows) set(line, rows int) {
 		return
 	}
 	w.extra[line] = v
-	w.version++
 	if old == wrapUnknown {
 		w.known++
 		old = 0
 	}
+	if old == 0 && v > 0 {
+		w.nonzero++
+	} else if old > 0 && v == 0 {
+		w.nonzero--
+	}
+	delta := int32(v) - int32(old)
+	if delta == 0 {
+		return
+	}
+	w.version++
 	if !w.stale {
 		for i := line + 1; i <= len(w.extra); i += i & -i {
-			w.tree[i] += int32(v) - int32(old)
+			w.tree[i] += delta
 		}
 	}
 }
@@ -134,7 +148,7 @@ func (w *wrapRows) build() {
 	w.tree = slices.Grow(w.tree[:0], n+1)[:n+1]
 	clear(w.tree)
 	for i, e := range w.extra {
-		if e != wrapUnknown {
+		if e != 0 && e != wrapUnknown {
 			w.tree[i+1] += int32(e)
 		}
 	}
@@ -148,7 +162,7 @@ func (w *wrapRows) build() {
 
 // before returns the extra rows of the lines before line.
 func (w *wrapRows) before(line int) int {
-	if !w.on {
+	if !w.on || w.nonzero == 0 {
 		return 0
 	}
 	if w.stale {
@@ -170,7 +184,10 @@ func (w *wrapRows) forget(from, to int) {
 	from, to = max(from, 0), min(to, len(w.extra)-1)
 	changed := false
 	for i := from; i <= to; i++ {
-		if w.extra[i] != wrapUnknown {
+		if e := w.extra[i]; e != wrapUnknown {
+			if e > 0 {
+				w.nonzero--
+			}
 			w.extra[i] = wrapUnknown
 			w.known--
 			changed = true
@@ -193,6 +210,9 @@ func (w *wrapRows) splice(at, removed, added int) {
 	for _, e := range w.extra[at:end] {
 		if e != wrapUnknown {
 			w.known--
+			if e > 0 {
+				w.nonzero--
+			}
 		}
 	}
 	w.extra = slices.Delete(w.extra, at, end)
@@ -234,8 +254,23 @@ func compareBlockPosition(a, b block) int {
 	return -1
 }
 
+func blocksSorted(blocks []block) bool {
+	for i := 1; i < len(blocks); i++ {
+		if compareBlockPosition(blocks[i-1], blocks[i]) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func (h *heights) setBlocks(blocks []block) {
 	if slices.Equal(h.blocks, blocks) {
+		return
+	}
+	if blocksSorted(blocks) {
+		clear(h.blocks)
+		h.blocks = append(h.blocks[:0], blocks...)
+		h.dirty = true
 		return
 	}
 	sorted := append(h.scratch[:0], blocks...)
@@ -273,6 +308,7 @@ func (h *heights) update() {
 		return
 	}
 	h.dirty = false
+	h.version++
 	h.wrapsSeen = h.wraps.version
 	h.entries = h.entries[:0]
 	for _, b := range h.blocks {

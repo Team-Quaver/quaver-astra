@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"cmp"
 	"hash/maphash"
 	"slices"
 	"strings"
@@ -46,6 +47,9 @@ func (ed *editor) applyEnds(edits []Edit, ends func(lineEnds) []string, kind edi
 		codes = ends(b.ends)
 	}
 	changes := b.editEnds(edits, codes, kind, ed, before)
+	if changes != nil {
+		b.nameLast(ed.texts.UndoStep(cmp.Or(ed.step, "typing")))
+	}
 	made, madeText := b.version, b.text
 	b.mu.Unlock()
 	if changes == nil {
@@ -820,4 +824,28 @@ func outdentOnce(indent string, tab int) string {
 // off, as it was opened.
 func (ed *editor) autoclosedAt(off int, close string) bool {
 	return slices.ContainsFunc(ed.autoclosed, func(a autoclose) bool { return a.at == off && a.close == close })
+}
+
+// naming has the edits made until the returned func runs name their step
+// of undo step (as l10n's undoStep selects it), as "paste".
+func (ed *editor) naming(step string) (done func()) {
+	old := ed.step
+	ed.step = step
+	return func() { ed.step = old }
+}
+
+// commandSteps are the steps of undo the commands that aren't typing make,
+// by the names l10n's undoStep selects.
+var commandSteps = map[Command]string{
+	Cut: "cut", CutToLineEnd: "cut", Paste: "paste",
+	DeleteLine:  "deleteLines",
+	MoveLinesUp: "moveLines", MoveLinesDown: "moveLines",
+	DuplicateLinesUp: "duplicate", DuplicateLinesDown: "duplicate", DuplicateSelection: "duplicate",
+	JoinLines: "joinLines", Transpose: "transpose",
+	Indent: "indent", Outdent: "indent", Backtab: "indent",
+	ToggleComment: "comment", ToggleBlockComment: "comment",
+	SortLines: "sortLines", SortLinesCaseInsensitive: "sortLines", ReverseLines: "sortLines", UniqueLines: "sortLines",
+	Uppercase: "changeCase", Lowercase: "changeCase", TitleCase: "changeCase", SnakeCase: "changeCase",
+	KebabCase: "changeCase", CamelCase: "changeCase", PascalCase: "changeCase",
+	TrimTrailingWhitespace: "trimWhitespace",
 }

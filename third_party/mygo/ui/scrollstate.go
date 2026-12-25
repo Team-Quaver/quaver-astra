@@ -18,6 +18,9 @@ import (
 type ScrollState struct {
 	place     *reactive.Signal[scrollPlace]
 	scrolling *reactive.Signal[bool]
+	// target is where the last ScrollTo goes, while it waits for the
+	// container's layout or glides there (Target).
+	target *reactive.Signal[scrollTarget]
 	// el is the container it is bound to, if any.
 	el Element
 	// want is a ScrollTo for the container's next layout, as a says.
@@ -50,9 +53,21 @@ type rowPlacer interface {
 // scrollPlace is where a container scrolls, as ScrollState reads it.
 type scrollPlace struct{ x, y, maxX, maxY float32 }
 
+// scrollTarget is where a ScrollTo on its way goes, as Target reads it.
+type scrollTarget struct {
+	x, y float32
+	on   bool
+}
+
 // NewScrollState returns the state of a container scrolled to its start.
 func NewScrollState() *ScrollState {
-	return &ScrollState{place: reactive.NewSignal(scrollPlace{}), scrolling: reactive.NewSignal(false)}
+	return &ScrollState{
+		place:     reactive.NewSignal(scrollPlace{}),
+		scrolling: reactive.NewSignal(false),
+		// ScrollTo may be called as a view builds, as it was before it
+		// kept its target.
+		target: reactive.NewSignal(scrollTarget{}).OwnedWrite(),
+	}
 }
 
 // X and Y return how far the content is scrolled from its start, in
@@ -74,6 +89,23 @@ func (s *ScrollState) MaxY() float32 { return s.place.Get().maxY }
 // Scrolling reports whether a ScrollTo with an Animation is on its way.
 func (s *ScrollState) Scrolling() bool { return s.scrolling.Get() }
 
+// Target returns where the last ScrollTo goes, as it asked, while it is
+// on its way: while it waits for the container to lay out, as on a page
+// not shown, or for a state not bound yet, and while it glides there.
+// ok is false once the container is there, as X and Y read: where it
+// asked, or as near as the content let it go. An app that keeps where
+// each view was, as a history does, saves the target of one on its way
+// rather than the place it leaves.
+//
+//	x, y, ok := s.Target()
+//	if !ok {
+//		x, y = s.X(), s.Y()
+//	}
+func (s *ScrollState) Target() (x, y float32, ok bool) {
+	t := s.target.Get()
+	return t.x, t.y, t.on
+}
+
 // ScrollTo scrolls the container to (x, y) from its start, as X and Y
 // read, once it is laid out: at once, or, given an Animation, smoothly,
 // as Element.ScrollTo does. math.MaxFloat32 is the end. A state not
@@ -85,6 +117,7 @@ func (s *ScrollState) ScrollTo(x, y float32, a ...Animation) {
 		panic("ui: ScrollTo to NaN")
 	}
 	s.want, s.wantAt, s.wantA, s.wantRow = true, [2]float32{x, y}, a, false
+	s.target.Set(scrollTarget{x, y, true})
 	if id := s.el.node(); id != 0 {
 		s.el.c.e.mark(id, dirtyPaint)
 	}
@@ -122,12 +155,22 @@ func (el Element) TrackScroll(s *ScrollState) Element {
 // window, nil until TrackScroll.
 type scrollSyncer interface {
 	sync(presented bool)
+	cancelAnimation(id nodeID)
 }
 
 // scrollTracks are the ScrollStates bound to containers of a window.
 type scrollTracks struct {
 	e      *engine
 	states []*ScrollState
+}
+
+// cancelAnimation leaves instant requests and restored positions alone.
+func (t *scrollTracks) cancelAnimation(id nodeID) {
+	for _, s := range t.states {
+		if s.want && len(s.wantA) != 0 && s.el.node() == id && s.el.c.e == t.e {
+			s.want, s.wantA = false, nil
+		}
+	}
 }
 
 // sync scrolls the containers of the states bound in this window as
@@ -203,7 +246,7 @@ func (s *ScrollState) apply(e *engine, id nodeID) {
 	}
 	a := s.wantA
 	s.want, s.wantA = false, nil
-	e.scrollTo(id, x, y, a)
+	e.scrollToAt(id, x, y, a)
 	if virtualList(e.x(id)) != nil && len(a) == 0 {
 		// Its rows are placed anew where it scrolled to.
 		e.layout()
@@ -227,5 +270,9 @@ func (s *ScrollState) write(e *engine, id nodeID) {
 	reactive.Batch(func() {
 		s.place.Set(scrollPlace{x, y, maxX, maxY})
 		s.scrolling.Set(moving)
+		if !s.want && !moving {
+			// There, in the frame that shows it.
+			s.target.Set(scrollTarget{})
+		}
 	})
 }

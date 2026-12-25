@@ -231,8 +231,12 @@ func (ed *editor) taskBox(p ui.Point) (int, bool) {
 	if !ok || pv.block || pv.key.style.List != Tasks {
 		return 0, false
 	}
-	x := p.X - b.X
-	if x < pv.left-ed.look.indent || x >= pv.left-2 {
+	x, lo, hi := p.X-b.X, pv.left-ed.look.indent, pv.left-2
+	if in := ed.look.taskInset(); in > 0 {
+		// The box's 1em at the start of the task's own room.
+		lo, hi = pv.left-in, pv.left-in+ed.look.size
+	}
+	if x < lo || x >= hi {
 		return 0, false
 	}
 	_, ly, lh := pv.t.caretAt(text.CaretPosition{})

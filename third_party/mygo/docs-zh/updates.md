@@ -161,12 +161,12 @@ func checkForUpdates(ctx context.Context) {
 
 ## 你自己的 HTTP 客户端
 
-位于公司代理之后、使用自己的 CA 根证书，或者用 `RoundTripper` 实施自己策略的应用，可以用 `mygo.Updater.SetHTTPClient` 把自己的客户端交给更新器。之后 mygo.config.ts 中的更新源及其列出的文件都通过它获取，更新窗口以及 `Check` 和 `Install` 都是如此：
+位于公司代理之后、使用自己的 CA 根证书，或者用 `RoundTripper` 实施自己策略的应用，可以用更新器插件（`plugins/updater`）的 `updater.SetHTTPClient` 把自己的客户端交给更新器（不用它的窗口的应用也可以调用）。之后 mygo.config.ts 中的更新源及其列出的文件都通过它获取，更新窗口以及 `Check` 和 `Install` 都是如此：
 
 ```go
 transport := netproxy.Transport().Clone() // keeps the system's proxy
 transport.TLSClientConfig = &tls.Config{RootCAs: companyRoots}
-mygo.Updater.SetHTTPClient(&http.Client{Transport: transport})
+updater.SetHTTPClient(&http.Client{Transport: transport})
 ```
 
 - 它对调用之后开始的请求生效，可从任意 goroutine 调用，`Check` 已返回的 `Update` 的下载也包括在内。传入 `nil` 恢复默认客户端。
@@ -174,7 +174,7 @@ mygo.Updater.SetHTTPClient(&http.Client{Transport: transport})
 - 更新器在客户端之上保留自己的规则：只用 HTTPS（环回接口除外），只跟随指向 HTTPS 的重定向，在客户端自己的 `CheckRedirect` 之前和之后都会检查，并使用自己的超时。`Client.Timeout` 会被忽略，因为它会中断大归档的下载。
 - 它会复制一份客户端，之后修改客户端不会有任何影响。它的 `Transport` 和 `Jar` 必须可以并发使用。
 - 更新源（见[下文](#你自己的更新服务)）自己发起请求：这个客户端不适用于它。
-- 浏览器构建（`GOOS=js`）中没有更新器，也就没有这个方法。
+- 浏览器构建（`GOOS=js`）中没有更新器，这个方法不起作用。
 
 ## 你自己的更新服务
 
@@ -224,3 +224,84 @@ mygo.Updater.SetSource(accountUpdates{token: session.Token})
 - Linux：用户自己的目录，例如 `~/.local/my-app.app`，[`install.sh`](distribution.md#安装脚本) 会把应用安装到这里；也可以是解压后的构建目录。
 
 由包管理器安装的应用，例如 `/opt` 中的 Debian 包，由包管理器更新：对它们，`Enabled` 为 false。
+
+## 用 MyGo 0.x 安装的应用
+
+在 Linux 上，应用需要 GTK 4.14 或更新版本，而用 MyGo 0.x 构建的应用运行在 GTK 3 上。已安装的 0.x 应用会安装其更新源中的最新版本，事先不检查系统：它只校验清单为它保留的 `signature`，也不保留自己的副本。在没有 GTK 4.14 的系统上，例如 Ubuntu 22.04 或 Debian 12，更新会装上，但应用再也无法启动，直到用户重新安装它。macOS 和 Windows 没有这种限制。
+
+如果你的应用曾在 Linux 上以 MyGo 0.x 发布，请把新版本的构建发布到 0.x 应用不会查看的地方，再发布最后一个 0.x 版本，让它在系统能运行新版本时转过去：
+
+1. 给新版本一个自己的更新源：新的 `tagPrefix`，例如 `app-v`，或新的 `url`。带 `tagPrefix` 时，`mygo build -upload` 创建的发布不会成为仓库的最新发布，而 0.x 应用读取的正是最新发布。把安装命令指向带新前缀的发布，例如 `…/releases/download/app-v1.0.0/install.sh`，它会安装其中最新的版本，并先检查 GTK。
+2. 第一个新版本发布后，在旧的更新源上发布最后一个 0.x 版本，它在系统能运行新版本时用 `mygo.Updater.SetSource` 读取新的更新源：macOS 和 Windows 上总是如此，Linux 上则在 `libgtk-4.so.1` 为 4.14 或更新版本时。其他情况下，它留在旧的更新源上，在那里它就是最新版本。更早的 0.x 版本会先更新到它。
+
+最后一个 0.x 版本，新版本在 GitHub 上以 `app-v` 为标签：
+
+```go
+// newFeed 读取标签为 app-v 的发布的清单。
+type newFeed struct{}
+
+func (newFeed) Manifest(ctx context.Context, prereleases bool) (io.ReadCloser, error) {
+	body, err := get(ctx, "https://api.github.com/repos/you/my-app/releases?per_page=30")
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+	var releases []struct {
+		Tag        string `json:"tag_name"`
+		Draft      bool   `json:"draft"`
+		Prerelease bool   `json:"prerelease"`
+	}
+	if err := json.NewDecoder(body).Decode(&releases); err != nil {
+		return nil, err
+	}
+	for _, r := range releases {
+		if strings.HasPrefix(r.Tag, "app-v") && !r.Draft && !r.Prerelease {
+			// macOS 通用构建读取 update-darwin-universal.json。
+			return get(ctx, "https://github.com/you/my-app/releases/download/"+r.Tag+"/update-"+runtime.GOOS+"-"+runtime.GOARCH+".json")
+		}
+	}
+	return nil, errors.New("no release tagged app-v")
+}
+
+func (newFeed) Open(ctx context.Context, url string) (io.ReadCloser, error) {
+	return get(ctx, url)
+}
+
+func get(ctx context.Context, url string) (io.ReadCloser, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return nil, fmt.Errorf("GET %s: %s", url, resp.Status)
+	}
+	return resp.Body, nil
+}
+
+// hasGTK414 报告系统是否有 GTK 4.14 或更新版本。库文件以版本命名：
+// libgtk-4.so.1.1400.2 即 4.14.2。
+func hasGTK414() bool {
+	for _, pattern := range []string{"/usr/lib/*/libgtk-4.so.1.*", "/usr/lib64/libgtk-4.so.1.*", "/usr/lib/libgtk-4.so.1.*"} {
+		files, _ := filepath.Glob(pattern)
+		for _, f := range files {
+			var minor, micro int
+			if _, err := fmt.Sscanf(strings.TrimPrefix(filepath.Base(f), "libgtk-4.so.1."), "%d.%d", &minor, &micro); err == nil && minor/100 >= 14 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// 在应用检查更新之前：
+if runtime.GOOS != "linux" || hasGTK414() {
+	mygo.Updater.SetSource(newFeed{})
+}
+```
+
+最后一个 0.x 版本留下的用户，在系统有了 GTK 4.14 之后，可以用安装脚本安装新版本。

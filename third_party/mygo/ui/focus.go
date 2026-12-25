@@ -114,9 +114,7 @@ func (e *engine) groupMembers(g nodeID) []nodeID {
 		if id != g && n.flags&(flagFocusable|flagTextInput) != 0 {
 			items = append(items, id)
 		}
-		for c := n.first; c != 0; c = e.n(c).next {
-			walk(c)
-		}
+		e.eachChildInOrder(id, walk)
 	}
 	walk(g)
 	return items

@@ -111,7 +111,7 @@ func TestRichTextElements(t *testing.T) {
 		t.Fatalf("clicked the button: %v, %d clicks", err, clicks)
 	}
 	tt.UseScreenReader()
-	tree := tt.Access()
+	tree := tt.accessTree()
 	text := accessNode(t, tree, RoleText, "para")
 	btn := accessNode(t, tree, RoleButton, "save")
 	if btn.Parent < 0 || tree.Nodes[btn.Parent].ID != text.ID {
@@ -156,7 +156,7 @@ func TestRichTextLinkRuns(t *testing.T) {
 	}
 	tt.CloseMenu()
 	tt.UseScreenReader()
-	tree := tt.Access()
+	tree := tt.accessTree()
 	var link *platform.AccessNode
 	for i := range tree.Nodes {
 		if tree.Nodes[i].Role == platform.RoleLink && tree.Nodes[i].Label == "the docs" {

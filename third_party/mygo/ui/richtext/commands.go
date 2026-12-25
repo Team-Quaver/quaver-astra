@@ -111,6 +111,7 @@ func (d *Document) format(fn func(a *Attributes)) {
 		return
 	}
 	anchor, caret := d.anchor, d.caret
+	defer d.naming("format")()
 	d.edit(false, func(e *Edit) { e.Format(a, z, fn) })
 	d.anchor, d.caret = anchor, caret
 }
@@ -178,6 +179,7 @@ func (t Text) linkRange(i int) (int, int) {
 func (d *Document) SetLink(url string) {
 	d.lock()
 	defer d.unlock()
+	defer d.naming("link")()
 	a, z := d.span()
 	if a == z {
 		la, lz := d.text.linkRange(a)
@@ -213,6 +215,7 @@ func (d *Document) FormatParagraphs(fn func(p *ParagraphStyle)) {
 func (d *Document) formatParagraphs(fn func(p *ParagraphStyle)) {
 	a, z := d.span()
 	anchor, caret, typing := d.anchor, d.caret, d.typing
+	defer d.naming("format")()
 	d.edit(false, func(e *Edit) { e.FormatParagraphs(a, z, fn) })
 	d.anchor, d.caret, d.typing = anchor, caret, typing
 }
@@ -302,6 +305,7 @@ func (d *Document) SetAlign(a Alignment) {
 func (d *Document) ToggleChecked(i int) {
 	d.lock()
 	defer d.unlock()
+	defer d.naming("format")()
 	anchor, caret, typing := d.anchor, d.caret, d.typing
 	d.edit(false, func(e *Edit) {
 		e.FormatParagraphs(i, i, func(p *ParagraphStyle) {

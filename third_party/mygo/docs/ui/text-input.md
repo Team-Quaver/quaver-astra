@@ -39,6 +39,13 @@ and take:
 - `ReadOnly(v)` keeps the text from being edited while true, hiding the
   caret while still allowing focus, selection, scrolling and copying. It
   takes a `bool`, or a signal, memo or function giving one.
+- `InputMethod(v)` sets whether the system's input methods compose text
+  in the field, on by default. Turned off, keys type the characters of
+  the keyboard's layout and nothing is composed, as a field a security
+  key types a one-time code into wants with Pinyin on; turning it off
+  while composing drops what was composed. It takes a `bool`, or a
+  signal, memo or function giving one. Browsers cannot turn input
+  methods off, and iOS and Android ignore it.
 - `Disabled(v)` grays the field out and prevents clicks and focus.
 - `Style` overrides the field's look (padding, width, height, border,
   focused border color, font).
@@ -194,8 +201,10 @@ Text inputs follow platform editing conventions:
   and -E to the ends of the paragraph, -K deletes to its end, -B, -F,
   -P and -N move, -H and -D delete a character.
 - Clipboard and history: Cmd+A, C, X, V, Z and Shift+Cmd+Z (plus Ctrl+Y on
-  Windows and Linux) select all, copy, cut, paste, undo and redo. A
-  `TextInput` replaces line breaks in pasted text with spaces.
+  Windows and Linux) select all, copy, cut, paste, undo and redo. On
+  Windows and Linux, Ctrl+Insert, Shift+Insert and Shift+Delete copy,
+  paste and cut too; with nothing selected, Shift+Delete deletes as
+  Delete. A `TextInput` replaces line breaks in pasted text with spaces.
 - Input methods (IME): composition is displayed underlined at the caret.
   The system's input methods read the whole text, and where each part of
   it shows, as in the system's own text fields: reconversion, the

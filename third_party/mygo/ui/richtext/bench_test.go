@@ -344,3 +344,48 @@ func BenchmarkPasteParagraphs(b *testing.B) {
 		})
 	}
 }
+
+// styledParagraph returns a text of one paragraph of n alternating styled
+// runs of one rune each.
+func styledParagraph(n int) Text {
+	bold := Attributes{Weight: 700}
+	italic := Attributes{Italic: true}
+	runs := make([]Run, n)
+	for i := range runs {
+		if i%2 == 0 {
+			runs[i] = Run{Text: "a", Attributes: bold}
+		} else {
+			runs[i] = Run{Text: "b", Attributes: italic}
+		}
+	}
+	return TextOf(Paragraph{Runs: runs})
+}
+
+// BenchmarkLongParagraphStyledEdit replaces a rune in the middle of a
+// single paragraph of 50,000 styled runs.
+func BenchmarkLongParagraphStyledEdit(b *testing.B) {
+	base := styledParagraph(50_000)
+	mid := base.Len() / 2
+	b.ReportAllocs()
+	for b.Loop() {
+		t := base.ReplaceString(mid, mid+1, "x", Attributes{})
+		if t.Len() != base.Len() {
+			b.Fatalf("len %d, want %d", t.Len(), base.Len())
+		}
+	}
+}
+
+// BenchmarkAttributesAt looks up the attributes of a rune in the middle of
+// a single paragraph of 50,000 styled runs.
+func BenchmarkAttributesAt(b *testing.B) {
+	t := styledParagraph(50_000)
+	mid := t.Len() / 2
+	b.ReportAllocs()
+	var got Attributes
+	for b.Loop() {
+		got = t.AttributesAt(mid)
+	}
+	if got == (Attributes{}) {
+		b.Fatal("empty attributes")
+	}
+}

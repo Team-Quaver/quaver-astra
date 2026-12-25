@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -30,16 +31,45 @@ func TestPermissions(t *testing.T) {
 	if len(seen) != len(titles) || len(macAnchors) != len(titles) {
 		t.Errorf("All has %d permissions, titles %d, anchors %d", len(seen), len(titles), len(macAnchors))
 	}
-	if got, want := macSettingsURL(ScreenRecording), "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"; got != want {
-		t.Errorf("URL %q, want %q", got, want)
-	}
 	for p, c := range windowsCapabilities {
 		if !seen[p] || !strings.HasPrefix(c.uri, "ms-settings:privacy-") || c.capability == "" {
 			t.Errorf("Windows' %s: %+v", p, c)
 		}
 	}
-	if macDraggable(Microphone) || !macDraggable(Accessibility) || !macDraggable(FullDiskAccess) {
-		t.Error("the wrong pages take drags")
+	if macCanAdd(Microphone) || !macCanAdd(Accessibility) || !macCanAdd(FullDiskAccess) {
+		t.Error("the wrong pages allow adding apps")
+	}
+}
+
+func TestOpenMacSettings(t *testing.T) {
+	const (
+		oldDisk = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+		privacy = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension"
+		disk    = privacy + "?Privacy_AllFiles"
+		screen  = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+	)
+	for _, tc := range []struct {
+		p            Permission
+		major, minor int
+		accept       string // empty if System Settings rejects every URL
+		want         []string
+	}{
+		{FullDiskAccess, 26, 6, oldDisk, []string{oldDisk}},
+		{FullDiskAccess, 27, 2, oldDisk, []string{oldDisk}},
+		{FullDiskAccess, 27, 3, disk, []string{disk}},
+		{FullDiskAccess, 27, 3, privacy, []string{disk, privacy}},
+		{FullDiskAccess, 28, 0, "", []string{disk, privacy}},
+		{ScreenRecording, 27, 3, screen, []string{screen}},
+		{ScreenRecording, 27, 3, "", []string{screen}},
+	} {
+		var got []string
+		err := openMacSettings(tc.p, tc.major, tc.minor, func(url string) bool {
+			got = append(got, url)
+			return url == tc.accept
+		})
+		if !slices.Equal(got, tc.want) || (err != nil) != (tc.accept == "") {
+			t.Errorf("%s on %d.%d accepting %q: tried %q, error %v, want %q", tc.p, tc.major, tc.minor, tc.accept, got, err, tc.want)
+		}
 	}
 }
 
@@ -115,6 +145,14 @@ func TestWait(t *testing.T) {
 		t.Errorf("wait of what can't be told = %v, %v", st, err)
 	}
 
+	st, err = wait(ctx, func() (Status, error) { return Restricted, nil }, time.Nanosecond)
+	if st != Restricted || err != nil {
+		t.Errorf("wait of restricted permission = %v, %v", st, err)
+	}
+	if got := Restricted.String(); got != "restricted" {
+		t.Errorf("Restricted.String() = %q, want %q", got, "restricted")
+	}
+
 	boom := errors.New("boom")
 	if _, err := wait(ctx, func() (Status, error) { return Unknown, boom }, time.Nanosecond); err != boom {
 		t.Errorf("wait's error = %v", err)
@@ -181,9 +219,8 @@ func TestPermissionTitlesFollowLocale(t *testing.T) {
 		Bluetooth:       "蓝牙",
 		MediaAppleMusic: "媒体与 Apple Music",
 	}
-	// macOS 27 renamed Accessibility.
-	if title(Accessibility, "") != "" {
-		want[Accessibility] = "设备控制与数据访问"
+	if runtime.GOOS == "darwin" {
+		delete(want, Accessibility) // TestAccessibilityTitle checks the version-specific name.
 	}
 	for p, want := range want {
 		if got := p.Title(); got != want {
@@ -241,16 +278,16 @@ func TestScreenOf(t *testing.T) {
 
 func TestMainSettingsWindow(t *testing.T) {
 	main := rect{300, 100, 715, 600}
-	got, ok := mainSettingsWindow([]settingsWindow{
+	windows := []settingsWindow{
 		{bounds: rect{0, 0, 30, 30}, alpha: 1},                // a helper
 		{bounds: rect{0, 0, 2000, 2000}, layer: 25, alpha: 1}, // a layer above
 		{bounds: rect{0, 0, 1000, 1000}, alpha: 0},            // not showing
 		{bounds: main, alpha: 1},
-	})
-	if !ok || got != main {
-		t.Errorf("window %v, %v, want %v", got, ok, main)
 	}
-	if _, ok := mainSettingsWindow(nil); ok {
+	if got := mainSettingsWindow(windows, 0); got != 3 {
+		t.Errorf("window %v, want the main window at 3", got)
+	}
+	if mainSettingsWindow(nil, 0) != -1 {
 		t.Error("a window among none")
 	}
 }

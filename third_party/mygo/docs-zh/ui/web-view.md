@@ -162,6 +162,8 @@ ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 })
 ```
 
+在 Windows 上，WebView2 一个视图最多只画约 16k 像素，所以高于 8192 物理像素的页面只按这个高度排版，并滚到屏幕上显示的那一段。用 `document.documentElement.scrollHeight` 量页面的高度，或给元素的 `getBoundingClientRect()` 加上 `scrollY`。
+
 ## 它的页面和类型安全的客户端
 
 Web 视图的页面和窗口的页面一样工作（见[绑定](../bindings.md)）。`mygo.CallerPage(ctx)` 返回发起调用的 `*mygo.Page`，`Page.WebView` 返回它的 `*mygo.WebView`，`mygo.CallerWindow(ctx)` 则返回宿主窗口。`Event.Emit` 到达该窗口中的所有 Web 视图，`Event.EmitPage` 针对一个页面，`Broadcast` 到达每个页面。Web 视图中的 `window.close()` 不会关闭宿主窗口。内容规则通过 `WebViewOptions.Page.ContentRules` 或 `Page.SetContentRules` 生效。

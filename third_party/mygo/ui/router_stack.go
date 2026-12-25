@@ -35,6 +35,9 @@ type routerStack struct {
 	sent []platform.StackScreen
 	due  bool
 	gone bool
+	// views is how many of the router's views hold the stack: one made
+	// again (DynamicOn) is there before the one it replaces goes.
+	views int
 }
 
 // stackSurfaceHost is the side of a host whose surface can show a
@@ -64,31 +67,41 @@ func canStack(e *engine) bool { return e.stack == nil && stackSurface(e) != nil 
 // attachRouterStack follows a Router's View being made in the window: one
 // with SystemStack shows its pages as the window's stack, if it can.
 func attachRouterStack(e *engine, r *Router) {
-	if !r.SystemStack || !canStack(e) {
+	if !r.SystemStack {
 		return
 	}
-	st := &routerStack{e: e, router: r, surface: stackSurface(e)}
-	e.stack = st
-	r.stacked, r.stackMoves = true, st.surface.StackMoves()
-	e.on(platform.SurfaceStackPopped, func(ev platform.SurfaceEvent) bool {
-		if !st.gone {
-			e.handle(func() { st.popped(ev.To) })
+	st, _ := e.stack.(*routerStack)
+	if st == nil || st.router != r {
+		if !canStack(e) {
+			return
 		}
-		return true
-	})
-	e.on(platform.SurfaceStackPopAttempt, func(ev platform.SurfaceEvent) bool {
-		// A second tap can reach us after the first took the page away.
-		if !st.gone && r.at > 0 && r.current().key == ev.ID {
-			e.handle(r.popAttempt)
-		}
-		return true
-	})
-	e.afterFrame(st.shown)
+		st = &routerStack{e: e, router: r, surface: stackSurface(e)}
+		e.stack = st
+		r.stacked, r.stackMoves = true, st.surface.StackMoves()
+		e.on(platform.SurfaceStackPopped, func(ev platform.SurfaceEvent) bool {
+			if !st.gone {
+				e.handle(func() { st.popped(ev.To) })
+			}
+			return true
+		})
+		e.on(platform.SurfaceStackPopAttempt, func(ev platform.SurfaceEvent) bool {
+			// A second tap can reach us after the first took the page away.
+			if !st.gone && r.at > 0 && r.current().key == ev.ID {
+				e.handle(r.popAttempt)
+			}
+			return true
+		})
+		e.afterFrame(st.shown)
+	}
+	st.views++
 	reactive.NewEffect(func() {
 		screens := st.screens()
 		reactive.Untrack(func() struct{} { st.sync(screens); return struct{}{} })
 	})
 	reactive.OnCleanup(func() {
+		if st.views--; st.views > 0 {
+			return
+		}
 		st.gone = true
 		r.stacked, r.stackMoves = false, false
 		if e.stack == st {
