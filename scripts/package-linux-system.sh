@@ -95,7 +95,7 @@ build_deb() {
     echo "Version: $version"
     echo "Architecture: $arch"
     echo "Maintainer: $maintainer"
-    echo "Recommends: mpv"
+    echo "Suggests: mpv"
     echo "Section: sound"
     echo "Priority: optional"
     echo "Homepage: $url"
@@ -107,7 +107,7 @@ build_deb() {
   [ "$(dpkg-deb -f "$output" Package)" = "$name" ]
   [ "$(dpkg-deb -f "$output" Version)" = "$version" ]
   [ "$(dpkg-deb -f "$output" Architecture)" = "$arch" ]
-  [ "$(dpkg-deb -f "$output" Recommends)" = "mpv" ]
+  [ "$(dpkg-deb -f "$output" Suggests)" = "mpv" ]
   if dpkg-deb -f "$output" Depends | grep -Fw 'mpv'; then
     echo "mpv must be a weak dependency, not Depends" >&2
     exit 1
@@ -137,7 +137,7 @@ Source1: red.0w0.quaver-astra.desktop
 Source2: quaver-astra.png
 Source3: LICENSE
 AutoReqProv: no
-Recommends: mpv
+Suggests: mpv
 
 %description
 Native UI client for Quaver Astra. mpv is an optional playback backend.
@@ -169,7 +169,7 @@ SPEC
   [ "$(rpm -qp --qf '%{NAME}' "$output")" = "$name" ]
   [ "$(rpm -qp --qf '%{ARCH}' "$output")" = "$rpm_arch" ]
   [ "$(rpm -qp --qf '%{LICENSE}' "$output")" = "AGPL-3.0-only" ]
-  rpm -qp --recommends "$output" | grep -Fx 'mpv'
+  rpm -qp --suggests "$output" | grep -Fx 'mpv'
   if rpm -qp --requires "$output" | grep -Fx 'mpv'; then
     echo "mpv must be a weak dependency, not Requires" >&2
     exit 1
