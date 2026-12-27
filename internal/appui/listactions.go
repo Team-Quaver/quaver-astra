@@ -63,6 +63,20 @@ func (a *App) scrollSongListToRow(st *songListState, row int) {
 	}
 	h := float64(st.viewport)
 	rowH := st.list.height()
+	if st.pageScroll != nil {
+		// 整页滚动：列表首行在内容里有 pageTop 的页头偏移，定位目标要把
+		// 它算进去；上限取外层滚动容器当前的 MaxY。
+		if h <= 0 {
+			target := float64(st.pageTop) + float64(row)*rowH
+			a.scrollPageListTo(st, target)
+			return
+		}
+		target := float64(st.pageTop) + float64(row)*rowH - (h-rowH)/2
+		// 目标不按当前 MaxY 夹紧：吸顶条展开会改变内容高度；ScrollState
+		// 会按最终布局的真实上限夹好。
+		a.scrollPageListTo(st, max(0, target))
+		return
+	}
 	if h <= 0 {
 		// 首帧还没量到视口：退回瞬跳，至少不会不动。
 		st.list.ScrollTo(row, s.Center)
@@ -79,6 +93,10 @@ func (a *App) scrollSongListToTop(st *songListState) {
 }
 
 func (a *App) scrollSongListTo(st *songListState, y float64) {
+	if st.pageScroll != nil {
+		a.scrollPageListTo(st, y)
+		return
+	}
 	c := ui.Current()
 	if c.Preferences().ReduceMotion {
 		st.list.ScrollToOffset(max(0, y))
@@ -94,9 +112,31 @@ func (a *App) scrollSongListTo(st *songListState, y float64) {
 	a.animationFrame()
 }
 
+// scrollPageListTo 是整页滚动模式的定位/回顶缓动：目标写在持久的外层
+// ScrollState 上，视图重建不会把动画节点一起丢掉。
+func (a *App) scrollPageListTo(st *songListState, y float64) {
+	c := ui.Current()
+	if c.Preferences().ReduceMotion {
+		st.pageScroll.ScrollTo(0, float32(max(0, y)))
+		st.scrollAnim = listScrollAnim{}
+		return
+	}
+	st.scrollAnim = listScrollAnim{
+		active: true,
+		from:   float64(st.pageScroll.Y()),
+		to:     max(0, y),
+		start:  c.Now(),
+	}
+	a.animationFrame()
+}
+
 // advanceSongListScroll 在每帧建列表前把偏移推到缓动曲线的当前位置。它必须
 // 在 ui.List 之前调用：偏移请求要在本帧布局时被列表消费。
 func (a *App) advanceSongListScroll(st *songListState) {
+	if st.pageScroll != nil {
+		a.advanceScrollTo(&st.scrollAnim, st.pageScroll)
+		return
+	}
 	a.advanceScrollTo(&st.scrollAnim, st.list.state())
 }
 

@@ -978,18 +978,30 @@ func (a *App) likedView() {
 	if len(liked) > 0 {
 		st.songs = liked
 	}
+	sc := scrollState(&st.pageScroll)
+	st.pageScroll = sc
 	root := a.pageEnter(ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)))
 	root.Children(func() {
 		// 浮钮先建：点击落在本帧时，后面的 List 才能在同一帧消费滚动请求。
 		if a.PL.LoggedIn() && len(liked) > 0 {
-			atTop := func() bool { return st.list.state().Y() <= 1 }
+			atTop := func() bool { return sc.Y() <= 1 }
 			atTopSig := a.listAtTopSignal(&st.listActionsAtTop, atTop)
 			a.trackListAtTop(atTopSig, atTop)
 			a.songListActions(st.songs, atTopSig,
 				func(idx int) { a.scrollSongListToRow(st, idx) },
 				func() { a.scrollSongListToTop(st) })
 		}
-		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24), style.Gap(14)).Children(func() {
+		var head ui.Element
+		sv := ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24)).TrackScroll(sc)
+		ui.Effect(func() {
+			sv.Size().Get()
+			ui.Current().Size().Get()
+			if b := sv.Bounds(); b.H > 0 {
+				st.pageRect = b
+				st.list.viewport = b.H
+			}
+		})
+		sv.Children(func() {
 			meta := ""
 			if n := a.PL.LikedTotal(); n > 0 {
 				meta = strconv.FormatInt(n, 10) + " 首"
@@ -1000,7 +1012,9 @@ func (a *App) likedView() {
 			if a.PL.LoggedIn() && len(liked) > 0 {
 				play = func() { a.playFrom(st.songs, 0, st.source) }
 			}
-			a.virtualPlaylistHeader("我喜欢", meta, "heart", play, nil)
+			head = a.virtualPlaylistHeader("我喜欢", meta, "heart", play, nil)
+			a.stickyHeaderBar(sc, &st.stickyAt, func() ui.Element { return virtualPlaylistCover("heart", 36) }, "我喜欢")
+			ui.Box().Style(style.Width(style.Fill), style.Height(16))
 			if !a.PL.LoggedIn() {
 				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(10), style.Padding(48)).Children(func() {
 					ui.Text("登录后同步你收藏的音乐").Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
@@ -1017,6 +1031,7 @@ func (a *App) likedView() {
 			a.enableSongReorder(st, func(rows []int, to int) { a.reorderLiked(st, rows, to) })
 			a.songList(st, nil, func(i int) { a.playFrom(st.songs, i, st.source) })
 		})
+		a.measureStickyHead(head, sv, sc, &st.stickyAt)
 	})
 }
 
@@ -1024,23 +1039,41 @@ func (a *App) dailyView() {
 	st := &a.daily
 	st.source = "每日 30 首"
 	a.ensureDaily()
-	a.pageEnter(ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24), style.Gap(14))).Children(func() {
-		meta := ""
-		var play func()
-		if len(st.songs) > 0 {
-			meta = strconv.Itoa(len(st.songs)) + " 首"
-			play = func() { a.playFrom(st.songs, 0, st.source) }
-		}
-		a.virtualPlaylistHeader("每日 30 首", meta, "daily", play, nil)
-		if st.err != "" {
-			ui.Text(st.err).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted), style.Padding(24))
-			return
-		}
-		if len(st.songs) == 0 {
-			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(48)).Children(func() { ui.Spinner() })
-			return
-		}
-		a.songList(st, nil, func(i int) { a.playFrom(st.songs, i, st.source) })
+	sc := scrollState(&st.pageScroll)
+	st.pageScroll = sc
+	root := a.pageEnter(ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)))
+	root.Children(func() {
+		var head ui.Element
+		sv := ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24)).TrackScroll(sc)
+		ui.Effect(func() {
+			sv.Size().Get()
+			ui.Current().Size().Get()
+			if b := sv.Bounds(); b.H > 0 {
+				st.pageRect = b
+				st.list.viewport = b.H
+			}
+		})
+		sv.Children(func() {
+			meta := ""
+			var play func()
+			if len(st.songs) > 0 {
+				meta = strconv.Itoa(len(st.songs)) + " 首"
+				play = func() { a.playFrom(st.songs, 0, st.source) }
+			}
+			head = a.virtualPlaylistHeader("每日 30 首", meta, "daily", play, nil)
+			a.stickyHeaderBar(sc, &st.stickyAt, func() ui.Element { return virtualPlaylistCover("daily", 36) }, "每日 30 首")
+			ui.Box().Style(style.Width(style.Fill), style.Height(16))
+			if st.err != "" {
+				ui.Text(st.err).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted), style.Padding(24))
+				return
+			}
+			if len(st.songs) == 0 {
+				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(48)).Children(func() { ui.Spinner() })
+				return
+			}
+			a.songList(st, nil, func(i int) { a.playFrom(st.songs, i, st.source) })
+		})
+		a.measureStickyHead(head, sv, sc, &st.stickyAt)
 	})
 }
 
@@ -1206,6 +1239,8 @@ type playlistState struct {
 	// listActionsAtTop 是右下角浮钮的「是否在顶部」布尔信号：只在布尔翻转时
 	// 写它，偏移逐帧变化不重挂按钮节点（见 listactions.go: trackListAtTop）。
 	listActionsAtTop *ui.Signal[bool]
+	// stickyAt 是头部底边在滚动内容里的 y 偏移（吸顶条据此展开）。
+	stickyAt float32
 }
 
 func (a *App) playlistView(id int64) {
@@ -1219,12 +1254,13 @@ func (a *App) playlistView(id int64) {
 
 	root := a.pageEnter(ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)))
 	root.Children(func() {
+		// 滚动状态懒建：这一段先于下面的 ScrollView 跑，首次进入本页时
+		// st.scroll 还是 nil。
+		sc := scrollState(&st.scroll)
+		var headEl ui.Element
 		// 浮钮先建：点击落在本帧时，后面铺开的行才能在同一帧挂上
 		// ScrollIntoView 请求。
 		if st.err == "" && st.info.Title != "" && len(st.songs) > 0 {
-			// 滚动状态懒建：这一段先于下面的 ScrollView 跑，首次进入本页时
-			// st.scroll 还是 nil。
-			sc := scrollState(&st.scroll)
 			a.advanceScrollTo(&st.scrollAnim, sc)
 			atTop := func() bool { return sc.Y() <= 1 }
 			atTopSig := a.listAtTopSignal(&st.listActionsAtTop, atTop)
@@ -1242,9 +1278,9 @@ func (a *App) playlistView(id int64) {
 						if to < 0 {
 							to = 0
 						}
-						if max := sc.MaxY(); max > 0 && to > max {
-							to = max
-						}
+						// 不在这里按当前 MaxY 夹紧：吸顶条展开会让内容变高、MaxY
+						// 随之增加，提前夹紧会停在旧上限，最后一首被底栏切掉。
+						// ScrollState.ScrollTo 会按布局后的真实上限夹好。
 						st.scrollAnim = listScrollAnim{active: true, from: float64(sc.Y()), to: float64(to), start: ui.Current().Now()}
 						a.animationFrame()
 						return
@@ -1256,7 +1292,7 @@ func (a *App) playlistView(id int64) {
 					a.animationFrame()
 				})
 		}
-		sv := ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24), style.Gap(16)).TrackScroll(scrollState(&st.scroll))
+		sv := ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24)).TrackScroll(sc)
 		ui.Effect(func() {
 			sv.Size().Get()
 			ui.Current().Size().Get()
@@ -1275,7 +1311,7 @@ func (a *App) playlistView(id int64) {
 				return
 			}
 			// 头部
-			ui.Row().Style(style.Width(style.Fill), style.Gap(20), style.Align(style.Start)).Children(func() {
+			headEl = ui.Row().Style(style.Width(style.Fill), style.Gap(20), style.Align(style.Start)).Children(func() {
 				ui.Box().Style(style.Width(168), style.Height(168)).Style(style.NoShrink(true), style.Radius(14), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center)).Label("歌单封面").Children(func() {
 					ui.Icon(Icons["note"]).Style(style.FontSize(fz(48)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
 					if st.info.Picurl != "" {
@@ -1328,6 +1364,13 @@ func (a *App) playlistView(id int64) {
 					})
 				})
 			})
+
+			// 头部滚出后吸顶展示「小封面 + 名称」；条高由滚动位置响应式
+			// 展开，列表首行始终在条下方。
+			a.stickyHeaderBar(sc, &st.stickyAt, func() ui.Element {
+				return a.stickySmallCover("note", st.info.Picurl, false)
+			}, st.info.Title)
+			ui.Box().Style(style.Width(style.Fill), style.Height(16))
 
 			// 歌曲行：整页滚动（原版行为），触底翻页
 			//
@@ -1425,6 +1468,7 @@ func (a *App) playlistView(id int64) {
 				go a.loadPlaylistPage(st, id, st.page)
 			}
 		})
+		a.measureStickyHead(headEl, sv, sc, &st.stickyAt)
 	})
 }
 

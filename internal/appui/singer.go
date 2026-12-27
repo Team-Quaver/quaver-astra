@@ -76,6 +76,8 @@ type singerState struct {
 	tab      *ui.Signal[int] // 0 热歌 1 新歌 2 专辑
 	expand   bool
 	scroll   *ui.ScrollState // 跨重建保留滚动位置（标签切换、展开收起、后台回填）
+	// stickyAt 是头像/标签底边在滚动内容里的 y 偏移（吸顶条据此展开）。
+	stickyAt float32
 	hotList  songListState
 	newList  songListState
 }
@@ -106,56 +108,78 @@ func (st *singerState) displayName() string {
 func (a *App) singerView(mid, name string) {
 	st := a.singerStateAt(mid, name)
 	a.ensureSinger(st, mid)
+	sc := scrollState(&st.scroll)
 
-	a.pageEnter(ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24), style.Gap(16)).TrackScroll(scrollState(&st.scroll))).Children(func() {
-		if st.err != "" {
-			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8), style.Padding(48)).Children(func() {
-				ui.Text(st.err).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
-				plainBtn("重试", func() {
-					st.loaded, st.loading, st.err = false, false, ""
-					a.invalidate()
+	root := a.pageEnter(ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)))
+	root.Children(func() {
+		var topEl ui.Element
+		sv := ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24)).TrackScroll(sc)
+		sv.Children(func() {
+			if st.err != "" {
+				st.stickyAt = 0
+				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8), style.Padding(48)).Children(func() {
+					ui.Text(st.err).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
+					plainBtn("重试", func() {
+						st.loaded, st.loading, st.err = false, false, ""
+						a.invalidate()
+					})
+				})
+				return
+			}
+			if !st.loaded {
+				st.stickyAt = 0
+				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(48)).Children(func() { ui.Spinner() })
+				return
+			}
+
+			// 歌手页的右键菜单带「评论」，浮窗顶部的播放来源也从这里取。
+			st.hotList.source = pageSource("歌手", st.displayName())
+			st.newList.source = st.hotList.source
+
+			// 头像 + 标签一起滚出后，只剩歌曲列表时吸顶展示小头像 + 名称。
+			topEl = ui.Column().Style(style.Width(style.Fill), style.Gap(16))
+			topEl.Children(func() {
+				a.singerHead(st, mid)
+				ui.Tabs(st.tabSig(), "热歌", "新歌", "专辑")
+			})
+			pic := st.info.Avatar
+			if pic == "" {
+				pic = st.profile.Pic
+			}
+			headURL := singerPicURL(mid, pic)
+			a.stickyHeaderBar(sc, &st.stickyAt, func() ui.Element {
+				return a.stickySmallCover("user", headURL, true)
+			}, st.displayName())
+			ui.Box().Style(style.Width(style.Fill), style.Height(16))
+
+			// 内容区必须用局部 ui.Dynamic 订阅当前标签：本页经 Router.View 的
+			// Untrack 边界构建（newRouteView 里 r.track() 后 Untrack(v.update)），
+			// 深层 switch 读 tab 不会被根 ui.Dynamic 追踪，点标签只写信号、内容不
+			// 重建；真实窗口空闲不逐帧重绘，问题被 Tester 每帧 Frame 强制整树重建
+			// 掩盖。这里只让 tab.Get() 决定重建哪一块，面板内部用 Untrack 构建，
+			// 避免行内播放/封面等高频读取把整个面板拖进本次重建（同 ui.TabPanels）。
+			ui.Dynamic(func() {
+				tab := st.tabSig().Get()
+				ui.Untrack(func() struct{} {
+					switch tab {
+					case 1:
+						st.newList.songs = st.news
+						a.singerSongPanel(st.news, &st.newList, "暂无新歌", func(i int) {
+							a.playFrom(st.news, i, st.newList.source)
+						})
+					case 2:
+						a.singerAlbumPanel(st, mid)
+					default:
+						st.hotList.songs = st.hot
+						a.singerSongPanel(st.hot, &st.hotList, "没有取到热门歌曲", func(i int) {
+							a.playFrom(st.hot, i, st.hotList.source)
+						})
+					}
+					return struct{}{}
 				})
 			})
-			return
-		}
-		if !st.loaded {
-			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(48)).Children(func() { ui.Spinner() })
-			return
-		}
-
-		a.singerHead(st, mid)
-
-		// 歌手页的右键菜单带「评论」，浮窗顶部的播放来源也从这里取。
-		st.hotList.source = pageSource("歌手", st.displayName())
-		st.newList.source = st.hotList.source
-
-		ui.Tabs(st.tabSig(), "热歌", "新歌", "专辑")
-		// 内容区必须用局部 ui.Dynamic 订阅当前标签：本页经 Router.View 的
-		// Untrack 边界构建（newRouteView 里 r.track() 后 Untrack(v.update)），
-		// 深层 switch 读 tab 不会被根 ui.Dynamic 追踪，点标签只写信号、内容不
-		// 重建；真实窗口空闲不逐帧重绘，问题被 Tester 每帧 Frame 强制整树重建
-		// 掩盖。这里只让 tab.Get() 决定重建哪一块，面板内部用 Untrack 构建，
-		// 避免行内播放/封面等高频读取把整个面板拖进本次重建（同 ui.TabPanels）。
-		ui.Dynamic(func() {
-			tab := st.tabSig().Get()
-			ui.Untrack(func() struct{} {
-				switch tab {
-				case 1:
-					st.newList.songs = st.news
-					a.singerSongPanel(st.news, &st.newList, "暂无新歌", func(i int) {
-						a.playFrom(st.news, i, st.newList.source)
-					})
-				case 2:
-					a.singerAlbumPanel(st, mid)
-				default:
-					st.hotList.songs = st.hot
-					a.singerSongPanel(st.hot, &st.hotList, "没有取到热门歌曲", func(i int) {
-						a.playFrom(st.hot, i, st.hotList.source)
-					})
-				}
-				return struct{}{}
-			})
 		})
+		a.measureStickyHead(topEl, sv, sc, &st.stickyAt)
 	})
 }
 

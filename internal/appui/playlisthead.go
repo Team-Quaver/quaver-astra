@@ -12,9 +12,13 @@ func virtualPlaylistCover(icon string, size float32) ui.Element {
 	c := ui.Current()
 	t := ui.Untrack(func() *ui.Theme { return c.Theme() })
 	ground := style.Hex("#0b0e19")
+	radius := float32(14)
+	if size < 100 {
+		radius = 8
+	}
 	box := ui.Box().Style(
 		style.Width(size), style.Height(size), style.NoShrink(true),
-		style.Radius(14), style.Overflow(style.Clip),
+		style.Radius(radius), style.Overflow(style.Clip),
 		style.Align(style.Center), style.Justify(style.Center),
 	).Style(ui.GradientFill(ui.RadialGradient{
 		Stops: []ui.GradientStop{

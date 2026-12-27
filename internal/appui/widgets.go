@@ -154,6 +154,15 @@ type songListState struct {
 	// listActionsAtTop 是右下角浮钮的「是否在顶部」布尔信号：只在布尔翻转时
 	// 写它，偏移逐帧变化不重挂按钮节点（见 listactions.go: trackListAtTop）。
 	listActionsAtTop *ui.Signal[bool]
+	// pageScroll 非 nil 时表示整页滚动模式：列表放在外层 ScrollView 里，
+	// 不再自己滚（Grow(1) + TrackScroll），页头可以随页面滚走并出现吸顶条。
+	pageScroll *ui.ScrollState
+	// pageTop 是列表首行在滚动内容里的 y 偏移；pageRect 是外层滚动视口
+	// 上一帧的窗口盒（定位偏移与 Visible 口径）。
+	pageTop  float32
+	pageRect ui.Rect
+	// stickyAt 是大头部底边在滚动内容里的 y 偏移（吸顶条据此展开）。
+	stickyAt float32
 }
 
 // songList 渲染歌曲列表（虚拟化 + 滚到尾部自动翻页）。
@@ -180,6 +189,11 @@ func songListKey(s player.Song) string {
 }
 
 func (a *App) songList(st *songListState, loadMore func(page int), doubleClick func(i int)) {
+	if st.pageScroll != nil {
+		// 整页滚动模式：listState 的偏移就是外层页面的滚动偏移，浮钮
+		// 的「是否在顶部」与测试里的 Offset/Visible 都读同一份。
+		st.list.scroll = st.pageScroll
+	}
 	a.advanceSongListScroll(st)
 	if len(st.songs) == 0 {
 		msg := "什么都没有"
@@ -217,7 +231,12 @@ func (a *App) songList(st *songListState, loadMore func(page int), doubleClick f
 	// 当前视口附近的行（虚拟列表本身仍保留全部高度），避免大列表在保留式
 	// 视图里一次建出上千节点。在自带滚动区的页面里行为不变。
 	lst.MadeWhileShown(func(player.Song) bool { return true })
-	lst.Style(style.Grow(1)).RowHeight(songRowHeight).TrackScroll(st.list.state())
+	if st.pageScroll != nil {
+		// 整页滚动：列表按全部行高撑开，滚动由外层 ScrollView 接管。
+		lst.Style(style.Width(style.Fill), style.Padding(0, 0, 24, 0)).RowHeight(songRowHeight)
+	} else {
+		lst.Style(style.Grow(1)).RowHeight(songRowHeight).TrackScroll(st.list.state())
+	}
 	if doubleClick != nil {
 		lst.OnActivate(func(s player.Song) {
 			if a.rowActivatedRecently() {
@@ -244,7 +263,16 @@ func (a *App) songList(st *songListState, loadMore func(page int), doubleClick f
 		lst.Size().Get()
 		ui.Current().Size().Get()
 		if b := lst.Bounds(); b.H > 0 {
-			st.viewport = b.H
+			if st.pageScroll != nil {
+				if st.pageRect.H > 0 {
+					y := ui.Untrack(func() float32 { return st.pageScroll.Y() })
+					st.pageTop = b.Y - st.pageRect.Y + y
+					st.viewport = st.pageRect.H
+					st.list.viewport = st.pageRect.H
+				}
+			} else {
+				st.viewport = b.H
+			}
 		}
 	})
 

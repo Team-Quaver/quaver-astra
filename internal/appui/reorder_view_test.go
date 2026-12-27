@@ -300,6 +300,9 @@ func TestPlaylistViewReorderDragsAndPosts(t *testing.T) {
 func TestPlaylistViewReorderAfterScroll(t *testing.T) {
 	const total = 60
 	app, orders, tester := playlistOrderFixture(t, total, 20)
+	// 用窗口口径：吸顶条高度由滚动位置响应式展开，Tester 默认每帧强制
+	// 重建会把滚动重置；真实窗口只重建一次，这里按真实窗口跑。
+	windowMode(app)
 	st := app.playlist[77]
 	if len(st.songs) != total {
 		t.Fatalf("应后台拉齐 %d 首，实际 %d", total, len(st.songs))

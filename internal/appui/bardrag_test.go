@@ -41,9 +41,12 @@ func TestSongListBarDragSurvivesRebuild(t *testing.T) {
 	if !ok {
 		t.Fatalf("列表没建出来；当前文本：%v", tester.Texts())
 	}
-	// 滑块在列表右缘：视口 60 首里只放得下十来行，滑块贴着顶部。
-	x := row.X + row.W - 3
-	y := row.Y + 8
+	// 滚动条挂在外层 ScrollView 右缘，滑块贴着滚动区顶部（页头已把列表
+	// 首行推到下方，不能拿首行 y 当滑块位置）。
+	_ = row
+	r := app.daily.pageRect
+	x := r.X + r.W - 3
+	y := r.Y + 8
 	tester.MoveTo(ui.Point{X: x, Y: y})
 	tester.PressButton(ui.Point{X: x, Y: y}, 0, 1)
 	if !app.barDrag.Load() {

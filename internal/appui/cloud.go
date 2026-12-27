@@ -51,6 +51,8 @@ type cloudState struct {
 	// list 复用歌曲列表那套虚拟列表状态（行高见 cloudRowHeight），
 	// 定位/回顶才能走同一份 listState 缓动与浮钮口径。
 	list songListState
+	// scroll 是整页滚动状态：页头随页面滚走，列表不再自己滚。
+	scroll *ui.ScrollState
 
 	// 手动编辑曲目信息（后端 /cloud/meta/set，编辑后刮削不再覆盖）。
 	edit cloudEditState
@@ -103,6 +105,10 @@ func (a *App) cloudView() {
 	st := &a.cloud
 	a.ensureCloud()
 	songs := st.syncSongs()
+	sc := scrollState(&st.scroll)
+	st.list.pageScroll = sc
+	st.list.list.scroll = sc
+	st.list.list.rowH = cloudRowHeight
 
 	root := a.pageEnter(ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)))
 	root.Children(func() {
@@ -110,7 +116,7 @@ func (a *App) cloudView() {
 		if a.PL.LoggedIn() && st.err == "" && !(st.loading && !st.loaded) && len(st.items) > 0 {
 			st.list.songs = songs
 			st.list.list.rowH = cloudRowHeight
-			atTop := func() bool { return st.list.list.state().Y() <= 1 }
+			atTop := func() bool { return sc.Y() <= 1 }
 			atTopSig := a.listAtTopSignal(&st.list.listActionsAtTop, atTop)
 			a.trackListAtTop(atTopSig, atTop)
 			a.songListActions(songs, atTopSig,
@@ -118,10 +124,24 @@ func (a *App) cloudView() {
 				func() { a.scrollSongListToTop(&st.list) })
 		}
 
-		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24), style.Gap(14)).Children(func() {
-			// 已授权且有内容时走正式歌单版式；未登录 / 未授权 / 空态 / 错误态
-			// 仍保留原来的标题行与提示，不把授权面板藏进歌单头里。
-			formal := a.PL.LoggedIn() && st.err == "" && !(st.loading && !st.loaded) && len(st.items) > 0 && st.status.Configured
+		// 已授权且有内容时走正式歌单版式；未登录 / 未授权 / 空态 / 错误态
+		// 仍保留原来的标题行与提示，不把授权面板藏进歌单头里。
+		formal := a.PL.LoggedIn() && st.err == "" && !(st.loading && !st.loaded) && len(st.items) > 0 && st.status.Configured
+		if !formal {
+			st.list.stickyAt = 0
+		}
+		var head ui.Element
+		sv := ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24)).TrackScroll(sc)
+		ui.Effect(func() {
+			sv.Size().Get()
+			ui.Current().Size().Get()
+			if b := sv.Bounds(); b.H > 0 {
+				st.list.pageRect = b
+				st.list.viewport = b.H
+				st.list.list.viewport = b.H
+			}
+		})
+		sv.Children(func() {
 			if formal {
 				meta := ""
 				if n := st.stats.Total; n > 0 {
@@ -143,7 +163,11 @@ func (a *App) cloudView() {
 						plainBtn("刮削全部", func() { a.startCloudScrape(st, nil, true) })
 					}
 				}
-				a.virtualPlaylistHeader("音乐网盘", meta, "cloud", play, extra)
+				head = a.virtualPlaylistHeader("音乐网盘", meta, "cloud", play, extra)
+				a.stickyHeaderBar(sc, &st.list.stickyAt, func() ui.Element {
+					return virtualPlaylistCover("cloud", 36)
+				}, "音乐网盘")
+				ui.Box().Style(style.Width(style.Fill), style.Height(16))
 			} else {
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
 					ui.Text("音乐网盘").Style(style.FontSize(fz(24)), style.FontWeight(800))
@@ -158,41 +182,45 @@ func (a *App) cloudView() {
 						linkButton("刮削全部", func() { a.startCloudScrape(st, nil, true) })
 					}
 				})
+				ui.Box().Style(style.Width(style.Fill), style.Height(14))
 			}
 
-			if !a.PL.LoggedIn() {
-				a.cloudNotice("登录 QQ 音乐后才能读取网盘列表。", "去登录", func() {
-					a.Router.Push("/login")
-				})
-				return
-			}
+			ui.Column().Style(style.Width(style.Fill), style.Gap(14)).Children(func() {
+				if !a.PL.LoggedIn() {
+					a.cloudNotice("登录 QQ 音乐后才能读取网盘列表。", "去登录", func() {
+						a.Router.Push("/login")
+					})
+					return
+				}
 
-			// 微云 MCP 令牌是独立授权：QQ 登录只决定列表，播放还需要它。
-			a.cloudAuthPanel(st)
+				// 微云 MCP 令牌是独立授权：QQ 登录只决定列表，播放还需要它。
+				a.cloudAuthPanel(st)
 
-			if st.loading && !st.loaded {
-				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(48)).Children(func() { ui.Spinner() })
-				return
-			}
-			if st.err != "" {
-				ui.Text(st.err).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted), style.Padding(12))
-				linkButton("重试", func() {
-					a.refreshCloud(st)
-				})
-				return
-			}
-			if len(st.items) == 0 {
-				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8), style.Padding(48)).Children(func() {
-					ui.Icon(Icons["cloud"]).Style(style.FontSize(fz(34)), style.TextColor(style.Palette.TextMuted))
-					ui.Text("网盘里还没有音乐文件").Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
-				})
-				return
-			}
+				if st.loading && !st.loaded {
+					ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(48)).Children(func() { ui.Spinner() })
+					return
+				}
+				if st.err != "" {
+					ui.Text(st.err).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted), style.Padding(12))
+					linkButton("重试", func() {
+						a.refreshCloud(st)
+					})
+					return
+				}
+				if len(st.items) == 0 {
+					ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8), style.Padding(48)).Children(func() {
+						ui.Icon(Icons["cloud"]).Style(style.FontSize(fz(34)), style.TextColor(style.Palette.TextMuted))
+						ui.Text("网盘里还没有音乐文件").Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
+					})
+					return
+				}
 
-			a.cloudScrapeLine(st)
-			a.cloudList(st)
-			a.cloudEditDialog(st)
+				a.cloudScrapeLine(st)
+				a.cloudList(st)
+				a.cloudEditDialog(st)
+			})
 		})
+		a.measureStickyHead(head, sv, sc, &st.list.stickyAt)
 	})
 }
 
@@ -553,15 +581,24 @@ func (a *App) cloudList(st *cloudState) {
 		}
 		activate(it)
 	})
-	lst.Style(style.Grow(1), style.Width(style.Fill)).RowHeight(cloudRowHeight).TrackScroll(st.list.list.state())
+	// 整页滚动：列表按全部行高撑开，滚动交给外层 ScrollView，页头才能
+	// 随页面滚走并出现吸顶条。
+	lst.Style(style.Width(style.Fill), style.Padding(0, 0, 24, 0)).RowHeight(cloudRowHeight)
 	// 和 songList 一样：List 的虚拟行 Size reader 恒为 0，只能读布局后的
 	// Bounds；布局前为 0，不能覆盖上一帧量到的值。
 	ui.Effect(func() {
 		lst.Size().Get()
 		ui.Current().Size().Get()
-		if b := lst.Bounds(); b.H > 0 {
-			st.list.viewport = b.H
-			st.list.list.viewport = b.H
+		if b := lst.Bounds(); b.H > 0 && st.list.pageRect.H > 0 {
+			y := ui.Untrack(func() float32 {
+				if st.list.pageScroll == nil {
+					return 0
+				}
+				return st.list.pageScroll.Y()
+			})
+			st.list.pageTop = b.Y - st.list.pageRect.Y + y
+			st.list.viewport = st.list.pageRect.H
+			st.list.list.viewport = st.list.pageRect.H
 		}
 	})
 }
