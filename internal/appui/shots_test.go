@@ -180,6 +180,85 @@ func TestUIShots(t *testing.T) {
 	navTester.Advance(260 * time.Millisecond)
 	shot(navTester, "home-quick-nav.png")
 
+	// 首页排行榜（巅峰榜）：四个主榜 Top5 卡片，宽屏两列。
+	shotHome := featuredFixtureApp(t)
+	cn := []string{"一", "二", "三", "四", "五"}
+	featSongs := func(prefix string) []player.Song {
+		out := make([]player.Song, 5)
+		for i := range out {
+			out[i] = player.Song{
+				Mid: prefix + string(rune('a'+i)), Title: prefix + " 第" + cn[i] + "首",
+				Artists: []string{"周杰伦", "林俊杰", "邓紫棋", "陈奕迅", "五月天"}[i], Interval: float64(200 + i*17),
+			}
+		}
+		return out
+	}
+	shotHome.home.topFeat = map[string]*homeToplistFeature{
+		"飙升榜":   {title: "飙升榜", id: 1, songs: featSongs("飙升"), loaded: true},
+		"热歌榜":   {title: "热歌榜", id: 2, songs: featSongs("热歌"), loaded: true},
+		"新歌榜":   {title: "新歌榜", id: 3, songs: featSongs("新歌"), loaded: true},
+		"流行指数榜": {title: "流行指数榜", id: 4, songs: featSongs("流行"), loaded: true},
+	}
+	shot(ui.NewTester(shotHome.View, 1280, 1800), "home-toplists.png")
+
+	// 四个虚拟歌单页：正式歌单版式头部 + 歌曲列表。
+	dailyApp := &App{
+		PL:            player.New(npBackend{}, loadEngine{}, &nullPrefs{}),
+		Conf:          conf.Open(t.TempDir()),
+		Router:        ui.NewRouter("/daily"),
+		Covers:        NewCoverCache(),
+		daily:         songListState{loaded: true, songs: listActionSongs(12)},
+		playlist:      map[int64]*playlistState{},
+		lastLyricLine: -2,
+	}
+	dailyApp.initSignals()
+	shot(ui.NewTester(dailyApp.View, testWinW, testWinH), "virtual-daily.png")
+
+	likedShotApp, _, likedShotTester := likedListApp(t, listActionSongs(12))
+	shot(likedShotTester, "virtual-liked.png")
+
+	histShotApp, _, histShotTester := historyTestApp(t)
+	histShotTester.Frame()
+	if err := histShotTester.Click("播放历史"); err != nil {
+		t.Fatal(err)
+	}
+	histShotTester.Advance(400 * time.Millisecond)
+	shot(histShotTester, "virtual-history.png")
+	_ = histShotApp
+
+	_, _, cloudShotTester := cloudListApp(t, cloudTestItems(12))
+	shot(cloudShotTester, "virtual-cloud.png")
+
+	// 吸顶连续形变：顶部 p=0、半程 p≈0.5、完全吸顶 p=1、列表底部四张。
+	stickyApp, _, stickyTester := likedListApp(t, listActionSongs(40))
+	windowMode(stickyApp)
+	stickyTester.Frame()
+	stickyTester.Frame()
+	shot(stickyTester, "sticky-0.png")
+	span := stickyApp.liked.sticky.headBottom - stickyBarHeight
+	stickyApp.liked.pageScroll.ScrollTo(0, span*0.5)
+	stickyTester.Frame()
+	stickyTester.Advance(700 * time.Millisecond)
+	shot(stickyTester, "sticky-half.png")
+	stickyApp.liked.pageScroll.ScrollTo(0, span)
+	stickyTester.Frame()
+	stickyTester.Advance(700 * time.Millisecond)
+	shot(stickyTester, "sticky-full.png")
+	stickyApp.liked.pageScroll.ScrollTo(0, stickyApp.liked.pageScroll.MaxY())
+	stickyTester.Frame()
+	stickyTester.Advance(700 * time.Millisecond)
+	shot(stickyTester, "sticky-bottom.png")
+	_ = likedShotApp
+
+	// 歌手页（圆形头像）的吸顶形变落点。
+	singerShotApp, singerShotTester, singerShotSt := singerScrollFixture(t)
+	windowMode(singerShotApp)
+	singerShotTester.Frame()
+	singerShotSt.scroll.ScrollTo(0, singerShotSt.sticky.headBottom-stickyBarHeight)
+	singerShotTester.Frame()
+	singerShotTester.Advance(700 * time.Millisecond)
+	shot(singerShotTester, "sticky-singer-full.png")
+
 	// 设置页主题区：模式圆预览与浅/深变体色块。
 	themeShotApp, themeShotTester := testApp(t)
 	themeShotApp.settings.tabSig().Set(appearanceTab)

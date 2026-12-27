@@ -38,27 +38,32 @@ func virtualPlaylistCover(icon string, size float32) ui.Element {
 // 封套 + 右侧标题 / meta /「播放全部」主按钮（与 playlistView 同一骨架）。
 // play 为 nil 时不画「播放全部」；extra 用于挂页面自己的次要操作（清空
 // 历史、刷新、刮削全部等）。
-func (a *App) virtualPlaylistHeader(title, meta, icon string, play func(), extra func()) ui.Element {
+func (a *App) virtualPlaylistHeader(title, meta, icon string, play func(), extra func(), m *stickyMorph) ui.Element {
 	c := ui.Current()
 	t := ui.Untrack(func() *ui.Theme { return c.Theme() })
-	head := ui.Row().Style(style.Width(style.Fill), style.Gap(20), style.Align(style.Start)).Label(title + "封面")
+	head := ui.Row().Style(style.Width(style.Fill), style.Gap(20), style.Align(style.Start))
 	head.Children(func() {
-		virtualPlaylistCover(icon, 168)
+		// 封面与标题画在 stickyMorphLayer 的固定覆盖层里（从页头原位连续
+		// 形变进吸顶条），这里只保留同尺寸占位，避免重复元素硬切/重影。
+		stickyCoverSlot()
 		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(8)).Children(func() {
-			ui.Text(title).Style(style.FontSize(fz(26)), style.FontWeight(800), style.SingleLine(true), style.Ellipsis("…"))
-			if meta != "" {
-				ui.Text(meta).Style(style.FontSize(fz(13)), style.TextColor(t.TextMuted), style.SingleLine(true), style.Ellipsis("…"))
-			}
-			if play != nil || extra != nil {
-				ui.Row().Style(style.Gap(8), style.Margin(4, 0, 0, 0), style.Wrap(true)).Children(func() {
-					if play != nil {
-						primaryBtn("播放全部", play)
-					}
-					if extra != nil {
-						extra()
-					}
-				})
-			}
+			stickyTitleSlot()
+			metaCol := ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Style(a.stickyFade(m))
+			metaCol.Children(func() {
+				if meta != "" {
+					ui.Text(meta).Style(style.FontSize(fz(13)), style.TextColor(t.TextMuted), style.SingleLine(true), style.Ellipsis("…"))
+				}
+				if play != nil || extra != nil {
+					ui.Row().Style(style.Gap(8), style.Margin(4, 0, 0, 0), style.Wrap(true)).Children(func() {
+						if play != nil {
+							primaryBtn("播放全部", play)
+						}
+						if extra != nil {
+							extra()
+						}
+					})
+				}
+			})
 		})
 	})
 	return head

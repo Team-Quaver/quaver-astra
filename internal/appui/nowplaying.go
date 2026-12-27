@@ -1156,6 +1156,9 @@ func (a *App) paintTick() {
 	if a.interludeShiftTick(c) {
 		moving = true
 	}
+	if a.stickyTick(c) {
+		moving = true
+	}
 	if !a.enterUntil.IsZero() {
 		// 入场绑定读 paintSig；结束后再多推一帧，让进度落到 1。
 		if c.Now().Before(a.enterUntil) {

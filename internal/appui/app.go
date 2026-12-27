@@ -343,6 +343,9 @@ type App struct {
 	// 在跑的标记。
 	paintSig     *ui.Signal[int]
 	paintTicking bool
+	// stickyActive 是当前路由页的吸顶形变状态：滚动目标变化时启动
+	// paintTick，按帧推进弹簧；落定后停止排帧。
+	stickyActive *stickyMorph
 	// coverSig bumps when a displayed cover lands: coverImage/avatarImage
 	// follow it and repaint only the picture, so loading covers never remake
 	// the view that shows them. coverAsked coalesces a burst of downloads
@@ -1057,6 +1060,9 @@ func (a *App) viewBody() {
 	a.selectMu.Lock()
 	a.buildSeq++
 	a.selectMu.Unlock()
+	// 每次重建先清掉当前吸顶页：本帧若是吸顶页面会由 stickyMorphLayer 重新
+	// 登记；切到非吸顶页后不再让 paintTick 继续推进已卸载页面的弹簧。
+	a.stickyActive = nil
 	c := ui.Current()
 	t := c.Theme()
 	a.dark.Store(t.Dark)

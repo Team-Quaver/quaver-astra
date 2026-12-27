@@ -33,6 +33,9 @@ func (a *App) historyView() {
 	st.pageScroll = sc
 	root := a.pageEnter(ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)))
 	root.Children(func() {
+		a.stickyMorphLayer(&st.sticky, sc, "播放历史", func() ui.Element {
+			return virtualPlaylistCover("history", stickyCoverSize)
+		}, "播放历史封面")
 		var head ui.Element
 		sv := ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24)).TrackScroll(sc)
 		ui.Effect(func() {
@@ -57,8 +60,7 @@ func (a *App) historyView() {
 					})
 				}
 			}
-			head = a.virtualPlaylistHeader("播放历史", meta, "history", play, extra)
-			a.stickyHeaderBar(sc, &st.stickyAt, func() ui.Element { return virtualPlaylistCover("history", 36) }, "播放历史")
+			head = a.virtualPlaylistHeader("播放历史", meta, "history", play, extra, &st.sticky)
 			ui.Box().Style(style.Width(style.Fill), style.Height(16))
 			if len(records) == 0 {
 				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(10), style.Padding(48)).Children(func() {
@@ -69,7 +71,7 @@ func (a *App) historyView() {
 			}
 			a.songList(st, nil, func(i int) { a.playFrom(st.songs, i, st.source) })
 		})
-		a.measureStickyHead(head, sv, sc, &st.stickyAt)
+		a.measureStickyHead(head, sv, sc, &st.sticky)
 	})
 }
 

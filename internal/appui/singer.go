@@ -76,10 +76,10 @@ type singerState struct {
 	tab      *ui.Signal[int] // 0 热歌 1 新歌 2 专辑
 	expand   bool
 	scroll   *ui.ScrollState // 跨重建保留滚动位置（标签切换、展开收起、后台回填）
-	// stickyAt 是头像/标签底边在滚动内容里的 y 偏移（吸顶条据此展开）。
-	stickyAt float32
-	hotList  songListState
-	newList  songListState
+	// sticky 是头像/标签→吸顶条的连续形变状态（见 stickybar.go）。
+	sticky  stickyMorph
+	hotList songListState
+	newList songListState
 }
 
 // singerStateAt 取（或建）歌手页状态；每 mid 一份，往返保留数据。
@@ -113,10 +113,29 @@ func (a *App) singerView(mid, name string) {
 	root := a.pageEnter(ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)))
 	root.Children(func() {
 		var topEl ui.Element
+		if st.err == "" && st.loaded {
+			headURL := func() string {
+				pic := st.info.Avatar
+				if pic == "" {
+					pic = st.profile.Pic
+				}
+				return singerPicURL(mid, pic)
+			}
+			a.stickyMorphLayer(&st.sticky, sc, st.displayName(), func() ui.Element {
+				box := ui.Box().Style(style.Width(stickyCoverSize), style.Height(stickyCoverSize), style.NoShrink(true), style.Radius(stickyCoverSize/2), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center))
+				box.Children(func() {
+					ui.Icon(Icons["user"]).Style(style.FontSize(fz(56)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
+					if url := headURL(); url != "" {
+						a.coverImage(url)
+					}
+				})
+				return box
+			}, "歌手头像")
+		}
 		sv := ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24)).TrackScroll(sc)
 		sv.Children(func() {
 			if st.err != "" {
-				st.stickyAt = 0
+				st.sticky = stickyMorph{}
 				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8), style.Padding(48)).Children(func() {
 					ui.Text(st.err).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
 					plainBtn("重试", func() {
@@ -127,7 +146,7 @@ func (a *App) singerView(mid, name string) {
 				return
 			}
 			if !st.loaded {
-				st.stickyAt = 0
+				st.sticky = stickyMorph{}
 				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(48)).Children(func() { ui.Spinner() })
 				return
 			}
@@ -136,20 +155,14 @@ func (a *App) singerView(mid, name string) {
 			st.hotList.source = pageSource("歌手", st.displayName())
 			st.newList.source = st.hotList.source
 
-			// 头像 + 标签一起滚出后，只剩歌曲列表时吸顶展示小头像 + 名称。
+			// 头像 + 标签一起滚出后，只剩歌曲列表时吸顶展示小头像 + 名称；
+			// 头像/标题画在固定覆盖层里连续形变，这里留占位、标签随进度淡出。
 			topEl = ui.Column().Style(style.Width(style.Fill), style.Gap(16))
 			topEl.Children(func() {
-				a.singerHead(st, mid)
-				ui.Tabs(st.tabSig(), "热歌", "新歌", "专辑")
+				a.singerHead(st, mid, &st.sticky)
+				tabs := ui.Tabs(st.tabSig(), "热歌", "新歌", "专辑")
+				tabs.Style(a.stickyFade(&st.sticky))
 			})
-			pic := st.info.Avatar
-			if pic == "" {
-				pic = st.profile.Pic
-			}
-			headURL := singerPicURL(mid, pic)
-			a.stickyHeaderBar(sc, &st.stickyAt, func() ui.Element {
-				return a.stickySmallCover("user", headURL, true)
-			}, st.displayName())
 			ui.Box().Style(style.Width(style.Fill), style.Height(16))
 
 			// 内容区必须用局部 ui.Dynamic 订阅当前标签：本页经 Router.View 的
@@ -179,64 +192,54 @@ func (a *App) singerView(mid, name string) {
 				})
 			})
 		})
-		a.measureStickyHead(topEl, sv, sc, &st.stickyAt)
+		a.measureStickyHead(topEl, sv, sc, &st.sticky)
 	})
 }
 
 // singerHead 信息头：圆形立绘 + 名称/元信息/简介 + 行动区（与歌单页同一套骨架，
-// 主项目 mountHead 的歌手版：artRound）。
-func (a *App) singerHead(st *singerState, mid string) {
-	// Avatar 与 profile.Pic 是两个来源，这里取「先到先得」：info 的 avatar
-	// 在就用它，否则用 desc 的 pic（singerPicURL 负责 http→https 与 T001R 兜底）。
-	pic := st.info.Avatar
-	if pic == "" {
-		pic = st.profile.Pic
-	}
-	headURL := singerPicURL(mid, pic)
-
+// 主项目 mountHead 的歌手版：artRound）。头像与标题画在 stickyMorphLayer
+// 里，这里留同尺寸占位；meta/简介/按钮随展开进度淡出。
+func (a *App) singerHead(st *singerState, mid string, m *stickyMorph) {
 	ui.Row().Style(style.Width(style.Fill), style.Gap(20), style.Align(style.Start)).Children(func() {
-		ui.Box().Style(style.Width(168), style.Height(168)).Style(style.NoShrink(true), style.Radius(84), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center)).Label("歌手头像").Children(func() {
-			ui.Icon(Icons["user"]).Style(style.FontSize(fz(56)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
-			if headURL != "" {
-				a.coverImage(headURL)
-			}
-		})
-		ui.Column().Style(style.Grow(1), style.Gap(8)).Children(func() {
-			ui.Text(st.displayName()).Style(style.FontSize(fz(26)), style.FontWeight(800), style.MaxLines(2), style.Ellipsis("…"))
+		stickyCoverSlot()
+		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(8)).Children(func() {
+			stickyTitleSlot()
+			metaCol := ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Style(a.stickyFade(m))
+			metaCol.Children(func() {
+				meta := joinParts(
+					st.metaForeign(),
+					st.profile.Area,
+					st.profile.Birthday,
+					metaCount("歌曲", st.songTotal()),
+					metaCount("专辑", st.albumN),
+				)
+				ui.Text(meta).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
 
-			meta := joinParts(
-				st.metaForeign(),
-				st.profile.Area,
-				st.profile.Birthday,
-				metaCount("歌曲", st.songTotal()),
-				metaCount("专辑", st.albumN),
-			)
-			ui.Text(meta).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
+				if st.profile.Desc != "" {
+					lines := 2
+					toggle := "展开"
+					if st.expand {
+						lines = 0
+						toggle = "收起"
+					}
+					body := ui.Text(st.profile.Desc).Style(style.FontSize(fz(12.5)), style.TextColor(style.Palette.TextMuted))
+					if lines > 0 {
+						body = body.Style(style.MaxLines(lines), style.Ellipsis("…"))
+					}
+					linkButton(toggle, func() {
+						st.expand = !st.expand
+						a.invalidate()
+					})
+				}
 
-			if st.profile.Desc != "" {
-				lines := 2
-				toggle := "展开"
-				if st.expand {
-					lines = 0
-					toggle = "收起"
-				}
-				body := ui.Text(st.profile.Desc).Style(style.FontSize(fz(12.5)), style.TextColor(style.Palette.TextMuted))
-				if lines > 0 {
-					body = body.Style(style.MaxLines(lines), style.Ellipsis("…"))
-				}
-				linkButton(toggle, func() {
-					st.expand = !st.expand
-					a.invalidate()
+				ui.Row().Style(style.Gap(8), style.Margin(4, 0, 0, 0)).Children(func() {
+					if len(st.hot) > 0 {
+						primaryBtn("播放热歌", func() { a.playFrom(st.hot, 0, st.hotList.source) })
+					}
+					if len(st.news) > 0 {
+						plainBtn("播放新歌", func() { a.playFrom(st.news, 0, st.newList.source) })
+					}
 				})
-			}
-
-			ui.Row().Style(style.Gap(8), style.Margin(4, 0, 0, 0)).Children(func() {
-				if len(st.hot) > 0 {
-					primaryBtn("播放热歌", func() { a.playFrom(st.hot, 0, st.hotList.source) })
-				}
-				if len(st.news) > 0 {
-					plainBtn("播放新歌", func() { a.playFrom(st.news, 0, st.newList.source) })
-				}
 			})
 		})
 	})

@@ -161,8 +161,8 @@ type songListState struct {
 	// 上一帧的窗口盒（定位偏移与 Visible 口径）。
 	pageTop  float32
 	pageRect ui.Rect
-	// stickyAt 是大头部底边在滚动内容里的 y 偏移（吸顶条据此展开）。
-	stickyAt float32
+	// sticky 是整页滚动时页头→吸顶条的连续形变状态（见 stickybar.go）。
+	sticky stickyMorph
 }
 
 // songList 渲染歌曲列表（虚拟化 + 滚到尾部自动翻页）。

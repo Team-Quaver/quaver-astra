@@ -991,6 +991,11 @@ func (a *App) likedView() {
 				func(idx int) { a.scrollSongListToRow(st, idx) },
 				func() { a.scrollSongListToTop(st) })
 		}
+		// 形变层先于滚动容器入树：Tester/无障碍按树序找文本时，形变标题
+		// 排在歌曲行前面；绘制上它用 ZIndex(5) 盖在滚动内容上方。
+		a.stickyMorphLayer(&st.sticky, sc, "我喜欢", func() ui.Element {
+			return virtualPlaylistCover("heart", stickyCoverSize)
+		}, "我喜欢封面")
 		var head ui.Element
 		sv := ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24)).TrackScroll(sc)
 		ui.Effect(func() {
@@ -1012,8 +1017,7 @@ func (a *App) likedView() {
 			if a.PL.LoggedIn() && len(liked) > 0 {
 				play = func() { a.playFrom(st.songs, 0, st.source) }
 			}
-			head = a.virtualPlaylistHeader("我喜欢", meta, "heart", play, nil)
-			a.stickyHeaderBar(sc, &st.stickyAt, func() ui.Element { return virtualPlaylistCover("heart", 36) }, "我喜欢")
+			head = a.virtualPlaylistHeader("我喜欢", meta, "heart", play, nil, &st.sticky)
 			ui.Box().Style(style.Width(style.Fill), style.Height(16))
 			if !a.PL.LoggedIn() {
 				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(10), style.Padding(48)).Children(func() {
@@ -1031,7 +1035,7 @@ func (a *App) likedView() {
 			a.enableSongReorder(st, func(rows []int, to int) { a.reorderLiked(st, rows, to) })
 			a.songList(st, nil, func(i int) { a.playFrom(st.songs, i, st.source) })
 		})
-		a.measureStickyHead(head, sv, sc, &st.stickyAt)
+		a.measureStickyHead(head, sv, sc, &st.sticky)
 	})
 }
 
@@ -1043,6 +1047,9 @@ func (a *App) dailyView() {
 	st.pageScroll = sc
 	root := a.pageEnter(ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)))
 	root.Children(func() {
+		a.stickyMorphLayer(&st.sticky, sc, "每日 30 首", func() ui.Element {
+			return virtualPlaylistCover("daily", stickyCoverSize)
+		}, "每日 30 首封面")
 		var head ui.Element
 		sv := ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24)).TrackScroll(sc)
 		ui.Effect(func() {
@@ -1060,8 +1067,7 @@ func (a *App) dailyView() {
 				meta = strconv.Itoa(len(st.songs)) + " 首"
 				play = func() { a.playFrom(st.songs, 0, st.source) }
 			}
-			head = a.virtualPlaylistHeader("每日 30 首", meta, "daily", play, nil)
-			a.stickyHeaderBar(sc, &st.stickyAt, func() ui.Element { return virtualPlaylistCover("daily", 36) }, "每日 30 首")
+			head = a.virtualPlaylistHeader("每日 30 首", meta, "daily", play, nil, &st.sticky)
 			ui.Box().Style(style.Width(style.Fill), style.Height(16))
 			if st.err != "" {
 				ui.Text(st.err).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted), style.Padding(24))
@@ -1073,7 +1079,7 @@ func (a *App) dailyView() {
 			}
 			a.songList(st, nil, func(i int) { a.playFrom(st.songs, i, st.source) })
 		})
-		a.measureStickyHead(head, sv, sc, &st.stickyAt)
+		a.measureStickyHead(head, sv, sc, &st.sticky)
 	})
 }
 
@@ -1239,8 +1245,8 @@ type playlistState struct {
 	// listActionsAtTop 是右下角浮钮的「是否在顶部」布尔信号：只在布尔翻转时
 	// 写它，偏移逐帧变化不重挂按钮节点（见 listactions.go: trackListAtTop）。
 	listActionsAtTop *ui.Signal[bool]
-	// stickyAt 是头部底边在滚动内容里的 y 偏移（吸顶条据此展开）。
-	stickyAt float32
+	// sticky 是页头→吸顶条的连续形变状态（见 stickybar.go）。
+	sticky stickyMorph
 }
 
 func (a *App) playlistView(id int64) {
@@ -1278,9 +1284,9 @@ func (a *App) playlistView(id int64) {
 						if to < 0 {
 							to = 0
 						}
-						// 不在这里按当前 MaxY 夹紧：吸顶条展开会让内容变高、MaxY
-						// 随之增加，提前夹紧会停在旧上限，最后一首被底栏切掉。
-						// ScrollState.ScrollTo 会按布局后的真实上限夹好。
+						// 不在这里按当前 MaxY 夹紧：布局后内容高度可能还在变化，
+						// 提前夹紧会停在旧上限；ScrollState.ScrollTo 会按布局后的
+						// 真实上限夹好。
 						st.scrollAnim = listScrollAnim{active: true, from: float64(sc.Y()), to: float64(to), start: ui.Current().Now()}
 						a.animationFrame()
 						return
@@ -1291,6 +1297,18 @@ func (a *App) playlistView(id int64) {
 					st.scrollAnim = listScrollAnim{active: true, from: float64(sc.Y()), to: 0, start: ui.Current().Now()}
 					a.animationFrame()
 				})
+		}
+		if st.err == "" && st.info.Title != "" {
+			a.stickyMorphLayer(&st.sticky, sc, st.info.Title, func() ui.Element {
+				box := ui.Box().Style(style.Width(stickyCoverSize), style.Height(stickyCoverSize), style.NoShrink(true), style.Radius(14), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center))
+				box.Children(func() {
+					ui.Icon(Icons["note"]).Style(style.FontSize(fz(48)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
+					if st.info.Picurl != "" {
+						a.coverImage(st.info.Picurl)
+					}
+				})
+				return box
+			}, "歌单封面")
 		}
 		sv := ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24)).TrackScroll(sc)
 		ui.Effect(func() {
@@ -1310,66 +1328,60 @@ func (a *App) playlistView(id int64) {
 				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(48)).Children(func() { ui.Spinner() })
 				return
 			}
-			// 头部
+			// 头部：封面/标题由 stickyMorphLayer 从页头原位连续形变进吸顶条，
+			// 这里留同尺寸占位；meta/简介/按钮随展开进度淡出。
 			headEl = ui.Row().Style(style.Width(style.Fill), style.Gap(20), style.Align(style.Start)).Children(func() {
-				ui.Box().Style(style.Width(168), style.Height(168)).Style(style.NoShrink(true), style.Radius(14), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center)).Label("歌单封面").Children(func() {
-					ui.Icon(Icons["note"]).Style(style.FontSize(fz(48)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
-					if st.info.Picurl != "" {
-						a.coverImage(st.info.Picurl)
-					}
-				})
-				ui.Column().Style(style.Grow(1), style.Gap(8)).Children(func() {
-					ui.Text(st.info.Title).Style(style.FontSize(fz(26)), style.FontWeight(800), style.MaxLines(2), style.Ellipsis("…"))
-					created := a.isCreatedPlaylist(id)
-					meta := ""
-					if !created {
-						meta = st.creator.Nick
-						if meta == "" {
-							meta = st.info.Nickname
-						}
-					}
-					if n := st.info.Songnum; n > 0 {
-						if meta != "" {
-							meta += " · "
-						}
-						meta += strconv.FormatInt(n, 10) + " 首"
-					}
-					ui.Text(meta).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
-					if st.info.Desc != "" {
-						lines := 2
-						toggle := "展开"
-						if st.expanded {
-							lines = 0
-							toggle = "收起"
-						}
-						body := ui.Text(st.info.Desc).Style(style.FontSize(fz(12.5)), style.TextColor(style.Palette.TextMuted))
-						if lines > 0 {
-							body = body.Style(style.MaxLines(lines), style.Ellipsis("…"))
-						}
-						linkButton(toggle, func() {
-							st.expanded = !st.expanded
-							a.invalidate()
-						})
-					}
-					ui.Row().Style(style.Gap(8), style.Margin(4, 0, 0, 0)).Children(func() {
-						primaryBtn("播放全部", func() { a.playFrom(st.songs, 0, st.list.source) })
-						// 自建歌单不显示收藏按钮：收藏是收藏别人的歌单。
-						if !a.isCreatedPlaylist(id) {
-							favLabel := "收藏歌单"
-							if st.faved {
-								favLabel = "已收藏"
+				stickyCoverSlot()
+				ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(8)).Children(func() {
+					stickyTitleSlot()
+					metaCol := ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Style(a.stickyFade(&st.sticky))
+					metaCol.Children(func() {
+						created := a.isCreatedPlaylist(id)
+						meta := ""
+						if !created {
+							meta = st.creator.Nick
+							if meta == "" {
+								meta = st.info.Nickname
 							}
-							plainBtn(favLabel, func() { a.togglePlaylistFav(st, id) })
 						}
+						if n := st.info.Songnum; n > 0 {
+							if meta != "" {
+								meta += " · "
+							}
+							meta += strconv.FormatInt(n, 10) + " 首"
+						}
+						ui.Text(meta).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
+						if st.info.Desc != "" {
+							lines := 2
+							toggle := "展开"
+							if st.expanded {
+								lines = 0
+								toggle = "收起"
+							}
+							body := ui.Text(st.info.Desc).Style(style.FontSize(fz(12.5)), style.TextColor(style.Palette.TextMuted))
+							if lines > 0 {
+								body = body.Style(style.MaxLines(lines), style.Ellipsis("…"))
+							}
+							linkButton(toggle, func() {
+								st.expanded = !st.expanded
+								a.invalidate()
+							})
+						}
+						ui.Row().Style(style.Gap(8), style.Margin(4, 0, 0, 0)).Children(func() {
+							primaryBtn("播放全部", func() { a.playFrom(st.songs, 0, st.list.source) })
+							// 自建歌单不显示收藏按钮：收藏是收藏别人的歌单。
+							if !a.isCreatedPlaylist(id) {
+								favLabel := "收藏歌单"
+								if st.faved {
+									favLabel = "已收藏"
+								}
+								plainBtn(favLabel, func() { a.togglePlaylistFav(st, id) })
+							}
+						})
 					})
 				})
 			})
 
-			// 头部滚出后吸顶展示「小封面 + 名称」；条高由滚动位置响应式
-			// 展开，列表首行始终在条下方。
-			a.stickyHeaderBar(sc, &st.stickyAt, func() ui.Element {
-				return a.stickySmallCover("note", st.info.Picurl, false)
-			}, st.info.Title)
 			ui.Box().Style(style.Width(style.Fill), style.Height(16))
 
 			// 歌曲行：整页滚动（原版行为），触底翻页
@@ -1468,7 +1480,9 @@ func (a *App) playlistView(id int64) {
 				go a.loadPlaylistPage(st, id, st.page)
 			}
 		})
-		a.measureStickyHead(headEl, sv, sc, &st.stickyAt)
+		if headEl.Valid() && st.err == "" && st.info.Title != "" {
+			a.measureStickyHead(headEl, sv, sc, &st.sticky)
+		}
 	})
 }
 

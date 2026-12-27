@@ -128,7 +128,12 @@ func (a *App) cloudView() {
 		// 仍保留原来的标题行与提示，不把授权面板藏进歌单头里。
 		formal := a.PL.LoggedIn() && st.err == "" && !(st.loading && !st.loaded) && len(st.items) > 0 && st.status.Configured
 		if !formal {
-			st.list.stickyAt = 0
+			st.list.sticky = stickyMorph{}
+		}
+		if formal {
+			a.stickyMorphLayer(&st.list.sticky, sc, "音乐网盘", func() ui.Element {
+				return virtualPlaylistCover("cloud", stickyCoverSize)
+			}, "音乐网盘封面")
 		}
 		var head ui.Element
 		sv := ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24)).TrackScroll(sc)
@@ -163,10 +168,7 @@ func (a *App) cloudView() {
 						plainBtn("刮削全部", func() { a.startCloudScrape(st, nil, true) })
 					}
 				}
-				head = a.virtualPlaylistHeader("音乐网盘", meta, "cloud", play, extra)
-				a.stickyHeaderBar(sc, &st.list.stickyAt, func() ui.Element {
-					return virtualPlaylistCover("cloud", 36)
-				}, "音乐网盘")
+				head = a.virtualPlaylistHeader("音乐网盘", meta, "cloud", play, extra, &st.list.sticky)
 				ui.Box().Style(style.Width(style.Fill), style.Height(16))
 			} else {
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
@@ -220,7 +222,9 @@ func (a *App) cloudView() {
 				a.cloudEditDialog(st)
 			})
 		})
-		a.measureStickyHead(head, sv, sc, &st.list.stickyAt)
+		if head.Valid() {
+			a.measureStickyHead(head, sv, sc, &st.list.sticky)
+		}
 	})
 }
 

@@ -72,7 +72,7 @@ func (a *App) scrollSongListToRow(st *songListState, row int) {
 			return
 		}
 		target := float64(st.pageTop) + float64(row)*rowH - (h-rowH)/2
-		// 目标不按当前 MaxY 夹紧：吸顶条展开会改变内容高度；ScrollState
+		// 目标不按当前 MaxY 夹紧：布局后内容高度可能还在变化；ScrollState
 		// 会按最终布局的真实上限夹好。
 		a.scrollPageListTo(st, max(0, target))
 		return
