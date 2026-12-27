@@ -1,6 +1,7 @@
 package appui
 
 import (
+	"strconv"
 	"time"
 
 	"github.com/Team-Quaver/quaver-astra/internal/player"
@@ -29,20 +30,20 @@ func (a *App) historyView() {
 	}
 
 	a.pageEnter(ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24), style.Gap(14))).Children(func() {
-		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
-			ui.Text("播放历史").Style(style.FontSize(fz(24)), style.FontWeight(800))
-			if n := len(records); n > 0 {
-				ui.Textf("%d 首", n).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
-			}
-			ui.Spacer()
-			if len(records) > 0 {
+		meta := ""
+		var play, extra func()
+		if n := len(records); n > 0 {
+			meta = strconv.Itoa(n) + " 首"
+			play = func() { a.playFrom(st.songs, 0, st.source) }
+			extra = func() {
 				plainBtn("清空历史", func() {
 					c := ui.Current()
 					a.PL.ClearPlayHistory()
 					c.Toast("已清空播放历史")
 				})
 			}
-		})
+		}
+		a.virtualPlaylistHeader("播放历史", meta, "history", play, extra)
 		if len(records) == 0 {
 			ui.Column().Style(style.Width(style.Fill), style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(10), style.Padding(48)).Children(func() {
 				ui.Icon(Icons["history"]).Style(style.FontSize(fz(42)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))

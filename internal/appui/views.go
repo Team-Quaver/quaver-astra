@@ -990,12 +990,17 @@ func (a *App) likedView() {
 				func() { a.scrollSongListToTop(st) })
 		}
 		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24), style.Gap(14)).Children(func() {
-			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
-				ui.Text("我喜欢").Style(style.FontSize(fz(24)), style.FontWeight(800))
-				if n := a.PL.LikedTotal(); n > 0 {
-					ui.Textf("%d 首", n).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
-				}
-			})
+			meta := ""
+			if n := a.PL.LikedTotal(); n > 0 {
+				meta = strconv.FormatInt(n, 10) + " 首"
+			} else if len(liked) > 0 {
+				meta = strconv.Itoa(len(liked)) + " 首"
+			}
+			var play func()
+			if a.PL.LoggedIn() && len(liked) > 0 {
+				play = func() { a.playFrom(st.songs, 0, st.source) }
+			}
+			a.virtualPlaylistHeader("我喜欢", meta, "heart", play, nil)
 			if !a.PL.LoggedIn() {
 				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(10), style.Padding(48)).Children(func() {
 					ui.Text("登录后同步你收藏的音乐").Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
@@ -1020,13 +1025,13 @@ func (a *App) dailyView() {
 	st.source = "每日 30 首"
 	a.ensureDaily()
 	a.pageEnter(ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24), style.Gap(14))).Children(func() {
-		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
-			ui.Text("每日 30 首").Style(style.FontSize(fz(24)), style.FontWeight(800))
-			ui.Spacer()
-			if len(st.songs) > 0 {
-				primaryBtn("播放全部", func() { a.playFrom(st.songs, 0, st.source) })
-			}
-		})
+		meta := ""
+		var play func()
+		if len(st.songs) > 0 {
+			meta = strconv.Itoa(len(st.songs)) + " 首"
+			play = func() { a.playFrom(st.songs, 0, st.source) }
+		}
+		a.virtualPlaylistHeader("每日 30 首", meta, "daily", play, nil)
 		if st.err != "" {
 			ui.Text(st.err).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted), style.Padding(24))
 			return

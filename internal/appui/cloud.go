@@ -8,6 +8,7 @@ package appui
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -118,19 +119,46 @@ func (a *App) cloudView() {
 		}
 
 		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24), style.Gap(14)).Children(func() {
-			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
-				ui.Text("音乐网盘").Style(style.FontSize(fz(24)), style.FontWeight(800))
+			// 已授权且有内容时走正式歌单版式；未登录 / 未授权 / 空态 / 错误态
+			// 仍保留原来的标题行与提示，不把授权面板藏进歌单头里。
+			formal := a.PL.LoggedIn() && st.err == "" && !(st.loading && !st.loaded) && len(st.items) > 0 && st.status.Configured
+			if formal {
+				meta := ""
 				if n := st.stats.Total; n > 0 {
-					ui.Textf("%d 个文件", n).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
+					meta = strconv.Itoa(n) + " 个文件"
+				} else {
+					meta = strconv.Itoa(len(st.items)) + " 个文件"
 				}
-				ui.Spacer()
-				linkButton("刷新", func() {
-					a.refreshCloud(st)
+				var play func()
+				for _, it := range st.items {
+					if it.Playable {
+						first := it
+						play = func() { a.playCloudSong(st, first) }
+						break
+					}
+				}
+				extra := func() {
+					plainBtn("刷新", func() { a.refreshCloud(st) })
+					if st.stats.Total > 0 || len(st.items) > 0 {
+						plainBtn("刮削全部", func() { a.startCloudScrape(st, nil, true) })
+					}
+				}
+				a.virtualPlaylistHeader("音乐网盘", meta, "cloud", play, extra)
+			} else {
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
+					ui.Text("音乐网盘").Style(style.FontSize(fz(24)), style.FontWeight(800))
+					if n := st.stats.Total; n > 0 {
+						ui.Textf("%d 个文件", n).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
+					}
+					ui.Spacer()
+					linkButton("刷新", func() {
+						a.refreshCloud(st)
+					})
+					if st.stats.Total > 0 {
+						linkButton("刮削全部", func() { a.startCloudScrape(st, nil, true) })
+					}
 				})
-				if st.stats.Total > 0 {
-					linkButton("刮削全部", func() { a.startCloudScrape(st, nil, true) })
-				}
-			})
+			}
 
 			if !a.PL.LoggedIn() {
 				a.cloudNotice("登录 QQ 音乐后才能读取网盘列表。", "去登录", func() {
