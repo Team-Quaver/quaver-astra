@@ -89,6 +89,20 @@ type homeState struct {
 	topLoaded bool
 	topBusy   bool
 	topErr    string
+
+	// topFeat 是「巅峰榜」分类下四个主榜（飙升/热歌/新歌/流行指数）的
+	// Top5 特写数据，按标题索引；单个榜失败或未命中只影响自己那张卡。
+	topFeat map[string]*homeToplistFeature
+}
+
+// homeToplistFeature 是首页主榜 Top5 卡片的数据态。
+type homeToplistFeature struct {
+	title   string
+	id      int64
+	songs   []player.Song
+	loaded  bool
+	loading bool
+	err     bool
 }
 
 func (a *App) homeView() {
@@ -538,7 +552,180 @@ func (a *App) homeToplists(st *homeState) ui.Element {
 				}
 			})
 		})
-		a.toplistGrid(st.topGroups[st.topGroup].Toplists)
+		g := st.topGroups[st.topGroup]
+		if isFeaturedToplistGroup(g) {
+			a.homeToplistFeatured(st, g)
+		} else {
+			a.toplistGrid(g.Toplists)
+		}
+	})
+}
+
+// isFeaturedToplistGroup 认出「巅峰榜」分类：只有它把四个主榜换成 Top5
+// 卡片，特色榜/地区榜/全球榜/网络榜仍保持榜单卡片网格。
+func isFeaturedToplistGroup(g backend.ToplistGroup) bool {
+	return strings.TrimSpace(g.Name) == "巅峰榜"
+}
+
+// featuredToplistSummary 在当前分类里按 trim 后的精确标题找主榜摘要；
+// 不用关键词模糊匹配，避免「国风热歌榜」误命中「热歌榜」。
+func featuredToplistSummary(g backend.ToplistGroup, title string) (backend.ToplistSummary, bool) {
+	for _, pl := range g.Toplists {
+		if strings.TrimSpace(pl.Title) == title {
+			return pl, true
+		}
+	}
+	return backend.ToplistSummary{}, false
+}
+
+// startHomeToplistFeatures 在分类数据到位后，为四个主榜各拉一次
+// ToplistDetail(id, 1, 5)；每个榜独立 goroutine + withAPILimit，失败或
+// 空结果只把该卡片降级成「封面 + 榜单名 + 查看榜单」，不影响其他卡。
+func (a *App) startHomeToplistFeatures(st *homeState) {
+	if st.topFeat == nil {
+		st.topFeat = map[string]*homeToplistFeature{}
+	}
+	var group *backend.ToplistGroup
+	for i := range st.topGroups {
+		if isFeaturedToplistGroup(st.topGroups[i]) {
+			group = &st.topGroups[i]
+			break
+		}
+	}
+	if group == nil || a.API == nil {
+		return
+	}
+	for _, title := range featuredToplistTitles {
+		card := st.topFeat[title]
+		if card == nil {
+			card = &homeToplistFeature{title: title}
+			st.topFeat[title] = card
+		}
+		sum, ok := featuredToplistSummary(*group, title)
+		if !ok {
+			// 未命中：降级为封面 + 榜单名（没有 id 就没法跳详情）。
+			card.id, card.songs = 0, nil
+			card.loaded, card.loading, card.err = true, false, false
+			continue
+		}
+		if card.id == sum.ID && (card.loaded || card.loading) {
+			continue
+		}
+		card.id = sum.ID
+		card.songs = nil
+		card.loaded, card.loading, card.err = false, true, false
+		id, c := sum.ID, card
+		go func() {
+			var d backend.ToplistDetail
+			var err error
+			a.withAPILimit(func() { d, err = a.API.ToplistDetail(id, 1, 5) })
+			a.update(func() {
+				c.loading = false
+				c.loaded = true
+				if err != nil {
+					c.err = true
+					c.songs = nil
+					return
+				}
+				c.err = false
+				c.songs = toPlayerSongs(d.Songs)
+				if len(c.songs) > 5 {
+					c.songs = c.songs[:5]
+				}
+			})
+		}()
+	}
+}
+
+// homeToplistFeatured 铺四张主榜 Top5 卡片：宽屏两列，窄屏（含队列停靠
+// 栏打开）自动折成单列。
+func (a *App) homeToplistFeatured(st *homeState, g backend.ToplistGroup) {
+	ui.Box().Style(
+		style.Width(style.Fill),
+		style.Columns(style.RepeatAutoFill(style.Fr(1).Min(420))),
+		style.GapX(18),
+		style.GapY(18),
+	).Children(func() {
+		for _, title := range featuredToplistTitles {
+			a.featuredToplistCard(st, g, title)
+		}
+	})
+}
+
+func (a *App) featuredToplistCard(st *homeState, g backend.ToplistGroup, title string) {
+	t := ui.Untrack(func() *ui.Theme { return ui.Current().Theme() })
+	sum, hasSum := featuredToplistSummary(g, title)
+	var card *homeToplistFeature
+	if st.topFeat != nil {
+		card = st.topFeat[title]
+	}
+	if card == nil {
+		card = &homeToplistFeature{title: title, id: sum.ID}
+	}
+	if hasSum && card.id == 0 {
+		card.id = sum.ID
+	}
+	art := toplistArtFor(title)
+
+	el := ui.Row().Style(style.Width(style.Fill), style.Gap(14), style.Padding(14), style.Radius(14),
+		style.Background(t.Surface), style.BorderWidth(1), style.BorderColor(t.Border), style.Align(style.Start)).Label(title + " Top 5")
+	el.Children(func() {
+		// 左侧方形渐变封面 + 白色图标（与榜单卡片同一套虚位封面）。
+		cover := ui.Box().Style(style.Width(132), style.Height(132), style.NoShrink(true), style.Radius(12), style.Overflow(style.Clip),
+			ui.GradientFill(toplistArtGradient(art.color)), style.Align(style.Center), style.Justify(style.Center))
+		cover.Children(func() {
+			ui.Icon(art.icon).Style(style.FontSize(fz(46)), style.TextColor(style.Hex("#ffffff")), style.AlignSelf(style.Center))
+		})
+
+		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
+			// 顶部：榜单名 + 右对齐「查看榜单 >」。
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6), style.Height(28)).Children(func() {
+				ui.Text(title).Style(style.FontSize(fz(15)), style.FontWeight(800), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1))
+				if card.id > 0 {
+					id := card.id
+					link := linkButton("查看榜单 >", func() {
+						a.Router.Push("/toplist/" + strconv.FormatInt(id, 10))
+					})
+					link.Label("查看榜单：" + title)
+					link.Style(style.NoShrink(true))
+				}
+			})
+
+			// 单榜失败/加载中/空结果都只剩「封面 + 榜单名 + 查看榜单」，
+			// 不在这里转圈，避免整块区域被一个慢榜卡死。
+			for i, s := range card.songs {
+				if i >= 5 {
+					break
+				}
+				idx := i
+				song := s
+				loved := a.PL.IsLoved(song.Mid)
+				row := ui.Row().Style(style.Width(style.Fill), style.Height(26), style.Gap(8), style.Align(style.Center), style.Radius(6), hoverFade).Label(title + "第" + strconv.Itoa(i+1) + "首")
+				row.Style(style.Hover(style.Background(t.SurfaceHover)))
+				row.Children(func() {
+					ui.Textf("%d", i+1).Style(style.Font("monospace"), style.FontSize(fz(11)), style.FontWeight(700), style.TextColor(t.TextMuted), style.Width(14))
+					label := song.DisplayName()
+					if song.Artists != "" {
+						label += " · " + song.Artists
+					}
+					ui.Text(label).Style(style.FontSize(fz(12.5)), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1))
+					hb := ui.ButtonBase().Style(style.Width(22), style.Height(22)).Style(style.Radius(11), style.Align(style.Center), style.Justify(style.Center)).Style(hoverFade, style.Hover(style.Background(t.SurfaceHover))).Group()
+					hb.Children(func() {
+						icon, col := heartStyle(loved, false, t)
+						ui.Icon(Icons[icon]).Style(style.FontSize(fz(13)), style.TextColor(col), style.AlignSelf(style.Center), style.GroupHover(style.TextColor(t.Danger))).Label(loveLabel(loved))
+					})
+					hb.OnClick(func() {
+						a.PL.ToggleLove(song)
+					})
+					ui.Text(fmtTime(song.Interval)).Style(style.FontSize(fz(11)), style.TextColor(t.TextMuted), style.Width(36), style.TextAlign(style.End))
+				})
+				row.OnClick(func() {
+					if len(card.songs) > 0 {
+						a.playFrom(card.songs, idx, pageSource("排行榜", title))
+					}
+				})
+			}
+		})
 	})
 }
 
@@ -617,6 +804,7 @@ func (a *App) ensureHome() {
 			}
 			st.topErr = ""
 			st.topGroups = tops.Groups
+			a.startHomeToplistFeatures(st)
 		})
 	}()
 	go func() {
