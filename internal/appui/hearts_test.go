@@ -116,18 +116,47 @@ func TestPlayerBarHeartReflectsLoved(t *testing.T) {
 	app.PL.PlayList([]player.Song{{Mid: "m1", Title: "稻香", Artists: "周杰伦", Interval: 239}}, 0)
 	app.invalidate()
 	tester.Frame()
-	if _, ok := tester.Find("取消收藏"); !ok {
+	loved, ok := tester.Find("取消收藏")
+	if !ok {
 		t.Fatalf("播放条上正在播放的收藏曲应是实心红心；当前帧文本：%v", tester.Texts())
+	}
+	// 用户要求走带控制实心态为中性色：实心图标仍要落墨，但不能是 Danger 红。
+	img := tester.Image()
+	if img == nil {
+		t.Fatal("无法取得渲染结果")
+	}
+	if n := countInk(img, loved); n < 20 {
+		t.Errorf("播放条实心红心落墨太少（%d 像素），像是没渲染", n)
+	}
+	if n := countRed(img, loved); n > 4 {
+		t.Errorf("用户要求走带控制实心态为中性色，但播放条实心红心仍有 %d 个红色像素", n)
 	}
 
 	app.PL.PlayList([]player.Song{{Mid: "mX", Title: "没收藏的歌", Artists: "周杰伦", Interval: 200}}, 0)
 	app.invalidate()
 	tester.Frame()
-	if _, ok := tester.Find("收藏"); !ok {
+	hollow, ok := tester.Find("收藏")
+	if !ok {
 		t.Fatalf("播放条上未收藏的歌应有空心红心；当前帧文本：%v", tester.Texts())
 	}
 	if _, ok := tester.Find("取消收藏"); ok {
 		t.Error("换歌后还挂着「取消收藏」，收藏态没跟着当前曲刷新")
+	}
+	// 未收藏描边态保持正文色；悬停预演保持 Danger 红（用户要求这两项不变）。
+	img = tester.Image()
+	if n := countInk(img, hollow); n < 8 {
+		t.Errorf("播放条未收藏的空心红心没画出来（%d 像素）", n)
+	}
+	if n := countRed(img, hollow); n > 4 {
+		t.Errorf("播放条未收藏且未悬停时不应变红（红色像素 %d）", n)
+	}
+	if err := tester.Hover("收藏"); err != nil {
+		t.Fatalf("悬停播放条红心失败：%v", err)
+	}
+	tester.Frame()
+	img = tester.Image()
+	if n := countRed(img, hollow); n < 20 {
+		t.Errorf("播放条红心悬停预演应保持红心色，红色像素只有 %d", n)
 	}
 }
 

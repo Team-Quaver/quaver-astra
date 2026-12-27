@@ -487,6 +487,16 @@ func heartStyle(loved, hover bool, t *ui.Theme) (icon string, col style.Color) {
 	return "heart", t.Text
 }
 
+// transportHeartStyle 是走带控制（播放条）上的红心配色：用户要求走带控制
+// 实心态为中性色（跟正文色 t.Text 一类），不再用 Danger 红；未收藏描边态与
+// 悬停预演保持 heartStyle 的现状。列表行与正在播放页仍用 heartStyle（实心红）。
+func transportHeartStyle(loved, hover bool, t *ui.Theme) (icon string, col style.Color) {
+	if loved {
+		return "heartFill", t.Text
+	}
+	return heartStyle(false, hover, t)
+}
+
 // fontModeNames 是字体设置的模式值与展示名。system 使用 Fontconfig 的默认
 // sans-serif，避免 MyGo 的 system-ui 展开把 CJK fallback 错选到日文字体。
 var fontModeNames = []struct{ key, label string }{

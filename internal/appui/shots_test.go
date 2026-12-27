@@ -186,6 +186,12 @@ func TestUIShots(t *testing.T) {
 	shot(ui.NewTester(themeShotApp.View, 1280, 1000), "settings-theme.png")
 	_ = themeShotTester
 
+	// 播放条红心：已收藏为实心中性色（列表行与正在播放页仍是实心红）。
+	heartShotApp, heartShotTester := heartsTestApp(t, "/settings")
+	heartShotApp.PL.PlayList([]player.Song{{Mid: "m1", Title: "稻香", Artists: "周杰伦", Interval: 239}}, 0)
+	heartShotApp.invalidate()
+	shot(heartShotTester, "playerbar-heart-loved.png")
+
 	// 猜你喜欢：无限电台主舞台。
 	radioBackend := shotRadioBackend{}
 	radioPlayer := player.New(radioBackend, nilEngine{}, &nullPrefs{})
