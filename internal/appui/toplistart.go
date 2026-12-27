@@ -111,7 +111,10 @@ var toplistArtIcons = func() map[string]*ui.SVG {
 	out := make(map[string]*ui.SVG, len(toplistArtBodies))
 	for name, body := range toplistArtBodies {
 		svg := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="COL" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">` +
-			strings.ReplaceAll(body, "COL", "currentColor") + `</svg>`
+			body + `</svg>`
+		// 根节点的 stroke 也走 COL 替换；漏掉根节点会让所有纯描边图标
+		// 解析成无效颜色，封面上只剩一块渐变、白色图标完全不显示。
+		svg = strings.ReplaceAll(svg, "COL", "currentColor")
 		out[name] = ui.MustParseSVG([]byte(svg))
 	}
 	return out
