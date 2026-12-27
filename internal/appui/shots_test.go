@@ -180,6 +180,12 @@ func TestUIShots(t *testing.T) {
 	navTester.Advance(260 * time.Millisecond)
 	shot(navTester, "home-quick-nav.png")
 
+	// 设置页主题区：模式圆预览与浅/深变体色块。
+	themeShotApp, themeShotTester := testApp(t)
+	themeShotApp.settings.tabSig().Set(appearanceTab)
+	shot(ui.NewTester(themeShotApp.View, 1280, 1000), "settings-theme.png")
+	_ = themeShotTester
+
 	// 猜你喜欢：无限电台主舞台。
 	radioBackend := shotRadioBackend{}
 	radioPlayer := player.New(radioBackend, nilEngine{}, &nullPrefs{})

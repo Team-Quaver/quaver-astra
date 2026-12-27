@@ -188,7 +188,12 @@ func (a *App) settingsAppearance(t *ui.Theme) {
 		ui.Row().Style(s.Gap(8)).Children(func() {
 			for _, th := range themeNames {
 				btn := ui.ButtonBase().Style(s.Padding(8, 14), s.Radius(8), s.BorderWidth(1), s.BorderColor(t.Border)).Style(hoverFade, s.Hover(s.Background(t.SurfaceHover)))
-				btn.Children(func() { ui.Text(th.name).Style(s.FontSize(fz(13))) })
+				btn.Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+						a.themeModeSwatch(t, th)
+						ui.Text(th.name).Style(s.FontSize(fz(13)))
+					})
+				})
 				if cur == th.key {
 					btn.Style(s.Background(t.Accent.Alpha(0.14)))
 					btn.Style(s.TextColor(t.Accent))
@@ -693,30 +698,91 @@ func (a *App) settingsAbout(t *ui.Theme) {
 	})
 }
 
-// themeVariantSetting 是主题按钮下方的下拉菜单：浅色、深色各一套变体，
-// 跟随系统时分别用于桌面的浅色与深色外观。
-func (a *App) themeVariantSetting(t *ui.Theme, title, key string, modes []themeOption) {
-	curKey := a.Conf.String(key, modes[0].key)
-	labels := make([]string, len(modes))
-	curLabel := modes[0].name
-	for i, mode := range modes {
-		labels[i] = mode.name
-		if mode.key == curKey {
-			curLabel = mode.name
+// themeSwatchCircle 是设置页主题区里的圆形颜色预览（16px 圆）。
+func themeSwatchCircle(t *ui.Theme) ui.Element {
+	return ui.Box().Style(s.Width(16), s.Height(16), s.NoShrink(true), s.Radius(999), s.Overflow(s.Clip), s.BorderWidth(1), s.BorderColor(t.Border))
+}
+
+// themeModeSwatch 是主题模式按钮前的圆形预览：跟随系统 = 半黑半白硬边圆；
+// 浅色 = 当前所选浅色变体的底色；深色 = 当前所选深色变体的底色。颜色全部
+// 取自 theme.go 的调色板。
+func (a *App) themeModeSwatch(t *ui.Theme, opt themeOption) ui.Element {
+	swatch := themeSwatchCircle(t)
+	swatch.Label("主题预览：" + opt.name)
+	switch opt.key {
+	case themeSystem:
+		swatch.Style(ui.GradientFill(ui.LinearGradient{
+			Stops: []ui.GradientStop{
+				{Color: palWhite.bg, At: 0},
+				{Color: palWhite.bg, At: 0.5},
+				{Color: palOLED.bg, At: 0.5},
+				{Color: palOLED.bg, At: 1},
+			},
+			Angle: 90,
+		}))
+	case themeLight:
+		if a.lightPalette() == lightPaletteWhite {
+			swatch.Style(s.Background(palWhite.bg))
+		} else {
+			swatch.Style(s.Background(palLight.bg))
+		}
+	case themeDark:
+		if a.darkPalette() == darkPaletteOLED {
+			swatch.Style(s.Background(palOLED.bg))
+		} else {
+			swatch.Style(s.Background(palDark.bg))
 		}
 	}
+	return swatch
+}
+
+// themeVariantColor 返回浅色/深色变体选项前的圆形色块颜色。
+func themeVariantColor(key string) s.Color {
+	switch key {
+	case lightPalettePaper:
+		return palLight.bg
+	case lightPaletteWhite:
+		return palWhite.bg
+	case darkPaletteInk:
+		return palDark.bg
+	case darkPaletteOLED:
+		return palOLED.bg
+	}
+	return palLight.bg
+}
+
+// themeVariantSwatch 是变体列表选项前的圆形色块。
+func themeVariantSwatch(t *ui.Theme, opt themeOption) ui.Element {
+	swatch := themeSwatchCircle(t)
+	swatch.Label("主题变体色块：" + opt.name)
+	swatch.Style(s.Background(themeVariantColor(opt.key)))
+	return swatch
+}
+
+// themeVariantSetting 是浅色/深色主题的变体列表：每个选项前带对应底色
+// 的圆形色块，选中态与主题模式按钮一致（强调色底 + 强调色字）。
+func (a *App) themeVariantSetting(t *ui.Theme, title, key string, modes []themeOption) {
+	curKey := a.Conf.String(key, modes[0].key)
 	ui.Column().Style(s.Width(220), s.Gap(6)).Children(func() {
 		ui.Text(title).Style(s.FontSize(fz(13)), s.TextColor(t.TextMuted))
-		cur := ui.NewSignal(curLabel)
-		open := a.selectOpen(key)
-		defer a.watchSelectClose(open)
-		sel := ui.SelectOpen(cur, open, labels).Style(s.Width(s.Fill))
-		sel.OnChange(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
 			for _, mode := range modes {
-				if mode.name == cur.Get() {
-					a.setThemePalette(key, mode.key)
-					break
+				m := mode
+				btn := ui.ButtonBase().Style(s.Width(s.Fill), s.Padding(8, 12), s.Radius(8), s.BorderWidth(1), s.BorderColor(t.Border)).Style(hoverFade, s.Hover(s.Background(t.SurfaceHover)))
+				btn.Label(m.name)
+				btn.Children(func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+						themeVariantSwatch(t, m)
+						ui.Text(m.name).Style(s.FontSize(fz(12.5)))
+					})
+				})
+				if m.key == curKey {
+					btn.Style(s.Background(t.Accent.Alpha(0.14)))
+					btn.Style(s.TextColor(t.Accent))
 				}
+				btn.OnClick(func() {
+					a.setThemePalette(key, m.key)
+				})
 			}
 		})
 	})
