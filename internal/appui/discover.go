@@ -228,16 +228,16 @@ func (a *App) toplistGrid(lists []backend.ToplistSummary) {
 }
 
 func (a *App) toplistCard(pl backend.ToplistSummary) {
+	art := toplistArtFor(pl.Title)
 	card := ui.Column().Style(s.NoShrink(true), s.Gap(7)).Label(pl.Title).Group()
 	card.Children(func() {
-		box := ui.Box().Style(s.Width(s.Fill), s.AspectRatio(1), s.Overflow(s.Clip), s.Radius(10), s.Background(s.Palette.SurfaceHover), s.Hover(s.Background(s.Palette.SurfaceHover.Alpha(0.9))), hoverFade)
+		// 首页榜单封面统一是「渐变 + 图标」虚位封面，不再铺代理图：
+		// 榜单色只负责身份，同一分类里靠 EXACT 表保证不撞脸。
+		box := ui.Box().Style(s.Width(s.Fill), s.AspectRatio(1), s.Overflow(s.Clip), s.Radius(10), ui.GradientFill(toplistArtGradient(art.color)))
 		box.Children(func() {
 			ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-				ui.Icon(Icons["note"]).Style(s.FontSize(fz(34)), s.TextColor(s.Palette.TextMuted), s.AlignSelf(s.Center))
+				ui.Icon(art.icon).Style(s.FontSize(fz(34)), s.TextColor(s.Hex("#ffffff")), s.AlignSelf(s.Center))
 			})
-			if pl.Picurl != "" {
-				a.coverImage(pl.Picurl)
-			}
 			badge := ui.Box().Style(s.Position(s.Absolute), s.Top(8), s.Left(8), s.Padding(2, 7), s.Radius(999), s.Background(s.RGBA(0, 0, 0, 0.58)), s.Align(s.Center), s.Justify(s.Center))
 			badge.Children(func() { ui.Text("榜").Style(s.FontSize(fz(10)), s.TextColor(s.Hex("#fff")), s.FontWeight(700)) })
 			play := ui.Box().Style(s.Position(s.Absolute), s.Bottom(8), s.Right(8), s.Radius(17), s.Background(s.RGBA(0, 0, 0, 0.55)), s.Align(s.Center), s.Justify(s.Center)).Style(s.Width(34), s.Height(34))

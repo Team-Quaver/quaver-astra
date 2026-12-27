@@ -1,0 +1,60 @@
+package appui
+
+import (
+	"strings"
+	"testing"
+)
+
+// TestToplistArtExactAndFallback 守排行榜虚位封面的查表口径：
+// 已知榜单走 EXACT 的专属图标/色相；「国风热歌榜」不能因为含「热歌」被
+// 压成热歌榜的封面，也不能误命中首页四个主榜。
+func TestToplistArtExactAndFallback(t *testing.T) {
+	hot := toplistArtFor("热歌榜")
+	guofeng := toplistArtFor("国风热歌榜")
+	if hot.icon == guofeng.icon || hot.color == guofeng.color {
+		t.Fatalf("国风热歌榜与热歌榜撞脸：%+v vs %+v", guofeng, hot)
+	}
+	if got := featuredToplistRank("国风热歌榜"); got != -1 {
+		t.Fatalf("国风热歌榜不应命中主榜，rank=%d", got)
+	}
+	if got := featuredToplistRank("  热歌榜 "); got != 1 {
+		t.Fatalf("trim 后精确匹配热歌榜应排第 1，实际 %d", got)
+	}
+	for i, title := range []string{"飙升榜", "热歌榜", "新歌榜", "流行指数榜"} {
+		if got := featuredToplistRank(title); got != i {
+			t.Errorf("%s 主榜顺序 = %d，期望 %d", title, got, i)
+		}
+	}
+
+	// 未知榜单落到关键词规则；完全没线索的走兜底指南针。
+	rocket := toplistArtFor("城市飙升特别榜")
+	if rocket.icon != toplistArtIcons["rocket"] {
+		t.Errorf("「飙升」关键词没有落到火箭图标")
+	}
+	fb := toplistArtFor("某个没见过的榜")
+	if fb.icon != toplistArtIcons["compass"] || fb.color != toplistArtFallback.color {
+		t.Errorf("未知榜单没有落到兜底封面：%+v", fb)
+	}
+
+	// EXACT 里的每个榜都要有可解析的图标（不是 nil），且 1.6 描边 SVG 走
+	// 同一套 COL 占位符机制。
+	for title, art := range toplistArtExact {
+		if art.icon == nil {
+			t.Errorf("%s 缺少图标", title)
+		}
+	}
+	if body := toplistArtBodies["newSong"]; !strings.Contains(body, "COL") {
+		t.Errorf("newSong 图标的填色路径应走 COL 占位符：%q", body)
+	}
+}
+
+func TestToplistArtGradientDerivesFromColor(t *testing.T) {
+	art := toplistArtFor("飙升榜")
+	g := toplistArtGradient(art.color)
+	if g.Angle != 135 {
+		t.Fatalf("封面渐变角度 = %v，期望 135（左上亮右下暗）", g.Angle)
+	}
+	if g.From == g.To || g.From == art.color || g.To == art.color {
+		t.Fatalf("封面渐变应由榜单色混白/黑得到：from=%v to=%v base=%v", g.From, g.To, art.color)
+	}
+}
