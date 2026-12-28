@@ -78,14 +78,33 @@ func (st *cloudState) draft() *ui.Signal[string] {
 	return st.tokenDraft
 }
 
+// newCloudEditState 只建一次编辑的三路草稿信号；open 由 st.editOpen() 稳定
+// 持有、openEdit 负责挂回并置 true——不能每次编辑换一个 open 信号实例，否则
+// 根上的 DialogBase 订阅不到新实例，监听关框的 Watch 也会订阅错对象。
 func newCloudEditState(key, title, artist, album string) cloudEditState {
 	return cloudEditState{
-		open:   ui.NewSignal(true),
 		key:    key,
 		title:  ui.NewSignal(title),
 		artist: ui.NewSignal(artist),
 		album:  ui.NewSignal(album),
 	}
+}
+
+// editOpen 返回「编辑曲目信息」对话框稳定的开合信号（懒建一次，默认关闭）。
+func (st *cloudState) editOpen() *ui.Signal[bool] {
+	if st.edit.open == nil {
+		st.edit.open = ui.NewSignal(false)
+	}
+	return st.edit.open
+}
+
+// openEdit 用给定草稿打开「编辑曲目信息」。DialogBase 常驻主界面根上并订阅
+// open 信号，Set(true) 直接推入模态层，不需要整页 invalidate。
+func (st *cloudState) openEdit(key, title, artist, album string) {
+	open := st.editOpen()
+	st.edit = newCloudEditState(key, title, artist, album)
+	st.edit.open = open
+	open.Set(true)
 }
 
 // setItems 在条目回填处同步更新播放器曲目缓存，视图里不再每帧全量转换。
@@ -242,7 +261,6 @@ func (a *App) cloudView() {
 					}
 					a.cloudList(st)
 				})
-				a.cloudEditDialog(st)
 			})
 		})
 		if head.Valid() {
@@ -696,8 +714,7 @@ func (a *App) cloudRow(st *cloudState, i int, it backend.CloudItem) ui.Element {
 		}
 		m.Separator()
 		m.Item("编辑曲目信息").OnClick(func() {
-			st.edit = newCloudEditState(it.Key, it.Title, it.Artist, it.Album)
-			a.invalidate()
+			st.openEdit(it.Key, it.Title, it.Artist, it.Album)
 		})
 		m.Item("重新刮削此条").OnClick(func() {
 			a.startCloudScrape(st, []string{it.Key}, false)
@@ -830,12 +847,11 @@ func (a *App) cloudCoverURL(it backend.CloudItem, size int) string {
 // cloudEditDialog 手动修正曲名/歌手/专辑。后端会把这条记录标记为已编辑，
 // 后续自动刮削不再覆盖。
 func (a *App) cloudEditDialog(st *cloudState) {
-	ed := &st.edit
-	if ed.open == nil || !ed.open.Get() {
-		return
-	}
-
-	ui.DialogBase(ed.open, func(backdrop, panel ui.Element) {
+	// open 信号常驻稳定，DialogBase 无条件挂载：开合完全交给 open 信号与
+	// MyGo 的 showLayer Watch，不依赖根树重建来挂/摘对话框（开着时根重建已被压后）。
+	open := st.editOpen()
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		ed := st.edit // 值拷贝拿定本层草稿的信号指针，不被后续替换串扰
 		backdrop.Style(style.Background(style.RGBA(0, 0, 0, 0.45)))
 		panel.Style(style.Width(420), style.Padding(18), style.Gap(12), style.Background(style.Palette.Surface), style.Radius(14),
 			style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Shadow(style.BoxShadow{Y: 12, Blur: 36, Color: style.RGBA(0, 0, 0, 0.28)}))
@@ -845,10 +861,10 @@ func (a *App) cloudEditDialog(st *cloudState) {
 			ui.TextInput(ed.artist).Placeholder("歌手").Label("歌手").Style(style.Width(style.Fill))
 			ui.TextInput(ed.album).Placeholder("专辑").Label("专辑").Style(style.Width(style.Fill))
 			ui.Row().Style(style.Justify(style.End), style.Gap(8)).Children(func() {
-				plainBtn("取消", func() { ed.open.Set(false) })
+				plainBtn("取消", func() { open.Set(false) })
 				primaryBtn("保存", func() {
 					key, title, artist, album := ed.key, ed.title.Get(), ed.artist.Get(), ed.album.Get()
-					ed.open.Set(false)
+					open.Set(false)
 					go func() {
 						err := a.API.CloudMetaSet(key, title, artist, album)
 						a.update(func() {

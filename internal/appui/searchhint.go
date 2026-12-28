@@ -29,7 +29,10 @@ type searchHintState struct {
 func (a *App) syncSearchHints() {
 	c := ui.Current()
 	h := &a.searchHint
-	kw := strings.TrimSpace(a.searchDraft.Get())
+	// 用 Peek 读草稿：根 Dynamic 不能直接订阅 searchDraft——否则输入法每次
+	// 上屏（Client.ReplaceText）都会在处理器中途直接重挂根树、换掉输入框。
+	// searchDraft 的变化改由 View 里的 ui.Watch 走统一重建入口（受组字守卫管）。
+	kw := strings.TrimSpace(a.searchDraft.Peek())
 	if kw != h.kw {
 		h.kw = kw
 		h.items = nil

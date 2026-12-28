@@ -1140,3 +1140,78 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/ui/window.go ./ui
  		e.applySystemTheme(h.conn.IsDark())
  		return
  	}
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/internal/linux/surface.go ./internal/linux/surface.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.16/internal/linux/surface.go	2026-12-25 08:42:13.000000000 +0800
++++ ./internal/linux/surface.go	2026-12-25 08:42:13.000000000 +0800
+@@ -275,6 +275,8 @@
+ 	points touchPoints
+ 
+ 	textInput bool
++	// imFocusIn 记录 GTK IM context 是否已实际收到 FocusIn（区别于 imFocused 的期望态）。
++	imFocusIn bool
+ 	caret     platform.RectF
+ 	input     platform.TextInputState
+ 	// down are the keys held, which tell a press's auto-repeat.
+@@ -849,15 +851,9 @@
+ 	// then takes the keyboard as text input, and delivers a held key's
+ 	// auto-repeat as a release and a press each, where it comes as presses
+ 	// with no release between otherwise (keysDown tells a repeat by that).
+-	if was, want := s.imFocused(), active && !t.NoInputMethod; want != was {
+-		if !want {
+-			gtkIMContextFocusOut(s.im)
+-		} else if gtkWidgetHasFocus(s.area) {
+-			gtkIMContextFocusIn(s.im)
+-		}
+-	}
+ 	s.input = t
+ 	s.textInput, s.caret = active, caret
++	s.updateIMFocus()
+ 	if active {
+ 		r := gdkRectangle{X: int32(caret.X), Y: int32(caret.Y), Width: max(int32(caret.W), 1), Height: int32(caret.H + 0.5)}
+ 		gtkIMContextSetCursorLoc(s.im, &r)
+@@ -871,6 +867,24 @@
+ // imFocused reports whether the input context takes the focus with the
+ // area: while the focused element takes text with input methods.
+ func (s *surface) imFocused() bool { return s.textInput && !s.input.NoInputMethod }
++
++// updateIMFocus 对齐 GTK IM context 的实际焦点与「想要输入法 + area 持有 GTK 焦点」。
++// 原生 GtkPopoverMenu 收起后窗口的 GTK 焦点控件可能变成 NULL 且不再回到 s.area：
++// 此时在窗口活动、无原生菜单浮层且焦点控件为 NULL（不抢别的控件焦点）的前提下把
++// 焦点交还给 s.area。状态先写再下发命令，避免 GrabFocus / FocusIn 回调重入时重复下发。
++func (s *surface) updateIMFocus() {
++	if s.imFocused() && !gtkWidgetHasFocus(s.area) && gtkWindowGetFocus(s.w.win) == 0 && gtkWindowIsActive(s.w.win) && len(theBackend.popups) == 0 {
++		gtkWidgetGrabFocus(s.area)
++	}
++	want := s.imFocused() && gtkWidgetHasFocus(s.area)
++	if want && !s.imFocusIn {
++		s.imFocusIn = true
++		gtkIMContextFocusIn(s.im)
++	} else if !want && s.imFocusIn {
++		s.imFocusIn = false
++		gtkIMContextFocusOut(s.im)
++	}
++}
+ 
+ // typed sends the text a key press types with input methods off: the
+ // character of its keyval, unless a modifier makes it a shortcut, as
+@@ -1737,11 +1751,7 @@
+ 	cbSurfaceFocusIn = purego.NewCallback(func(controller, data ptr) {
+ 		if s := b().surfaceOf(data); s != nil {
+ 			s.handleInput(func() {
+-				// The input context takes the focus with a text input
+-				// only (SetTextInput).
+-				if s.imFocused() {
+-					gtkIMContextFocusIn(s.im)
+-				}
++				s.updateIMFocus()
+ 				s.send(platform.SurfaceEvent{Kind: platform.SurfaceFocus})
+ 			})
+ 		}
+@@ -1750,6 +1760,7 @@
+ 		if s := b().surfaceOf(data); s != nil {
+ 			s.handleInput(func() {
+ 				gtkIMContextFocusOut(s.im)
++				s.imFocusIn = false
+ 				s.down.clear()
+ 				s.send(platform.SurfaceEvent{Kind: platform.SurfaceBlur})
+ 			})
