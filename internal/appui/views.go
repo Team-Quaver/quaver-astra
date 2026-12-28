@@ -652,18 +652,47 @@ func (a *App) startHomeToplistFeatures(st *homeState) {
 }
 
 // homeToplistFeatured 铺四张主榜 Top5 卡片：宽屏两列，窄屏（含队列停靠
-// 栏打开）自动折成单列。
+// 栏打开）自动折成单列；主榜下面把该分类其余榜单用普通单品卡片补齐，避免
+// 上游同分类的其他榜（巅峰潮流榜、分享热度榜…）被整批丢掉。
 func (a *App) homeToplistFeatured(st *homeState, g backend.ToplistGroup) {
-	ui.Box().Style(
-		style.Width(style.Fill),
-		style.Columns(style.RepeatAutoFill(style.Fr(1).Min(420))),
-		style.GapX(18),
-		style.GapY(18),
-	).Children(func() {
-		for _, title := range featuredToplistTitles {
-			a.featuredToplistCard(st, g, title)
+	ui.Column().Style(style.Width(style.Fill), style.Gap(18)).Children(func() {
+		ui.Box().Style(
+			style.Width(style.Fill),
+			style.Columns(style.RepeatAutoFill(style.Fr(1).Min(420))),
+			style.GapX(18),
+			style.GapY(18),
+		).Children(func() {
+			for _, title := range featuredToplistTitles {
+				a.featuredToplistCard(st, g, title)
+			}
+		})
+		if rest := featuredToplistRest(g); len(rest) > 0 {
+			a.toplistGrid(rest)
 		}
 	})
+}
+
+// featuredToplistRest 取「巅峰榜」分类里除四个主榜外的其余榜单：四张 Top5
+// 特写已经占用了主榜，这里按 trim 后标题精确去重（上游偶尔重复下发同一榜），
+// 并跳过 id=0（点不进详情的占位项）。
+func featuredToplistRest(g backend.ToplistGroup) []backend.ToplistSummary {
+	seen := make(map[string]bool, len(featuredToplistTitles)+len(g.Toplists))
+	for _, title := range featuredToplistTitles {
+		seen[strings.TrimSpace(title)] = true
+	}
+	var rest []backend.ToplistSummary
+	for _, pl := range g.Toplists {
+		if pl.ID == 0 {
+			continue
+		}
+		key := strings.TrimSpace(pl.Title)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		rest = append(rest, pl)
+	}
+	return rest
 }
 
 func (a *App) featuredToplistCard(st *homeState, g backend.ToplistGroup, title string) {

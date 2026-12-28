@@ -254,3 +254,176 @@ func TestHomeToplistFeatureLoadAndDegrade(t *testing.T) {
 		t.Errorf("失败/空的主榜不该把错误或多余行铺出来；文本：%v", tester.Texts())
 	}
 }
+
+// TestHomeToplistFeaturedShowsRestOfGroup 守「巅峰榜分类只剩四个主榜 Top5
+// 卡片，同分类的其他榜（巅峰潮流榜、分享热度榜…）全被丢掉」。
+//
+// 病根：featured 分支只遍历 featuredToplistTitles 渲染四张 Top5 卡，g.Toplists
+// 里的其余条目根本没进视图。修法：四张特写卡保持不变，下面用现有
+// toplistGrid/toplistCard 补齐其余榜；按 trim 后标题精确去重（四个主榜不重复
+// 出现），id=0 的占位项跳过。这里的榜单标题取自真实 /top/category 响应。
+func TestHomeToplistFeaturedShowsRestOfGroup(t *testing.T) {
+	app := loggedApp(t)
+	app.Router = ui.NewRouter("/")
+	app.home = homeState{
+		loaded:    true,
+		topLoaded: true,
+		topGroups: []backend.ToplistGroup{{
+			Name: "巅峰榜",
+			Toplists: []backend.ToplistSummary{
+				{ID: 135, Title: "巅峰潮流榜", UpdateTips: "QQ音乐 x 微博"},
+				{ID: 62, Title: "飙升榜", UpdateTips: "24首歌新上榜"},
+				{ID: 26, Title: "热歌榜", UpdateTips: "18首歌新上榜"},
+				{ID: 427, Title: "新歌榜", UpdateTips: "22:00 更新"},
+				{ID: 4, Title: "流行指数榜", UpdateTips: "每日更新"},
+				{ID: 607, Title: "分享热度榜", UpdateTips: "每日更新"},
+				{ID: 133, Title: "音乐指数榜", UpdateTips: "每分钟更新"},
+				{ID: 134, Title: "畅销实体榜", UpdateTips: "每日更新"},
+				{ID: 505, Title: "铃声榜", UpdateTips: "每日更新"},
+				{ID: 67, Title: "听歌识曲榜", UpdateTips: "每日更新"},
+				{ID: 136, Title: "收藏人气榜", UpdateTips: "8首新歌上榜"},
+				{ID: 501, Title: "评论人气榜", UpdateTips: "实时更新"},
+				{ID: 301, Title: "腾讯音乐榜", UpdateTips: "由你榜&浪潮榜"},
+				{ID: 999, Title: "铃声榜", UpdateTips: "重复下发"}, // 标题重复只留第一条
+				{ID: 0, Title: "占位榜", UpdateTips: "每日更新"},   // id=0 不可点，跳过
+			},
+		}},
+	}
+	tester := ui.NewTester(app.View, testWinW, 1800)
+	tester.Frame()
+	tester.Frame()
+
+	rest := []string{
+		"巅峰潮流榜", "分享热度榜", "音乐指数榜", "畅销实体榜",
+		"铃声榜", "听歌识曲榜", "收藏人气榜", "评论人气榜", "腾讯音乐榜",
+	}
+	for _, title := range rest {
+		if !tester.HasExactText(title) {
+			t.Errorf("巅峰榜下缺少其余榜单 %q；当前文本：%v", title, tester.Texts())
+		}
+	}
+	count := func(s string) int {
+		n := 0
+		for _, x := range tester.Texts() {
+			if x == s {
+				n++
+			}
+		}
+		return n
+	}
+	for _, main := range featuredToplistTitles {
+		if n := count(main); n != 1 {
+			t.Errorf("主榜 %q 在视图里出现了 %d 次（4 张 Top5 特写之外不该再重复铺卡）", main, n)
+		}
+	}
+	// 普通榜单卡同时带卡片 Label 与标题 Text，一张卡会贡献两次精确标题；
+	// 重复下发的那张若被渲染，"重复下发"提示与额外标题都会出现。
+	if tester.HasExactText("重复下发") {
+		t.Error("重复下发的同标题榜单被铺出来了，应按标题精确去重")
+	}
+	if n := count("铃声榜"); n != 2 {
+		t.Errorf("铃声榜应只有一张卡片（Label+Text 共 2 次），实际出现 %d 次", n)
+	}
+	if tester.HasExactText("占位榜") {
+		t.Error("id=0 的占位榜单不该渲染出来（点不进详情）")
+	}
+	top5 := mustFind(t, tester, "飙升榜 Top 5")
+	for _, title := range rest {
+		if r := mustFind(t, tester, title); r.Y < top5.Y+top5.H {
+			t.Errorf("其余榜单 %q 的 Y=%.1f 应在四张 Top5 特写卡下方（特写底 %.1f）", title, r.Y, top5.Y+top5.H)
+		}
+	}
+}
+
+// TestToplistCardMetaHugsTitle 守「单行标题榜单卡（视频号热歌榜）标题和
+// 每日更新之间空出一整行」。
+//
+// 病根：toplistCard 的标题盒固定 Height(fz(35))（按两行预留），单行标题只
+// 用掉一半，下面留出半行空洞；meta 盒也固定 Height(fz(16))。修法：标题与
+// 更新提示都按内容高度自适应，卡片内部不再靠空洞对齐；两行标题仍完整折行、
+// 不溢出。
+func TestToplistCardMetaHugsTitle(t *testing.T) {
+	longTitle := "这是一个非常非常长的榜单标题用来验证两行折行显示不会截断也不会溢出"
+	app := loggedApp(t)
+	app.Router = ui.NewRouter("/")
+	app.home = homeState{
+		loaded:    true,
+		topLoaded: true,
+		topGroups: []backend.ToplistGroup{{
+			Name: "特色榜",
+			Toplists: []backend.ToplistSummary{
+				{ID: 1, Title: "视频号热歌榜", UpdateTips: "单行提示"},
+				{ID: 2, Title: longTitle, UpdateTips: "两行提示"},
+			},
+		}},
+	}
+	tester := ui.NewTester(app.View, testWinW, 900)
+	tester.Frame()
+	tester.Frame()
+	img := tester.Image()
+	if img == nil {
+		t.Fatal("无法取得渲染结果")
+	}
+
+	// 扫卡片封面下方到 meta 顶部之间的文字墨迹行：标题是文字，ink 行范围
+	// 就是实际渲染出来的行盒位置（不依赖 Find 只能拿到卡片整体矩形）。
+	inkRows := func(card, meta ui.Rect) (first, last int) {
+		first, last = -1, -1
+		coverBottom := card.Y + card.W // 封面 AspectRatio(1)
+		bg := at(img, int(card.X+3), int(coverBottom)+3)
+		for y := int(coverBottom); y < int(meta.Y); y++ {
+			ink := 0
+			for x := int(card.X) + 2; x < int(card.X+card.W)-2; x++ {
+				c := at(img, x, y)
+				d := absDiff(int(c.R), int(bg.R)) + absDiff(int(c.G), int(bg.G)) + absDiff(int(c.B), int(bg.B))
+				if d > 80 {
+					ink++
+				}
+			}
+			if ink > 0 {
+				if first < 0 {
+					first = y
+				}
+				last = y
+			}
+		}
+		return first, last
+	}
+
+	singleCard := mustFind(t, tester, "视频号热歌榜")
+	singleMeta := mustFind(t, tester, "单行提示")
+	sFirst, sLast := inkRows(singleCard, singleMeta)
+	if sFirst < 0 {
+		t.Fatal("单行标题没有渲染出文字墨迹")
+	}
+	singleGap := singleMeta.Y - float32(sLast+1)
+	if singleGap <= 0 || singleGap > 16 {
+		t.Errorf("单行标题文字底边到更新提示顶边间距 %.1f，应约等于卡片 Gap(7)+行高余量（不是旧版标题盒留下的 ~35）",
+			singleGap)
+	}
+
+	longCard := mustFind(t, tester, longTitle)
+	longMeta := mustFind(t, tester, "两行提示")
+	lFirst, lLast := inkRows(longCard, longMeta)
+	if lFirst < 0 {
+		t.Fatal("两行标题没有渲染出文字墨迹")
+	}
+	longGap := longMeta.Y - float32(lLast+1)
+	if longGap <= 0 || longGap > 16 {
+		t.Errorf("两行标题文字底边到更新提示顶边间距 %.1f，应紧跟其后（约 Gap 7）", longGap)
+	}
+	singleSpan := sLast - sFirst + 1
+	longSpan := lLast - lFirst + 1
+	if float32(longSpan) <= float32(singleSpan)*1.5 {
+		t.Errorf("长标题只渲染出 %d 行高墨迹（单行 %d），说明两行标题被截断或没折行",
+			longSpan, singleSpan)
+	}
+	if longMeta.Y <= singleMeta.Y+float32(singleSpan) {
+		t.Errorf("两行标题没有把更新提示向下推（单行 meta y=%.1f，两行 meta y=%.1f）",
+			singleMeta.Y, longMeta.Y)
+	}
+	if longMeta.Y+longMeta.H > longCard.Y+longCard.H+1 {
+		t.Errorf("两行标题卡片的更新提示超出卡片底边：meta 底 %.1f，卡片底 %.1f",
+			longMeta.Y+longMeta.H, longCard.Y+longCard.H)
+	}
+}

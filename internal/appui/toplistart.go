@@ -143,6 +143,7 @@ var toplistArtExact = map[string]toplistArt{
 	"热歌榜":   newToplistArt("#ff8a1e", "flame"),
 	"新歌榜":   newToplistArt("#2f80ed", "newSong"),
 	"流行指数榜": newToplistArt("#8b5cf6", "bars"),
+	"畅销实体榜": newToplistArt("#c026d3", "box"),
 	"分享热度榜": newToplistArt("#16a34a", "share"),
 	"音乐指数榜": newToplistArt("#0ea5e9", "pulse"),
 	"铃声榜":   newToplistArt("#a16207", "bell"),

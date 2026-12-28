@@ -252,9 +252,10 @@ func (a *App) toplistCard(pl backend.ToplistSummary) {
 				a.Router.Push("/toplist/" + strconv.FormatInt(pl.ID, 10))
 			})
 		})
-		ui.Box().Style(s.Width(s.Fill), s.Height(fz(35))).Children(func() {
-			ui.Text(pl.Title).Style(s.FontSize(fz(12.5)), s.MaxLines(2), s.Ellipsis("…"), s.LineHeight(1.35))
-		})
+		// 标题按内容自适应一/两行，更新提示紧跟其后：旧版标题盒固定 35 高
+		// （按两行预留），单行标题下面会空出半行多，看起来像标题和更新时间
+		// 断开；同一行卡片不靠留空洞对齐，各自按真实行数占位。
+		ui.Text(pl.Title).Style(s.Width(s.Fill), s.FontSize(fz(12.5)), s.MaxLines(2), s.Ellipsis("…"), s.LineHeight(1.35))
 		meta := pl.UpdateTips
 		if meta == "" {
 			if pl.UpdateType == 0 {
@@ -263,9 +264,7 @@ func (a *App) toplistCard(pl backend.ToplistSummary) {
 				meta = "每日更新"
 			}
 		}
-		ui.Box().Style(s.Width(s.Fill), s.Height(fz(16))).Children(func() {
-			ui.Text(meta).Style(s.FontSize(fz(11)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…"))
-		})
+		ui.Text(meta).Style(s.Width(s.Fill), s.FontSize(fz(11)), s.TextColor(s.Palette.TextMuted), s.SingleLine(true), s.Ellipsis("…"))
 	})
 	card.OnClick(func() {
 		a.Router.Push("/toplist/" + strconv.FormatInt(pl.ID, 10))
