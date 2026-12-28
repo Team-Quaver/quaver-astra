@@ -320,9 +320,10 @@ func TestStickyExpandedBlocksBarClicksButNotBelow(t *testing.T) {
 	windowMode(app)
 	tester.Frame()
 	span := app.liked.sticky.headBottom - stickyBarHeight
-	// 滚到条区下面正好压住第 3 首（song 3）：列表首行内容 y=204，
-	// scroll=300 时第 3 行中心落在窗口 y≈85，处于顶栏下 56 高条区里。
-	app.liked.pageScroll.ScrollTo(0, span+168)
+	// 滚到条区下面正好压住第 3 首（song 3）：页头下方现在是 36 高的
+	// 搜索/排序控件占位（原来 16 高），首行与后续行整体下移 20，滚动量
+	// 相应加 20 才能让第 3 行中心落在顶栏下 56 高条区里。
+	app.liked.pageScroll.ScrollTo(0, span+188)
 	tester.Frame()
 	settleSticky(t, tester)
 	if app.liked.sticky.p < 0.99 {

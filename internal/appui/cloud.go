@@ -56,6 +56,12 @@ type cloudState struct {
 
 	// 手动编辑曲目信息（后端 /cloud/meta/set，编辑后刮削不再覆盖）。
 	edit cloudEditState
+
+	// 列表内搜索/排序的显示态（见 songview.go）：viewItems/viewRows 是
+	// 当前显示的条目及其「显示行 → 原始下标」映射，默认档 + 空搜索时为
+	// nil（恒等）；行渲染、右键菜单与播放队列都作用在显示序列上。
+	viewItems []backend.CloudItem
+	viewRows  []int
 }
 
 type cloudEditState struct {
@@ -112,6 +118,15 @@ func (a *App) cloudView() {
 
 	root := a.pageEnter(ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)))
 	root.Children(func() {
+		// 已授权且有内容时走正式歌单版式；未登录 / 未授权 / 空态 / 错误态
+		// 仍保留原来的标题行与提示，不把授权面板藏进歌单头里。
+		formal := a.PL.LoggedIn() && st.err == "" && !(st.loading && !st.loaded) && len(st.items) > 0 && st.status.Configured
+		if !formal {
+			st.list.sticky = stickyMorph{}
+			// 非正式版式不出控件，也不沿用上次的过滤/排序显示态。
+			st.viewItems, st.viewRows = nil, nil
+			st.list.viewRows, st.list.viewSongs = nil, nil
+		}
 		// 浮钮先建：点击落在本帧时，后面的 List 才能在同一帧消费滚动请求。
 		if a.PL.LoggedIn() && st.err == "" && !(st.loading && !st.loaded) && len(st.items) > 0 {
 			st.list.songs = songs
@@ -119,21 +134,20 @@ func (a *App) cloudView() {
 			atTop := func() bool { return sc.Y() <= 1 }
 			atTopSig := a.listAtTopSignal(&st.list.listActionsAtTop, atTop)
 			a.trackListAtTop(atTopSig, atTop)
-			a.songListActions(songs, atTopSig,
-				func(idx int) { a.scrollSongListToRow(&st.list, idx) },
-				func() { a.scrollSongListToTop(&st.list) })
+			ui.Dynamic(func() {
+				if formal {
+					applyCloudView(st)
+				}
+				a.songListActions(st.list.displaySongs(), atTopSig,
+					func(idx int) { a.scrollSongListToRow(&st.list, idx) },
+					func() { a.scrollSongListToTop(&st.list) })
+			})
 		}
 
-		// 已授权且有内容时走正式歌单版式；未登录 / 未授权 / 空态 / 错误态
-		// 仍保留原来的标题行与提示，不把授权面板藏进歌单头里。
-		formal := a.PL.LoggedIn() && st.err == "" && !(st.loading && !st.loaded) && len(st.items) > 0 && st.status.Configured
-		if !formal {
-			st.list.sticky = stickyMorph{}
-		}
 		if formal {
 			a.stickyMorphLayer(&st.list.sticky, sc, "音乐网盘", func() ui.Element {
 				return virtualPlaylistCover("cloud", stickyCoverSize)
-			}, "音乐网盘封面")
+			}, "音乐网盘封面", func() { a.stickyDockLayer(&st.list.sticky, sc, &st.list.view) })
 		}
 		var head ui.Element
 		sv := ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24)).TrackScroll(sc)
@@ -155,11 +169,13 @@ func (a *App) cloudView() {
 					meta = strconv.Itoa(len(st.items)) + " 个文件"
 				}
 				var play func()
-				for _, it := range st.items {
-					if it.Playable {
-						first := it
-						play = func() { a.playCloudSong(st, first) }
-						break
+				play = func() {
+					// 队列按当前显示顺序（过滤/排序后的列表）起播。
+					for _, it := range st.displayItems() {
+						if it.Playable {
+							a.playCloudSong(st, it)
+							return
+						}
 					}
 				}
 				extra := func() {
@@ -169,7 +185,7 @@ func (a *App) cloudView() {
 					}
 				}
 				head = a.virtualPlaylistHeader("音乐网盘", meta, "cloud", play, extra, &st.list.sticky)
-				ui.Box().Style(style.Width(style.Fill), style.Height(16))
+				stickyDockGap(true)
 			} else {
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
 					ui.Text("音乐网盘").Style(style.FontSize(fz(24)), style.FontWeight(800))
@@ -218,7 +234,14 @@ func (a *App) cloudView() {
 				}
 
 				a.cloudScrapeLine(st)
-				a.cloudList(st)
+				// 列表子树包 Dynamic：打字与点排序只重建列表，不重建吸顶
+				// 覆盖层里的控件/输入框（见 songview.go）。
+				ui.Dynamic(func() {
+					if formal {
+						applyCloudView(st)
+					}
+					a.cloudList(st)
+				})
 				a.cloudEditDialog(st)
 			})
 		})
@@ -550,11 +573,17 @@ const cloudRowHeight = 58.0
 
 func (a *App) cloudList(st *cloudState) {
 	c := ui.Current()
-	if len(st.items) == 0 {
-		ui.Text("网盘里还没有音乐文件").Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
+	st.syncSongs()
+	items := st.displayItems()
+	if len(items) == 0 {
+		msg := "网盘里还没有音乐文件"
+		if st.list.viewRows != nil {
+			msg = "没有匹配的歌曲"
+		}
+		ui.Text(msg).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
 		return
 	}
-	songs := st.syncSongs()
+	songs := st.displaySongs()
 	st.list.songs = songs
 	st.list.list.rowH = cloudRowHeight
 	a.advanceSongListScroll(&st.list)
@@ -566,7 +595,7 @@ func (a *App) cloudList(st *cloudState) {
 		}
 		a.playCloudSong(st, it)
 	}
-	lst := ui.List(st.items, func(it backend.CloudItem) string { return it.Key }, func(it backend.CloudItem, r ui.ListRow) {
+	lst := ui.List(items, func(it backend.CloudItem) string { return it.Key }, func(it backend.CloudItem, r ui.ListRow) {
 		// 行里读一次行号，外层整页重建时再取；不需要订阅索引信号。
 		idx := ui.Untrack(func() int { return r.Index() })
 		ui.Untrack(func() ui.Element { return a.cloudRow(st, idx, it) })
@@ -710,11 +739,13 @@ func (a *App) cloudBadge(t *ui.Theme, it backend.CloudItem) {
 	})
 }
 
-// playCloudSong 用「网盘中所有可播条目」作为队列起播，保证下一首仍有歌。
+// playCloudSong 用「当前显示的网盘可播条目」作为队列起播（过滤/排序后
+// 按显示顺序），保证下一首仍有歌。
 func (a *App) playCloudSong(st *cloudState, it backend.CloudItem) {
-	songs := make([]player.Song, 0, len(st.items))
+	items := st.displayItems()
+	songs := make([]player.Song, 0, len(items))
 	start := 0
-	for _, item := range st.items {
+	for _, item := range items {
 		if !item.Playable {
 			continue
 		}

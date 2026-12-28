@@ -54,6 +54,13 @@ type stickyMorph struct {
 	// live 是 p 的响应式镜像：LivePose/LiveOpacity/PassThrough 的小绑定
 	// 读它，每帧写入只触发这些绑定的重算，不重建整页。
 	live *ui.Signal[float32]
+	// dockY 是列表内搜索/排序控件占位（页头底边）在滚动内容里的 y。
+	// 与 headBottom 同源，但必须走信号：控件的 LivePose 绑定只在信号
+	// 变化时重算，测量落地时若 p 没变，普通字段不会唤醒它。
+	dockY *ui.Signal[float32]
+	// viewW 是页面内容区宽度（滚动视口宽 = 覆盖层宽）：控件右对齐要按
+	// 页面宽而不是窗口宽算，停靠队列打开时窗口宽会多出队列那一栏。
+	viewW *ui.Signal[float32]
 }
 
 // stickyProgressTarget 把滚动偏移映射成展开目标：从顶部滚到「页头底边
@@ -84,6 +91,41 @@ func (m *stickyMorph) syncLive() {
 	if m.live != nil && m.live.Peek() != m.p {
 		m.live.Set(m.p)
 	}
+}
+
+// dockSignal 返回占位 y 的信号，懒建（首值取当前 headBottom）。
+func (m *stickyMorph) dockSignal() *ui.Signal[float32] {
+	if m.dockY == nil {
+		// 测量 Effect 里写它（与 live 同一口径：这是布局测量的响应式镜像，
+		// 不是视图体的业务写入）。
+		m.dockY = ui.NewSignal(m.headBottom).OwnedWrite()
+	}
+	return m.dockY
+}
+
+// setDock 在页头测量落地后同步占位 y，唤醒控件的 LivePose 绑定。
+// 与 syncLive 同一口径：值没变不写，避免无谓的重算。
+func (m *stickyMorph) setDock(y float32) {
+	if m.dockY != nil && m.dockY.Peek() == y {
+		return
+	}
+	m.dockSignal().Set(y)
+}
+
+// widthSignal 返回页面内容区宽度的信号，懒建。
+func (m *stickyMorph) widthSignal() *ui.Signal[float32] {
+	if m.viewW == nil {
+		m.viewW = ui.NewSignal(float32(0)).OwnedWrite()
+	}
+	return m.viewW
+}
+
+// setViewW 在布局测量后同步页面内容区宽度，唤醒控件的 LivePose 绑定。
+func (m *stickyMorph) setViewW(w float32) {
+	if m.viewW != nil && m.viewW.Peek() == w {
+		return
+	}
+	m.widthSignal().Set(w)
 }
 
 // follow 把 p 追向 target 并报告是否还需要继续推进动画帧。
@@ -145,6 +187,16 @@ func stickyTitleHeight(size float32) float32 {
 // 元素造成硬切/重影。
 func stickyCoverSlot() ui.Element {
 	return ui.Box().Style(style.Width(stickyCoverSize), style.Height(stickyCoverSize), style.NoShrink(true))
+}
+
+// stickyDockGap 在页头与列表之间放空盒：有列表内搜索控件的页面放与
+// 控件行同高的占位（控件画在吸顶覆盖层里随 p 插值），没有的页面沿用
+// 原来的 16 高空盒。
+func stickyDockGap(dock bool) ui.Element {
+	if dock {
+		return ui.Box().Style(style.Width(style.Fill), style.Height(songDockHeight))
+	}
+	return ui.Box().Style(style.Width(style.Fill), style.Height(16))
 }
 
 // stickyTitleSlot 是页头里替大标题占位的空盒，高度与真实标题行盒一致。
@@ -212,6 +264,191 @@ func (a *App) stickyTitlePose(m *stickyMorph) style.Attr {
 	})
 }
 
+// 列表内搜索/排序控件的几何：控件画在吸顶形变层里，滚动内容里只留
+// 同高空盒（stickyDockGap）。p=0 时控件右缘与列表内容右缘对齐（窗口
+// 右侧 24），p=1 时收进吸顶条右侧、右缘再让出滚动条滑位；两态之间
+// 由 stickyDockPose 按 p 连续插值。
+const (
+	songDockHeight     = 36 // 控件行与占位盒同高
+	songDockCtrlHeight = 30 // 输入框与排序按钮高
+	songDockInputW     = 200
+	songDockBtnW       = 52
+	songDockSegGap     = 4
+	songDockGap        = 10
+	songDockSegW       = songDockBtnW*3 + songDockSegGap*2
+	songDockW          = songDockInputW + songDockGap + songDockSegW
+	songDockBarInset   = 14 // p=1 时右缘让给滚动条滑位的宽度
+	// 控件行最左到小标题起点：窄窗上控件被夹到这条线右侧，不盖
+	// x 24..60 的小封面。
+	songDockLeftMin = stickyTitleTargetX
+)
+
+// stickyDockPose 把列表内搜索/排序控件从列表右上角的占位处连续移到
+// 吸顶条内右侧。终点位置只由 p 决定；起点 y 依赖页头测量（占位在内容
+// 里的位置），所以绑定同时读 p 与 dockY 两个信号：测量落地、p 没变时
+// 也能重算。
+//
+// 控件元素的布局原点是覆盖层左上角（Left/Top 均为 0），宽度始终
+// songDockW、不缩放：x/y 由 transform 平移到目标，缩放恒 1。
+func (a *App) stickyDockPose(m *stickyMorph) style.Attr {
+	return ui.LivePose(func() style.Transform {
+		p := a.stickyLive(m)
+		dock := m.dockSignal().Get()
+		viewW := m.widthSignal().Get()
+		startX := viewW - stickyBarPadX - songDockW
+		if startX < songDockLeftMin {
+			startX = songDockLeftMin
+		}
+		endX := viewW - stickyBarPadX - songDockW - songDockBarInset
+		if endX < songDockLeftMin {
+			endX = songDockLeftMin
+		}
+		// p=0 时控件落在页头下方 36 高的占位盒里（垂直居中），p=1 时在
+		// 56 高的吸顶条里垂直居中。覆盖层原点在页面根顶部，占位在滚动
+		// 内容里的 y 就是 headBottom（见 measureStickyHead）。
+		startY := dock + float32(songDockHeight-songDockCtrlHeight)/2
+		endY := float32(stickyBarHeight-songDockCtrlHeight) / 2
+		return style.Transform{
+			X: startX + (endX-startX)*p,
+			Y: startY + (endY-startY)*p,
+		}
+	})
+}
+
+// stickyDockLayer 把列表内搜索/排序控件画进吸顶形变层：由 stickyDockPose
+// 驱动位置；p>0 时自带一条随 p 淡入的底色，盖住条内标题可能溢出到右侧
+// 的部分。控件只吞自己矩形内的指针（命中不透传），不挡列表行与右下
+// 浮钮；滚轮转发给外层滚动状态，停在控件上也能继续滚页面。
+func (a *App) stickyDockLayer(m *stickyMorph, sc *ui.ScrollState, view *songViewFilter) {
+	c := ui.Current()
+	t := ui.Untrack(func() *ui.Theme { return c.Theme() })
+	// 记下当前页的搜索/排序状态：整页重建的守卫要问输入框是否正在组字
+	// （见 app.go 的 blockComposing）。
+	a.songView.Store(view)
+	dock := ui.Box().Style(
+		style.Position(style.Absolute), style.Left(0), style.Top(0),
+		style.Width(songDockW), style.Height(songDockCtrlHeight),
+	)
+	dock.Label("列表内搜索排序")
+	dock.Style(a.stickyDockPose(m))
+	dock.OnScroll(func(ev ui.ScrollEvent) bool {
+		if sc == nil || ev.DY == 0 {
+			return false
+		}
+		sc.ScrollTo(0, sc.Y()+ev.DY)
+		return true
+	})
+	dock.Children(func() {
+		// 条内底色单独一层，随 p 淡入盖住标题溢出到控件区域的部分；
+		// 透明度只挂在底色上，控件本体任何时候都保持不透明（顶部状态
+		// 下输入框与排序按钮必须看得见）。底色不接输入。
+		bg := ui.Box().Style(
+			style.Position(style.Absolute), style.Left(0), style.Top(0), style.Right(0), style.Bottom(0),
+			style.Background(t.Background),
+		).IgnoreInput(true)
+		bg.Style(ui.LiveOpacity(func() float32 {
+			p := a.stickyLive(m)
+			if p <= 0.01 {
+				return 0
+			}
+			return p
+		}))
+		a.songViewControls(view)
+	})
+}
+
+// songViewControls 是搜索输入框 + 三档排序 segmented 的控件本体：
+// 搜索词与排序档放在页面持久的信号上，点排序在事件处理器里写信号；
+// 打字只由搜索词信号唤醒列表子树，控件节点本身不重建。
+func (a *App) songViewControls(view *songViewFilter) {
+	t := ui.Untrack(func() *ui.Theme { return ui.Current().Theme() })
+	ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill), style.Gap(songDockGap), style.Align(style.Center)).Children(func() {
+		in := ui.TextInput(view.querySig())
+		in.Placeholder("搜索歌单内歌曲")
+		in.Label("搜索歌单内歌曲")
+		in.Style(style.Width(songDockInputW), style.Height(songDockCtrlHeight))
+		a.songInput.Store(in)
+		// 输入法组字结束（提交或取消）时，把组字期间压后的整页重建立刻
+		// 补上，不必等重试定时器。
+		ui.Watch(func() bool { return in.Composing() }, func(composing, _ bool) {
+			if !composing {
+				a.flushComposingPending()
+			}
+		})
+
+		opts := []struct {
+			order songViewOrder
+			label string
+		}{{songOrderDefault, "默认"}, {songOrderName, "名字"}, {songOrderArtist, "歌手"}}
+		// 排序档与方向只在局部 Dynamic 里读：点排序档（或再点一次切方向）
+		// 只重建这组按钮与列表子树，不触发根 Dynamic 重建整页，输入框节点
+		// 在打字与点排序期间都保持不变。
+		ui.Dynamic(func() {
+			cur := songViewOrder(view.orderSig().Get())
+			desc := view.descSig().Get()
+			seg := ui.Row().Style(style.Height(songDockCtrlHeight), style.NoShrink(true), style.Radius(8), style.BorderWidth(1), style.BorderColor(t.Border), style.Overflow(style.Clip))
+			seg.Label("排序")
+			seg.Children(func() {
+				for i, o := range opts {
+					i, active := i, o.order == cur
+					if i > 0 {
+						ui.Box().Style(style.Width(1), style.Height(style.Fill), style.Background(t.Border))
+					}
+					btn := ui.ButtonBase().Style(style.Width(songDockBtnW), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center))
+					btn.Label("排序：" + o.label)
+					// 选中的名字/歌手档在文字旁显示方向箭头（↑ 正序 / ↓ 倒序）；
+					// 未选中或默认档不显示方向。
+					showDir := active && o.order != songOrderDefault
+					if o.order != songOrderDefault {
+						if active {
+							btn.Tooltip("按" + o.label + "排序（再点一次切换正序/倒序）")
+						} else {
+							btn.Tooltip("按" + o.label + "排序")
+						}
+					} else {
+						btn.Tooltip("按默认顺序排序（加入顺序）")
+					}
+					btn.Children(func() {
+						col := t.TextMuted
+						if active {
+							col = t.AccentText
+						}
+						if showDir {
+							ui.Row().Style(style.Align(style.Center), style.Justify(style.Center), style.Gap(2)).Children(func() {
+								ui.Text(o.label).Style(style.FontSize(fz(12)), style.FontWeight(700), style.TextColor(col))
+								arrow, arrowLabel := "sortUp", "排序方向：正序"
+								if desc {
+									arrow, arrowLabel = "sortDown", "排序方向：倒序"
+								}
+								ui.Icon(Icons[arrow]).Style(style.FontSize(fz(11)), style.TextColor(col), style.AlignSelf(style.Center)).Label(arrowLabel)
+							})
+							return
+						}
+						ui.Text(o.label).Style(style.FontSize(fz(12)), style.FontWeight(700), style.TextColor(col))
+					})
+					if active {
+						btn.Style(style.Background(t.Accent))
+					} else {
+						btn.Style(style.Background(t.Surface))
+					}
+					btn.OnClick(func() {
+						if cur == o.order {
+							if o.order == songOrderDefault {
+								return
+							}
+							// 再点当前选中的名字/歌手档：在正序与倒序之间切换。
+							w := view.descSig()
+							w.Set(!w.Get())
+							return
+						}
+						view.orderSig().Set(int(o.order))
+					})
+				}
+			})
+		})
+	})
+}
+
 // stickyMorphLayer 是盖在滚动容器上方的固定覆盖层（不随内容滚动）：
 //
 //   - 顶部 56 高的背景条随 p 淡入；
@@ -222,7 +459,7 @@ func (a *App) stickyTitlePose(m *stickyMorph) style.Attr {
 // 滚动目标由 Effect 订阅滚动偏移（以及 measureStickyHead 的尺寸变化）后
 // 写入普通字段并启动 paintTick 帧链；绘制期绑定只读 paintSig，整页重建
 // 次数为 0。
-func (a *App) stickyMorphLayer(m *stickyMorph, sc *ui.ScrollState, title string, cover func() ui.Element, coverLabel string) ui.Element {
+func (a *App) stickyMorphLayer(m *stickyMorph, sc *ui.ScrollState, title string, cover func() ui.Element, coverLabel string, dock ...func()) ui.Element {
 	c := ui.Current()
 	t := ui.Untrack(func() *ui.Theme { return c.Theme() })
 	m.liveSignal()
@@ -309,6 +546,12 @@ func (a *App) stickyMorphLayer(m *stickyMorph, sc *ui.ScrollState, title string,
 				style.SingleLine(true), style.Ellipsis("…"),
 			)
 		})
+
+		// 列表内搜索/排序控件：调用方给了 dock 回调才画。只吞自己矩形
+		// 内的指针，滚轮转发给外层滚动，其余规则与背景条一致。
+		if len(dock) > 0 && dock[0] != nil {
+			dock[0]()
+		}
 	})
 	return layer
 }
@@ -343,6 +586,11 @@ func (a *App) measureStickyHead(head, sv ui.Element, sc *ui.ScrollState, m *stic
 		}
 		m.headBottom = bottom
 		m.headReady = true
+		// 搜索/排序控件的占位就在页头正下方，右缘按页面内容区宽度对齐：
+		// 同步给信号，让控件的 LivePose 绑定在 p 没变时也能重算（见
+		// stickyDockPose）。
+		m.setDock(bottom)
+		m.setViewW(sb.W)
 		target := stickyProgressTarget(y, bottom)
 		if m.follow(target, ec.Now()) {
 			a.paintArm(ec)

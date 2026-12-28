@@ -3,6 +3,8 @@ package appui
 import (
 	"github.com/Team-Quaver/quaver-astra/internal/backend"
 	"github.com/Team-Quaver/quaver-astra/internal/player"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // moveRows 按 ui.ListState.Reorder 的语义移动切片元素：rows 是要移动的下标
@@ -94,6 +96,11 @@ func (a *App) canReorderPlaylist(st *playlistState, id int64) bool {
 	if !a.isCreatedPlaylist(id) || st.hasMore || st.prefetching || st.loadingMore || st.loading {
 		return false
 	}
+	// 列表内搜索/排序生效时顺序不再是加入顺序：拖拽换序会按显示下标提交
+	// 全量顺序，把没显示的歌挤乱。回到默认档且搜索清空后才恢复。
+	if !ui.Untrack(func() bool { return st.list.view.isDefault() }) {
+		return false
+	}
 	if len(st.songs) == 0 {
 		return false
 	}
@@ -133,6 +140,7 @@ func (a *App) reorderCreatedPlaylist(st *playlistState, id int64, rows []int, to
 				st.songs = nil
 				st.list.songs = nil
 				st.prefetchTried = false
+				st.viewPrefetchTried = false
 				a.pendingToast = "重排失败：" + err.Error()
 			}
 		})

@@ -346,6 +346,20 @@ type App struct {
 	// stickyActive 是当前路由页的吸顶形变状态：滚动目标变化时启动
 	// paintTick，按帧推进弹簧；落定后停止排帧。
 	stickyActive *stickyMorph
+	// songView 是当前路由页的列表内搜索/排序状态（有控件的五个页面在
+	// stickyDockLayer 里登记；每次整页重建先置空，没有控件的页面保持空）。
+	// 整页重建的守卫要问它的输入框是否正在组字（见 blockComposing）。
+	songView atomic.Pointer[songViewFilter]
+	// songInput 是当前页搜索控件里建的 TextInput 元素：整页重建会换掉
+	// 节点，组字期间若重建就会把预编辑文本清掉（见 blockComposing）。
+	songInput atomic.Pointer[ui.TextInputElement]
+	// composingPending 表示有一次整页重建因搜索框正在组字被压后；
+	// composingRetryStop/composingSince 是唯一的重查定时器与压后起点
+	// （组字最长压后 composingHoldMax，到点无条件放行）。
+	composingPending   atomic.Bool
+	composingMu        sync.Mutex
+	composingRetryStop func()
+	composingSince     time.Time
 	// coverSig bumps when a displayed cover lands: coverImage/avatarImage
 	// follow it and repaint only the picture, so loading covers never remake
 	// the view that shows them. coverAsked coalesces a burst of downloads
@@ -863,6 +877,9 @@ func (a *App) signalChangedOnView() {
 	if a.blockPressOrMenu() {
 		return
 	}
+	if a.blockComposing() {
+		return
+	}
 	a.rebuildOnView()
 }
 
@@ -1006,6 +1023,11 @@ func (a *App) View() {
 		// immediate-mode view: every frame it drives lays the view out anew,
 		// so plain Go state changes show. A window does not: it rebuilds when
 		// a signal it reads changes, and asks no frames while idle.
+		// 搜索框组字期间同样不进整页重建：Tester 的每帧重建也会换掉输入
+		// 框节点、清掉预编辑文本（真实窗口里由 invalidateOnView 守卫）。
+		if a.blockComposing() {
+			return true
+		}
 		a.dirty.Store(false)
 		a.frame.Update(func(n int) int { return n + 1 })
 		return true
@@ -1063,6 +1085,8 @@ func (a *App) viewBody() {
 	// 每次重建先清掉当前吸顶页：本帧若是吸顶页面会由 stickyMorphLayer 重新
 	// 登记；切到非吸顶页后不再让 paintTick 继续推进已卸载页面的弹簧。
 	a.stickyActive = nil
+	a.songView.Store(nil)
+	a.songInput.Store(nil)
 	c := ui.Current()
 	t := c.Theme()
 	a.dark.Store(t.Dark)
@@ -2048,6 +2072,11 @@ func (a *App) invalidateOnView() {
 	if a.blockPressOrMenu() {
 		return
 	}
+	// 搜索框正在用输入法组字（预编辑文本还没提交）时不整页重建：重建会
+	// 换掉输入框节点，组字中的预编辑文本被清掉，用户得重打（见 blockComposing）。
+	if a.blockComposing() {
+		return
+	}
 	// 与 invalidateLyric/invalidateAsync 同一口径：锚在播放条/正在播放页
 	// 上的浮层开着时整页重建会把浮层与锚点拆掉（歌词延迟步进器每点一次
 	// 菜单就闪一下）；压后到浮层关掉统一补，overlay 自己的数据回填走
@@ -2155,6 +2184,107 @@ func (a *App) retryHeldInvalidate() {
 	a.invalidateOnView()
 }
 
+const (
+	// composingRetryDelay：组字期间被压后的重建按这个短节拍重查组字是否
+	// 结束。不依赖输入法结束时一定发信号（有的平台组字态跨帧变化），
+	// 结束时自然补上；组字一直不结束也有 composingHoldMax 兜底。
+	composingRetryDelay = 60 * time.Millisecond
+	// composingHoldMax：组字最长压后约 3 秒。到点无条件放行——引用可能
+	// 指向已销毁的旧输入框、或者输入法异常没清组字态，不能把重建永久
+	// 压死。
+	composingHoldMax = 3 * time.Second
+)
+
+// composingInput 返回当前页搜索输入框是否正在组字。读 Composing 走
+// Untrack：它是查询，不是订阅（输入法结束另有 Watch 与定时器兜底）。
+func (a *App) composingInput() bool {
+	if a.songView.Load() == nil {
+		return false
+	}
+	in := a.songInput.Load()
+	if in == nil {
+		return false
+	}
+	return ui.Untrack(func() bool { return in.Composing() })
+}
+
+// blockComposing 检查搜索框是否正在组字；是则记下待补重建并排一支重查
+// 定时器，返回 true 让调用方压后这次整页重建。组字最长压后 composingHoldMax。
+func (a *App) blockComposing() bool {
+	if !a.composingInput() {
+		a.composingMu.Lock()
+		a.composingSince = time.Time{}
+		a.composingMu.Unlock()
+		return false
+	}
+	a.composingMu.Lock()
+	now := a.viewNow()
+	if a.composingSince.IsZero() {
+		a.composingSince = now
+	}
+	held := now.Sub(a.composingSince)
+	a.composingMu.Unlock()
+	if held >= composingHoldMax {
+		// 到点无条件放行：清掉组字起点，下一次重新计时。
+		a.composingMu.Lock()
+		a.composingSince = time.Time{}
+		a.composingMu.Unlock()
+		return false
+	}
+	a.composingPending.Store(true)
+	a.armComposingRetry()
+	return true
+}
+
+// armComposingRetry 保证同一时刻只挂一支单次重查定时器（口径同
+// armHeldRetry）：重复 invalidation 共用这一支，不叠定时器风暴。
+func (a *App) armComposingRetry() {
+	a.composingMu.Lock()
+	defer a.composingMu.Unlock()
+	if a.composingRetryStop != nil {
+		return
+	}
+	if onViewThread() {
+		a.composingRetryStop = ui.Current().After(composingRetryDelay, a.retryComposingInvalidate)
+		return
+	}
+	c := a.viewCtx.Load()
+	if c == nil {
+		return
+	}
+	a.composingRetryStop = c.After(composingRetryDelay, a.retryComposingInvalidate)
+}
+
+// retryComposingInvalidate 是组字期间压后重建的重查：仍在组字且未超过
+// 上限就再挂下一次；组字结束（或到点放行）后把这次重建补上。
+func (a *App) retryComposingInvalidate() {
+	a.composingMu.Lock()
+	a.composingRetryStop = nil
+	a.composingMu.Unlock()
+	a.flushComposingPending()
+}
+
+// flushComposingPending 在组字结束（或重查到点）时补上被压后的整页重建。
+// 仍在组字且未超过上限时继续等（重新挂定时器）。
+func (a *App) flushComposingPending() {
+	if !a.composingPending.Load() {
+		return
+	}
+	if a.blockComposing() {
+		return
+	}
+	if !a.composingPending.Swap(false) {
+		return
+	}
+	a.composingMu.Lock()
+	a.composingSince = time.Time{}
+	a.composingMu.Unlock()
+	if a.frame == nil {
+		return
+	}
+	a.rebuildOnView()
+}
+
 // rebuildOnView bumps the frame signal in the current handler, effect or
 // frame, where the reactive flush happens once at its end: a plain state
 // write and the signals it changed then wake the Dynamic once, not twice.
@@ -2165,6 +2295,12 @@ func (a *App) rebuildOnView() {
 	if a.frame == nil || (a.Win == nil && !a.frameLoopOff) {
 		return
 	}
+	// 整页重建发生了（无论是哪条路径），组字压后的待补就作废；新的输入框
+	// 由这次重建创建，组字起点也清零。
+	a.composingPending.Store(false)
+	a.composingMu.Lock()
+	a.composingSince = time.Time{}
+	a.composingMu.Unlock()
 	a.dirty.Store(false)
 	a.frame.Update(func(n int) int { return n + 1 })
 }

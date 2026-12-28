@@ -33,9 +33,13 @@ func (a *App) historyView() {
 	st.pageScroll = sc
 	root := a.pageEnter(ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)))
 	root.Children(func() {
+		var dock func()
+		if len(records) > 0 {
+			dock = func() { a.stickyDockLayer(&st.sticky, sc, &st.view) }
+		}
 		a.stickyMorphLayer(&st.sticky, sc, "播放历史", func() ui.Element {
 			return virtualPlaylistCover("history", stickyCoverSize)
-		}, "播放历史封面")
+		}, "播放历史封面", dock)
 		var head ui.Element
 		sv := ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24)).TrackScroll(sc)
 		ui.Effect(func() {
@@ -51,7 +55,7 @@ func (a *App) historyView() {
 			var play, extra func()
 			if n := len(records); n > 0 {
 				meta = strconv.Itoa(n) + " 首"
-				play = func() { a.playFrom(st.songs, 0, st.source) }
+				play = func() { a.playFrom(st.displaySongs(), 0, st.source) }
 				extra = func() {
 					plainBtn("清空历史", func() {
 						c := ui.Current()
@@ -61,7 +65,7 @@ func (a *App) historyView() {
 				}
 			}
 			head = a.virtualPlaylistHeader("播放历史", meta, "history", play, extra, &st.sticky)
-			ui.Box().Style(style.Width(style.Fill), style.Height(16))
+			stickyDockGap(len(records) > 0)
 			if len(records) == 0 {
 				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(10), style.Padding(48)).Children(func() {
 					ui.Icon(Icons["history"]).Style(style.FontSize(fz(42)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
@@ -69,7 +73,12 @@ func (a *App) historyView() {
 				})
 				return
 			}
-			a.songList(st, nil, func(i int) { a.playFrom(st.songs, i, st.source) })
+			// 列表子树包 Dynamic：打字与点排序只重建列表，不重建吸顶覆盖层
+			// 里的输入框；rowRight（最近播放时间）随显示映射一起重排。
+			ui.Dynamic(func() {
+				applySongView(st)
+				a.songList(st, nil, func(i int) { a.playFrom(st.displaySongs(), i, st.source) })
+			})
 		})
 		a.measureStickyHead(head, sv, sc, &st.sticky)
 	})

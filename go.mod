@@ -12,6 +12,7 @@ require (
 	golang.org/x/crypto v0.57.0
 	golang.org/x/image v0.46.0
 	golang.org/x/sys v0.50.0
+	golang.org/x/text v0.43.0
 )
 
 require (
@@ -26,7 +27,6 @@ require (
 	github.com/team-quaver/ffgo v0.0.0 // indirect
 	github.com/thesyncim/gopus v0.2.3 // indirect
 	github.com/vcaesar/audio-go v0.10.0 // indirect
-	golang.org/x/text v0.43.0 // indirect
 )
 
 // Typhoeus-go（QQ 音乐后端）以子模块形式随仓库分发，进程内嵌入。
