@@ -198,6 +198,19 @@ type App struct {
 	// tint, comment count) held back for the same reason; a popover's own
 	// data goes through invalidateOverlayData and is not held back.
 	asyncPending atomic.Bool
+	// dialogPending 记下一次因「带输入框的模态对话框开着」而压后的整页重建：
+	// 重建会换掉对话框里的 TextInput 元素，正在进行的输入法组合随之被重置。
+	// 对话框全部关掉后由 flushDialogPending 补一次（见 rebuildOnView）。
+	dialogPending atomic.Bool
+	// searchInput 是顶栏搜索浮窗里当前存活的 SearchField 元素引用；组字守卫
+	// 通过它读 Composing（不订阅，见 composingInput）。
+	searchInput atomic.Pointer[ui.TextInputElement]
+	// composingPending 表示有一次整页重建因 IME 组字被压后；composingMu 保护
+	// 唯一的重查定时器句柄与压后起点（组字最长压后 composingHoldMax）。
+	composingPending   atomic.Bool
+	composingMu        sync.Mutex
+	composingRetryStop func()
+	composingSince     time.Time
 	// lyricDeferred 记下一次只重挂歌词子树的请求被按住 / 拖滚动条 / 下拉框
 	// 压后：那一刻重挂会把正在按的歌词行换掉、松手点击落空，等手势结束后的
 	// 下一拍只 bump lyricFrame 补上（不走根重建，免得又换掉刚松手的行）。
@@ -731,6 +744,10 @@ func (a *App) initSignals() {
 	// 「刚启动时设置页的标签点不动」。
 	a.settings.tabSig()
 	a.search.tabSig()
+	// 模态输入框对话框的开合信号也在此建好（生命周期内不换实例）：
+	// Watch 要一直订阅到它们，open 也不能因为重建被换成新信号。
+	a.playlistEdit()
+	a.cloud.editOpen()
 }
 
 // setNPQueue switches the now-playing page's right pane and mirrors the
@@ -961,6 +978,29 @@ func (a *App) View() {
 		if !open {
 			a.flushLyricPending()
 			a.flushAsyncPending()
+		}
+	})
+	// 模态输入框对话框开着期间压后的整页重建（dialogPending），在最后一个
+	// 对话框关掉后补上：歌词高亮、页面回填、面板开关不能一直停在旧状态。
+	ui.Watch(a.modalInputDialogOpenTracked, func(open, prev bool) {
+		if prev && !open {
+			a.flushDialogPending()
+		}
+	})
+	// 搜索草稿变化（上屏、提交搜索）走统一重建入口：syncSearchHints 里已改
+	// 用 Peek 不再让根 Dynamic 直接订阅 searchDraft，上屏重建必须受组字守卫管。
+	ui.Watch(func() string { return a.searchDraft.Get() }, func(_, _ string) {
+		a.invalidate()
+	})
+	// 浮窗关闭兜底：清理可能指向已退役 SearchField 的引用，清掉组字计时起点，
+	// 并补上被压后的重建——守卫同时要求 searchOpen 为真，绝不在关窗后卡死。
+	ui.Watch(func() bool { return a.searchOpen.Get() }, func(open, _ bool) {
+		if !open {
+			a.searchInput.Store(nil)
+			a.composingMu.Lock()
+			a.composingSince = time.Time{}
+			a.composingMu.Unlock()
+			a.flushComposingPending()
 		}
 	})
 	// The theme is applied outside the Dynamic below: the view reads the
@@ -1205,6 +1245,9 @@ func (a *App) mainView(t *ui.Theme) {
 	// 歌单新建/重命名/删除对话框挂在根上：歌曲右键、歌单卡片右键、正在播放页右键
 	// 都从这里打开，不随路由页销毁。
 	a.playlistDialogs()
+	// 网盘编辑对话框同样挂在根上：离开 /cloud 路由不会把对话框的 layer 作用域
+	// 拆掉而 open 信号仍为 true（那样根重建会被一直压后）。
+	a.cloudEditDialog(&a.cloud)
 
 	if a.pendingToast != "" {
 		c.Toast(a.pendingToast)
@@ -1413,6 +1456,14 @@ func (a *App) searchButton(t *ui.Theme) {
 			sf.Placeholder("搜索音乐")
 			sf.Style(s.Width(s.Fill))
 			sf.AutoFocus()
+			// 登记当前存活的输入框引用，供整页重建的组字守卫查询；输入法
+			// 组合结束（上屏或取消）时立刻补上组字期间压后的整页重建。
+			a.searchInput.Store(sf)
+			ui.Watch(func() bool { return sf.Composing() }, func(composing, _ bool) {
+				if !composing {
+					a.flushComposingPending()
+				}
+			})
 			items := a.visibleSearchHints()
 			a.searchHintInput(sf, items)
 			if len(items) > 0 {
@@ -2010,6 +2061,135 @@ func (a *App) overlayOpen() bool {
 	return false
 }
 
+// modalInputDialogOpen 报告是否有带输入框的模态对话框开着（新建/重命名歌单、
+// 网盘编辑曲目信息）。用 Peek：重建守卫在处理器/后台回填入口里调用，不该为此
+// 订阅信号。只读已有字段、不懒建信号，供任意线程的调用路径安全读取。
+func (a *App) modalInputDialogOpen() bool {
+	for _, sig := range []*ui.Signal[bool]{
+		a.playlistEditState.createOpen, a.playlistEditState.renameOpen, a.cloud.edit.open,
+	} {
+		if sig != nil && sig.Peek() {
+			return true
+		}
+	}
+	return false
+}
+
+// modalInputDialogOpenTracked 与 modalInputDialogOpen 同一口径，但用 Get 读：
+// 供 View 里监听关框的 ui.Watch 订阅。信号在 initSignals 里已建好且不换实例。
+func (a *App) modalInputDialogOpenTracked() bool {
+	open := false
+	for _, sig := range []*ui.Signal[bool]{
+		a.playlistEditState.createOpen, a.playlistEditState.renameOpen, a.cloud.edit.open,
+	} {
+		if sig != nil && sig.Get() {
+			open = true
+		}
+	}
+	return open
+}
+
+// flushDialogPending 补上被模态输入框对话框压后的整页重建（由 View 里的
+// Watch 在最后一个模态框关掉时调用）。仍开着的框会自己守住，不在这里抢跑。
+func (a *App) flushDialogPending() {
+	if a.modalInputDialogOpen() || !a.dialogPending.Swap(false) {
+		return
+	}
+	// 走统一 invalidate：若此刻又按着指针/开着浮层，交给那些守卫继续记待补。
+	a.invalidate()
+}
+
+const (
+	// composingRetryDelay：组字压后期间的单次重查间隔（与页内列表搜索框同口径）。
+	composingRetryDelay = 60 * time.Millisecond
+	// composingHoldMax：组字最长压后约 3 秒。到点无条件放行——引用可能指向
+	// 已销毁的旧输入框、或者输入法异常没清组字态，不能把整页重建永久压死。
+	composingHoldMax = 3 * time.Second
+)
+
+// composingInput 报告顶栏搜索浮窗的输入框此刻是否正在 IME 组字。
+// Composing() 用 Untrack 读取：守卫在重建入口里调用，不该因此订阅信号；
+// 组合结束另有 Watch 与 60ms 重查定时器补上压后的重建。
+func (a *App) composingInput() bool {
+	if !a.searchOpen.Peek() {
+		return false
+	}
+	in := a.searchInput.Load()
+	if in == nil {
+		return false
+	}
+	return ui.Untrack(func() bool { return in.Composing() })
+}
+
+// blockComposing 检查顶栏搜索是否正在组字；是则记下待补重建并排一支单次
+// 重查定时器，返回 true 让 rebuildOnView 压后这次整页重建。超过
+// composingHoldMax 无条件放行一次，避免异常挂住的组字把整页永久压死。
+func (a *App) blockComposing() bool {
+	if !a.composingInput() {
+		a.composingMu.Lock()
+		a.composingSince = time.Time{}
+		a.composingMu.Unlock()
+		return false
+	}
+	a.composingMu.Lock()
+	now := a.viewNow()
+	if a.composingSince.IsZero() {
+		a.composingSince = now
+	}
+	held := now.Sub(a.composingSince)
+	a.composingMu.Unlock()
+	if held >= composingHoldMax {
+		a.composingMu.Lock()
+		a.composingSince = time.Time{}
+		a.composingMu.Unlock()
+		return false
+	}
+	a.composingPending.Store(true)
+	a.armComposingRetry()
+	return true
+}
+
+// armComposingRetry 保证同一时刻只挂一支单次重查定时器（口径同 armHeldRetry）：
+// 重复 invalidation 共用这一支，不叠定时器风暴。
+func (a *App) armComposingRetry() {
+	a.composingMu.Lock()
+	defer a.composingMu.Unlock()
+	if a.composingRetryStop != nil {
+		return
+	}
+	if onViewThread() {
+		a.composingRetryStop = ui.Current().After(composingRetryDelay, a.retryComposingInvalidate)
+		return
+	}
+	c := a.viewCtx.Load()
+	if c == nil {
+		return
+	}
+	a.composingRetryStop = c.After(composingRetryDelay, a.retryComposingInvalidate)
+}
+
+// retryComposingInvalidate 是组字期间压后重建的重查：仍在组字且未超上限时
+// flushComposingPending 会继续挂下一次；组字结束或到点放行则补做重建。
+func (a *App) retryComposingInvalidate() {
+	a.composingMu.Lock()
+	a.composingRetryStop = nil
+	a.composingMu.Unlock()
+	a.flushComposingPending()
+}
+
+// flushComposingPending 在组字结束（Watch）或重查/关窗兜底时补做被压后的整页
+// 重建。仍在组字且未超上限时 blockComposing 会留住它并继续排下一次重查。
+func (a *App) flushComposingPending() {
+	if !a.composingPending.Load() || a.frame == nil {
+		return
+	}
+	// 不在外层先调一次 blockComposing 再调 rebuildOnView：守卫统一由 rebuildOnView
+	// 判一次。否则到 3s 上限那一下外层放行并清了计时起点、内层又立刻重新开始计时，
+	// 输入法若一直挂着组字态就永远放不出来。仍压着时 rebuildOnView 内会重记 pending
+	// 并续排下一次重查，不会丢待补。
+	a.rebuildOnView()
+}
+
 // overlayOpenTracked 与 overlayOpen 同一口径，但用 Get 读：ui.Watch 的计算
 // 函数要靠它订阅，Peek 订阅不到，Watch 就永远不会触发。
 func (a *App) overlayOpenTracked() bool {
@@ -2159,6 +2339,28 @@ func (a *App) rebuildOnView() {
 	if a.frame == nil || (a.Win == nil && !a.frameLoopOff) {
 		return
 	}
+	// 带输入框的模态对话框开着时不做整页重建：重建会把 ui.DialogBase 连同
+	// TextInput 元素一起换掉，新 textEdit 带出的 clientEditor 指针改变后，
+	// Linux 的 SetTextInput 判定 Client != 旧 Client 就 clientComposition.Reset()
+	// + gtkIMContextReset()，正在拼的拼音与候选当场被丢弃，光标也被重置到末尾。
+	// 所有经过根 frame 的整页重建（invalidate/invalidateAsync/signalChanged/
+	// invalidateOverlayData/invalidateNow/update）统一在这里压后，关框后补一次。
+	// 对话框自身的输入值与开合都走信号绑定，压后根重建不影响框内交互。
+	if a.modalInputDialogOpen() {
+		a.dialogPending.Store(true)
+		return
+	}
+	// 顶栏搜索浮窗正在 IME 组字时同样把整页重建压后（含建议计时器 180ms 到点
+	// 的那次 invalidate——否则每提交一个字 180ms 后就被建议刷新杀掉下一拼音）。
+	if a.blockComposing() {
+		return
+	}
+	// 真的发生了整页重建：两类压后待补与组字计时起点一并清零，新输入框随新树就位。
+	a.dialogPending.Store(false)
+	a.composingPending.Store(false)
+	a.composingMu.Lock()
+	a.composingSince = time.Time{}
+	a.composingMu.Unlock()
 	a.dirty.Store(false)
 	a.frame.Update(func(n int) int { return n + 1 })
 }
