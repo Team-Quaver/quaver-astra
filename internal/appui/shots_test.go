@@ -250,6 +250,19 @@ func TestUIShots(t *testing.T) {
 	shot(stickyTester, "sticky-bottom.png")
 	_ = likedShotApp
 
+	// 跟手性：连续滚动（每 16ms 40px）过程中的几帧。Tester 的 ScrollState
+	// 在呈现后回写，Effect 更新进度后下一帧才进场景；这里每步滚动后补画
+	// 一帧，导出「当前滚动偏移对应已更新形变」的画面。
+	followApp, _, followTester := likedListApp(t, listActionSongs(40))
+	windowMode(followApp)
+	followTester.Frame()
+	followTester.Frame()
+	for _, name := range []string{"follow-mid40-1.png", "follow-mid40-2.png", "follow-mid40-3.png", "follow-mid40-4.png"} {
+		followTester.Scroll(ui.Point{X: 500, Y: 350}, 0, 40)
+		followTester.Frame()
+		shot(followTester, name)
+	}
+
 	// 歌手页（圆形头像）的吸顶形变落点。
 	singerShotApp, singerShotTester, singerShotSt := singerScrollFixture(t)
 	windowMode(singerShotApp)

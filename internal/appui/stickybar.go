@@ -28,23 +28,32 @@ const (
 	stickyTitleTargetX = stickyBarPadX + stickySmallCover + 12
 )
 
-// stickySpringOmega 是形变进度追随滚动目标的阻尼固有频率（临界阻尼）：
-// 滚动停下后还会滑一小段再落定，而不是硬跟手。
-const stickySpringOmega = 14.0
+// 跟随参数：用户反馈旧弹簧「形变慢半拍、不跟手」——临界阻尼弹簧对匀速
+// 滚动存在 2v/ω 的稳态滞后，ω=14 时快速滚动几乎落后整个行程。现在改为
+// 一阶指数跟随（τ=25ms）并给滞后加一个很小的上限：几何始终紧贴滚动目标
+// （最多落后 2%，约 2.6px），滚动停下后剩下的这点误差再按指数收尾，约
+// 0.1s 内落定、不过冲；既跟手又保留一点极轻的惯性感。
+const (
+	stickyFollowTau    = 25 * time.Millisecond
+	stickyFollowMaxLag = 0.02
+	stickyFollowSnap   = 0.0005
+	stickyFollowMaxDT  = 80 * time.Millisecond
+)
 
 // stickyMorph 是单个页面的吸顶形变状态，跨视图重建保留。
 //
 // p 是平滑后的展开进度（0 收起 / 1 完全吸顶），target 由滚动偏移与页头
-// 底边算出；两者都只由 paintTick 按帧时钟推进，并用 paintSig 驱动
-// LivePose/LiveOpacity 绑定——滚动与形变期间不重建整页。
+// 底边算出；两者只由绘制期信号驱动绑定，滚动与形变期间不重建整页。
 type stickyMorph struct {
 	headBottom float32 // 页头底边在滚动内容里的 y 偏移（含顶部内边距）
 	headReady  bool
 	target     float32
 	p          float32
-	vel        float32
 	at         time.Time
 	started    bool
+	// live 是 p 的响应式镜像：LivePose/LiveOpacity/PassThrough 的小绑定
+	// 读它，每帧写入只触发这些绑定的重算，不重建整页。
+	live *ui.Signal[float32]
 }
 
 // stickyProgressTarget 把滚动偏移映射成展开目标：从顶部滚到「页头底边
@@ -64,9 +73,26 @@ func stickyProgressTarget(y, headBottom float32) float32 {
 	return p
 }
 
-// setTarget 更新滚动目标；报告是否还需要推进动画帧。首次建立时直接落到
-// 目标（页面恢复到深处时不会从顶部闪一下再滑下来）；之后让弹簧追随。
-func (m *stickyMorph) setTarget(target float32, now time.Time) bool {
+func (m *stickyMorph) liveSignal() *ui.Signal[float32] {
+	if m.live == nil {
+		m.live = ui.NewSignal(m.p)
+	}
+	return m.live
+}
+
+func (m *stickyMorph) syncLive() {
+	if m.live != nil && m.live.Peek() != m.p {
+		m.live.Set(m.p)
+	}
+}
+
+// follow 把 p 追向 target 并报告是否还需要继续推进动画帧。
+//
+// 计算用解析的一阶指数衰减（对任意 dt 稳定）：先按经过的时间衰减旧误差，
+// 再把误差夹在 ±stickyFollowMaxLag 内——所以匀速滚动时滞后不会超过 2%，
+// 停下后剩余的这点误差再平滑收尾。首次建立直接落到目标，恢复深滚动时不
+// 从顶部闪一下；整个过程不会过冲。
+func (m *stickyMorph) follow(target float32, now time.Time) bool {
 	if target < 0 {
 		target = 0
 	} else if target > 1 {
@@ -74,61 +100,35 @@ func (m *stickyMorph) setTarget(target float32, now time.Time) bool {
 	}
 	if !m.started {
 		m.started = true
-		m.target, m.p, m.vel, m.at = target, target, 0, now
+		m.target, m.p, m.at = target, target, now
+		m.syncLive()
 		return false
 	}
-	if target == m.target {
-		return m.p != m.target || m.vel != 0
+	dt := now.Sub(m.at)
+	if dt < 0 {
+		dt = 0
+	}
+	if dt > stickyFollowMaxDT {
+		dt = stickyFollowMaxDT
 	}
 	m.target = target
-	// 目标变化时重置时钟基准：滚动间隔期间没有帧链在跑，不能拿很旧的
-	// at 算一个巨大的 dt 让进度瞬跳。
 	m.at = now
-	return m.p != m.target || m.vel != 0
-}
-
-// step 按帧时钟推进临界阻尼弹簧，返回是否还在动。落定后返回 false，
-// paintTick 不再排下一帧，避免空闲空转。
-func (m *stickyMorph) step(now time.Time, reduce bool) bool {
-	if !m.started {
-		return false
+	if dt > 0 {
+		decay := math.Exp(-float64(dt) / float64(stickyFollowTau))
+		m.p = target + float32(float64(m.p-target)*decay)
 	}
-	if m.p == m.target && m.vel == 0 {
-		return false
+	if m.p < target-stickyFollowMaxLag {
+		m.p = target - stickyFollowMaxLag
+	} else if m.p > target+stickyFollowMaxLag {
+		m.p = target + stickyFollowMaxLag
 	}
-	if reduce {
-		m.p, m.vel, m.at = m.target, 0, now
-		return false
+	if math.Abs(float64(m.p-target)) < stickyFollowSnap {
+		m.p = target
 	}
-	dt := now.Sub(m.at).Seconds()
-	if dt <= 0 {
-		return true
-	}
-	m.at = now
-	if dt > 0.25 {
-		dt = 0.25
-	}
-	// 临界阻尼解析解：p(t) = target + (x + (v + w*x)t)e^{-wt}，其中
-	// x = p-target；对任意 dt 都稳定，且从静止起步不会过冲、单调收敛。
-	w := stickySpringOmega
-	x := float64(m.p - m.target)
-	v := float64(m.vel)
-	decay := math.Exp(-w * dt)
-	np := float64(m.target) + (x+(v+w*x)*dt)*decay
-	nv := (v - w*(v+w*x)*dt) * decay
-	if np < 0 {
-		np = 0
-	} else if np > 1 {
-		np = 1
-	}
-	m.p = float32(np)
-	m.vel = float32(nv)
-	if math.Abs(float64(m.target-m.p)) < 0.0005 && math.Abs(float64(m.vel)) < 0.004 {
-		m.p = m.target
-		m.vel = 0
-		return false
-	}
-	return true
+	m.syncLive()
+	// 是否还要继续推进帧链只看误差是否归零：这一拍已经落定时不再多排一帧，
+	// 避免落定后 paintTicking 还挂着一次空转。
+	return m.p != m.target
 }
 
 // stickyTitleHeight 是标题单行文本盒的高度（与 ui.Text 默认行盒同口径）。
@@ -152,28 +152,20 @@ func stickyTitleSlot() ui.Element {
 	return ui.Box().Style(style.Width(style.Fill), style.Height(stickyTitleHeight(stickyTitleBig)))
 }
 
-// stickyLive 返回当前平滑进度 p，并订阅 paintSig：LivePose/LiveOpacity 的
-// 绑定每帧重算，不触发样式重排，也不重建整页。
+// stickyLive 返回当前平滑进度 p，并订阅它的响应式镜像：LivePose/
+// LiveOpacity/PassThrough 的小绑定只跟着这个值重算，不触发样式重排，
+// 也不重建整页。
 func (a *App) stickyLive(m *stickyMorph) float32 {
-	if sig := a.ensurePaintSignal(); sig != nil {
-		sig.Get()
+	if m == nil {
+		return 0
 	}
-	return m.p
-}
-
-// ensurePaintSignal 懒建只重绘帧链的节拍信号。
-func (a *App) ensurePaintSignal() *ui.Signal[int] {
-	if a.paintSig == nil {
-		a.paintSig = ui.NewSignal(0)
-	}
-	return a.paintSig
+	return m.liveSignal().Get()
 }
 
 // stickyFade 给页头 meta/操作区挂上随 p 淡出的绘制期透明度。它们还在
 // 滚动内容里随页面往上走，而标题留在原位开始形变；淡出要早于它们越过
 // 标题的位置（p≈0.33 前归零），否则会短暂出现「meta 跑到大标题上面」。
 func (a *App) stickyFade(m *stickyMorph) style.Attr {
-	a.ensurePaintSignal()
 	return ui.LiveOpacity(func() float32 {
 		k := 1 - a.stickyLive(m)*3.2
 		if k < 0 {
@@ -189,7 +181,6 @@ func (a *App) stickyFade(m *stickyMorph) style.Attr {
 // stickyCoverPose 把大封面从起始位置连续缩小、上移到吸顶条左侧；缩放
 // 原点固定在左上角，位置与尺寸都由同一个 p 驱动，反向滚动平滑还原。
 func (a *App) stickyCoverPose(m *stickyMorph) style.Attr {
-	a.ensurePaintSignal()
 	return ui.LivePose(func() style.Transform {
 		p := a.stickyLive(m)
 		scale := float32(stickySmallCover) / float32(stickyCoverSize)
@@ -204,7 +195,6 @@ func (a *App) stickyCoverPose(m *stickyMorph) style.Attr {
 
 // stickyTitlePose 把大标题从页头位置/字号连续过渡到吸顶条里的小标题。
 func (a *App) stickyTitlePose(m *stickyMorph) style.Attr {
-	a.ensurePaintSignal()
 	smallH := stickyTitleHeight(stickyTitleSmall)
 	scale := float32(stickyTitleSmall) / float32(stickyTitleBig)
 	targetY := (stickyBarHeight - smallH) / 2
@@ -235,7 +225,7 @@ func (a *App) stickyTitlePose(m *stickyMorph) style.Attr {
 func (a *App) stickyMorphLayer(m *stickyMorph, sc *ui.ScrollState, title string, cover func() ui.Element, coverLabel string) ui.Element {
 	c := ui.Current()
 	t := ui.Untrack(func() *ui.Theme { return c.Theme() })
-	sig := a.ensurePaintSignal()
+	m.liveSignal()
 	a.stickyActive = m
 
 	ui.Effect(func() {
@@ -250,7 +240,7 @@ func (a *App) stickyMorphLayer(m *stickyMorph, sc *ui.ScrollState, title string,
 			return
 		}
 		target := stickyProgressTarget(y, m.headBottom)
-		if m.setTarget(target, ec.Now()) {
+		if m.follow(target, ec.Now()) {
 			a.paintArm(ec)
 		}
 	})
@@ -277,8 +267,7 @@ func (a *App) stickyMorphLayer(m *stickyMorph, sc *ui.ScrollState, title string,
 			style.BorderWidth(0, 0, 1, 0), style.BorderColor(t.Border),
 		).Label("吸顶标题栏")
 		bg.Style(ui.LiveOpacity(func() float32 {
-			sig.Get()
-			return m.p
+			return a.stickyLive(m)
 		}))
 		bg.IgnoreInput(func() bool { return a.stickyLive(m) <= 0.01 })
 		bg.OnPointer(func(ui.PointerEvent) {})
@@ -355,17 +344,26 @@ func (a *App) measureStickyHead(head, sv ui.Element, sc *ui.ScrollState, m *stic
 		m.headBottom = bottom
 		m.headReady = true
 		target := stickyProgressTarget(y, bottom)
-		if m.setTarget(target, ec.Now()) {
+		if m.follow(target, ec.Now()) {
 			a.paintArm(ec)
 		}
 	})
 }
 
-// stickyTick 推进当前页面的吸顶形变弹簧，返回是否还在动。
+// stickyTick 推进当前页面的吸顶形变收尾，返回是否还在动。减少动效时直接
+// 落到目标。
 func (a *App) stickyTick(c *ui.Context) bool {
 	m := a.stickyActive
 	if m == nil {
 		return false
 	}
-	return m.step(c.Now(), c.Preferences().ReduceMotion)
+	if c.Preferences().ReduceMotion {
+		if m.p == m.target {
+			return false
+		}
+		m.p = m.target
+		m.syncLive()
+		return false
+	}
+	return m.follow(m.target, c.Now())
 }

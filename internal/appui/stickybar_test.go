@@ -11,10 +11,10 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// settleSticky 让吸顶形变的弹簧有时间滑到落点（滚动停下后应继续滑一小段）。
+// settleSticky 让吸顶形变的极轻收尾缓动有时间落定。
 func settleSticky(t *testing.T, tester *ui.Tester) {
 	t.Helper()
-	tester.Advance(700 * time.Millisecond)
+	tester.Advance(300 * time.Millisecond)
 	tester.Frame()
 }
 
@@ -66,8 +66,8 @@ func TestStickyMorphFollowsScrollAcrossFourPositions(t *testing.T) {
 	if m.target < 0.45 || m.target > 0.55 {
 		t.Fatalf("半程目标进度应为 0.5 左右，实际 %.3f", m.target)
 	}
-	if m.p >= m.target-0.02 {
-		t.Fatalf("进度硬跟手了：滚动后立刻 p=%.3f target=%.3f（应有惯性滞后）", m.p, m.target)
+	if lag := m.target - m.p; lag <= 0 || lag > stickyFollowMaxLag+0.002 {
+		t.Fatalf("半程应紧贴目标且保留极轻收尾：p=%.3f target=%.3f lag=%.3f", m.p, m.target, lag)
 	}
 	settleSticky(t, tester)
 	if absF32(m.p-0.5) > 0.02 {
@@ -131,8 +131,8 @@ func TestStickyMorphFollowsScrollAcrossFourPositions(t *testing.T) {
 	if got := app.invalidateN.Load(); got != before {
 		t.Errorf("滚动与形变过程触发了 %d 次整页重建（应为 0）", got-before)
 	}
-	if m.p != m.target || m.vel != 0 {
-		t.Errorf("落定后弹簧仍在动：p=%.4f target=%.4f vel=%.4f", m.p, m.target, m.vel)
+	if m.p != m.target {
+		t.Errorf("落定后进度没到目标：p=%.4f target=%.4f", m.p, m.target)
 	}
 	if app.paintTicking {
 		t.Error("落定后绘制期帧链仍在空转")
@@ -386,4 +386,99 @@ func TestStickyActiveClearedOnLeave(t *testing.T) {
 	if app.stickyActive != nil {
 		t.Fatal("离开吸顶页后 stickyActive 仍指向已卸载页面的形变状态")
 	}
+}
+
+// TestStickyFollowLagAndSettle 守用户反馈「形变慢半拍、不跟手」：
+// 旧临界阻尼弹簧对匀速滚动的稳态滞后是 2v/ω（ω=14 时几乎落后整个形变
+// 行程）。现在改成带上限的一阶指数跟随：持续滚动每 16ms 40px 时滞后
+// 峰值 ≤0.05、稳态 ≤0.03；停止后 ≤150ms 落定且不过冲；整页重建 0 次。
+func TestStickyFollowLagAndSettle(t *testing.T) {
+	newApp := func() (*App, *player.Player, *ui.Tester) {
+		app, pl, tester := likedListApp(t, listActionSongs(40))
+		windowMode(app)
+		tester.Frame()
+		tester.Frame()
+		return app, pl, tester
+	}
+
+	t.Run("continuous-scroll-then-stop", func(t *testing.T) {
+		app, _, tester := newApp()
+		m := &app.liked.sticky
+		before := app.invalidateN.Load()
+		var peak, steady float32
+		for i := 0; i < 3; i++ {
+			tester.Scroll(ui.Point{X: 500, Y: 350}, 0, 40)
+			lag := absF32(m.p - m.target)
+			if lag > peak {
+				peak = lag
+			}
+			if i > 0 && lag > steady {
+				steady = lag
+			}
+		}
+		if peak > 0.05 {
+			t.Fatalf("持续滚动滞后峰值 %.3f，超过 0.05（p=%.3f target=%.3f）", peak, m.p, m.target)
+		}
+		if steady > 0.03 {
+			t.Fatalf("持续滚动稳态滞后 %.3f，超过 0.03", steady)
+		}
+		// 停止滚动：逐帧落定，必须 ≤150ms、单调、不过冲。
+		if m.p == m.target {
+			t.Fatalf("夹具没有留下收尾空间：p=target=%.3f", m.p)
+		}
+		start := tester.Now()
+		prev := m.p
+		frames := 0
+		for m.p != m.target && frames < 40 {
+			tester.Frame()
+			frames++
+			if m.p < prev-1e-5 {
+				t.Fatalf("落定时进度倒退：%.4f -> %.4f", prev, m.p)
+			}
+			if m.p > m.target+1e-5 {
+				t.Fatalf("落定过冲：p=%.4f target=%.4f", m.p, m.target)
+			}
+			prev = m.p
+		}
+		if elapsed := tester.Now().Sub(start); elapsed > 150*time.Millisecond {
+			t.Fatalf("停止滚动后落定 %v，超过 150ms（%d 帧）", elapsed, frames)
+		}
+		if got := app.invalidateN.Load(); got != before {
+			t.Fatalf("跟随过程触发了 %d 次整页重建（应为 0）", got-before)
+		}
+		if app.paintTicking {
+			t.Error("落定后绘制期帧链仍在空转")
+		}
+	})
+
+	t.Run("big-jump", func(t *testing.T) {
+		app, _, tester := newApp()
+		m := &app.liked.sticky
+		before := app.invalidateN.Load()
+		app.liked.pageScroll.ScrollTo(0, m.headBottom+300)
+		tester.Frame()
+		if lag := absF32(m.p - m.target); lag > 0.05 {
+			t.Fatalf("大跳后滞后 %.3f，超过 0.05（p=%.3f target=%.3f）", lag, m.p, m.target)
+		}
+		start := tester.Now()
+		prev := m.p
+		frames := 0
+		for m.p != m.target && frames < 40 {
+			tester.Frame()
+			frames++
+			if m.p < prev-1e-5 {
+				t.Fatalf("大跳落定进度倒退：%.4f -> %.4f", prev, m.p)
+			}
+			if m.p > m.target+1e-5 {
+				t.Fatalf("大跳落定过冲：p=%.4f target=%.4f", m.p, m.target)
+			}
+			prev = m.p
+		}
+		if elapsed := tester.Now().Sub(start); elapsed > 150*time.Millisecond {
+			t.Fatalf("大跳后落定 %v，超过 150ms（%d 帧）", elapsed, frames)
+		}
+		if got := app.invalidateN.Load(); got != before {
+			t.Fatalf("大跳形变触发了 %d 次整页重建（应为 0）", got-before)
+		}
+	})
 }
