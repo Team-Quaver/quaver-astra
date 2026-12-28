@@ -62,6 +62,15 @@ type homeState struct {
 	navShown   bool
 	navHideAt  time.Time
 	navActive  int
+	// navActiveSig 是激活项的响应式镜像：滚动/布局变化只改它，目录按钮的
+	// 样式绑定跟着换强调色，不重建首页（滚动期间重建会打断悬停/按压/拖动）。
+	navActiveSig *ui.Signal[int]
+	// navAnchorVer 在各区块顶部测量落地时加一，唤醒激活项计算；锚点本身
+	// 放普通切片（同一视图线程读写，Effect 不订阅滚动，只在布局后量一次），
+	// 长度跟随 items 数量分配，不写死区块数。
+	navAnchorVer *ui.Signal[int]
+	navAnchors   []homeNavAnchor
+	navAnchorOK  bool
 	// gripHover/layerHover 是上一帧结束时指针在不在把手/目录上：视图重建会
 	// 换掉节点，所以每次重建先清掉，帧尾的 rehover 会重新报 enter。
 	gripHover  bool
@@ -108,6 +117,7 @@ type homeToplistFeature struct {
 func (a *App) homeView() {
 	st := &a.home
 	a.ensureHome()
+	st.ensureNavSignals()
 
 	root := a.pageEnter(ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)))
 	var items []homeNavItem
@@ -136,15 +146,19 @@ func (a *App) homeView() {
 				{label: "排行榜", anchor: tops},
 			}
 		})
-		// 布局后的视口位置：快捷跳转要用它把区块滚到顶。
+		// 布局后的视口位置与各区块顶部：快捷跳转要用它把区块滚到顶，
+		// 也要按滚动位置算当前高亮项。Effect 第一次运行在布局前（尺寸为 0），
+		// 订阅尺寸信号保证布局落地后重跑一次；滚动不在这里重算。
 		ui.Effect(func() {
 			sv.Size().Get()
-			if b := sv.Bounds(); b.H > 0 {
+			ui.Current().Size().Get()
+			if b := sv.LayoutBounds(); b.H > 0 {
 				st.scrollRect = b
+				a.homeNavMeasure(items, b, st)
 			}
 		})
 
-		a.homeQuickNav(items, a.homeActiveSection(items))
+		a.homeQuickNav(items)
 	})
 }
 
