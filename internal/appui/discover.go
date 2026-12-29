@@ -105,6 +105,8 @@ type toplistState struct {
 	page        int
 	list        songListState
 	scroll      *ui.ScrollState
+	// sticky 是页头→吸顶条的连续形变状态（见 stickybar.go），跨重建保留。
+	sticky stickyMorph
 }
 
 func (a *App) toplistView(id int64) {
@@ -113,51 +115,102 @@ func (a *App) toplistView(id int64) {
 	}
 	st := getOrCreatePage(a.toplists, &a.toplistRec, id, func() *toplistState { return &toplistState{} })
 	a.ensureToplist(st, id)
+	// 复用歌单版式的整页滚动骨架：列表首行不自己滚，滚动交给外层 ScrollView。
+	st.list.source = pageSource("排行榜", st.info.Title)
+	sc := scrollState(&st.scroll)
+	st.list.pageScroll = sc
 
-	a.pageEnter(ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20, 24, 28, 24), s.Gap(16)).TrackScroll(scrollState(&st.scroll))).Children(func() {
-		if st.err != "" {
-			ui.Text(st.err).Style(s.FontSize(fz(13)), s.TextColor(s.Palette.TextMuted))
-			return
-		}
-		if st.info.Title == "" {
-			ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(48)).Children(func() { ui.Spinner() })
-			return
-		}
-		ui.Row().Style(s.Width(s.Fill), s.Gap(20), s.Align(s.Center)).Children(func() {
-			ui.Box().Style(s.Width(168), s.Height(168)).Style(s.Radius(14), s.Overflow(s.Clip), s.Background(s.Palette.SurfaceHover), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-				ui.Icon(Icons["note"]).Style(s.FontSize(fz(48)), s.TextColor(s.Palette.TextMuted), s.AlignSelf(s.Center))
-				if st.info.Picurl != "" {
-					a.coverImage(st.info.Picurl)
-				}
+	root := a.pageEnter(ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)))
+	root.Children(func() {
+		// 右下角浮钮先建：点击落在本帧时，后面的列表才能在同一帧消费滚动请求。
+		// atTop 只在布尔翻转时写信号，偏移逐帧变化不重挂按钮，也不触发整页重建。
+		if st.err == "" && st.info.Title != "" && len(st.songs) > 0 {
+			atTop := func() bool { return sc.Y() <= 1 }
+			atTopSig := a.listAtTopSignal(&st.list.listActionsAtTop, atTop)
+			a.trackListAtTop(atTopSig, atTop)
+			ui.Dynamic(func() {
+				a.songListActions(st.songs, atTopSig,
+					func(idx int) { a.scrollSongListToRow(&st.list, idx) },
+					func() { a.scrollSongListToTop(&st.list) })
 			})
-			ui.Column().Style(s.Grow(1), s.Gap(8)).Children(func() {
-				ui.Text("排行榜").Style(s.FontSize(fz(10.5)), s.FontWeight(700), s.TextColor(s.Palette.Accent))
-				ui.Text(st.info.Title).Style(s.FontSize(fz(26)), s.FontWeight(800), s.MaxLines(2), s.Ellipsis("…"))
-				meta := ""
-				if st.info.Songnum > 0 {
-					meta = strconv.FormatInt(st.info.Songnum, 10) + " 首"
-				}
-				if st.info.Listennum > 0 {
-					if meta != "" {
-						meta += " · "
+		}
+		if st.err == "" && st.info.Title != "" {
+			// 榜单页不要列表内搜索/排序：不传 dock，吸顶条右侧保持干净。
+			a.stickyMorphLayer(&st.sticky, sc, st.info.Title, func() ui.Element {
+				box := ui.Box().Style(s.Width(stickyCoverSize), s.Height(stickyCoverSize), s.NoShrink(true), s.Radius(14), s.Overflow(s.Clip), s.Background(s.Palette.SurfaceHover), s.Align(s.Center), s.Justify(s.Center))
+				box.Children(func() {
+					ui.Icon(Icons["note"]).Style(s.FontSize(fz(48)), s.TextColor(s.Palette.TextMuted), s.AlignSelf(s.Center))
+					if st.info.Picurl != "" {
+						a.coverImage(st.info.Picurl)
 					}
-					meta += compactNumber(st.info.Listennum) + " 次播放"
-				}
-				if meta != "" {
-					ui.Text(meta).Style(s.FontSize(fz(12.5)), s.TextColor(s.Palette.TextMuted))
-				}
-				ui.Row().Style(s.Gap(8), s.Margin(4, 0, 0, 0)).Children(func() {
-					primaryBtn("播放全部", func() { a.playListNow(st.songs, 0) })
+				})
+				return box
+			}, "榜单封面")
+		}
+		sv := ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20, 24, 24, 24)).TrackScroll(sc)
+		ui.Effect(func() {
+			sv.Size().Get()
+			ui.Current().Size().Get()
+			if b := sv.Bounds(); b.H > 0 {
+				st.list.pageRect = b
+				st.list.viewport = b.H
+				st.list.list.viewport = b.H
+			}
+		})
+		var headEl ui.Element
+		sv.Children(func() {
+			if st.err != "" {
+				ui.Text(st.err).Style(s.FontSize(fz(13)), s.TextColor(s.Palette.TextMuted))
+				return
+			}
+			if st.info.Title == "" {
+				ui.Column().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Padding(48)).Children(func() { ui.Spinner() })
+				return
+			}
+			// 封面与标题画在 stickyMorphLayer 的固定覆盖层里，从页头原位连续
+			// 形变进吸顶条；页头这里留同尺寸占位，meta/按钮随展开进度淡出。
+			headEl = ui.Row().Style(s.Width(s.Fill), s.Gap(20), s.Align(s.Start)).Children(func() {
+				stickyCoverSlot()
+				ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.Gap(8)).Children(func() {
+					stickyTitleSlot()
+					metaCol := ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Style(a.stickyFade(&st.sticky))
+					metaCol.Children(func() {
+						meta := ""
+						if st.info.Songnum > 0 {
+							meta = strconv.FormatInt(st.info.Songnum, 10) + " 首"
+						}
+						if st.info.Listennum > 0 {
+							if meta != "" {
+								meta += " · "
+							}
+							meta += compactNumber(st.info.Listennum) + " 次播放"
+						}
+						if meta != "" {
+							ui.Text(meta).Style(s.FontSize(fz(13)), s.TextColor(s.Palette.TextMuted))
+						}
+						ui.Row().Style(s.Gap(8), s.Margin(4, 0, 0, 0)).Children(func() {
+							primaryBtn("播放全部", func() { a.playFrom(st.songs, 0, st.list.source) })
+						})
+					})
 				})
 			})
-		})
 
-		ui.Column().Style(s.Width(s.Fill)).Children(func() {
+			// 没有列表内搜索/排序控件，沿用 16 高的普通间隔占位。
+			stickyDockGap(false)
+
+			// 虚拟化 ui.List（在 songList 内）：整页滚动、触底翻页。
 			st.list.songs = st.songs
+			st.list.loading = st.loading
+			st.list.hasMore = st.hasMore
+			st.list.page = st.page
+			st.list.fetching = st.loadingMore
 			a.songList(&st.list, func(page int) { a.loadToplistPage(st, id, page) }, func(i int) {
-				a.playListNow(st.songs, i)
+				a.playFrom(st.songs, i, st.list.source)
 			})
 		})
+		if headEl.Valid() && st.err == "" && st.info.Title != "" {
+			a.measureStickyHead(headEl, sv, sc, &st.sticky)
+		}
 	})
 }
 
@@ -174,6 +227,8 @@ func (a *App) ensureToplist(st *toplistState, id int64) {
 		a.update(func() {
 			st.loading = false
 			st.loaded = true
+			st.list.loading = false
+			st.list.fetching = false
 			if err != nil {
 				st.err = err.Error()
 				return
@@ -184,6 +239,8 @@ func (a *App) ensureToplist(st *toplistState, id int64) {
 			st.hasMore = d.Hasmore
 			st.page = 1
 			st.list.songs = st.songs
+			st.list.hasMore = st.hasMore
+			st.list.page = st.page
 		})
 	}()
 }
@@ -193,12 +250,15 @@ func (a *App) loadToplistPage(st *toplistState, id int64, page int) {
 		return
 	}
 	st.loadingMore = true
+	st.list.loading = true
+	st.list.page = page
 	go func() {
 		var d backend.ToplistDetail
 		var err error
 		a.withAPILimit(func() { d, err = a.API.ToplistDetail(id, page, 100) })
 		a.update(func() {
 			st.loadingMore = false
+			st.list.loading = false
 			st.list.fetching = false
 			if err != nil {
 				return
@@ -207,6 +267,8 @@ func (a *App) loadToplistPage(st *toplistState, id int64, page int) {
 			st.songs = append(st.songs, toPlayerSongs(d.Songs)...)
 			st.hasMore = d.Hasmore
 			st.list.songs = st.songs
+			st.list.hasMore = st.hasMore
+			st.list.page = st.page
 		})
 	}()
 }

@@ -201,6 +201,25 @@ func TestUIShots(t *testing.T) {
 	}
 	shot(ui.NewTester(shotHome.View, 1280, 1800), "home-toplists.png")
 
+	// 排行榜详情：与歌单同一套页头/吸顶形变版式，不做列表内搜索排序。
+	toplistShotSongs := listActionSongs(24)
+	toplistShot := &App{
+		PL:     player.New(npBackend{}, loadEngine{}, &nullPrefs{}),
+		Conf:   conf.Open(t.TempDir()),
+		Router: ui.NewRouter("/toplist/26"),
+		Covers: NewCoverCache(),
+		toplists: map[int64]*toplistState{26: {
+			loaded: true, page: 1,
+			info:  backend.SonglistSummary{ID: 26, Title: "热歌榜", Songnum: 300, Listennum: 12340000},
+			songs: toplistShotSongs,
+		}},
+		playlist:      map[int64]*playlistState{},
+		lastLyricLine: -2,
+	}
+	toplistShot.initSignals()
+	toplistShot.PL.PlayList(toplistShotSongs, 3)
+	shot(ui.NewTester(toplistShot.View, testWinW, testWinH), "toplist-detail.png")
+
 	// 四个虚拟歌单页：正式歌单版式头部 + 歌曲列表。
 	dailyApp := &App{
 		PL:            player.New(npBackend{}, loadEngine{}, &nullPrefs{}),
