@@ -110,9 +110,8 @@ func pixelDiffCount(a, b image.Image, r ui.Rect) int {
 	return n
 }
 
-// TestFollowSingerCardGroupHover 列表卡片上的关注控件与歌手页共用一套形态：
-// 挂在圆形头像右下 rim 上（不被圆角裁切）、默认 Opacity(0)、卡片 GroupHover 后显现，
-// 悬停前后位置不动（预留空间，不引起卡片重排）。
+// TestFollowSingerCardGroupHover 列表卡片上的关注控件放在头像正圆正下方居中、
+// 默认 Opacity(0)、悬停头像圆时 GroupHover 显现，悬停前后位置不动（预留高度不重排）。
 func TestFollowSingerCardGroupHover(t *testing.T) {
 	app, _, _ := cardFollowFixture(t, true)
 	app.followSingers = followSingersState{
@@ -127,12 +126,16 @@ func TestFollowSingerCardGroupHover(t *testing.T) {
 
 	card := mustFind(t, tester, "周杰伦")
 	btn := mustFind(t, tester, "取消关注歌手")
-	// 按钮在头像方盒内部右下区域（Bottom(6)/Right(6)，头像右缘 = card.X + card.W）。
-	if btn.X+btn.W > card.X+card.W-2 || btn.Y+btn.H > card.Y+card.W-2 {
-		t.Fatalf("卡片关注按钮未被约束在头像右下角内侧：btn=%+v card=%+v", btn, card)
+	// 按钮必须在头像圆底边下方、水平居中于头像。
+	if btn.Y < card.Y+card.W-0.5 {
+		t.Fatalf("卡片关注按钮应在头像圆正下方：btn.Y=%.1f 圆底=%.1f", btn.Y, card.Y+card.W)
+	}
+	if d := (btn.X + btn.W/2) - (card.X + card.W/2); d > 1 || d < -1 {
+		t.Fatalf("卡片关注按钮未水平居中于头像：偏差 %.1f", d)
 	}
 	beforeImg := tester.Image()
-	tester.MoveTo(btn.Center())
+	// 悬停头像圆心触发 GroupHover。
+	tester.MoveTo(ui.Point{X: card.X + card.W/2, Y: card.Y + card.W/2})
 	tester.Advance(200 * time.Millisecond)
 	tester.Frame()
 	afterBtn := mustFind(t, tester, "取消关注歌手")
@@ -142,7 +145,7 @@ func TestFollowSingerCardGroupHover(t *testing.T) {
 	}
 	diff := pixelDiffCount(beforeImg, tester.Image(), btn)
 	if diff < 60 {
-		t.Fatalf("卡片 GroupHover 前后按钮区域只变了 %d 个像素，按钮没有从透明淡入显现", diff)
+		t.Fatalf("悬停头像圆后按钮区域只变了 %d 个像素，按钮没有从透明淡入显现", diff)
 	}
 }
 

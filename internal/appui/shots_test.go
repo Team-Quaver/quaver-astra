@@ -394,11 +394,17 @@ func TestUIShots(t *testing.T) {
 	_, fsTester := newFollowShotApp(false)
 	shot(fsTester, "followsingers.png")
 	_, fsHoverAppTester := newFollowShotApp(true)
-	if err := fsHoverAppTester.Hover("取消关注歌手"); err != nil {
-		t.Fatal(err)
-	}
+	fsCard := mustFind(t, fsHoverAppTester, "周杰伦")
+	// 指针停在头像圆心：按钮应在头像正下方居中显现。
+	fsHoverAppTester.MoveTo(ui.Point{X: fsCard.X + fsCard.W/2, Y: fsCard.Y + fsCard.W/2})
 	fsHoverAppTester.Advance(200 * time.Millisecond)
 	shot(fsHoverAppTester, "followsingers-hover.png")
+
+	// 对照图：指针移出圆到卡片方角/名字行，按钮必须重新隐去。
+	fsNameY := fsCard.Y + fsCard.W + 4 + singerFollowRowHeight + 12
+	fsHoverAppTester.MoveTo(ui.Point{X: fsCard.X + fsCard.W/2, Y: fsNameY})
+	fsHoverAppTester.Advance(250 * time.Millisecond)
+	shot(fsHoverAppTester, "followsingers-hover-outside.png")
 
 	// 歌手页头像下方关注按钮：悬停显现（−）与取消关注二次确认框。
 	sfa, sft := newFollowShotApp(true)

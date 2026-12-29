@@ -249,9 +249,23 @@ func removeFollowedSinger(list []backend.FollowedSinger, mid string) []backend.F
 	return out
 }
 
+// avatarCircleHitTest 把悬停组的命中收窄到组顶部那个 1:1 正圆头像。
+// Radius 只控制画出来的圆角/圆裁剪，引擎命中默认仍是矩形（e.holds 只看 r.Contains），
+// 所以方盒四角必须靠 HitTest 排除。组里第一个子元素是宽 r.W、高 r.W 的圆头像，
+// 因此圆心固定在 (r.X+r.W/2, r.Y+r.W/2)、半径 r.W/2，与下方按钮行高度无关。
+func avatarCircleHitTest(x, y float32, r ui.Rect) bool {
+	rad := r.W / 2
+	if rad <= 0 {
+		return false
+	}
+	dx, dy := x-(r.X+rad), y-(r.Y+rad)
+	return dx*dx+dy*dy <= rad*rad
+}
+
 // singerFollowButton 圆形 +/− 小按钮：未关注显示 +（关注歌手），已关注显示 −（取消关注歌手）。
-// 默认 Opacity(0)，由最近的 .Group() 祖先悬停触发 GroupHover 淡入（140ms，不触发重建）。
-// 调用方必须在外面提供 .Group()。
+// 默认 Opacity(0)，由最近的头像圆 .Group() 祖先悬停触发 GroupHover 淡入（140ms，不触发重建）；
+// 叠加自身 style.Hover(Opacity(1))：指针从圆移向按钮、GroupHover 短暂断开的途中，按钮不会淡出点不到。
+// 调用方必须在头像处提供 .Group()，且按钮要是该组的子孙。
 func (a *App) singerFollowButton(sg backend.FollowedSinger, size float32) ui.Element {
 	followed := a.isSingerFollowed(sg.Mid)
 	icon, label := "plus", "关注歌手"
@@ -262,7 +276,7 @@ func (a *App) singerFollowButton(sg backend.FollowedSinger, size float32) ui.Ele
 		style.Width(size), style.Height(size),
 		style.Radius(size/2), style.Align(style.Center), style.Justify(style.Center),
 		style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(style.Palette.Border),
-	).Style(hoverFade).Style(style.Hover(style.Background(style.Palette.SurfaceHover)))
+	).Style(hoverFade).Style(style.Hover(style.Background(style.Palette.SurfaceHover), style.Opacity(1)))
 	// 悬停淡入单独走 Opacity 过渡：和 playlistCard 的悬停播放钮同一条时间曲线。
 	btn.Style(style.Opacity(0), style.GroupHover(style.Opacity(1)),
 		ui.Animate(&ui.Transition{Opacity: true, Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}}))
