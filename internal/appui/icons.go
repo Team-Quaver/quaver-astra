@@ -50,6 +50,8 @@ var iconBodies = map[string]string{
 	"volMid":     `<path d="M4 9v6h4l5 4V5L8 9H4z" fill="COL" stroke="none"/><path d="M16 9a4.5 4.5 0 0 1 0 6"/>`,
 	"volHigh":    `<path d="M4 9v6h4l5 4V5L8 9H4z" fill="COL" stroke="none"/><path d="M16 9a4.5 4.5 0 0 1 0 6"/><path d="M18.6 6.4a8 8 0 0 1 0 11.2"/>`,
 	"volMute":    `<path d="M4 9v6h4l5 4V5L8 9H4z" fill="COL" stroke="none"/><path d="M16.5 9.5l5 5M21.5 9.5l-5 5"/>`,
+	"plus":       `<path d="M12 5.5v13M5.5 12h13"/>`,
+	"minus":      `<path d="M5.5 12h13"/>`,
 	"winMin":     `<path d="M5.5 12h13"/>`,
 	"winMax":     `<rect x="6" y="6" width="12" height="12" rx="1.6"/>`,
 	"winRestore": `<rect x="6" y="8" width="10" height="10" rx="1.6"/><path d="M9 8V6.5A1.5 1.5 0 0 1 10.5 5h7A1.5 1.5 0 0 1 19 6.5v7a1.5 1.5 0 0 1-1.5 1.5H16"/>`,

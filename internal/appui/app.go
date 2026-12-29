@@ -433,6 +433,8 @@ type App struct {
 	history           songListState
 	favLists          favListsState
 	followSingers     followSingersState
+	followCache       singerFollowCache
+	unfollowDlg       singerUnfollowDialogState
 	daily             songListState
 	guess             guessState
 	playlistEditState playlistEditState
@@ -522,6 +524,12 @@ func New(base string, store *conf.Store, v *vault.Vault, version string) *App {
 			if a.PL.LoggedIn() != a.wasLoggedIn {
 				a.wasLoggedIn = a.PL.LoggedIn()
 				a.favLists = favListsState{}
+				// 关注歌手缓存同样按账号隔离：换账号/登出后不能显示上一位的关注集合。
+				a.followCache = singerFollowCache{}
+				a.followSingers = followSingersState{}
+				if a.unfollowDlg.open != nil {
+					a.unfollowDlg.open.Set(false)
+				}
 				a.profile = profileState{}
 				// 网盘条目按 QQ 账号隔离，换账号/登出都要重拉。
 				a.cloud = cloudState{}
@@ -1262,6 +1270,8 @@ func (a *App) mainView(t *ui.Theme) {
 	// 歌单新建/重命名/删除对话框挂在根上：歌曲右键、歌单卡片右键、正在播放页右键
 	// 都从这里打开，不随路由页销毁。
 	a.playlistDialogs()
+	// 取消关注歌手确认框同理挂在根上：歌手页与关注的歌手卡片共用同一个模态框。
+	a.singerUnfollowDialog()
 	// 网盘编辑对话框同样挂在根上：离开 /cloud 路由不会把对话框的 layer 作用域
 	// 拆掉而 open 信号仍为 true（那样根重建会被一直压后）。
 	a.cloudEditDialog(&a.cloud)

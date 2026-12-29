@@ -108,6 +108,9 @@ func (st *singerState) displayName() string {
 func (a *App) singerView(mid, name string) {
 	st := a.singerStateAt(mid, name)
 	a.ensureSinger(st, mid)
+	if a.PL.LoggedIn() {
+		a.ensureFollowCache()
+	}
 	sc := scrollState(&st.scroll)
 
 	root := a.pageEnter(ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)))
@@ -201,7 +204,25 @@ func (a *App) singerView(mid, name string) {
 // 里，这里留同尺寸占位；meta/简介/按钮随展开进度淡出。
 func (a *App) singerHead(st *singerState, mid string, m *stickyMorph) {
 	ui.Row().Style(style.Width(style.Fill), style.Gap(20), style.Align(style.Start)).Children(func() {
-		stickyCoverSlot()
+		// 头像本身仍画在 stickyMorphLayer 覆盖层里，这里只把原占位盒包进悬停组：
+		// 占位盒尺寸与左上角坐标分毫不动，下方固定高度行预留给关注按钮，
+		// 悬停只改按钮 Opacity、绝不改变占位几何，鼠标在头像与按钮间移动也不抖动。
+		// 覆盖层 PassThrough，指针落在这一侧列上才能正确触发 GroupHover。
+		ui.Column().Style(style.Width(stickyCoverSize), style.NoShrink(true), style.Gap(4), style.Align(style.Center)).Group().Children(func() {
+			stickyCoverSlot()
+			btnRow := ui.Row().Style(style.Width(stickyCoverSize), style.Height(singerFollowRowHeight), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center))
+			btnRow.Style(a.stickyFade(m))
+			btnRow.Children(func() {
+				// 未登录不渲染死按钮（避免点了没反应），占位行保留高度不塌。
+				if a.PL.LoggedIn() {
+					pic := st.info.Avatar
+					if pic == "" {
+						pic = st.profile.Pic
+					}
+					a.singerFollowButton(backend.FollowedSinger{Mid: mid, Name: st.displayName(), Pic: pic}, singerFollowBtnSize)
+				}
+			})
+		})
 		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(8)).Children(func() {
 			stickyTitleSlot()
 			metaCol := ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Style(a.stickyFade(m))
