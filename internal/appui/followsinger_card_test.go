@@ -148,6 +148,7 @@ func TestFollowSingerCardUnfollowAndCrossPageSync(t *testing.T) {
 	tester.Frame()
 	mustFind(t, tester, "周杰伦")
 	mustFind(t, tester, "林俊杰")
+	mustFind(t, tester, "2 位") // 真实总数：来自全量关注缓存而非已加载切片
 
 	clickSingerArc(t, tester, "取消关注歌手")
 	if got := app.Router.Path(); got != "/singers" {
@@ -174,6 +175,7 @@ func TestFollowSingerCardUnfollowAndCrossPageSync(t *testing.T) {
 		t.Errorf("取消关注成功后列表里仍有周杰伦；当前文本：%v", tester.Texts())
 	}
 	mustFind(t, tester, "林俊杰")
+	mustFind(t, tester, "1 位") // 列表里点取消关注后标题总数同步减一
 
 	// 切到歌手页：共享同一份缓存，歌手页应显示未关注的 +（关注歌手）。
 	app.Router.Push("/singer/s1?name=" + url.QueryEscape("周杰伦"))
@@ -205,6 +207,7 @@ func TestFollowSingerCardUnfollowAndCrossPageSync(t *testing.T) {
 	tester.Frame()
 	mustFind(t, tester, "周杰伦")
 	mustFind(t, tester, "取消关注歌手")
+	mustFind(t, tester, "2 位") // 在歌手页重新关注后回到列表，标题总数同步加回
 }
 
 // TestFollowSingerCardUnfollowFailureReloads 列表里取消关注失败：乐观移除的卡片

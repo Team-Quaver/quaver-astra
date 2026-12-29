@@ -34,6 +34,9 @@ type singerFollowCache struct {
 	// failed 标记上一次全量拉取失败：失败后不随每次视图重建立刻重试，避免接口报错
 	// 时每帧再发一轮 20 页请求形成重试风暴。手动点「刷新」或登录态变化时再放开。
 	failed bool
+	// capped 记录全量拉取撞上 singerFollowCacheMaxPages 硬上限：此时真实关注数
+	// 只知道下界（2000+），标题计数不能显示成精确值。
+	capped bool
 	mids   map[string]bool
 	// touched 记录本次登录内本机点过关注/取关的 mid。后台全量拉取用的是请求
 	// 发出时刻的旧快照，若直接整表覆盖会把用户在拉取途中刚点的关注冲掉；
@@ -99,6 +102,7 @@ func (a *App) ensureFollowCache() {
 			c.loading = false
 			if fetchErr != nil {
 				c.failed = true
+				c.capped = false
 				fmt.Fprintf(os.Stderr, "appui: 拉取已关注歌手集合失败（%v）\n", fetchErr)
 				return
 			}
@@ -114,6 +118,7 @@ func (a *App) ensureFollowCache() {
 				}
 			}
 			c.mids = mids
+			c.capped = capped
 			c.loaded = true
 		})
 	}()
@@ -178,7 +183,12 @@ func (a *App) setSingerFollow(sg backend.FollowedSinger, follow bool) {
 	prevList := append([]backend.FollowedSinger(nil), ps.singers...)
 
 	// 乐观更新缓存与列表页（同步进行，视图立刻换 +/−）。
-	c.mids[mid] = follow
+	// 未关注态直接删键，保证 len(mids) 与实际关注总数一致（不残留 false 键）。
+	if follow {
+		c.mids[mid] = true
+	} else {
+		delete(c.mids, mid)
+	}
 	c.touched[mid] = true
 	if follow {
 		if ps.loaded && !containsFollowedSinger(ps.singers, mid) {
@@ -194,9 +204,14 @@ func (a *App) setSingerFollow(sg backend.FollowedSinger, follow bool) {
 		a.withAPILimit(func() { err = a.API.SingerFollow(mid, follow) })
 		a.update(func() {
 			if err != nil {
-				c.mids[mid] = prevFollowed
+				if prevFollowed {
+					c.mids[mid] = true
+				} else {
+					delete(c.mids, mid)
+				}
 				if !follow {
 					// 取消关注失败：整页重载拿回服务端真实顺序与分页边界（参考 unfavPlaylist）。
+					ps.gen++
 					ps.loaded = false
 					ps.loading = false
 					ps.loadingMore = false
@@ -204,6 +219,11 @@ func (a *App) setSingerFollow(sg backend.FollowedSinger, follow bool) {
 					ps.page = 0
 					ps.singers = nil
 					ps.err = ""
+					ps.moreFailed = false
+					ps.moreErr = ""
+					if ps.moreSig != nil {
+						ps.moreSig.Set(false)
+					}
 				} else {
 					ps.singers = prevList
 				}

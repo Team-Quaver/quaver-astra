@@ -266,6 +266,9 @@ func TestFollowCachePagesCapAndTouched(t *testing.T) {
 		if !app.isSingerFollowed("m2") || !app.isSingerFollowed("m3") || !app.isSingerFollowed("mLocal") {
 			t.Fatalf("合并后的关注集合不对：%+v", app.followCache.mids)
 		}
+		if app.followCache.capped {
+			t.Fatal("2 页正常拉完不应标记 capped")
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		if len(pages) != 2 {
@@ -299,6 +302,9 @@ func TestFollowCachePagesCapAndTouched(t *testing.T) {
 		mu.Unlock()
 		if n != singerFollowCacheMaxPages {
 			t.Fatalf("hasmore 恒 true 时应只请求 %d 页，实际 %d 次", singerFollowCacheMaxPages, n)
+		}
+		if !app.followCache.capped {
+			t.Fatal("20 页硬上限截断后必须把 capped 落到 cache 上（标题才能显示下界而非精确值）")
 		}
 	})
 

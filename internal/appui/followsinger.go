@@ -1,6 +1,9 @@
 package appui
 
 import (
+	"fmt"
+	"sync"
+
 	"github.com/Team-Quaver/quaver-astra/internal/backend"
 	"github.com/Team-Quaver/quaver-astra/internal/player"
 
@@ -10,50 +13,88 @@ import (
 
 // 关注的歌手页（/singers）：版式对齐歌单页 favListsView。
 //
-// 后端 /user/followed-singers 只给 singers 与 hasmore（没有 total），
-// 所以标题计数是「当前已加载到的条数」，分页终点也只能看 hasmore。
+// 后端 /user/followed-singers 只给 singers 与 hasmore（没有 total），分页终点看 hasmore。
+// 标题旁的总数不能用「已加载条数」冒充（用户反馈：实际关注了上百位却只显示 20 位），
+// 改由已拉全量的 followCache 提供；列表翻页在滚动接近底部时自动进行。
 
 // followedSingersPageSize 与后端默认单页条数一致（后端上限 100）。
 const followedSingersPageSize = 20
+
+// followSingersLoadMargin 距底部多少像素内提前翻下一页。
+const followSingersLoadMargin = 240
 
 type followSingersState struct {
 	loaded      bool
 	loading     bool
 	loadingMore bool
 	err         string
-	singers     []backend.FollowedSinger
 	hasMore     bool
 	page        int
+	singers     []backend.FollowedSinger
+	// moreFailed / moreErr 是加载更多失败闩与回执：失败后必须停住自动翻页，
+	// 否则 spinner 收起、MaxY 变化会让近底谓词再次成立，断网/401 时变成无上限请求流。
+	moreFailed bool
+	moreErr    string
+	// gen 作废手动刷新/整页重载前发出的在途响应，防止旧页盖到新列表上。
+	gen int
+	// scroll 跨整页重建保留滚动偏移（TrackScroll）：追加页或关注/取关重建不回顶。
+	scroll *ui.ScrollState
+	// moreSig 是 loadingMore 的信号镜像：Watch 在视图构建中触发 loadMore 时不能靠
+	// 整页 invalidate 点亮 spinner，ui.Show 订阅它即时换尾部加载态。
+	moreSig *ui.Signal[bool]
 	// hoverArcMid 当前悬停头像圆的是哪张歌手（普通字段，OnHover 里写）。
 	// 未悬停时圆弧透明，HitTest 用它直接拒绝弧点击，防止点头像底边被误关注。
 	hoverArcMid string
 }
 
+func (st *followSingersState) moreSignal() *ui.Signal[bool] {
+	followSingersLoadMu.Lock()
+	defer followSingersLoadMu.Unlock()
+	if st.moreSig == nil {
+		st.moreSig = ui.NewSignal(false)
+	}
+	return st.moreSig
+}
+
+// followSingersTotalLabel 返回标题旁的真实关注总数文案。
+// 全量缓存未拉齐（仍在翻页或拉取失败）时返回 false 隐藏计数，绝不把已加载条数冒充总数。
+func (a *App) followSingersTotalLabel() (string, bool) {
+	c := &a.followCache
+	if !c.loaded {
+		return "", false
+	}
+	if c.capped {
+		return fmt.Sprintf("%d+ 位", singerFollowCacheMaxPages*singerFollowCachePageSize), true
+	}
+	// 只数 true：部分测试夹具会在 map 里显式放 false，正常路径取消关注走 delete。
+	n := 0
+	for _, on := range c.mids {
+		if on {
+			n++
+		}
+	}
+	return fmt.Sprintf("%d 位", n), true
+}
+
 func (a *App) followSingersView() {
 	a.initSignals()
 	st := &a.followSingers
+	moreSig := st.moreSignal()
 	if a.PL.LoggedIn() {
 		a.ensureFollowSingers(st)
 		a.ensureFollowCache()
 	}
 
-	a.pageEnter(ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 28, 24), style.Gap(18))).Children(func() {
+	var svEl, gridEl ui.Element
+	svEl = ui.ScrollView().TrackScroll(scrollState(&st.scroll)).Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 28, 24), style.Gap(18))
+	a.pageEnter(svEl).Children(func() {
 		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
 			ui.Text("关注的歌手").Style(style.FontSize(fz(24)), style.FontWeight(800))
-			if st.loaded {
-				ui.Textf("%d 位", len(st.singers)).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
+			if label, ok := a.followSingersTotalLabel(); ok {
+				ui.Text(label).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
 			}
 			ui.Spacer()
-			plainBtn("刷新", func() {
-				st.loaded, st.loading, st.loadingMore, st.page = false, false, false, 0
-				st.hasMore = false
-				st.singers = nil
-				st.err = ""
-				// 手动刷新同时放开全量关注态缓存的重试（自动失败退避见 failed 字段注释）。
-				a.followCache.loaded = false
-				a.followCache.failed = false
-				a.invalidate()
-			})
+			plainBtn("刷新", func() { a.refreshFollowSingers(st) })
 		})
 
 		if !a.PL.LoggedIn() {
@@ -67,8 +108,11 @@ func (a *App) followSingersView() {
 			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(10), style.Padding(48)).Children(func() {
 				ui.Text(st.err).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
 				plainBtn("重试", func() {
-					st.loaded, st.loading, st.loadingMore = false, false, false
+					st.gen++
+					st.loaded, st.loading, st.loadingMore, st.page = false, false, false, 0
+					st.hasMore, st.moreFailed, st.moreErr = false, false, ""
 					st.err = ""
+					moreSig.Set(false)
 					a.invalidate()
 				})
 			})
@@ -86,18 +130,76 @@ func (a *App) followSingersView() {
 			return
 		}
 
-		a.followSingerGrid(st.singers)
+		gridEl = a.followSingerGrid(st.singers)
 
-		if st.loadingMore {
+		// 正常路径不再有「加载更多」按钮：滚动近底自动翻页，尾部只给 spinner / 失败重试。
+		ui.Show(moreSig, func() {
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(14)).Children(func() { ui.Spinner() })
-			return
-		}
-		if st.hasMore {
-			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(10, 0, 2, 0)).Children(func() {
-				plainBtn("加载更多", func() { a.loadMoreFollowSingers(st) })
+		})
+		if st.moreFailed {
+			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8), style.Padding(12)).Children(func() {
+				msg := "加载更多失败"
+				if st.moreErr != "" {
+					msg += "：" + st.moreErr
+				}
+				ui.Text(msg).Style(style.FontSize(fz(12)), style.TextColor(style.Palette.TextMuted))
+				plainBtn("重试加载更多", func() {
+					st.moreFailed = false
+					st.moreErr = ""
+					a.loadMoreFollowSingers(st)
+					a.invalidate()
+				})
 			})
 		}
 	})
+
+	// 接近尾部自动翻下一页（范式同 comments 的 Watch，但几何在 AfterFrame 取本帧布局结果）：
+	// ScrollState.MaxY 在 afterPresent 的 tracks.sync 才回写，Watch 直接读 MaxY 会拿到 spinner
+	// 阶段的旧值 0，把超出一屏的第一页误判成「不足一屏」提前拉第 2 页；且后台回填改普通字段
+	// 若与旧 spinner 树的 AfterFrame 几何拼在一起也会误判。
+	// 这里用网格自身（gridEl 仅本棵树真建了网格才非零）与视口的实时 LayoutBounds 算「离底还差多少」，
+	// 写进 nearSig 后由 Watch 触发 loadMore（apply 里写 moreSig 合法，故用 Watch 而非 Effect）。
+	// moreSig 进谓词：请求开始/结束让谓词 true→false→true 翻转，「内容不足一屏」时持续填满直至无更多。
+	nearSig := ui.NewSignal(false)
+	ui.AfterFrame(func() {
+		if !gridEl.Valid() {
+			nearSig.Set(false)
+			return
+		}
+		svR, gridR := svEl.LayoutBounds(), gridEl.LayoutBounds()
+		if svR.H <= 0 || gridR.H <= 0 {
+			nearSig.Set(false)
+			return
+		}
+		// 网格底距视口底的剩余距离 + 底部 padding(28)：正好等于距 maxY 还差多少像素可滚。
+		remaining := (gridR.Y + gridR.H) - (svR.Y + svR.H) + 28
+		nearSig.Set(remaining <= followSingersLoadMargin)
+	})
+	ui.Watch(func() bool {
+		near := nearSig.Get()
+		more := moreSig.Get()
+		return near && a.PL.LoggedIn() && st.loaded && !st.loading && st.err == "" && st.hasMore &&
+			!st.loadingMore && !more && !st.moreFailed
+	}, func(near, _ bool) {
+		if near {
+			a.loadMoreFollowSingers(st)
+		}
+	})
+}
+
+// refreshFollowSingers 手动刷新：作废在途分页、清回第一页未加载态，并且只有这里故意回顶。
+func (a *App) refreshFollowSingers(st *followSingersState) {
+	st.gen++
+	st.loaded, st.loading, st.loadingMore, st.page = false, false, false, 0
+	st.hasMore, st.moreFailed, st.moreErr = false, false, ""
+	st.singers = nil
+	st.err = ""
+	st.moreSignal().Set(false)
+	scrollState(&st.scroll).ScrollTo(0, 0)
+	// 手动刷新同时放开全量关注态缓存的重试（自动失败退避见 failed 字段注释）。
+	a.followCache.loaded = false
+	a.followCache.failed = false
+	a.invalidate()
 }
 
 func (a *App) ensureFollowSingers(st *followSingersState) {
@@ -105,41 +207,67 @@ func (a *App) ensureFollowSingers(st *followSingersState) {
 		return
 	}
 	st.loading = true
+	gen := st.gen
 	go func() {
 		var res backend.FollowedSingers
 		var err error
 		a.withAPILimit(func() { res, err = a.API.FollowedSingers(1, followedSingersPageSize) })
 		a.update(func() {
+			if gen != st.gen {
+				return
+			}
 			st.loading = false
 			st.loaded = true
-			st.page = 1
 			if err != nil {
 				st.err = err.Error()
+				st.hasMore = false
 				return
 			}
 			st.err = ""
+			st.page = 1
 			st.singers = res.Singers
-			st.hasMore = res.Hasmore
+			st.hasMore = res.Hasmore && len(res.Singers) > 0
 			a.mergeFollowedMids(res.Singers)
 		})
 	}()
 }
 
+// followSingersLoadMu 只护住 loadMore 入口的「检查在途 + 置在途」临界区：
+// Tester 下 a.update 在 HTTP 协程执行，moreSig.Set 可能同步唤醒 Watch apply，
+// 与视图线程正在新建的 Watch 并发进入 loadMore；不原子化就会把同一页发两次。
+var followSingersLoadMu sync.Mutex
+
 func (a *App) loadMoreFollowSingers(st *followSingersState) {
-	if st.loadingMore || !st.hasMore || !a.PL.LoggedIn() || a.API == nil {
+	moreSig := st.moreSignal()
+	followSingersLoadMu.Lock()
+	if st.loading || st.loadingMore || moreSig.Peek() || st.moreFailed || !st.hasMore || !a.PL.LoggedIn() || a.API == nil {
+		followSingersLoadMu.Unlock()
 		return
 	}
 	st.loadingMore = true
 	page := st.page + 1
+	gen := st.gen
+	followSingersLoadMu.Unlock()
+	moreSig.Set(true)
+
 	go func() {
 		var res backend.FollowedSingers
 		var err error
 		a.withAPILimit(func() { res, err = a.API.FollowedSingers(page, followedSingersPageSize) })
 		a.update(func() {
-			st.loadingMore = false
+			if gen != st.gen {
+				return
+			}
+			// 关键顺序：先把普通字段（page/hasMore/moreFailed/singers）改完，最后才写 moreSig。
+			// 因为 moreSig.Set 会同步跑 Watch compute+apply，若先写信号，compute 会读到旧的
+			// hasMore=true、loadingMore 又刚变回 false，当场把刚拉完的同一页再请求一遍。
 			if err != nil {
-				// 加载更多失败不清掉已展示的歌手，只给回执让用户可以重试。
-				a.pendingToast = "加载更多失败：" + err.Error()
+				// 加载更多失败不清掉已展示的歌手：底部给错误说明与「重试加载更多」入口，
+				// 并闩住 moreFailed，防止 spinner 消失后自动重试形成请求风暴。
+				st.moreFailed = true
+				st.moreErr = err.Error()
+				st.loadingMore = false
+				moreSig.Set(false)
 				return
 			}
 			st.page = page
@@ -155,18 +283,36 @@ func (a *App) loadMoreFollowSingers(st *followSingersState) {
 				seen[g.Mid] = true
 				st.singers = append(st.singers, g)
 			}
-			st.hasMore = res.Hasmore
+			// 上游说还有下一页却一条没给就收手，否则会原地反复请求空页。
+			st.hasMore = res.Hasmore && len(res.Singers) > 0
+			st.moreFailed = false
+			st.moreErr = ""
+			st.loadingMore = false
 			a.mergeFollowedMids(res.Singers)
+			moreSig.Set(false)
 		})
 	}()
 }
 
-func (a *App) followSingerGrid(singers []backend.FollowedSinger) {
-	responsiveGrid(playlistCardMinW, playlistGridGapX, playlistGridGapY, func() {
-		for i := range singers {
-			a.followSingerCard(singers[i])
-		}
+func (a *App) followSingerGrid(singers []backend.FollowedSinger) ui.Element {
+	grid := ui.Box().Style(
+		style.Width(style.Fill),
+		style.Columns(style.RepeatAutoFill(style.Fr(1).Min(playlistCardMinW))),
+		style.GapX(playlistGridGapX),
+		style.GapY(playlistGridGapY),
+	)
+	grid.Children(func() {
+		// 按 mid 键控：ui.For 存活期间的切片追加只挂新卡片，不动已有卡片。
+		ui.For(singers, func(sg backend.FollowedSinger) string {
+			if sg.Mid != "" {
+				return sg.Mid
+			}
+			return "name:" + sg.Name
+		}, func(sg backend.FollowedSinger) {
+			a.followSingerCard(sg)
+		})
 	})
+	return grid
 }
 
 // mergeFollowedMids 列表接口返回的条目本来就来自「我关注的歌手」，可以顺手并进
