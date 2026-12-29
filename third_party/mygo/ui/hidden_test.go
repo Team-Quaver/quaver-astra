@@ -166,7 +166,7 @@ func TestHiddenKeepsState(t *testing.T) {
 		})
 	}, 200, 200)
 	tt.Scroll(Point{50, 50}, 0, 120)
-	before := tt.e.x(sc.node()).scrollY
+	before := tt.e.x(sc.node()).scroll.scrollY
 	if before != 120 {
 		t.Fatalf("scrolled to %v", before)
 	}
@@ -178,12 +178,12 @@ func TestHiddenKeepsState(t *testing.T) {
 	if _, ok := tt.Find("scroll"); ok {
 		t.Error("the hidden scroll container is found")
 	}
-	if !sc.Valid() || tt.e.x(sc.node()).scrollY != before {
+	if !sc.Valid() || tt.e.x(sc.node()).scroll.scrollY != before {
 		t.Fatalf("hidden, the scroll container lost its offset")
 	}
 	hide.Set(false)
 	tt.Frame()
-	if y := tt.e.x(sc.node()).scrollY; y != before {
+	if y := tt.e.x(sc.node()).scroll.scrollY; y != before {
 		t.Errorf("shown again at %v, want %v", y, before)
 	}
 	if d := diff(tt.Stats(), stats); d.Made != 0 || len(made) != 1 {

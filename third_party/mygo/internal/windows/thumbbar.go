@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"unicode/utf16"
 	"unsafe"
 
 	"github.com/egoist/mygo/internal/platform"
@@ -70,15 +69,11 @@ type thumbButton struct {
 	_      uint32
 }
 
-// setTip copies a tooltip into szTip, which holds 259 runes and a zero,
-// replacing what was there.
+// setTip copies a tooltip into szTip, which holds 259 UTF-16 code units and a
+// zero, replacing what was there.
 func (b *thumbButton) setTip(tip string) {
-	s := utf16.Encode([]rune(tip))
-	if len(s) > 259 {
-		s = s[:259]
-	}
 	clear(b.tip[:])
-	copy(b.tip[:], s)
+	copyUTF16(b.tip[:], tip)
 }
 
 // setFlags puts the state of a button of the core in dwFlags.

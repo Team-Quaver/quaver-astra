@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/style"
 )
 
@@ -198,5 +199,75 @@ func TestKeyboardScrollingList(t *testing.T) {
 	tt.Key(0, KeyHome)
 	if o := off(); o != 0 || !tt.HasText("Row 0") {
 		t.Errorf("Home scrolled the list to %v", o)
+	}
+}
+
+// Assistive technology scrolls by a page what is around an element, the
+// innermost container that can go that way, and hears whether one did
+// (platform.AccessScrollDown).
+func TestAccessibilityScrollsByPage(t *testing.T) {
+	outer, inner := NewScrollState(), NewScrollState()
+	tt := NewTester(func() {
+		Column().TrackScroll(outer).Style(style.Width(300), style.Height(400), style.Overflow(style.Scroll)).Children(func() {
+			Box().TrackScroll(inner).Style(style.Width(300), style.Height(200), style.NoShrink(true), style.Overflow(style.ScrollBoth)).Children(func() {
+				Column().Style(style.Width(400), style.Height(300), style.NoShrink(true)).Children(func() {
+					Button("Open")
+				})
+			})
+			Box().Style(style.Height(1000), style.NoShrink(true))
+		})
+	}, 400, 400)
+	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
+	id := accessHaving(t, tt.h.access, RoleButton, "Open").ID
+	for i, step := range []struct {
+		action         platform.AccessActionKind
+		did            bool
+		x, y, outsideY float64
+	}{
+		{platform.AccessScrollUp, false, 0, 0, 0},
+		{platform.AccessScrollLeft, false, 0, 0, 0},
+		{platform.AccessScrollRight, true, 100, 0, 0},
+		{platform.AccessScrollRight, false, 100, 0, 0},
+		{platform.AccessScrollLeft, true, 0, 0, 0},
+		{platform.AccessScrollDown, true, 0, 100, 0}, // to its end
+		{platform.AccessScrollDown, true, 0, 100, 360},
+		{platform.AccessScrollUp, true, 0, 0, 360},
+		{platform.AccessScrollUp, true, 0, 0, 0},
+	} {
+		did := tt.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: id, Action: step.action})
+		tt.Frame()
+		if x, y, o := float64(inner.X()), float64(inner.Y()), float64(outer.Y()); did != step.did || x != step.x || y != step.y || o != step.outsideY {
+			t.Errorf("step %d: %v at %v, %v in %v; want %+v", i, did, x, y, o, step)
+		}
+	}
+}
+
+// A list goes on by a page from any of its rows, as from the last one
+// made, below its edge, which assistive technology has gone on to.
+func TestAccessibilityScrollsListByPage(t *testing.T) {
+	var l *ListElement[int, int]
+	tt := NewTester(func() {
+		l = List(ints(1000), self, textRow).RowHeight(20).Style(style.Padding(0))
+	}, 300, 400)
+	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
+	off := func() float64 { o, _, _ := l.v.bar(); return o }
+	row := func() uint64 {
+		var last platform.AccessNode
+		for _, n := range tt.h.access.Nodes {
+			if n.Role == RoleListItem {
+				last = n
+			}
+		}
+		return last.ID
+	}
+	for i, want := range []float64{360, 720} {
+		if did := tt.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: row(), Action: platform.AccessScrollDown}); !did || off() != want {
+			t.Fatalf("page %d down: %v, at %v, want %v", i+1, did, off(), want)
+		}
+	}
+	for _, want := range []bool{true, true, false} {
+		if did := tt.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: row(), Action: platform.AccessScrollUp}); did != want {
+			t.Errorf("up: %v at %v, want %v", did, off(), want)
+		}
 	}
 }

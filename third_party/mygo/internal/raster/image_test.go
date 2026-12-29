@@ -39,7 +39,7 @@ func TestImagePixelsMatchSampling(t *testing.T) {
 					s.Ops = append(s.Ops, ops...)
 					idx := len(s.Ops)
 					s.Ops = append(s.Ops, scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: origin[0], Y: origin[1], W: 17, H: 12},
-						Src: scene.Rect{X: 3, Y: 2, W: 17, H: 12}, Image: img, Opacity: opacity})
+						Src: scene.Rect{X: 3, Y: 2, W: 17, H: 12}, ImageIdx: s.AddImage(img), Opacity: opacity})
 					for range ops {
 						s.Ops = append(s.Ops, scene.Op{Kind: scene.OpPopClip})
 					}
@@ -70,8 +70,8 @@ func TestImageSourceOutsideImage(t *testing.T) {
 		"disjoint":     {X: 1000, Y: 1000, W: 4, H: 4},
 	} {
 		t.Run(name, func(t *testing.T) {
-			s := &scene.Scene{Width: 20, Height: 20, Clear: scene.Color{R: 255, A: 255}, Ops: []scene.Op{
-				{Kind: scene.OpImage, Rect: scene.Rect{W: 20, H: 20}, Src: src, Image: img},
+			s := &scene.Scene{Width: 20, Height: 20, Clear: scene.Color{R: 255, A: 255}, Images: []*scene.Image{img}, Ops: []scene.Op{
+				{Kind: scene.OpImage, Rect: scene.Rect{W: 20, H: 20}, Src: src, ImageIdx: 1},
 			}}
 			dst := NewImage(20, 20)
 			Render(dst, s) // must not panic
@@ -90,9 +90,9 @@ func TestImageSourceOutsideImage(t *testing.T) {
 	// same op shifted by the transform.
 	t.Run("transformed matches general", func(t *testing.T) {
 		src := scene.Rect{X: -10, W: 20, H: 16}
-		s := &scene.Scene{Width: 32, Height: 32, Ops: []scene.Op{
+		s := &scene.Scene{Width: 32, Height: 32, Images: []*scene.Image{img}, Ops: []scene.Op{
 			{Kind: scene.OpImage, Rect: scene.Rect{X: 2, Y: 2, W: 20, H: 20},
-				Src: src, Image: img, Transform: scene.Translation(1.5, 0.5)},
+				Src: src, ImageIdx: 1, Transform: scene.Translation(1.5, 0.5)},
 		}}
 		got, want := NewImage(32, 32), NewImage(32, 32)
 		Render(got, s)
@@ -105,8 +105,8 @@ func TestImageSourceOutsideImage(t *testing.T) {
 	})
 	// A blurred image re-enters the sampler with its source rect.
 	t.Run("blurred left partial", func(t *testing.T) {
-		s := &scene.Scene{Width: 20, Height: 20, Ops: []scene.Op{
-			{Kind: scene.OpImage, Rect: scene.Rect{W: 20, H: 20}, Src: scene.Rect{X: -10, W: 20, H: 16}, Image: img, Blur: 2},
+		s := &scene.Scene{Width: 20, Height: 20, Images: []*scene.Image{img}, Ops: []scene.Op{
+			{Kind: scene.OpImage, Rect: scene.Rect{W: 20, H: 20}, Src: scene.Rect{X: -10, W: 20, H: 16}, ImageIdx: 1, Blur: 2},
 		}}
 		dst := NewImage(20, 20)
 		Render(dst, s) // must not panic
@@ -134,27 +134,28 @@ func TestSampleNV12TruncatedPlane(t *testing.T) {
 
 func TestImagePixelsRejectsFilteredCases(t *testing.T) {
 	img := imagePixelsFixture(23, 17)
-	base := scene.Op{Kind: scene.OpImage, Image: img, Rect: scene.Rect{W: 20, H: 12}, Src: scene.Rect{W: 20, H: 12}}
-	for name, change := range map[string]func(*scene.Op){
-		"scaled":       func(op *scene.Op) { op.Rect.W = 21 },
-		"fractional":   func(op *scene.Op) { op.Rect.X = .25 },
-		"source":       func(op *scene.Op) { op.Src.X = .5 },
-		"extent":       func(op *scene.Op) { op.Rect.W, op.Src.W = 19.5, 19.5 },
-		"flipped":      func(op *scene.Op) { op.Src.X, op.Src.W = 20, -20 },
-		"out-of-range": func(op *scene.Op) { op.Src.Y = 10 },
-		"tinted":       func(op *scene.Op) { op.Color = scene.Color{R: 160, A: 255} },
-		"gray":         func(op *scene.Op) { op.Grayscale = true },
-		"pixelated":    func(op *scene.Op) { op.Pixelated = true },
-		"rounded":      func(op *scene.Op) { op.Radii = scene.Uniform(4) },
-		"large":        func(op *scene.Op) { op.Rect.X = 1 << 24 },
-		"surface":      func(op *scene.Op) { copy := *img; copy.Surface = &scene.Surface{}; op.Image = &copy },
-		"no-pixels":    func(op *scene.Op) { copy := *img; copy.Pix = nil; op.Image = &copy },
+	base := scene.Op{Kind: scene.OpImage, Rect: scene.Rect{W: 20, H: 12}, Src: scene.Rect{W: 20, H: 12}}
+	for name, change := range map[string]func(*scene.Op, **scene.Image){
+		"scaled":       func(op *scene.Op, _ **scene.Image) { op.Rect.W = 21 },
+		"fractional":   func(op *scene.Op, _ **scene.Image) { op.Rect.X = .25 },
+		"source":       func(op *scene.Op, _ **scene.Image) { op.Src.X = .5 },
+		"extent":       func(op *scene.Op, _ **scene.Image) { op.Rect.W, op.Src.W = 19.5, 19.5 },
+		"flipped":      func(op *scene.Op, _ **scene.Image) { op.Src.X, op.Src.W = 20, -20 },
+		"out-of-range": func(op *scene.Op, _ **scene.Image) { op.Src.Y = 10 },
+		"tinted":       func(op *scene.Op, _ **scene.Image) { op.Color = scene.Color{R: 160, A: 255} },
+		"gray":         func(op *scene.Op, _ **scene.Image) { op.Grayscale = true },
+		"pixelated":    func(op *scene.Op, _ **scene.Image) { op.Pixelated = true },
+		"rounded":      func(op *scene.Op, _ **scene.Image) { op.Radii = scene.Uniform(4) },
+		"large":        func(op *scene.Op, _ **scene.Image) { op.Rect.X = 1 << 24 },
+		"surface":      func(_ *scene.Op, cur **scene.Image) { copy := *img; copy.Surface = &scene.Surface{}; *cur = &copy },
+		"no-pixels":    func(_ *scene.Op, cur **scene.Image) { copy := *img; copy.Pix = nil; *cur = &copy },
 	} {
 		t.Run(name, func(t *testing.T) {
 			op := base
-			change(&op)
+			cur := img
+			change(&op, &cur)
 			var r renderer
-			if r.imagePixels(&op, 1) {
+			if r.imagePixels(&op, cur, 1) {
 				t.Fatal("filtered image took the direct pixel path")
 			}
 		})
@@ -166,7 +167,7 @@ func TestImagePixelsRestoreAndDamage(t *testing.T) {
 	pix := bytes.Clone(img.Pix)
 	img.Restore = func() []byte { return bytes.Clone(pix) }
 	img.Pix = nil
-	s := &scene.Scene{Width: 80, Height: 48, Ops: []scene.Op{{Kind: scene.OpImage, Image: img,
+	s := &scene.Scene{Width: 80, Height: 48, Images: []*scene.Image{img}, Ops: []scene.Op{{Kind: scene.OpImage, ImageIdx: 1,
 		Rect: scene.Rect{X: 3, Y: 5, W: 23, H: 17}, Src: scene.Rect{W: 23, H: 17}}}}
 	var r Renderer
 	defer r.Release()
@@ -201,7 +202,7 @@ func BenchmarkImagePixels(b *testing.B) {
 					}
 				}
 			}
-			op := scene.Op{Kind: scene.OpImage, Image: img, Rect: scene.Rect{W: w, H: h}, Src: scene.Rect{W: w, H: h}}
+			op := scene.Op{Kind: scene.OpImage, Rect: scene.Rect{W: w, H: h}, Src: scene.Rect{W: w, H: h}}
 			if kind == "scaled" {
 				op.Rect.W = w - .5
 			}
@@ -210,7 +211,7 @@ func BenchmarkImagePixels(b *testing.B) {
 			r.updateBounds()
 			b.ReportAllocs()
 			for b.Loop() {
-				r.image(&op)
+				r.image(&op, img)
 			}
 		})
 	}

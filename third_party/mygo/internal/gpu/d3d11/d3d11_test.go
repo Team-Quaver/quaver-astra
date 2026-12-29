@@ -308,7 +308,7 @@ func TestSwapChainBackground(t *testing.T) {
 func releaseImages(s *scene.Scene, restores, drops *int) int {
 	armed := 0
 	for i := range s.Ops {
-		if img := s.Ops[i].Image; img != nil && img.Scene == nil && img.Restore == nil {
+		if img := s.ImageOf(&s.Ops[i]); img != nil && img.Scene == nil && img.Restore == nil {
 			pix := slices.Clone(img.Pix)
 			img.Restore = func() []byte { *restores++; return pix }
 			img.Dropped = func() { *drops++; img.Pix = nil }

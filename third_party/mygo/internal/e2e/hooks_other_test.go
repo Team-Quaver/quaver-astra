@@ -190,6 +190,8 @@ func pinchPage(*mygo.Window, int, float64, float64, ...float64) bool { return fa
 // Right-clicking a page and reading the menu it opens are not hooked here.
 const pageMenusHooked = false
 
+const pageMenusDownload = false
+
 func rightClickPage(*mygo.Window, float64, float64) bool { return false }
 func pageMenu() ([]string, bool)                         { return nil, false }
 func choosePageMenuItem(string) bool                     { return false }

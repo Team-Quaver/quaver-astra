@@ -10,7 +10,8 @@ private final class PreviewView: UIView, AVCapturePhotoCaptureDelegate, AVCaptur
     override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
     let session = AVCaptureSession()
     let output = AVCapturePhotoOutput()
-    var waiting: PluginReply?
+    /// The answers of the photos being taken, by their settings' id.
+    var waiting: [Int64: PluginReply] = [:]
     var id = 0
     // seen is when each code in view was last read: one is told as it comes into view.
     var seen: [String: CFTimeInterval] = [:]
@@ -55,19 +56,21 @@ private final class PreviewView: UIView, AVCapturePhotoCaptureDelegate, AVCaptur
     }
 
     func photoOutput(_ o: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
-        guard let reply = waiting else { return }
-        waiting = nil
-        guard let data = photo.fileDataRepresentation() else {
-            reply(.failure(PluginFailure("Failed", error?.localizedDescription ?? "no photo")))
-            return
+        let answer: Result<Any?, PluginFailure>
+        if let data = photo.fileDataRepresentation() {
+            let path = NSTemporaryDirectory() + UUID().uuidString + ".jpg"
+            do {
+                try data.write(to: URL(fileURLWithPath: path))
+                answer = .success(["path": path])
+            } catch {
+                answer = .failure(PluginFailure("Failed", error.localizedDescription))
+            }
+        } else {
+            answer = .failure(PluginFailure("Failed", error?.localizedDescription ?? "no photo"))
         }
-        let path = NSTemporaryDirectory() + UUID().uuidString + ".jpg"
-        do {
-            try data.write(to: URL(fileURLWithPath: path))
-            reply(.success(["path": path]))
-        } catch {
-            reply(.failure(PluginFailure("Failed", error.localizedDescription)))
-        }
+        // The output calls this on a queue of its own.
+        let id = photo.resolvedSettings.uniqueID
+        DispatchQueue.main.async { self.waiting.removeValue(forKey: id)?(answer) }
     }
 }
 
@@ -98,8 +101,9 @@ final class CameraPlugin: MyGoPlugin {
             guard !v.session.outputs.isEmpty, v.session.isRunning else {
                 return reply(.failure(PluginFailure("NoCamera", "the camera is not running")))
             }
-            v.waiting = reply
-            v.output.capturePhoto(with: AVCapturePhotoSettings(), delegate: v)
+            let settings = AVCapturePhotoSettings()
+            v.waiting[settings.uniqueID] = reply
+            v.output.capturePhoto(with: settings, delegate: v)
         case "dispose":
             v.stop()
             views[id] = nil

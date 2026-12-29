@@ -81,7 +81,7 @@ term, err := terminal.New(terminal.Options{
 - `Font` 设置字体：默认是 13 DIP 的系统等宽字体（见[字体](#字体)）。
 - `Theme` 设置颜色：前景、背景、光标及其下方文本、选择及选中文本，以及 16 色调色板；如果也设置了 `DarkTheme`，它会设置深色窗口的对应颜色（见[主题](#主题)）。`terminal.DarkTheme()` 和 `terminal.LightTheme()` 使用窗口的背景和文本颜色，配上 Visual Studio Code 的调色板；没有主题时，终端会采用窗口当前外观的主题，并随外观变化而更新。程序可以更改颜色（OSC 4、10、11、12）。
 - `Cursor` 和 `NoBlink` 设置光标，程序可以更改它。
-- `Scrollback` 决定在屏幕上方保留多少字节的输出：默认 10 MB，为负时不保留。
+- `Scrollback` 决定在屏幕上方保留多少字节的输出：默认 10 MB，为负时不保留。视图卸载后（例如切换标签页时），终端可以在空闲时压缩回滚历史以节省内存。保留上限不变，读取时会自动解压。
 - `ScrollMultiplier` 缩放滚动，如同 Ghostty 的 `mouse-scroll-multiplier`：`Discrete` 是鼠标滚轮一格滚动的行数（默认 3；在 Windows 上它会按“每次滚动行数”设置缩放，相当于把该设置设为 3），`Precision` 缩放触控板的距离（默认 1）。`SetScrollMultiplier` 在运行中的终端里更改它。
 - `MinimumContrast` 是文本与其背景之间的最低对比度，如同 Ghostty 的 `minimum-contrast`：WCAG 比率从 1（无，默认）到 21。对比度更低的文本（如程序在浅色主题上的浅灰色）会变暗或变亮到刚好达到它，同时保持其色相。`SetMinimumContrast` 在运行中的终端里更改它。
 - `Transparent` 使背景不绘制，如同 Ghostty 的 `background-opacity`，让视图下方的内容透出来：窗口的材质，或元素的半透明背景。有自己背景色的单元格仍会绘制它。
@@ -141,7 +141,7 @@ term, err := terminal.New(terminal.Options{
 - 设置 `OnProgramStatus` 后，终端会跟踪程序通过[程序状态协议](https://www.superlogical.com/rex/docs/build/program-status)（OSC 7501）报告的任务，并应答协议探测。使用 `Command` 或 `Conn` 均可。例如，shell 仍处于 `ShellRunning` 时，标签页可以根据任务的 `ProgramBlocked` 状态和 `"permission"` 类型提示用户授权。`HasProgress` 表示程序提供了进度百分比，包括 0%。
   `ProgramStatuses()` 和回调分别提供按 `ID` 排序的全部记录副本。根记录的 ID 为空。每次报告完整替换一条记录，子任务从最近的、指定了 `App` 的祖先继承该字段。请将解码后的 `Title` 和 `Message` 作为不可信的纯文本显示。
   清除记录时会一并清除其子孙记录。出现新提示符（OSC 133 A）或会话结束时，终端移除正在工作和等待用户操作的记录，保留空闲、已完成和出错的记录。完全重置会清除所有记录。每次解析完一批输出或会话结束时，如果最终记录集发生变化，终端会在释放锁后调用回调，记录清空时也会通知。如果其他回调调用 `Feed`，先发布了更新的快照，终端会跳过尚未发出的旧快照。回调可能嵌套或并发执行，可调用 `ProgramStatuses()` 读取当前记录。未设置回调时，终端不保存记录，也不应答探测。
-- `OnResize(cols, rows)` 报告网格列数或行数的每次变化。用 `Size()` 读取初始尺寸（80×24）。只有首个视图能容纳的行列数与当前网格不同时，才会报告变化。仅改变单元格的像素尺寸不会触发回调。使用 `ResizeByConn` 时，视图的请求也不会触发回调，直到应用用 `Resize` 或 `ResizePixels` 设置新尺寸。视图调整尺寸时，回调在主线程上同步执行，调用这两个方法时则在调用方同步执行。回调应尽快返回。它可以调用终端的方法，包括 `Close`。回调可能嵌套、并发执行或乱序到达，因此 `Size()` 的返回值可能已与参数不同。`Close` 不会等待先前尺寸变化触发的回调。
+- `OnResize(cols, rows)` 报告网格列数或行数的每次变化。用 `Size()` 读取初始尺寸（80×24）。只有首个视图能容纳的行列数与当前网格不同时，才会报告变化。仅改变单元格的像素尺寸不会触发回调。使用 `ResizeByConn` 时，视图的请求也不会触发回调，直到应用用 `Resize` 或 `ResizePixels` 设置新尺寸。视图调整尺寸时，回调在主线程上同步执行，调用这两个方法时则在调用方同步执行（启用 `ShellIntegration` 时，延后应用的 `Resize` 或 `ResizePixels` 会在独立的 goroutine 中报告）。回调应尽快返回。它可以调用终端的方法，包括 `Close`。回调可能嵌套、并发执行或乱序到达，因此 `Size()` 的返回值可能已与参数不同。`Close` 不会等待先前尺寸变化触发的回调。
 - `DisableLinkClick` 可关闭超链接、网址和文件路径的点击与悬停预览。按住 Command（其他平台为 Control）点击链接时，开启鼠标报告的程序会像点击普通文本时一样收到事件。终端运行期间可用 `term.SetLinkClickEnabled(false)` 关闭此功能，传入 `true` 即可恢复。
 - `OpenLink` 在主线程上接收 Command+click 打开的链接；有了它，也能接收作为文本打印的文件路径（`/abs/path`、`~/notes.md`、`./a.go`、`src/app.go:12:3`、`main.go:250`、`app.ts(12,3)`、从盘符开始的 `D:\dev\main.go` 与 `C:/Users/me/a.png`、`app.go#L12C3`、带空格且用引号括起的路径、中文行文中两侧没有空格的路径），无论文件中的位置原本怎样打印，都会以 `path:line:col` 给出，并去掉引号；相对路径相对于程序的 `Dir`。它报告是否打开了链接；它留下的超链接或 URL 会用系统打开，如同没有 `OpenLink` 时每个链接都会那样。应用可以用这种方式在自己的预览中打开远程 shell 的路径，而不是让系统在本地打开它们。
 - `LinkAt` 在悬停以及 Command+click（其他地方为 Control+click）时最先被询问视口单元格下的链接，`col` 和 `row` 以视口单元格计，0 是第一行。它返回一个 `Link`：`Text` 是 `OpenLink` 接收的文本，也是 `OnHoverLink` 和 `HoveredLink` 报告的文本；`Path` 表示它是否为文件路径；`Spans` 是它覆盖的单元格，每行一个 `[Col0, Col1)` 范围，因此应用自行硬换行的续行可以把缩进留在链接之外。`ok` 为 false 时回退到自带检测（超链接、URL 和打印的路径）。它在主线程上运行，此时终端的锁已被持有：回调应尽快返回，通过 `LinkScreen`（`Size`、带每个字符所在列的 `RowText`，以及 `Wraps`）读取视口，而不是调用会获取同一把锁的终端方法，也不要在返回后保留该屏幕。`Path` 为 false 的链接按 URL 打开，设置了 `OpenLink` 时先交给它；文件路径则只交给 `OpenLink`。

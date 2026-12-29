@@ -150,7 +150,11 @@ func (b *Backend) buildMenu(m *platform.Menu, bar bool, owner int, accels map[ac
 			flags |= mfGrayed
 		}
 		if it.Submenu != nil {
-			sub := b.buildMenu(it.Submenu, false, owner, accels, dpi)
+			subAccels := accels
+			if !it.Enabled {
+				subAccels = nil
+			}
+			sub := b.buildMenu(it.Submenu, false, owner, subAccels, dpi)
 			procAppendMenuW.Call(h, flags|mfPopup, sub, uintptr(unsafe.Pointer(u16(menuLabel(it)))))
 			bitmap(it, uint32(pos), true)
 			look(&menuLook{label: menuLabel(it), submenu: true, icon: it.Icon})
@@ -212,6 +216,7 @@ func setItemInfo(menu uintptr, cmd uint16, label string, enabled, checked, radio
 
 // installMenu shows m as the window's menu bar (nil removes it).
 func (w *window) installMenu(m *platform.Menu) {
+	w.menuDirty = false
 	old := w.hmenu
 	w.b.menus.drop(w.owner)
 	w.menu, w.hmenu, w.owner, w.accels = m, 0, 0, map[accelKey]uint16{}
@@ -376,7 +381,53 @@ func (b *Backend) SetApplicationMenu(m *platform.Menu) {
 	}
 }
 
+// menuItemNeedsRebuild reports whether applying it to m requires rebuilding
+// a live Win32 menu built from m: visibility or accelerator changes, or any
+// update to a visible submenu item (which has no command-id entry in menuTable).
+func menuItemNeedsRebuild(m *platform.Menu, it *platform.MenuItem) bool {
+	if m == nil {
+		return false
+	}
+	for _, x := range m.Items {
+		if x.ID == it.ID {
+			if x.Visible != it.Visible {
+				return true
+			}
+			if !it.Visible {
+				continue
+			}
+			if x.Accelerator != it.Accelerator || x.Submenu != nil || it.Submenu != nil {
+				return true
+			}
+			continue
+		}
+		if x.Visible && x.Submenu != nil && menuItemNeedsRebuild(x.Submenu, it) {
+			return true
+		}
+	}
+	return false
+}
+
+// menuAccelText returns the shortcut label shown beside it in a Win32 menu.
+func menuAccelText(it *platform.MenuItem) string {
+	if it.Native != 0 {
+		return it.Accelerator
+	}
+	if it.Accelerator != "" {
+		if a, err := accelerator.Parse(it.Accelerator, "windows"); err == nil {
+			return acceleratorText(a)
+		}
+	}
+	return ""
+}
+
 func (b *Backend) UpdateMenuItem(it *platform.MenuItem) {
+	var rebuild []*window
+	for _, w := range b.windows {
+		if !w.closed && menuItemNeedsRebuild(w.menu, it) {
+			rebuild = append(rebuild, w)
+		}
+	}
 	// The menus built later, of trays and of new windows, from the
 	// snapshots kept, show the item as it is now.
 	b.appMenu.Apply(it)
@@ -388,16 +439,31 @@ func (b *Backend) UpdateMenuItem(it *platform.MenuItem) {
 	for _, t := range b.trays {
 		t.menu.Apply(it)
 	}
-	for cmd, e := range b.menus.entries {
-		if e.uid != it.ID {
+	var rebuiltOwners map[int]bool
+	for _, w := range rebuild {
+		if w.inMenu {
+			w.menuDirty = true
 			continue
 		}
+		w.installMenu(w.menu)
+		if w.owner != 0 {
+			if rebuiltOwners == nil {
+				rebuiltOwners = map[int]bool{}
+			}
+			rebuiltOwners[w.owner] = true
+		}
+	}
+	for cmd, e := range b.menus.entries {
+		if e.uid != it.ID || rebuiltOwners[e.owner] {
+			continue
+		}
+		e.accel = menuAccelText(it)
 		label := menuLabel(it)
 		if e.accel != "" {
 			label += "\t" + e.accel
 		}
 		if e.look != nil {
-			e.look.label, e.look.icon = menuLabel(it), it.Icon
+			e.look.label, e.look.accel, e.look.icon = menuLabel(it), e.accel, it.Icon
 			if it.Icon != nil && !e.look.icons {
 				b.menus.iconColumn(e.menu)
 			}
@@ -413,7 +479,7 @@ func (b *Backend) UpdateMenuItem(it *platform.MenuItem) {
 		setItemInfo(e.menu, cmd, label, it.Enabled, it.Checked, e.radio, e.look != nil)
 	}
 	for _, w := range b.windows {
-		if w.menuShown() {
+		if w.hwnd != 0 && w.menuShown() {
 			procDrawMenuBar.Call(w.hwnd)
 		}
 	}
@@ -422,7 +488,7 @@ func (b *Backend) UpdateMenuItem(it *platform.MenuItem) {
 // menuCommand runs the item behind a command id.
 func (b *Backend) menuCommand(cmd uint16, w *window) {
 	e := b.menus.entries[cmd]
-	if e == nil {
+	if e == nil || e.disabled {
 		return
 	}
 	if w == nil {

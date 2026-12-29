@@ -4,8 +4,8 @@ package reactive
 // as long as its owner lasts. What it makes while it runs, and the
 // cleanups it registers, go before it runs again.
 type Effect struct {
-	n  node
 	fn func()
+	n  node
 }
 
 // NewEffect runs fn and returns the effect that runs it again when what
@@ -13,7 +13,7 @@ type Effect struct {
 // owner, it does not run.
 func NewEffect(fn func()) *Effect {
 	e := &Effect{fn: fn}
-	e.n = node{kind: kindEffect}
+	e.n.sourceNode = sourceNode{kind: kindEffect}
 	e.n.self = e
 	if adopt(&e.n) {
 		e.compute()
@@ -25,7 +25,7 @@ func NewEffect(fn func()) *Effect {
 // a flush, as a selector's, whose readers must see what it sets.
 func newPreEffect(fn func()) *Effect {
 	e := &Effect{fn: fn}
-	e.n = node{kind: kindEffect}
+	e.n.sourceNode = sourceNode{kind: kindEffect}
 	e.n.self = e
 	if adopt(&e.n) {
 		e.n.depth = -1
@@ -106,9 +106,9 @@ func (e *Effect) Dispose() { disposeNode(&e.n) }
 // Binding is an effect that writes one value where it changes: one
 // property of one node. It reads tracked, and writes untracked.
 type Binding[T comparable] struct {
-	n     node
 	read  func() T
 	write func(T)
+	n     node
 	last  T
 	wrote bool
 }
@@ -118,7 +118,8 @@ type Binding[T comparable] struct {
 // binding of a constant is better not made at all.
 func Bind[T comparable](read func() T, write func(T)) *Binding[T] {
 	b := &Binding[T]{read: read, write: write}
-	b.n = node{kind: kindEffect, self: b}
+	b.n.sourceNode = sourceNode{kind: kindEffect}
+	b.n.self = b
 	if adopt(&b.n) {
 		b.compute()
 	}
@@ -182,3 +183,92 @@ func untracked[T any](write func(T), v T) {
 	defer func() { rt.observer, rt.untracked, rt.owned = prevObs, prevUntracked, prevOwned }()
 	write(v)
 }
+
+// UntrackState holds the reactive tracking state saved by EnterUntrack
+// and restored by ExitUntrack.
+type UntrackState struct {
+	observer  *node
+	mark      outsideMark
+	untracked bool
+	owned     bool
+	counted   bool
+}
+
+// EnterUntrack pauses tracking, outside-read accounting, and owned-scope write
+// checks without allocating a closure, for the apply half of an EffectRunner.
+// Callers must pair it with defer ExitUntrack(s) so panics restore state.
+func EnterUntrack() UntrackState {
+	s := UntrackState{observer: rt.observer, untracked: rt.untracked, owned: rt.owned}
+	if rt.out != nil {
+		s.counted, s.mark = true, markOutside()
+	}
+	rt.observer, rt.untracked, rt.owned = nil, true, false
+	return s
+}
+
+// ExitUntrack restores the state saved by EnterUntrack.
+func ExitUntrack(s UntrackState) {
+	if s.counted {
+		ownOutside(s.mark)
+	}
+	rt.observer, rt.untracked, rt.owned = s.observer, s.untracked, s.owned
+}
+
+// EffectRunner is the body of a RunnerEffect, implemented directly by a
+// struct that embeds RunnerEffect to avoid allocating a closure per effect.
+type EffectRunner interface{ RunEffect() }
+
+// EffectDisposer is optionally implemented by an EffectRunner that needs
+// cleanup when its RunnerEffect is disposed, avoiding an OnCleanup closure.
+type EffectDisposer interface{ DisposeEffect() }
+
+type effectDisposer interface{ disposeEffect() }
+
+// RunnerEffect is an Effect driven by an EffectRunner interface instead of
+// a closure.
+type RunnerEffect struct {
+	run EffectRunner
+	n   node
+}
+
+// InitRunnerEffect initializes an embedded RunnerEffect in place and runs r
+// now and whenever what it read changes.
+func InitRunnerEffect(e *RunnerEffect, r EffectRunner) {
+	e.run = r
+	e.n.sourceNode = sourceNode{kind: kindEffect}
+	e.n.self = e
+	if adopt(&e.n) {
+		e.compute()
+	}
+}
+
+func (e *RunnerEffect) disposeEffect() {
+	if d, ok := e.run.(EffectDisposer); ok {
+		d.DisposeEffect()
+	}
+}
+
+func (e *RunnerEffect) compute() bool {
+	if DisposedMemoDiagnostics && DisposedDepended != nil {
+		defer DeferDisposedReports()()
+	}
+	defer catch(&e.n)
+	rt.stats.Effects++
+	if e.n.inner != nil {
+		e.n.inner.disposeOwned()
+	}
+	s := begin(&e.n)
+	ok := false
+	defer func() {
+		end(&e.n, s, ok)
+		if ok && e.n.status&unsettled != 0 {
+			settled(&e.n)
+		}
+	}()
+	e.run.RunEffect()
+	ok = true
+	return true
+}
+
+// Dispose stops the effect and disposes what it made.
+func (e *RunnerEffect) Dispose() { disposeNode(&e.n) }

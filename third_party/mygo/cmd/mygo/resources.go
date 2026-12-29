@@ -949,7 +949,9 @@ func (r resource) walk(fn func(path string, info fs.FileInfo) error) error {
 			return err
 		}
 		for _, e := range entries {
-			child, err := e.Info() // links are not followed
+			path := filepath.Join(path, e.Name())
+			// Links are not followed. Not e.Info: see snapshot.
+			child, err := os.Lstat(path)
 			if err != nil {
 				return err
 			}
@@ -958,10 +960,10 @@ func (r resource) walk(fn func(path string, info fs.FileInfo) error) error {
 			if junkName(e.Name()) || (hiddenName(e.Name()) && child.IsDir()) {
 				continue
 			}
-			if r.filter.excludes(filepath.Join(path, e.Name()), child.IsDir()) {
+			if r.filter.excludes(path, child.IsDir()) {
 				continue
 			}
-			if err := walk(filepath.Join(path, e.Name()), child); err != nil {
+			if err := walk(path, child); err != nil {
 				return err
 			}
 		}

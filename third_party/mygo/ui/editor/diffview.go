@@ -143,7 +143,8 @@ type DiffState struct {
 	// select lines, which OnLineSelection reports. A drag selects from the
 	// line pressed to the one under the pointer, on the side it started
 	// on, and scrolls the view while it is held above or below it;
-	// DraggingLines reports it. Clicking the number of the one line
+	// DraggingLines reports it. A finger drags the numbers too, and
+	// scrolls the view from elsewhere. Clicking the number of the one line
 	// selected clears the selection, which OnLineSelection reports with
 	// the zero DiffLineRange; SelectedLines tells it from line 0 of Old.
 	LineSelection   bool

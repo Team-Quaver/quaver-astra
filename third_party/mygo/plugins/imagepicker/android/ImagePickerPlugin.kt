@@ -36,7 +36,9 @@ class ImagePickerPlugin : MyGoPlugin {
         val i = if (photo) {
             Intent(MediaStore.ACTION_PICK_IMAGES).apply {
                 if (type != "*/*") setType(type)
-                if (limit != 1) putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, if (limit < 0) MediaStore.getPickImagesMaxLimit() else limit)
+                // Past the system's own limit, it answers at once as if the user went back.
+                val max = MediaStore.getPickImagesMaxLimit()
+                if (limit != 1) putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, if (limit in 2..max) limit else max)
             }
         } else {
             Intent(Intent.ACTION_GET_CONTENT).setType(type).addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, limit != 1)

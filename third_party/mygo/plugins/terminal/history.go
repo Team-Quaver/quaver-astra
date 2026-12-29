@@ -152,12 +152,14 @@ func (t *Terminal) logPrepend(p []byte, r *gridSize) {
 func (t *Terminal) vtWrite(p []byte) {
 	t.term.Write(p)
 	t.logPrepend(p, nil)
+	t.scheduleCompression()
 }
 
 // vtResize resizes the emulator; t.mu is held.
 func (t *Terminal) vtResize(cols, rows, cellW, cellH int) {
 	t.term.Resize(cols, rows, cellW, cellH)
 	t.logPrepend(nil, &gridSize{cols, rows, cellW, cellH})
+	t.scheduleCompression()
 }
 
 // prependSnapshot is what PrependHistory reads of the terminal under t.mu
@@ -218,6 +220,7 @@ func (s *prependSnapshot) build(term *vt.Terminal, rows []byte) {
 func (t *Terminal) swap(term *vt.Terminal) {
 	old := t.term
 	t.term = term
+	t.scheduleCompression()
 	// The view's render state knows the old emulator's pages: its next
 	// update copies this one whole (stateForUpdate).
 	t.rmu.Lock()
@@ -236,6 +239,13 @@ func (t *Terminal) swap(term *vt.Terminal) {
 	for _, m := range t.mirrors {
 		m.started = false
 	}
+	// The selection's gesture points to the last press in the old emulator's
+	// memory. Used with this one, it would free what is there now, such as
+	// the place the search is at.
+	if t.v != nil && t.v.gesture != nil {
+		t.v.gesture.Reset(old)
+	}
+	t.selectionPointer, t.selectionDrag = false, false
 	t.rebuilt = true
 	old.Free()
 }

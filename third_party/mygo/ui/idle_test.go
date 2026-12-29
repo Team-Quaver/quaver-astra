@@ -64,7 +64,7 @@ func TestIdleFrameDoesNothing(t *testing.T) {
 	// A change only assistive technology reads tells the tree, and lays
 	// out and paints nothing.
 	goID := tt.find("Go")
-	tt.e.x(goID).desc = "Goes"
+	tt.e.x(goID).accOf().desc = "Goes"
 	tt.e.mark(goID, dirtyAccess)
 	if !tt.FrameRequested() {
 		t.Error("a change of what assistive technology reads asked for no frame")

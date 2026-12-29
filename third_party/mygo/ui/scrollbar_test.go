@@ -252,20 +252,20 @@ func TestScrollbarDragAndPage(t *testing.T) {
 	tt.Press(Point{tx, ty}, 0)
 	tt.MoveTo(Point{tx - 30, ty + 10})
 	travel := g.vTrack.H - 4 - g.v.H
-	if want := 10 * 300 / travel; !near(x().scrollY, want) || x().scrollX != 0 {
-		t.Errorf("dragged 10 DIPs, scrolled to %v, %v, want 0, %v", x().scrollX, x().scrollY, want)
+	if want := 10 * 300 / travel; !near(x().scroll.scrollY, want) || x().scroll.scrollX != 0 {
+		t.Errorf("dragged 10 DIPs, scrolled to %v, %v, want 0, %v", x().scroll.scrollX, x().scroll.scrollY, want)
 	}
 	tt.Release(Point{tx - 30, ty + 10})
 	if tt.e.barDrag.id != 0 {
 		t.Error("the drag goes on after the release")
 	}
 	// A press below the thumb pages down, 90 of the 100 DIPs it shows.
-	was := x().scrollY
+	was := x().scroll.scrollY
 	tt.MoveTo(Point{tx, 70})
 	tt.Press(Point{tx, 70}, 0)
 	tt.Release(Point{tx, 70})
-	if !near(x().scrollY, was+90) {
-		t.Errorf("a press on the track scrolled from %v to %v, want a page of 90", was, x().scrollY)
+	if !near(x().scroll.scrollY, was+90) {
+		t.Errorf("a press on the track scrolled from %v to %v, want a page of 90", was, x().scroll.scrollY)
 	}
 	if tt.e.focused != 0 {
 		t.Error("a press on the bar focused the content")
@@ -288,12 +288,12 @@ func TestScrollbarsHidden(t *testing.T) {
 	}
 	tt.Press(Point{95, 50}, 0)
 	tt.Release(Point{95, 50})
-	if tt.e.barDrag.id != 0 || tt.e.ext[sc.node()].scrollY != 0 {
+	if tt.e.barDrag.id != 0 || tt.e.ext[sc.node()].scroll.scrollY != 0 {
 		t.Error("a hidden bar took the press")
 	}
 	tt.Scroll(Point{50, 50}, 0, 30)
-	if tt.e.ext[sc.node()].scrollY != 30 {
-		t.Errorf("hidden bars stop the wheel: scrolled %v", tt.e.ext[sc.node()].scrollY)
+	if tt.e.ext[sc.node()].scroll.scrollY != 30 {
+		t.Errorf("hidden bars stop the wheel: scrolled %v", tt.e.ext[sc.node()].scroll.scrollY)
 	}
 	visible.Set(true)
 	tt.Frame()
@@ -330,7 +330,7 @@ func TestKeepScrollbars(t *testing.T) {
 		tt.Press(Point{x, y}, 0)
 		tt.MoveTo(Point{x, y + 20})
 		tt.Release(Point{x, y + 20})
-		if tt.e.ext[sc.node()].scrollY <= 0 {
+		if tt.e.ext[sc.node()].scroll.scrollY <= 0 {
 			t.Errorf("scale %v: dragging a kept thumb did not scroll", scale)
 		}
 	}
@@ -363,7 +363,7 @@ func TestScrollbarVirtualList(t *testing.T) {
 	}, 300, 400)
 	tt.MoveTo(Point{150, 200})
 	id := l.node()
-	off := func() float64 { o, _, _ := tt.e.ext[id].virt.bar(); return o }
+	off := func() float64 { o, _, _ := tt.e.ext[id].scroll.virt.bar(); return o }
 	g := tt.e.barGeometry(id, tt.e.absRect(id))
 	if !g.vertical {
 		t.Fatal("the list shows no bar")

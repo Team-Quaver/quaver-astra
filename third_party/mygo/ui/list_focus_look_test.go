@@ -79,7 +79,7 @@ func sbArrowInk(t *testing.T, tt *Tester, row nodeID) style.Color {
 		t.Fatal("the row has no arrow")
 	}
 	arrow := e.n(start).first
-	for arrow != 0 && e.x(arrow).draw == nil {
+	for arrow != 0 && e.x(arrow).more.draw == nil {
 		arrow = e.n(arrow).next
 	}
 	if arrow == 0 {

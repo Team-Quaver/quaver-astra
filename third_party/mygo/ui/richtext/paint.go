@@ -119,6 +119,10 @@ func (ed *editor) paintKeyOf(i int, pv *paraView) paintKey {
 	}
 	if ed.focused && !ed.opts.ReadOnly && a == z && ed.caretPara() == i && ed.blinkOn && (ed.active == nil || ed.active.Peek()) {
 		k.caret = ed.caret - ps
+		if ed.compose != "" {
+			k.composeCaret = ed.composeCaret
+		}
+		k.affinity = ed.affinity
 	}
 	return k
 }

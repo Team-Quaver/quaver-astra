@@ -127,6 +127,18 @@ func (st *schemeTask) release() {
 	release(st.task)
 }
 
+// schemeDownload downloads what request asks for when the app itself serves
+// it, and reports whether it does: WebKit cannot download what a scheme
+// handler serves, and says nothing, so the core serves it into the file.
+func (w *window) schemeDownload(request id) bool {
+	url := send(request, "URL")
+	if send(send(w.web, "configuration"), "urlSchemeHandlerForURLScheme:", uintptr(send(url, "scheme"))) == 0 {
+		return false
+	}
+	w.h.SchemeDownload(goString(send(url, "absoluteString")))
+	return true
+}
+
 // schemeDispositions records the Content-Disposition of the latest custom
 // scheme responses by URL, which the navigation policy needs to recognize
 // attachments.

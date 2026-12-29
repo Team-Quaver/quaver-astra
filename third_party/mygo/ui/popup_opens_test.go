@@ -122,7 +122,7 @@ func TestInlineComboboxLeavesPageAlone(t *testing.T) {
 		})
 	}, 400, 400)
 	tt.Frame()
-	if x := tt.e.ext[page.id]; x.scrollY != 0 {
-		t.Errorf("the page scrolled to %v", x.scrollY)
+	if x := tt.e.ext[page.id]; x.scroll.scrollY != 0 {
+		t.Errorf("the page scrolled to %v", x.scroll.scrollY)
 	}
 }

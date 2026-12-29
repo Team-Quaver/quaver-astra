@@ -42,6 +42,7 @@ func TestPaintMisfitPaintsWhole(t *testing.T) {
 		t.Fatal("no text painted with glyphs")
 	}
 	text.glN--
+	tt.e.checkScene = true
 	// The box changes: the next scene is painted from the last one, the
 	// text copied from it.
 	dark.Set(true)
@@ -256,5 +257,117 @@ func TestPaintGroupTakeBackUnkeeps(t *testing.T) {
 		if int(r.At+r.N) > len(s.Ops) {
 			t.Fatalf("stale Kept run %+v past ops len %d", r, len(s.Ops))
 		}
+	}
+}
+
+// TestTryPatchPaintCases verifies both single-node paint patch fast paths:
+// Case A (offscreen flowIndex leaf skips painting cleanly and paints updated
+// text once scrolled into view) and Case B (visible leaf patches prev.Ops,
+// prev.Glyphs, and sibling glA offsets across dGl != 0 and dGl == 0 edits).
+func TestTryPatchPaintCases(t *testing.T) {
+	// Case A: offscreen row inside a flowIndex ScrollView.
+	const nRows = 100
+	labels := make([]*Signal[string], nRows)
+	for i := range nRows {
+		labels[i] = NewSignal("Row")
+	}
+	tt := NewTester(func() {
+		ScrollView().Style(style.Width(300), style.Height(120)).Children(func() {
+			for i := range nRows {
+				Row().Style(style.Height(24)).Children(func() {
+					Text(labels[i])
+				})
+			}
+		})
+	}, 300, 120)
+	tt.Frame()
+	before := tt.Stats()
+	beforePix := bytes.Clone(tt.Image().Pix)
+	labels[80].Set("Updated 80")
+	tt.Frame()
+	if d := tt.Stats().Painted - before.Painted; d != 0 {
+		t.Fatalf("offscreen row edit painted %d nodes, want 0", d)
+	}
+	if !bytes.Equal(tt.Image().Pix, beforePix) {
+		t.Fatal("offscreen row edit changed visible pixels")
+	}
+	// Scroll row 80 into view and verify it renders the updated text.
+	tt.Scroll(Point{100, 60}, 0, -80*24)
+	tt.Frame()
+	if bad := sceneMisfit(tt.scene()); bad != "" {
+		t.Fatalf("after scrolling offscreen edit into view: %s", bad)
+	}
+
+	// Case B: visible leaf editing text length (dGl != 0 and dGl == 0) above
+	// clean glyph-bearing siblings, followed by a sibling edit that copies via
+	// the updated relative glA offsets.
+	q := NewSignal("")
+	sib := NewSignal("Tail 0")
+	view := func() {
+		Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
+			TextInput(q).Placeholder("Search")
+			Text("Static middle sibling with glyphs")
+			Text(sib)
+		})
+	}
+	tPatch := NewTester(view, 400, 200)
+	tPatch.Focus("Search")
+	for _, step := range []func(){
+		func() { tPatch.Type("a") },
+		func() { tPatch.Type("bcde") },
+		func() { tPatch.Key(0, KeyBackspace) },
+		func() { tPatch.Type("z") },
+		func() { sib.Set("Tail 12345") },
+		func() { sib.Set("T") },
+		func() { tPatch.Key(0, KeyBackspace) },
+	} {
+		step()
+		tPatch.Frame()
+		s := tPatch.scene()
+		if bad := sceneMisfit(s); bad != "" {
+			t.Fatalf("tryPatchPaint misfit: %s", bad)
+		}
+	}
+	// Compare final rendered image against a fresh whole render of the same state.
+	finalQ, finalSib := q.Get(), sib.Get()
+	tWhole := NewTester(func() {
+		Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.Hex("#ffffff"))).Children(func() {
+			TextInput(NewSignal(finalQ)).Placeholder("Search")
+			Text("Static middle sibling with glyphs")
+			Text(finalSib)
+		})
+	}, 400, 200)
+	tWhole.Focus("Search")
+	// Move caret to end to match tPatch.
+	for range len(finalQ) {
+		tWhole.Key(0, KeyRight)
+	}
+	tWhole.Frame()
+	if !bytes.Equal(tPatch.Image().Pix, tWhole.Image().Pix) {
+		t.Fatal("tryPatchPaint pixels differed from fresh whole render")
+	}
+
+	// Custom Draw leaves must not run speculatively twice in one frame when
+	// their output cannot be patched in place (e.g. changing op count).
+	var draws int
+	nOps := 1
+	var box Element
+	tDraw := NewTester(func() {
+		Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			box = Box().Style(style.Width(100), style.Height(40)).Draw(func(p *Painter, r Rect) {
+				draws++
+				for i := range nOps {
+					p.Fill(Rect{r.X + float32(i*4), r.Y, 2, 10}, style.Hex("#ff0000"), 0)
+				}
+			})
+		})
+	}, 200, 100)
+	tDraw.Frame()
+	draws = 0
+	nOps = 2
+	box.Repaint()
+	tDraw.Frame()
+	if draws != 1 {
+		t.Fatalf("custom Draw leaf ran %d times in one frame, want 1", draws)
 	}
 }

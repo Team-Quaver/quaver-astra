@@ -72,6 +72,59 @@ func (ed *textEdit) commitComposition() {
 	ed.edit(ed.caret, ed.caret, s, editComposing)
 }
 
+// finishComposition commits what is composed and closes its step of the
+// history, reporting whether a composition was active.
+func (ed *textEdit) finishComposition() bool {
+	if ed.composing == "" {
+		return false
+	}
+	ed.commitComposition()
+	ed.tx, ed.txStep = false, false
+	return true
+}
+
+// takeVirtualRange resolves range r of the virtual document (the text with
+// the composition at the caret) to rune range [a, z) of the underlying text
+// and any prefix/suffix of the composition outside r. When r overlaps or
+// covers the composition, the composition is cleared without committing it
+// first so limits, filters, watchers and undo never see uncommitted marked
+// text; endComposing controls whether clearing notifies Composing watchers.
+// When r is disjoint, the composition is committed first and [a, z) is
+// adjusted by what was actually inserted.
+func (ed *textEdit) takeVirtualRange(r TextInputRange, endComposing bool) (a, z int, keepBefore, keepAfter string, keptComposing bool) {
+	va, vz := ed.virtualRune(r.Start), ed.virtualRune(r.End)
+	if ed.composing == "" {
+		return va, vz, "", "", false
+	}
+	comp, c, m := ed.composing, ed.caret, utf8.RuneCountInString(ed.composing)
+	switch {
+	case vz <= c:
+		ed.commitComposition()
+		n := ed.n()
+		return min(va, n), min(vz, n), "", "", false
+	case va >= c+m:
+		before := ed.n()
+		ed.commitComposition()
+		added := ed.n() - before
+		n := ed.n()
+		return max(0, min(va-m+added, n)), max(0, min(vz-m+added, n)), "", "", false
+	default:
+		if endComposing {
+			ed.setComposing("")
+		} else {
+			ed.composing = ""
+		}
+		ed.composeAt, ed.composeSel = 0, TextInputRange{}
+		if va > c {
+			keepBefore = comp[:runeOffset(comp, va-c)]
+		}
+		if vz < c+m {
+			keepAfter = comp[runeOffset(comp, vz-c):]
+		}
+		return min(va, c), max(c, vz-m), keepBefore, keepAfter, !endComposing
+	}
+}
+
 func (ed *textEdit) TextForRange(r TextInputRange) (string, TextInputRange) {
 	r = platform.NormalizeTextRange(r)
 	a, z := ed.virtualRune(r.Start), ed.virtualRune(r.End)
@@ -146,20 +199,33 @@ func (ed *textEdit) ReplaceText(r *TextInputRange, s string) {
 		ed.editSelection(s, k)
 	default:
 		wanted := platform.NormalizeTextRange(*r)
-		tx := ed.tx
-		ed.commitComposition()
-		a, z := ed.virtualRune(wanted.Start), ed.virtualRune(wanted.End)
+		if ed.composing != "" && !ed.tx {
+			ed.tx, ed.txStep = true, false
+		}
+		a, z, keepBefore, keepAfter, _ := ed.takeVirtualRange(wanted, true)
 		k := editOther
-		if tx {
+		if ed.tx {
 			k = editComposing
 		}
-		if a == z && s == "" {
+		repl := keepBefore + s + keepAfter
+		if a == z && repl == "" {
+			ed.caret, ed.anchor = a, a
+			ed.vis = visualSel{}
 			ed.changed()
 		} else {
-			ed.edit(a, z, s, k)
+			ed.edit(a, z, repl, k)
+			if keepAfter != "" {
+				at := min(a+utf8.RuneCountInString(keepBefore)+utf8.RuneCountInString(s), ed.caret)
+				if at != ed.caret {
+					if ed.hist.at == ed.caret {
+						ed.hist.at = at
+					}
+					ed.caret, ed.anchor = at, at
+				}
+			}
 		}
 	}
-	ed.tx = false
+	ed.tx, ed.txStep = false, false
 	ed.goal = false
 }
 
@@ -173,25 +239,40 @@ func (ed *textEdit) SetMarkedText(r *TextInputRange, s string, selected TextInpu
 		// delivered the text: nothing to mark, and no step to start.
 		return
 	}
+	keptComposing := false
 	if ed.composing == "" || r != nil {
-		a, z := ed.sel()
-		if r != nil {
-			wanted := platform.NormalizeTextRange(*r)
-			ed.commitComposition()
-			a, z = ed.virtualRune(wanted.Start), ed.virtualRune(wanted.End)
-		}
 		if !ed.tx {
 			// The composition is one step of the history, from the text
 			// before it to the text it commits, which its first change
 			// makes: given up, it leaves none.
 			ed.tx, ed.txStep = true, false
 		}
-		if a != z && r == nil {
-			ed.editSelection("", editComposing)
-		} else if a != z {
-			ed.edit(a, z, "", editComposing)
+		if r == nil {
+			a, z := ed.sel()
+			if a != z {
+				ed.editSelection("", editComposing)
+			} else {
+				ed.caret, ed.anchor = a, a
+			}
 		} else {
-			ed.caret, ed.anchor = a, a
+			a, z, keepBefore, keepAfter, kept := ed.takeVirtualRange(platform.NormalizeTextRange(*r), s == "")
+			keptComposing = kept
+			keep := keepBefore + keepAfter
+			if a != z || keep != "" {
+				ed.edit(a, z, keep, editComposing)
+				if keepAfter != "" {
+					at := min(a+utf8.RuneCountInString(keepBefore), ed.caret)
+					if at != ed.caret {
+						if ed.hist.at == ed.caret {
+							ed.hist.at = at
+						}
+						ed.caret, ed.anchor = at, at
+					}
+				}
+			} else {
+				ed.caret, ed.anchor = a, a
+				ed.vis = visualSel{}
+			}
 		}
 	}
 	selected = platform.NormalizeTextRange(selected)
@@ -199,7 +280,14 @@ func (ed *textEdit) SetMarkedText(r *TextInputRange, s string, selected TextInpu
 	selected.Start, selected.End = min(selected.Start, n), min(selected.End, n)
 	selected.Start = UTF16Len(s[:UTF16ByteOffset(s, selected.Start)])
 	selected.End = UTF16Len(s[:UTF16ByteOffset(s, selected.End)])
-	ed.setComposing(s)
+	if keptComposing {
+		ed.composing = s
+	} else {
+		ed.setComposing(s)
+	}
+	if s == "" && r != nil && !ed.txStep {
+		ed.tx = false
+	}
 	ed.composeSel = selected
 	ed.composeAt = utf8.RuneCountInString(s[:UTF16ByteOffset(s, selected.End)])
 	ed.goal = false

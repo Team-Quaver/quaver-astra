@@ -42,7 +42,23 @@ func ParseSnippet(source string) (*Snippet, error) {
 	if !utf8.ValidString(source) {
 		return nil, fmt.Errorf("editor: snippet is not UTF-8")
 	}
-	source = lf(source)
+	source, ends := readEnds(source)
+	rawByte := func(at int) int {
+		if ends == "" {
+			return at
+		}
+		orig := at
+		line := 0
+		for j := 0; j < at && line < len(ends); j++ {
+			if source[j] == '\n' {
+				if ends[line] == endCRLF {
+					orig++
+				}
+				line++
+			}
+		}
+		return orig
+	}
 	type part struct {
 		text  string
 		id    int
@@ -58,7 +74,7 @@ func ParseSnippet(source string) (*Snippet, error) {
 		}
 	}
 	bad := func(at int) (*Snippet, error) {
-		return nil, fmt.Errorf("editor: unsupported or invalid snippet at byte %d", at)
+		return nil, fmt.Errorf("editor: unsupported or invalid snippet at byte %d", rawByte(at))
 	}
 	for i := 0; i < len(source); {
 		if source[i] == '\\' && i+1 < len(source) && strings.ContainsRune("$}\\", rune(source[i+1])) {

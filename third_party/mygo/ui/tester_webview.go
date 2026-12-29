@@ -73,6 +73,7 @@ func (t *Tester) drawPages(img *image.RGBA, s *scene.Scene) {
 		return scene.Rect{X: float32(r.X) * scale, Y: float32(r.Y) * scale, W: float32(r.W) * scale, H: float32(r.H) * scale}
 	}
 	var ops []scene.Op
+	var images []*scene.Image
 	for _, p := range t.h.plat.placed {
 		n, ok := p.WebView.(*testWebNative)
 		if !ok || p.Opacity <= 0 {
@@ -90,10 +91,11 @@ func (t *Tester) drawPages(img *image.RGBA, s *scene.Scene) {
 		for i, r := range p.Radii {
 			radii[i] = float32(r*sx) * scale
 		}
+		images = append(images, page)
 		ops = append(ops,
 			scene.Op{Kind: scene.OpPushClip, Rect: px(p.Clip)},
 			scene.Op{Kind: scene.OpImage, Rect: px(p.Frame), Radii: radii, Continuous: continuousCorners,
-				Image: page, Src: scene.Rect{W: float32(page.W), H: float32(page.H)}, Opacity: float32(p.Opacity)},
+				ImageIdx: int32(len(images)), Src: scene.Rect{W: float32(page.W), H: float32(page.H)}, Opacity: float32(p.Opacity)},
 			scene.Op{Kind: scene.OpPopClip})
 	}
 	if len(ops) == 0 {
@@ -101,7 +103,7 @@ func (t *Tester) drawPages(img *image.RGBA, s *scene.Scene) {
 	}
 	var under raster.Image
 	under.Resize(s.Width, s.Height)
-	raster.Render(&under, &scene.Scene{Width: s.Width, Height: s.Height, Scale: s.Scale, Zoom: s.Zoom, Ops: ops})
+	raster.Render(&under, &scene.Scene{Width: s.Width, Height: s.Height, Scale: s.Scale, Zoom: s.Zoom, Images: images, Ops: ops})
 	// The frame over the pages, premultiplied.
 	pages := under.RGBA()
 	for i := 0; i+3 < len(img.Pix) && i+3 < len(pages); i += 4 {

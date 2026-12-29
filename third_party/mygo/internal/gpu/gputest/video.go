@@ -49,14 +49,15 @@ func VideoScene() *scene.Scene {
 	for i, m := range []scene.YUVMatrix{scene.BT601, scene.BT709, scene.BT2020, scene.BT601 + scene.FullRange, scene.BT709 + scene.FullRange, scene.BT2020 + scene.FullRange} {
 		img := NV12Frame(96, 54, m)
 		x, y := float32(8+(i%3)*116), float32(8+(i/3)*72)
-		add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: x, Y: y, W: 96, H: 54}, Image: img, Src: scene.Rect{W: 96, H: 54}})
+		add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: x, Y: y, W: 96, H: 54}, ImageIdx: s.AddImage(img), Src: scene.Rect{W: 96, H: 54}})
 	}
 	big := NV12Frame(64, 36, scene.BT709)
+	bigIdx := s.AddImage(big)
 	// Scaled up, with rounded corners, faded, and in grayscale.
-	add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 8, Y: 160, W: 160, H: 90}, Radii: [4]float32{12, 12, 12, 12}, Image: big, Src: scene.Rect{W: 64, H: 36}})
-	add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 184, Y: 160, W: 80, H: 45}, Image: big, Src: scene.Rect{W: 64, H: 36}, Opacity: 0.5})
-	add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 272, Y: 160, W: 80, H: 45}, Image: big, Src: scene.Rect{W: 64, H: 36}, Grayscale: true})
+	add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 8, Y: 160, W: 160, H: 90}, Radii: [4]float32{12, 12, 12, 12}, ImageIdx: bigIdx, Src: scene.Rect{W: 64, H: 36}})
+	add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 184, Y: 160, W: 80, H: 45}, ImageIdx: bigIdx, Src: scene.Rect{W: 64, H: 36}, Opacity: 0.5})
+	add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 272, Y: 160, W: 80, H: 45}, ImageIdx: bigIdx, Src: scene.Rect{W: 64, H: 36}, Grayscale: true})
 	// An odd size, whose chroma has a half sample at its edges.
-	add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 184, Y: 216, W: 37, H: 21}, Image: NV12Frame(37, 21, scene.BT601), Src: scene.Rect{W: 37, H: 21}})
+	add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 184, Y: 216, W: 37, H: 21}, ImageIdx: s.AddImage(NV12Frame(37, 21, scene.BT601)), Src: scene.Rect{W: 37, H: 21}})
 	return s
 }

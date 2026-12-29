@@ -69,7 +69,7 @@ func TestScrollToAnimates(t *testing.T) {
 	view.ScrollTo(0, 200, Animation{Duration: 160 * time.Millisecond, Ease: Linear})
 	tt.Frame()
 	tt.Advance(48 * time.Millisecond)
-	y := tt.e.ext[view.node()].scrollY
+	y := tt.e.ext[view.node()].scroll.scrollY
 	if y < 80 || y > 120 {
 		t.Fatalf("halfway, scrolled to %v", y)
 	}
@@ -81,7 +81,7 @@ func TestScrollToAnimates(t *testing.T) {
 	for tt.Animating() {
 		tt.Frame()
 	}
-	if y := tt.e.ext[view.node()].scrollY; y != 200 {
+	if y := tt.e.ext[view.node()].scroll.scrollY; y != 200 {
 		t.Fatalf("at rest, scrolled to %v", y)
 	}
 	// The wheel takes over.
@@ -95,7 +95,7 @@ func TestScrollToAnimates(t *testing.T) {
 	tt.SetReduceMotion(true)
 	view.ScrollTo(0, 50, Smooth)
 	tt.Frame()
-	if y := tt.e.ext[view.node()].scrollY; y != 50 || tt.Animating() {
+	if y := tt.e.ext[view.node()].scroll.scrollY; y != 50 || tt.Animating() {
 		t.Fatalf("with less motion, it scrolls to %v, animating %v", y, tt.Animating())
 	}
 }
@@ -114,7 +114,7 @@ func TestScrollIntoViewAligns(t *testing.T) {
 	}, 200, 100)
 	row.ScrollIntoView(ScrollIntoViewOptions{Align: style.Center})
 	tt.Frame()
-	if y := tt.e.ext[view.node()].scrollY; y != 275 {
+	if y := tt.e.ext[view.node()].scroll.scrollY; y != 275 {
 		t.Fatalf("centered, row 6 scrolls to %v", y)
 	}
 	a := Smooth
@@ -126,7 +126,7 @@ func TestScrollIntoViewAligns(t *testing.T) {
 	for tt.Animating() {
 		tt.Frame()
 	}
-	if y := tt.e.ext[view.node()].scrollY; y != 300 {
+	if y := tt.e.ext[view.node()].scroll.scrollY; y != 300 {
 		t.Fatalf("at the start, row 6 scrolls to %v", y)
 	}
 }

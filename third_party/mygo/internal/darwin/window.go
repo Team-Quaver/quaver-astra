@@ -3070,7 +3070,7 @@ func registerWindowClasses() {
 	b := func() *Backend { return theBackend }
 	classDef("MyGoWindowDelegate", "NSObject",
 		[]string{"NSWindowDelegate", "WKNavigationDelegate", "WKUIDelegate", "WKScriptMessageHandler", "WKDownloadDelegate", "NSPopoverDelegate"},
-		append(popoverDelegateMethods(), []objc.MethodDef{
+		append(append(popoverDelegateMethods(), contextDownloadMethods()...), []objc.MethodDef{
 			// NSWindowDelegate
 			method("windowShouldClose:", func(self id, _ objc.SEL, sender id) bool {
 				if w := b().windowFor(self); w != nil {
@@ -3290,38 +3290,52 @@ func registerWindowClasses() {
 			// Key-value observing of the page title, its sound and
 			// capture, and the window's appearance.
 			method("observeValueForKeyPath:ofObject:change:context:", func(self id, _ objc.SEL, keyPath, object, change id, ctx uintptr) {
-				w := b().windowFor(self)
-				if w == nil {
-					return
-				}
-				// Both private keys are empty in an App Store build.
-				switch key := goString(keyPath); {
-				case key == "title":
-					w.h.TitleChanged(goString(send(w.web, "title")))
-				case key == "":
-				case key == spiIsPlayingAudio:
-					w.h.AudibleChanged(w.IsAudible())
-				case key == "cameraCaptureState":
-					w.captureChanged(platform.CaptureCamera)
-				case key == "microphoneCaptureState":
-					w.captureChanged(platform.CaptureMicrophone)
-				case key == spiDisplayCaptureState:
-					w.captureChanged(platform.CaptureDisplay)
-				case key == "effectiveAppearance":
-					// AppKit lays the title bar out again after telling us.
-					b().post(w.layoutTrafficLights)
-				default:
-					if k := keptDownloads; k != nil {
-						k.progressed(w, object)
+				key := goString(keyPath)
+				// Keep self and object alive across the async handoff so a
+				// freed delegate or download cannot have its address reused
+				// before the main thread looks it up.
+				retain(self)
+				retain(object)
+				b().runOnMain(func() {
+					defer release(object)
+					defer release(self)
+					w := b().windowFor(self)
+					if w == nil {
+						return
 					}
-				}
+					// Both private keys are empty in an App Store build.
+					switch {
+					case key == "title":
+						w.h.TitleChanged(goString(send(w.web, "title")))
+					case key == "":
+					case key == spiIsPlayingAudio:
+						w.h.AudibleChanged(w.IsAudible())
+					case key == "cameraCaptureState":
+						w.captureChanged(platform.CaptureCamera)
+					case key == "microphoneCaptureState":
+						w.captureChanged(platform.CaptureMicrophone)
+					case key == spiDisplayCaptureState:
+						w.captureChanged(platform.CaptureDisplay)
+					case key == "effectiveAppearance":
+						// AppKit lays the title bar out again after telling us.
+						b().post(w.layoutTrafficLights)
+					default:
+						if k := keptDownloads; k != nil {
+							k.progressed(w, object)
+						}
+					}
+				})
 			}),
 
 			// WKNavigationDelegate
 			method("webView:decidePolicyForNavigationAction:decisionHandler:", func(self id, _ objc.SEL, web, action id, handler uintptr) {
 				// A link with the download attribute (macOS 11.3).
 				if respondsTo(action, "shouldPerformDownload") && sendBool(action, "shouldPerformDownload") {
-					callBlock(handler, 2) // WKNavigationActionPolicyDownload
+					policy := uintptr(2) // WKNavigationActionPolicyDownload
+					if w := b().windowFor(self); w != nil && w.schemeDownload(send(action, "request")) {
+						policy = 0 // WKNavigationActionPolicyCancel
+					}
+					callBlock(handler, policy)
 					return
 				}
 				allow := true

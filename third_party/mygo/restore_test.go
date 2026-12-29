@@ -9,6 +9,9 @@ import (
 	"runtime"
 	"sync"
 	"testing"
+
+	"github.com/egoist/mygo/internal/appbackend"
+	"github.com/egoist/mygo/internal/platform"
 )
 
 // What OnSaveState gives is written where the next launch finds it: under
@@ -167,5 +170,134 @@ func TestKeepState(t *testing.T) {
 		return App.keepingState
 	}) {
 		t.Error("the test started keeping the state every second")
+	}
+}
+
+type fakeStateBackend struct {
+	platform.Backend
+	data          []byte
+	startedHidden bool
+	save          func()
+	forget        func()
+}
+
+func (b *fakeStateBackend) ReadState() []byte              { return bytes.Clone(b.data) }
+func (b *fakeStateBackend) WriteState(data []byte)         { b.data = bytes.Clone(data) }
+func (b *fakeStateBackend) StartedHidden() bool            { return b.startedHidden }
+func (b *fakeStateBackend) WatchState(save, forget func()) { b.save, b.forget = save, forget }
+
+// A backend implementing stateBackend (browsers) keeps state via ReadState /
+// WriteState and triggers saves and forgets through WatchState.
+func TestStateBackend(t *testing.T) {
+	orig := appbackend.Backend
+	sb := &fakeStateBackend{Backend: orig}
+	onMain(func() {
+		appbackend.Backend = sb
+		App.mu.Lock()
+		App.saveState = nil
+		App.watchingState = false
+		App.mu.Unlock()
+	})
+	t.Cleanup(func() {
+		onMain(func() {
+			App.mu.Lock()
+			App.saveState = nil
+			App.watchingState = false
+			App.mu.Unlock()
+			appbackend.Backend = orig
+		})
+	})
+
+	var current []byte
+	onMain(func() {
+		App.OnSaveState(func() []byte { return current })
+	})
+	if sb.save == nil || sb.forget == nil {
+		t.Fatal("OnSaveState did not register WatchState callbacks")
+	}
+
+	// Saving writes through WriteState.
+	current = []byte("draft=42")
+	onMain(sb.save)
+	if !bytes.Equal(sb.data, current) {
+		t.Fatalf("WriteState kept %q, want %q", sb.data, current)
+	}
+
+	// RestoredState reads once and clears the stored state.
+	if got := App.RestoredState(); !bytes.Equal(got, current) {
+		t.Fatalf("RestoredState = %q, want %q", got, current)
+	}
+	if sb.data != nil {
+		t.Fatalf("RestoredState left %q in storage", sb.data)
+	}
+	if got := App.RestoredState(); got != nil {
+		t.Fatalf("second RestoredState = %q, want nil", got)
+	}
+
+	// StartedHidden keeps the stored state until the page becomes visible.
+	sb.startedHidden = true
+	sb.data = []byte("hidden=1")
+	if got := App.RestoredState(); !bytes.Equal(got, []byte("hidden=1")) {
+		t.Fatalf("hidden RestoredState = %q, want hidden=1", got)
+	}
+	if !bytes.Equal(sb.data, []byte("hidden=1")) {
+		t.Fatalf("StartedHidden cleared stored state too early: %q", sb.data)
+	}
+	sb.startedHidden = false
+	onMain(sb.forget)
+	if sb.data != nil {
+		t.Fatalf("forget left %q in storage", sb.data)
+	}
+
+	// Returning nil/empty from OnSaveState clears stored state.
+	sb.data = []byte("old")
+	current = nil
+	onMain(sb.save)
+	if sb.data != nil {
+		t.Fatalf("empty save left %q in storage", sb.data)
+	}
+
+	// Clearing OnSaveState(nil) makes later save callbacks a no-op.
+	sb.data = []byte("keep")
+	App.OnSaveState(nil)
+	onMain(sb.save)
+	if !bytes.Equal(sb.data, []byte("keep")) {
+		t.Fatalf("save after OnSaveState(nil) changed storage to %q", sb.data)
+	}
+
+	// KeepState encodes v when WatchState's save fires and decodes it back
+	// into a fresh struct when KeepState runs on the next launch.
+	type kept struct {
+		N    int
+		Text string
+	}
+	v := &kept{N: 1, Text: "initial"}
+	onMain(func() {
+		sb.data = nil
+		sb.save, sb.forget = nil, nil
+		App.mu.Lock()
+		App.saveState = nil
+		App.watchingState = false
+		App.mu.Unlock()
+		KeepState(v)
+	})
+	// Drain KeepState(v)'s own WhenReady (RestoredState) before saving.
+	onMain(func() {
+		v.N = 7
+		v.Text = "hello"
+		sb.save()
+	})
+	if len(onMainValue(func() []byte { return sb.data })) == 0 {
+		t.Fatal("KeepState wrote nothing to stateBackend")
+	}
+	back := &kept{}
+	onMain(func() {
+		KeepState(back)
+	})
+	waitFor(t, "KeepState to restore from stateBackend", func() bool {
+		return onMainValue(func() bool { return *back == kept{N: 7, Text: "hello"} })
+	})
+	if got := onMainValue(func() []byte { return sb.data }); got != nil {
+		t.Fatalf("KeepState left %q in stateBackend after restoring", got)
 	}
 }

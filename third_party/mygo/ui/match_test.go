@@ -210,13 +210,13 @@ func shownGlyphs(tt *Tester) []scene.Glyph {
 			continue
 		}
 		for _, g := range s.Glyphs[op.Start:op.End] {
-			if m := g.Transform; m.Set {
+			if m := s.GlyphTransform(&g); m.Set {
 				g.X, g.Y = m.Point(g.X, g.Y)
 			}
 			if m := op.Transform; m.Set {
 				g.X, g.Y = m.Point(g.X, g.Y)
 			}
-			g.Transform = scene.Affine{}
+			g.TransformIdx = 0
 			out = append(out, g)
 		}
 	}
@@ -665,7 +665,7 @@ func TestMorphMovesAsOne(t *testing.T) {
 	detail.Set(true)
 	tt.Frame()
 	big := tt.find("big")
-	cm := tt.e.ext[big].content.(*contentMotion)
+	cm := tt.e.ext[big].more.content.(*contentMotion)
 	var frames [][]scene.Glyph
 	fading := 0
 	for range 120 {
@@ -712,8 +712,9 @@ func TestMorphMovesAsOne(t *testing.T) {
 	if same < 5 {
 		t.Errorf("%d glyphs drew as at rest on the way", same)
 	}
-	for i, g := range tt.scene().Glyphs {
-		if g.Transform.Set {
+	sc := tt.scene()
+	for i, g := range sc.Glyphs {
+		if sc.GlyphTransform(&g).Set {
 			t.Errorf("at rest, glyph %d is transformed", i)
 		}
 	}

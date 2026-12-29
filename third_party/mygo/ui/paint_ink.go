@@ -78,8 +78,8 @@ func (e *engine) ink(id nodeID) (Rect, bool) {
 		// As engine.reach with its layer, which would link what paints
 		// layers into every app.
 		reach, blur := e.reach(id, false), max(st.Blur, 0)
-		if xe := e.ext[id]; xe != nil && xe.fx != nil && layerReach != nil {
-			fm, fb := layerReach(xe.fx)
+		if xe := e.ext[id]; xe != nil && xe.more.fx != nil && layerReach != nil {
+			fm, fb := layerReach(xe.more.fx)
 			reach, blur = max(reach, fm), max(blur, fb)
 		}
 		if runsBlur != nil && n.kind == kindText {
@@ -104,14 +104,14 @@ func (e *engine) ink(id nodeID) (Rect, bool) {
 			m += l.Params.Style.FontSize()
 		}
 		r = Rect{-m, -m, n.w + 2*m, n.h + 2*m}
-		if xe := e.ext[id]; xe != nil && (xe.draw != nil || xe.drawOver != nil || xe.rules != nil && xe.rules.debug) {
-			if !xe.drawnInk || n.dirty&(dirtyPaint|dirtyRedraw) != 0 || xe.rules != nil && xe.rules.debug {
+		if xe := e.ext[id]; xe != nil && (xe.more.draw != nil || xe.more.drawOver != nil || xe.more.rules != nil && xe.more.rules.debug) {
+			if !xe.more.drawnInk || n.dirty&(dirtyPaint|dirtyRedraw) != 0 || xe.more.rules != nil && xe.more.rules.debug {
 				return unbounded, false
 			}
-			if xe.drawInk == unbounded {
+			if xe.more.drawInk == unbounded {
 				return unbounded, true
 			}
-			r = union(r, xe.drawInk)
+			r = union(r, xe.more.drawInk)
 		}
 		clips = st.clipsBoth()
 	}
@@ -122,8 +122,8 @@ func (e *engine) ink(id nodeID) (Rect, bool) {
 	if n.deferred {
 		return r, false
 	}
-	if xe := e.ext[id]; xe != nil && xe.flow != nil && xe.flow.valid {
-		return union(r, xe.flow.inkRect()), true
+	if xe := e.ext[id]; xe != nil && xe.more.flow != nil && xe.more.flow.valid {
+		return union(r, xe.more.flow.inkRect()), true
 	}
 	keep := true
 	for c := n.first; c != 0; c = e.n(c).next {
@@ -161,29 +161,29 @@ func union(a, b Rect) Rect {
 // anew if first, else with what the other painted; spilled is
 // engine.spilled before it painted.
 func (p *Painter) drawnInk(id nodeID, box Rect, from int, spilled uint64, first bool) {
-	xe := p.e.x(id)
+	m := p.e.x(id).moreOf()
 	if first {
-		xe.drawInk, xe.drawnInk = Rect{}, true
+		m.drawInk, m.drawnInk = Rect{}, true
 	}
-	if xe.drawInk == unbounded {
+	if m.drawInk == unbounded {
 		return
 	}
 	if p.xf.Set || p.e.spilled() != spilled {
 		// Under a pose, where, in its own space, is not told; nor where
 		// paths spilled into a layer painted (pathSpill).
-		xe.drawInk = unbounded
+		m.drawInk = unbounded
 		return
 	}
 	b, ok := opsInk(p.s, from)
 	if !ok {
-		xe.drawInk = unbounded
+		m.drawInk = unbounded
 		return
 	}
 	if b.Empty() {
 		return
 	}
 	s := p.scale
-	xe.drawInk = union(xe.drawInk, Rect{b.X/s - box.X, b.Y/s - box.Y, b.W / s, b.H / s})
+	m.drawInk = union(m.drawInk, Rect{b.X/s - box.X, b.Y/s - box.Y, b.W / s, b.H / s})
 }
 
 // opsInk returns the bounds of what the ops of s from from on paint, in
@@ -229,8 +229,10 @@ func opsInk(s *scene.Scene, from int) (scene.Rect, bool) {
 			for gi := op.Start; gi < op.End; gi++ {
 				g := &s.Glyphs[gi]
 				m := op.Transform
-				if g.Transform.Set {
-					m = m.Mul(g.Transform)
+				if g.TransformIdx != 0 {
+					if gm := s.GlyphTransform(g); gm.Set {
+						m = m.Mul(gm)
+					}
 				}
 				add(scene.Rect{X: g.X, Y: g.Y, W: max(g.W, float32(g.UW)), H: max(g.H, float32(g.VH))}, m, 0)
 			}

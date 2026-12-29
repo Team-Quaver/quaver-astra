@@ -66,7 +66,7 @@ func TestTouchPansAfterCatchingFling(t *testing.T) {
 	if clicks != 0 {
 		t.Errorf("flicks clicked: %d clicks", clicks)
 	}
-	tt.e.x(sv.id).scrollY = 0
+	tt.e.x(sv.id).scrollOf().scrollY = 0
 	tt.e.mark(sv.id, dirtyPaint)
 	tt.Frame()
 	tt.Advance(time.Second)
@@ -160,7 +160,7 @@ func TestTouchDraggableAxisInScroll(t *testing.T) {
 	}
 	tt.FingerUp(Point{101, 20})
 	tt.Advance(5 * time.Second)
-	tt.e.x(sv.id).scrollY = 0
+	tt.e.x(sv.id).scrollOf().scrollY = 0
 	tt.e.mark(sv.id, dirtyPaint)
 	tt.Frame()
 	tt.FingerDown(Point{100, 50})

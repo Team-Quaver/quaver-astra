@@ -233,9 +233,8 @@ func (cb *ComboboxParts) fillPanel(panel Element, fn func(Element)) {
 	cb.virt = nil
 	panel.Role(RoleListBox).control()
 	// The input controls the options, for assistive technology.
-	in := cb.e.x(cb.Input.id)
-	in.controls = []Element{panel}
-	if cb.e.n(cb.Input.id).flags&flagRemoved == 0 {
+	if cb.Input.node() != 0 {
+		cb.e.x(cb.Input.id).accOf().controls = []Element{panel}
 		cb.e.mark(cb.Input.id, dirtyAccess)
 	}
 	fn(panel)
@@ -248,8 +247,10 @@ func (cb *ComboboxParts) fillPanel(panel Element, fn func(Element)) {
 		cb.virt = nil
 		cb.hi.Set(0)
 		cb.syncCount()
-		in.controls = nil
-		if cb.e.n(cb.Input.id).flags&flagRemoved == 0 {
+		if cb.Input.node() != 0 {
+			if in := cb.e.ext[cb.Input.id]; in != nil && in.acc != &emptyAcc {
+				in.acc.controls = nil
+			}
 			cb.e.mark(cb.Input.id, dirtyAccess)
 		}
 	})
@@ -289,7 +290,7 @@ func (cb *ComboboxParts) Item(value string) Element {
 		}
 	})
 	el.OnClick(func() {})
-	e.x(id).choose = func() { cb.choose(id) }
+	e.x(id).moreOf().choose = func() { cb.choose(id) }
 	return el
 }
 

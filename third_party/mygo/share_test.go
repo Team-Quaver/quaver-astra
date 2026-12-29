@@ -64,6 +64,7 @@ func TestShare(t *testing.T) {
 		{URL: "/relative"},
 		{URL: "://"},
 		{Files: []string{"missing.txt"}},
+		{Files: []string{""}},
 	} {
 		if err := w.Share(opts); err == nil {
 			t.Errorf("Share(%+v) did not fail", opts)

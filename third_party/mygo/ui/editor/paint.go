@@ -136,6 +136,9 @@ func (ed *editor) followTheme(p *ui.Painter) {
 		ed.theme = ed.o.theme.resolve(t)
 		ed.view.setTheme(ed.theme)
 		ed.lookGen++
+		// The completions and the hover open take its colors as the editor
+		// is placed (syncParts).
+		ed.root.Relayout()
 	}
 	if s := p.Scale(); s != ed.view.scale && s > 0 {
 		ed.view.scale = s
@@ -1360,6 +1363,13 @@ func (ed *editor) barsHovered() bool {
 	return false
 }
 
+// barsStay reports whether the thumbs of the scroll bars show with the
+// pointer away: when kept (KeepScrollbars), or as the desktop's settings pr
+// have it.
+func (ed *editor) barsStay(pr ui.Preferences) bool {
+	return ed.o.keepScrollbars || pr.AlwaysShowScrollbars
+}
+
 const maxScrollbarCarets = 100
 
 // paintScrollbars draws the scroll bars, the vertical one with markers
@@ -1372,7 +1382,7 @@ func (ed *editor) paintScrollbars(p *ui.Painter, r ui.Rect) {
 	// editor, or drags a thumb, as a scroll container's do, or always
 	// when kept (KeepScrollbars), looking the same; the marks of changes,
 	// matches and diagnostics always. NoScrollbarCarets draws no carets'.
-	shown := ed.barsHovered() || ed.scrollbar.active || ed.o.keepScrollbars || p.Preferences().AlwaysShowScrollbars
+	shown := ed.barsHovered() || ed.scrollbar.active || ed.barsStay(p.Preferences())
 	if vertical {
 		width := ed.barWidth()
 		x := r.X + r.W - width

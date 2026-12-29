@@ -15,14 +15,17 @@ import (
 
 // imageEntry is an image loading or loaded, and the views showing it,
 // which follow it. set tells that SetImage gave it, which a load still
-// running doesn't replace.
+// running doesn't replace. loading tells that LoadImage is fetching it.
+// dead tells that the last waiting view removed it from Options.images.
 type imageEntry struct {
-	mu    sync.Mutex
-	src   ui.ImageSource
-	done  bool
-	set   bool
-	next  int
-	views map[int]func(ui.ImageSource)
+	mu      sync.Mutex
+	src     ui.ImageSource
+	done    bool
+	set     bool
+	loading bool
+	dead    bool
+	next    int
+	views   map[int]func(ui.ImageSource)
 }
 
 // tell has the views showing e show src. Call it without e.mu held.
@@ -53,15 +56,25 @@ func (o *Options) SetImage(url string, src ui.ImageSource) {
 		o.images.Delete(url)
 		return
 	}
-	v, loaded := o.images.LoadOrStore(url, &imageEntry{src: src, done: true, set: true})
-	if !loaded {
+	for {
+		v, ok := o.images.Load(url)
+		if !ok {
+			v, ok = o.images.LoadOrStore(url, &imageEntry{src: src, done: true, set: true})
+			if !ok {
+				return
+			}
+		}
+		e := v.(*imageEntry)
+		e.mu.Lock()
+		if e.dead {
+			e.mu.Unlock()
+			continue
+		}
+		e.src, e.done, e.set = src, true, true
+		e.mu.Unlock()
+		e.tell(src)
 		return
 	}
-	e := v.(*imageEntry)
-	e.mu.Lock()
-	e.src, e.done, e.set = src, true, true
-	e.mu.Unlock()
-	e.tell(src)
 }
 
 // imageRef is an image of a paragraph of images.
@@ -122,15 +135,22 @@ func (st *viewState) image(c *ui.Context, url string) ui.Reader[ui.ImageSource] 
 	if url == "" {
 		return ui.NewSignal[ui.ImageSource](nil)
 	}
-	v, loaded := o.images.Load(url)
-	if !loaded {
-		if o.LoadImage == nil {
-			return ui.NewSignal[ui.ImageSource](nil)
+	var e *imageEntry
+	var loaded bool
+	for {
+		v, ok := o.images.Load(url)
+		if ok {
+			loaded = true
+		} else {
+			v, loaded = o.images.LoadOrStore(url, &imageEntry{loading: o.LoadImage != nil})
 		}
-		v, loaded = o.images.LoadOrStore(url, &imageEntry{})
+		e = v.(*imageEntry)
+		e.mu.Lock()
+		if !e.dead {
+			break
+		}
+		e.mu.Unlock()
 	}
-	e := v.(*imageEntry)
-	e.mu.Lock()
 	defer e.mu.Unlock()
 	out := ui.NewSignal(e.src)
 	alive := true
@@ -150,9 +170,13 @@ func (st *viewState) image(c *ui.Context, url string) ui.Reader[ui.ImageSource] 
 		alive = false
 		e.mu.Lock()
 		delete(e.views, id)
+		if len(e.views) == 0 && !e.done && !e.set && !e.loading {
+			e.dead = true
+			o.images.CompareAndDelete(url, e)
+		}
 		e.mu.Unlock()
 	})
-	if !loaded {
+	if !loaded && !e.set && o.LoadImage != nil {
 		load := o.LoadImage
 		go func() {
 			src, _ := load(url)

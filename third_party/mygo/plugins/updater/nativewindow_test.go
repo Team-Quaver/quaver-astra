@@ -433,3 +433,57 @@ func TestProgressBudget(t *testing.T) {
 		t.Errorf("the progress moving made %d elements and measured %d", after.Made-before.Made, after.Measured-before.Measured)
 	}
 }
+
+// Release notes share one selection scope across headings, list items and code
+// blocks, while list markers stay unselectable.
+func TestSelectAcrossNotes(t *testing.T) {
+	const src = "### Highlights\n\n- First item\n  - Nested item\n- Second item\n\n```\ncode line\n```"
+	s := newFakeSession(available(1, src))
+	_, tt := show(s, frontend.ReleaseWidth, frontend.ReleaseHeight)
+
+	head, ok := tt.Find("Highlights")
+	if !ok {
+		t.Fatalf("missing heading: %q", tt.Texts())
+	}
+	second, ok := tt.Find("Second item")
+	if !ok {
+		t.Fatalf("missing second item: %q", tt.Texts())
+	}
+
+	// Dragging across the heading and list items selects across blocks.
+	from := ui.Point{X: head.X, Y: head.Y + head.H/2}
+	to := ui.Point{X: second.X + second.W - 1, Y: second.Y + second.H/2}
+	tt.Press(from, 0)
+	tt.MoveTo(to)
+	tt.Release(to)
+	if !tt.Command("copy") {
+		t.Fatal("copy command failed after cross-block drag")
+	}
+	dragged := tt.Clipboard()
+	for _, want := range []string{"Highlights", "First item", "Nested item", "Second item"} {
+		if !strings.Contains(dragged, want) {
+			t.Errorf("cross-block drag copy missing %q: %q", want, dragged)
+		}
+	}
+	if strings.Contains(dragged, "•") || strings.Contains(dragged, "◦") {
+		t.Errorf("cross-block drag copy included list markers: %q", dragged)
+	}
+
+	// Select All spans every block in the release notes, including code blocks.
+	tt.ClickAt(from)
+	if !tt.Command("selectAll") {
+		t.Fatal("selectAll command failed on release notes")
+	}
+	if !tt.Command("copy") {
+		t.Fatal("copy command failed after selectAll")
+	}
+	all := tt.Clipboard()
+	for _, want := range []string{"Highlights", "First item", "Nested item", "Second item", "code line"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("selectAll copy missing %q: %q", want, all)
+		}
+	}
+	if strings.Contains(all, "•") || strings.Contains(all, "◦") {
+		t.Errorf("selectAll copy included list markers: %q", all)
+	}
+}

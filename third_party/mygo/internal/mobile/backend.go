@@ -43,9 +43,10 @@ type Backend struct {
 
 	t *transport
 	h platform.AppHandler
-	// keepRunning counts the holds of Power.KeepRunning, main thread only.
-	keepRunning int
-	mainID      atomic.Uint64 // set by Init, read from any goroutine
+	// keepRunning and keepAwake count the holds of Power.KeepRunning and
+	// Power.KeepAwake, main thread only.
+	keepRunning, keepAwake int
+	mainID                 atomic.Uint64 // set by Init, read from any goroutine
 
 	// notify wakes the event loop: for events, Signal or Wake.
 	notify   chan struct{}

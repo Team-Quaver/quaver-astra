@@ -332,6 +332,33 @@ func TestEditorLineBoxes(t *testing.T) {
 	}
 }
 
+// A text too long to be told whole tells its lines from the first in view:
+// where they start in it, in the units its client counts in, and the
+// selection in them.
+func TestAccessLongTextStart(t *testing.T) {
+	line := "a line with 😀 in it\n"
+	st := &State{Buffer: NewBuffer(strings.Repeat(line, accessFullBytes/len(line)+2000))}
+	tt := newTester(func() { View(st).Style(fillStyle) }, 600, 400)
+	tt.Frame()
+	st.SetScrollY(1000 * float64(st.ed.view.lineHeight))
+	tt.Frame()
+	ed := &st.ed
+	at := ed.view.text.LineStart(ed.anchorLine+2) + strings.Index(line, "in it")
+	ed.setSels([]sel{ed.newSel(at, at+len("in it"))}, revealNone)
+	var got ui.AccessText
+	ed.accessText(&got)
+	if got.Start == 0 {
+		t.Fatal("scrolled to line 1000, the text told starts the whole")
+	}
+	r := ui.TextInputRange{Start: got.Start, End: got.Start + ui.UTF16Len(got.Value)}
+	if text, _ := ed.TextForRange(r); text != got.Value {
+		t.Errorf("the text at unit %d is not the one told", got.Start)
+	}
+	if s := string([]rune(got.Value)[got.SelStart:got.SelEnd]); s != "in it" {
+		t.Errorf("the selection told is %d-%d, %q, want %q", got.SelStart, got.SelEnd, s, "in it")
+	}
+}
+
 // The text fields of a diff's sides tell where their lines in view are,
 // so that a range of a line shows where the line does, the box its node
 // has, and a range of lines collapsed where their separator is, rather

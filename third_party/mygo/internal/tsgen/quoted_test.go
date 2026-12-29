@@ -49,3 +49,37 @@ func TestQuotedNumberPointers(t *testing.T) {
 		}
 	}
 }
+
+func TestPromotedPointerFields(t *testing.T) {
+	type Details struct {
+		Count *int `json:"count"`
+		ID    *int `json:"id,string"`
+		Size  *int `json:"size,omitempty"`
+		Rank  *int `json:"rank,omitzero"`
+	}
+	type Packet struct{ *Details }
+	for _, tc := range []struct {
+		value Packet
+		want  string
+	}{
+		{Packet{}, `{}`},
+		{Packet{&Details{}}, `{"count":null,"id":null}`},
+	} {
+		wire, err := json.Marshal(tc.value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(wire) != tc.want {
+			t.Fatalf("wire = %s, want %s", wire, tc.want)
+		}
+	}
+	out, err := Generate(Model{Events: []Event{{Name: "packet", Type: reflect.TypeFor[Packet]()}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"count?: number | null;", "id?: string | null;", "size?: number;", "rank?: number;"} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("client lacks %s:\n%s", want, out)
+		}
+	}
+}

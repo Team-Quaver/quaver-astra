@@ -2,6 +2,7 @@ package editor
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -95,6 +96,20 @@ func TestSnippetParsing(t *testing.T) {
 	for _, source := range []string{"${", "${1", "${1:x", "$HOME", "${HOME}", "${1|a,b|}", "${1/x/y/}", "${1:${2:x}}", "${1:a} ${1:b}", "$99999999999999999999999999999999", "$2147483648", "\xff"} {
 		if _, err := ParseSnippet(source); err == nil {
 			t.Errorf("accepted unsupported or invalid snippet %q", source)
+		}
+	}
+	for _, tc := range []struct {
+		source string
+		want   string
+	}{
+		{"a\nb\n$HOME", "at byte 4"},
+		{"a\r\nb\r\n$HOME", "at byte 6"},
+		{"a\rb\r\n$HOME", "at byte 5"},
+		{"a\r\n${1:x$2}", "at byte 8"},
+	} {
+		_, err := ParseSnippet(tc.source)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%q: got err %v, want %q", tc.source, err, tc.want)
 		}
 	}
 }

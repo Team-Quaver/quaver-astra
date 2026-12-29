@@ -40,7 +40,7 @@ func (e *engine) pinch(ev platform.SurfaceEvent) bool {
 	// it, as scrolls.
 	for id := e.aroundDisabled(e.deepHit(p)); id != 0; id = e.n(id).parent {
 		xe := e.ext[id]
-		if xe == nil || xe.touch == nil || xe.touch.onPinch == nil {
+		if xe == nil || xe.more.touch == nil || xe.more.touch.onPinch == nil {
 			continue
 		}
 		r := e.absRect(id)
@@ -49,7 +49,7 @@ func (e *engine) pinch(ev platform.SurfaceEvent) bool {
 		if pn.Scale == 0 {
 			pn.Scale = 1
 		}
-		fn := xe.touch.onPinch
+		fn := xe.more.touch.onPinch
 		e.handle(func() { fn(pn) })
 		return true
 	}

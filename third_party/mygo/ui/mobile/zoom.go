@@ -104,6 +104,7 @@ func Zoomable(z *ui.Signal[Zoom], o ZoomOptions, content func()) ui.Element {
 			z.Set(clamp(v))
 		}
 	})
+	box.DragWhere(func(x, y float32) bool { return z.Peek().Scale > 1 })
 	box.Children(func() {
 		ui.Box().Style(style.Dynamic(func() style.Attr {
 			v, b := z.Get(), size.Get()

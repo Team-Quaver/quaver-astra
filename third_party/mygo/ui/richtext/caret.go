@@ -170,6 +170,7 @@ func (ed *editor) access(t *ui.AccessText) {
 		a := rope.ByteOfRune(ed.text.text, start)
 		t.Value = rope.TextOf(ed.text.text).Slice(a, rope.ByteAfterRunes(ed.text.text, a, end-start))
 		s, e := ed.selection()
+		t.Start = ed.units(start)
 		t.SelStart, t.SelEnd = min(max(s-start, 0), end-start), min(max(e-start, 0), end-start)
 		t.Runs = ed.accessRuns(t.Runs[:0], start, end)
 		return

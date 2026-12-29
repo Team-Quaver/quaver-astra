@@ -639,12 +639,26 @@ func TestKeepCellsDifferential(t *testing.T) {
 		if kept(pa) {
 			s = cellText(s)
 		}
+		emptyBefore, emptyAfter := pa-1, pz+1
+		if pa < pz {
+			for i := pa; i <= pz; i++ {
+				if isRow(i) || seqAt(seq, i).n != 0 {
+					break
+				}
+				emptyBefore = i
+			}
+			for i := pz; i >= pa; i-- {
+				if isRow(i) || seqAt(seq, i).n != 0 {
+					break
+				}
+				emptyAfter = i
+			}
+		}
 		stays := func(p int) bool {
-			here, next := seqAt(seq, p), seqAt(seq, min(p+1, n-1))
 			switch {
-			case !isRow(p) && here.n == 0:
+			case p <= emptyBefore:
 				return false
-			case kept(p) && !isRow(p+1) && next.n == 0:
+			case kept(p) && p+1 >= emptyAfter:
 				return false
 			}
 			return kept(p) || kept(p+1)
@@ -668,6 +682,15 @@ func TestKeepCellsDifferential(t *testing.T) {
 		}
 		if end > from {
 			spans = append(spans, [2]int{from, end})
+		}
+		if len(spans) > 0 && spans[0][0] == start && start == txt.paraStart(pa) {
+			p0 := txt.paraAt(spans[0][1])
+			if !plain {
+				plain = isRow(p0) && !kept(p0)
+			}
+			if kept(p0) {
+				s = cellText(s)
+			}
 		}
 		return spans, s, plain, true
 	}
@@ -710,11 +733,13 @@ func TestKeepCellsDifferential(t *testing.T) {
 	p50Start := doc.paraStart(50)
 	p121End := doc.paraStart(121) + seqAt(doc.seq(), 121).n
 	p122Start := doc.paraStart(122)
+	p123Start := doc.paraStart(123)
 	p124Start := doc.paraStart(124)
 	p125End := doc.paraStart(125) + seqAt(doc.seq(), 125).n
 
 	selRanges := [][2]int{
 		{0, 0},                                  // outside table
+		{0, p1Start + 1},                        // leading empty para into header cell
 		{p1Start + 1, p1Start + 1},              // cursor in header cell
 		{p50Start + 2, p50Start + 2},            // cursor in middle of 120-row table
 		{p50Start, p50Start + 1},                // partial row
@@ -726,6 +751,7 @@ func TestKeepCellsDifferential(t *testing.T) {
 		{p1Start + 1, p121End},                  // almost whole table 1 (misses first rune)
 		{p1Start, p121End - 1},                  // almost whole table 1 (misses last rune)
 		{p121End, p122Start},                    // table end to empty para after
+		{p121End - 1, p123Start + 3},            // table end across empty para into body text
 		{p1Start, p125End},                      // both tables whole
 		{p50Start, p125End},                     // tail of table 1 + whole table 2
 		{p124Start, p125End},                    // whole table 2

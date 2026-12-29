@@ -59,6 +59,9 @@ func FoldTranslations() {
 	}
 }
 
+// TranslationsFolded reports whether FoldTranslations has been called.
+func TranslationsFolded() bool { return fold.Load() != nil }
+
 // Fold returns s, or, when any of its ops only translates, a copy of it
 // with those folded: fills and shadows, and images and glyphs moved by
 // whole pixels, glyphs without transforms of their own (renderers round
@@ -156,9 +159,11 @@ func (f *TranslationFolder) folds(s *Scene, op *Op) bool {
 		if !whole || op.Start < 0 || op.Start > op.End || op.End > int32(len(s.Glyphs)) {
 			return false
 		}
-		for _, g := range s.Glyphs[op.Start:op.End] {
-			if g.Transform.Set {
-				return false
+		if len(s.GlyphTransforms) > 0 {
+			for i := op.Start; i < op.End; i++ {
+				if s.Glyphs[i].TransformIdx != 0 && s.GlyphTransform(&s.Glyphs[i]).Set {
+					return false
+				}
 			}
 		}
 		return true

@@ -35,7 +35,7 @@ func TestTrackScrollReads(t *testing.T) {
 	}
 	tt.Scroll(Point{50, 50}, 0, 120)
 	tt.Frame()
-	if y := tt.e.ext[view.node()].scrollY; s.Y() != y || y == 0 {
+	if y := tt.e.ext[view.node()].scroll.scrollY; s.Y() != y || y == 0 {
 		t.Fatalf("scrolled to %v: the state says %v", y, s.Y())
 	}
 	if seen[len(seen)-1] != s.Y() {
@@ -43,7 +43,7 @@ func TestTrackScrollReads(t *testing.T) {
 	}
 	s.ScrollTo(0, math.MaxFloat32)
 	tt.Frame()
-	if y := tt.e.ext[view.node()].scrollY; y != 900 || s.Y() != 900 {
+	if y := tt.e.ext[view.node()].scroll.scrollY; y != 900 || s.Y() != 900 {
 		t.Fatalf("to the end: scrolled to %v, the state says %v", y, s.Y())
 	}
 	s.ScrollTo(0, -40)
@@ -97,12 +97,12 @@ func TestTrackScrollRestores(t *testing.T) {
 	}
 	page.Set(1)
 	tt.Frame()
-	if y := tt.e.ext[view.node()].scrollY; y != 0 || pages[1].Y() != 0 {
+	if y := tt.e.ext[view.node()].scroll.scrollY; y != 0 || pages[1].Y() != 0 {
 		t.Fatalf("the other page starts at %v", y)
 	}
 	page.Set(0)
 	tt.Frame()
-	if y := tt.e.ext[view.node()].scrollY; y != at || pages[0].Y() != at {
+	if y := tt.e.ext[view.node()].scroll.scrollY; y != at || pages[0].Y() != at {
 		t.Fatalf("the page shown again at %v (state %v), want %v", y, pages[0].Y(), at)
 	}
 }
@@ -122,13 +122,13 @@ func TestTrackScrollRightToLeft(t *testing.T) {
 	tt.SetDirection(RightToLeft)
 	tt.Frame()
 	xe := tt.e.ext[view.node()]
-	if s.X() != 0 || s.MaxX() != 400 || xe.scrollX != 400 {
-		t.Fatalf("at the start: x %v of %v, offset %v", s.X(), s.MaxX(), xe.scrollX)
+	if s.X() != 0 || s.MaxX() != 400 || xe.scroll.scrollX != 400 {
+		t.Fatalf("at the start: x %v of %v, offset %v", s.X(), s.MaxX(), xe.scroll.scrollX)
 	}
 	s.ScrollTo(100, 0)
 	tt.Frame()
-	if s.X() != 100 || xe.scrollX != 300 {
-		t.Fatalf("100 from the start: x %v, offset %v", s.X(), xe.scrollX)
+	if s.X() != 100 || xe.scroll.scrollX != 300 {
+		t.Fatalf("100 from the start: x %v, offset %v", s.X(), xe.scroll.scrollX)
 	}
 }
 

@@ -112,6 +112,14 @@ func TestInstallAppImage(t *testing.T) {
 		t.Errorf("previous AppImage = %q, %v", b, err)
 	}
 	noWorkLeft("an update")
+	// Another one before the app restarts keeps the version that runs.
+	if err := installAppImage(ctx, httpGet, m, key, "1.0.0", target, nil); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(previousDir(target), filepath.Base(target))); err != nil || string(b) != "old image" {
+		t.Errorf("previous AppImage after another update = %q, %v", b, err)
+	}
+	noWorkLeft("another update")
 
 	write()
 	bad := m

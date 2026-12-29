@@ -27,9 +27,11 @@ final class Sound {
             format = f
             if !attached {
                 engine.attach(player)
-                engine.connect(player, to: engine.mainMixerNode, format: f)
                 attached = true
             }
+            // Again on each open: the output takes the rate of what plays,
+            // and a player connected at another plays it too fast or too slow.
+            engine.connect(player, to: engine.mainMixerNode, format: f)
             // Writes of 10 ms: as many as hold what was asked for.
             room = DispatchSemaphore(value: max(2, c.ahead / 10))
             try engine.start()

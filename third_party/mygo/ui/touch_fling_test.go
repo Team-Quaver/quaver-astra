@@ -20,7 +20,7 @@ func flingRecorder(t *testing.T, density float32) (*fingers, *[2]float64) {
 	tt.SetScale(density)
 	tt.e.enableTouch()
 	var went [2]float64
-	tt.e.x(el.id).onScroll = func(dx, dy float32) bool {
+	tt.e.x(el.id).scrollOf().onScroll = func(dx, dy float32) bool {
 		went[0] += float64(dx)
 		went[1] += float64(dy)
 		return true
@@ -334,7 +334,7 @@ func TestFlingDiagonalIntoPullRefreshTop(t *testing.T) {
 			tt.e.enableTouch()
 			tt.Advance(16 * time.Millisecond)
 			x := tt.e.x(sv.id)
-			x.scrollX, x.scrollY = 100, 100
+			x.scrollOf().scrollX, x.scrollOf().scrollY = 100, 100
 			f := tt.e.touch.(*fingers)
 			const v = -3000
 			f.fl = fling{on: true, target: sv.id, x: 100, y: 100, vx: v, vy: v, at: f.now()}
@@ -360,8 +360,8 @@ func TestFlingDiagonalIntoPullRefreshTop(t *testing.T) {
 			if c.kind == overscrollBounce && least > -30 {
 				t.Errorf("a diagonal fling bounced %v past the top, want it to bounce as UIKit's", -least)
 			}
-			if y, _ := scrollOf(tt, sv); y != 0 || tt.e.x(sv.id).scrollX != 0 || tt.FingersMoving() {
-				t.Errorf("a diagonal fling into the corner ended at %v, %v, moving %v", tt.e.x(sv.id).scrollX, y, tt.FingersMoving())
+			if y, _ := scrollOf(tt, sv); y != 0 || tt.e.x(sv.id).scroll.scrollX != 0 || tt.FingersMoving() {
+				t.Errorf("a diagonal fling into the corner ended at %v, %v, moving %v", tt.e.x(sv.id).scroll.scrollX, y, tt.FingersMoving())
 			}
 		})
 	}
@@ -504,9 +504,11 @@ func TestTouchPansOnScroll(t *testing.T) {
 }
 
 // An OnScroll container without OnPointer reports SurfaceScrollsAt, delays
-// presses on its children until pressDelay, and lets a crosswise OnPointer
+// presses on its children until pressDelay, and lets an OnPointer
 // child yield vertical drags; an element with both OnPointer and OnScroll
-// (without TextInputClient, as a zoomable canvas) still presses at once.
+// (without TextInputClient, as a zoomable canvas) still presses at once,
+// and claims the drag its OnPointer takes when nothing scrolls around it,
+// whatever its shape (#4416).
 func TestTouchOnScrollClaimsDragsAndDelaysPress(t *testing.T) {
 	t.Run("scroll container without OnPointer", func(t *testing.T) {
 		var scrolled float32
@@ -547,7 +549,7 @@ func TestTouchOnScrollClaimsDragsAndDelaysPress(t *testing.T) {
 			t.Error("swiping over button inside OnScroll did not scroll")
 		}
 
-		// Vertical swipe starting on a wide (crosswise) OnPointer child still scrolls.
+		// Vertical swipe starting on a wide OnPointer child still scrolls.
 		scrolled = 0
 		tt.FingerDown(Point{100, 60})
 		for i := float32(1); i <= 6; i++ {
@@ -557,7 +559,7 @@ func TestTouchOnScrollClaimsDragsAndDelaysPress(t *testing.T) {
 		tt.FingerUp(Point{100, 150})
 		tt.Frame()
 		if scrolled == 0 {
-			t.Error("vertical swipe on crosswise OnPointer child inside OnScroll did not scroll")
+			t.Error("vertical swipe on wide OnPointer child inside OnScroll did not scroll")
 		}
 	})
 
@@ -574,8 +576,8 @@ func TestTouchOnScrollClaimsDragsAndDelaysPress(t *testing.T) {
 		}, 200, 100)
 		tt.Frame()
 
-		if tt.SurfaceScrollsAt(Point{100, 50}, -20) {
-			t.Error("wide OnPointer+OnScroll element claimed vertical drag")
+		if !tt.SurfaceScrollsAt(Point{100, 50}, -20) {
+			t.Error("wide OnPointer+OnScroll element did not claim the drag its OnPointer takes")
 		}
 		tt.FingerDown(Point{100, 50})
 		if pressed != 1 {

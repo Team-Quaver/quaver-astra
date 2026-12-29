@@ -235,4 +235,13 @@ describe("skeletons and number stems", () => {
       new Intl.DateTimeFormat("en", { year: "numeric", month: "long" }).format(day),
     );
   });
+
+  test("matches negative zero against the exact =0 plural case", () => {
+    const msg = "{delta, plural, =0 {No change} =1 {One} other {Change: #}}";
+    expect(formatMessage("en", msg, { delta: "0.00" })).toBe("No change");
+    expect(formatMessage("en", msg, { delta: "-0.00" })).toBe("No change");
+    expect(formatMessage("en", msg, { delta: "-0" })).toBe("No change");
+    expect(formatMessage("en", msg, { delta: "-0.01" })).toBe("Change: -0.01");
+    expect(formatMessage("en", msg, { delta: "-1.00" })).toBe("Change: -1.00");
+  });
 });

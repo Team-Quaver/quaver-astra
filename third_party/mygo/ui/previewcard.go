@@ -159,6 +159,7 @@ func makePreviewCard(c *Context, trigger Element, o PreviewCardOptions, fn func(
 		e.n(id).flags |= flagTip
 	} else {
 		e.n(id).flags |= flagHovers
+		e.hitDirty = true
 	}
 	s.cards[id] = pc
 	OnCleanup(func() {

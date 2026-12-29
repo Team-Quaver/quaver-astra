@@ -444,7 +444,9 @@ func DateInput(date *Signal[time.Time]) Element {
 	Effect(func() {
 		v := text.Get()
 		if e.n(id).flags&flagRemoved == 0 {
-			e.x(id).value = v
+			if x := e.x(id); v != "" || x.acc != &emptyAcc {
+				x.accOf().value = v
+			}
 			e.mark(id, dirtyAccess)
 		}
 	})

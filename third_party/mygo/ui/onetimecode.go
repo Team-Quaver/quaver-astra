@@ -66,9 +66,11 @@ type codeInput struct {
 	was      int
 	whole    bool
 	locale   string
-	// glyphs are the characters laid out in glyphStyle, kept.
+	// glyphs are the characters laid out in glyphStyle, in the text
+	// system's generation glyphGen, kept.
 	glyphs     map[rune]*text.Layout
 	glyphStyle text.Style
+	glyphGen   uint64
 }
 
 // OneTimeCodeInput returns a field of boxes for a one-time code, as a
@@ -107,8 +109,8 @@ func OneTimeCodeInput(value *Signal[string]) *OneTimeCodeElement {
 	ed.traits.Capitalize = CapitalizeNone
 	ed.code = &codeHooks{accept: o.accept, edited: o.edited, box: o.box, index: o.index, measure: o.measure}
 	x := e.x(el.id)
-	x.draw = o.draw
-	x.onTabIn = func(bool) {
+	x.moreOf().draw = o.draw
+	x.moreOf().onTabIn = func(bool) {
 		// At the end, as the code goes on from there.
 		ed.setSelection(ed.n(), ed.n())
 	}
@@ -226,7 +228,7 @@ func (o *codeInput) resized() {
 // named tells what the code is while it is empty, which names it while
 // the app does not, and shows it while the app gave no placeholder.
 func (o *codeInput) named() {
-	if o.e.x(o.id).placeholderBy != 0 {
+	if o.e.x(o.id).acc.placeholderBy != 0 {
 		return
 	}
 	texts := l10n.In(o.locale)
@@ -389,8 +391,8 @@ func (o *codeInput) measure(maxW, maxH float32) (float32, float32) {
 
 // glyph returns the layout of r in the style ts, kept.
 func (o *codeInput) glyph(r rune, ts text.Style) *text.Layout {
-	if ts != o.glyphStyle || o.glyphs == nil {
-		o.glyphs, o.glyphStyle = map[rune]*text.Layout{}, ts
+	if gen := o.e.text.Generation(); ts != o.glyphStyle || gen != o.glyphGen || o.glyphs == nil {
+		o.glyphs, o.glyphStyle, o.glyphGen = map[rune]*text.Layout{}, ts, gen
 	}
 	l := o.glyphs[r]
 	if l == nil {

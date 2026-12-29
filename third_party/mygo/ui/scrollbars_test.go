@@ -140,7 +140,7 @@ func TestScrollbarAxesDuringDrag(t *testing.T) {
 					y += 10
 				}
 				tt.MoveTo(Point{x, y})
-				beforeX, beforeY := xe.scrollX, xe.scrollY
+				beforeX, beforeY := xe.scroll.scrollX, xe.scroll.scrollY
 				if horizontal == hideDragged {
 					xVisible.Set(false)
 				} else {
@@ -150,7 +150,7 @@ func TestScrollbarAxesDuringDrag(t *testing.T) {
 				if (tt.e.barDrag.id == 0) != hideDragged {
 					t.Fatal("hid the wrong axis's drag")
 				}
-				if xe.scrollX != beforeX || xe.scrollY != beforeY {
+				if xe.scroll.scrollX != beforeX || xe.scroll.scrollY != beforeY {
 					t.Fatal("hiding a bar moved the content before the pointer moved")
 				}
 				if hideDragged && tt.Cursor() != style.CursorText {
@@ -162,11 +162,11 @@ func TestScrollbarAxesDuringDrag(t *testing.T) {
 					y++
 				}
 				tt.MoveTo(Point{x, y})
-				if !hideDragged && (horizontal && xe.scrollX <= beforeX || !horizontal && xe.scrollY <= beforeY) {
-					t.Fatalf("dragging on after hiding the other bar did not scroll: (%g, %g) → (%g, %g)", beforeX, beforeY, xe.scrollX, xe.scrollY)
+				if !hideDragged && (horizontal && xe.scroll.scrollX <= beforeX || !horizontal && xe.scroll.scrollY <= beforeY) {
+					t.Fatalf("dragging on after hiding the other bar did not scroll: (%g, %g) → (%g, %g)", beforeX, beforeY, xe.scroll.scrollX, xe.scroll.scrollY)
 				}
 				tt.Release(Point{x, y})
-				moved := xe.scrollX != beforeX || xe.scrollY != beforeY
+				moved := xe.scroll.scrollX != beforeX || xe.scroll.scrollY != beforeY
 				if moved == hideDragged || clicks != 0 {
 					t.Fatalf("hiding a bar lost the drag (moved %v) or clicked %d", moved, clicks)
 				}
@@ -331,9 +331,9 @@ func TestScrollbarsHiddenPreservesScrollingAndContentInput(t *testing.T) {
 					g := tt.e.barGeometry(id, tt.e.absRect(id))
 					if !visible {
 						// Where they would be.
-						xe.bars.hide = 0
+						xe.scroll.bars.hide = 0
 						g = tt.e.barGeometry(id, tt.e.absRect(id))
-						xe.bars.hide = barHideAll
+						xe.scroll.bars.hide = barHideAll
 					}
 					r := g.vTrack
 					if horizontal {
@@ -356,8 +356,8 @@ func TestScrollbarsHiddenPreservesScrollingAndContentInput(t *testing.T) {
 						if clicks != 0 {
 							t.Fatal("a shown bar let a click through")
 						}
-					} else if clicks != 1 || xe.scrollX != 50 || xe.scrollY != 60 || tt.e.focused == 0 {
-						t.Fatalf("a hidden bar took the click or scrolled: %d clicks, at %v, %v, focus %d", clicks, xe.scrollX, xe.scrollY, tt.e.focused)
+					} else if clicks != 1 || xe.scroll.scrollX != 50 || xe.scroll.scrollY != 60 || tt.e.focused == 0 {
+						t.Fatalf("a hidden bar took the click or scrolled: %d clicks, at %v, %v, focus %d", clicks, xe.scroll.scrollX, xe.scroll.scrollY, tt.e.focused)
 					}
 				})
 			}
@@ -384,7 +384,7 @@ func TestScrollbarsHiddenCancelsActiveDragWithoutContentClick(t *testing.T) {
 		t.Fatal("the press did not drag the thumb")
 	}
 	tt.MoveTo(Point{x + 10, y})
-	beforeX, beforeY := xe.scrollX, xe.scrollY
+	beforeX, beforeY := xe.scroll.scrollX, xe.scroll.scrollY
 	if beforeX <= 30 || beforeY != 40 {
 		t.Fatalf("the thumb did not drag: at %v, %v", beforeX, beforeY)
 	}
@@ -398,7 +398,7 @@ func TestScrollbarsHiddenCancelsActiveDragWithoutContentClick(t *testing.T) {
 	}
 	tt.MoveTo(Point{99, y})
 	tt.Release(Point{99, y})
-	if xe.scrollX != beforeX || xe.scrollY != beforeY || clicks != 0 {
+	if xe.scroll.scrollX != beforeX || xe.scroll.scrollY != beforeY || clicks != 0 {
 		t.Fatal("the drag ended by hiding scrolled or clicked the content")
 	}
 	tt.ClickAt(Point{50, y})
@@ -575,7 +575,7 @@ func TestScrollbarsFinalFluentValueKeepsVisibleThumbDrag(t *testing.T) {
 	}
 	tt.MoveTo(Point{x + 10, y})
 	tt.Release(Point{x + 10, y})
-	if tt.e.ext[id].scrollX <= 0 {
+	if tt.e.ext[id].scroll.scrollX <= 0 {
 		t.Fatal("the thumb did not scroll")
 	}
 }

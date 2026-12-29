@@ -3719,3 +3719,16 @@ func TestSpanMarginRightToLeftWraps(t *testing.T) {
 		}
 	}
 }
+
+// TestStyleNotUTF8 lays text out in a font family and a language that are
+// not UTF-8, as a name cut inside a character: Core Foundation has no
+// string of them, and crashes on what is made of a NULL, and DirectWrite
+// lays out nothing in a language that is no tag.
+func TestStyleNotUTF8(t *testing.T) {
+	s := newSystem()
+	for _, style := range []Style{{Size: 14, Family: "会议"[:4]}, {Size: 14, Lang: "ja\xe8"}, {Size: 14, Lang: "日本語"}} {
+		if l := s.Layout(Params{Text: "abc", Style: style}); len(l.Lines) != 1 || l.Lines[0].Width <= 0 {
+			t.Errorf("family %q, language %q: laid out %+v", style.Family, style.Lang, l.Lines)
+		}
+	}
+}

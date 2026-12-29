@@ -163,7 +163,8 @@ not be permitted in Mac App Store builds.
 the one taking the keyboard. Native UI draws an inactive window as the
 system does: the theme's accent, its hover and pressed shades, and the
 selection turn to `Theme.InactiveAccent`, gray, so a selected row of a
-window behind others shows gray. Read the signal for a look of your own:
+window behind others shows gray, and focus rings and carets go. Read the
+signal for a look of your own:
 
 ```go
 active := c.WindowActive()

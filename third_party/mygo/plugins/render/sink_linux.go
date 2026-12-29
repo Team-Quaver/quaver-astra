@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -265,6 +266,7 @@ func probe(e gstEncoder, w, h int) error {
 type gstSink struct {
 	ctx          context.Context
 	spec         videoSpec
+	faststart    string
 	pipe, bus    uintptr
 	video, audio uintptr
 	sound        sync.WaitGroup
@@ -308,9 +310,18 @@ func newVideoSink(ctx context.Context, spec videoSpec, _ drawer) (sink, error) {
 		}
 		parser = " ! " + enc.parser
 	}
-	mux := map[container]string{mp4: "mp4mux faststart=true", mov: "qtmux", webm: "webmmux"}[spec.container]
-	if !hasElement(strings.Fields(mux)[0]) {
-		return nil, fmt.Errorf("render: %w: GStreamer has no %s: install gstreamer1.0-plugins-good", errors.ErrUnsupported, strings.Fields(mux)[0])
+	muxElem := map[container]string{mp4: "mp4mux", mov: "qtmux", webm: "webmmux"}[spec.container]
+	if !hasElement(muxElem) {
+		return nil, fmt.Errorf("render: %w: GStreamer has no %s: install gstreamer1.0-plugins-good", errors.ErrUnsupported, muxElem)
+	}
+	mux := muxElem
+	var faststart string
+	if spec.container == mp4 {
+		// Stage faststart data beside the output file rather than in /tmp,
+		// which on Linux is often a RAM-backed tmpfs with a tight user quota.
+		faststart = spec.path + ".faststart"
+		os.Remove(faststart)
+		mux = "mp4mux faststart=true faststart-file=" + quote(faststart)
 	}
 	gop := int(2 * (spec.num + spec.den/2) / spec.den)
 	frame := spec.w * spec.h * 4
@@ -331,13 +342,16 @@ func newVideoSink(ctx context.Context, spec videoSpec, _ drawer) (sink, error) {
 		desc += " appsrc name=audio format=time block=true max-bytes=192000 caps=\"audio/x-raw,format=S16LE,rate=48000,channels=2,layout=interleaved\"" +
 			" ! audioconvert ! " + aenc + " ! queue ! mux."
 	}
-	s := &gstSink{ctx: ctx, spec: spec}
+	s := &gstSink{ctx: ctx, spec: spec, faststart: faststart}
 	var gerr uintptr
 	s.pipe = gstParseLaunch(desc, &gerr)
 	if s.pipe == 0 || gerr != 0 {
 		msg := gerror(gerr)
 		if s.pipe != 0 {
 			gstObjectUnref(s.pipe)
+		}
+		if faststart != "" {
+			os.Remove(faststart)
 		}
 		return nil, errors.New("render: GStreamer: " + msg)
 	}
@@ -542,6 +556,9 @@ func (s *gstSink) free() {
 			if o != 0 {
 				gstObjectUnref(o)
 			}
+		}
+		if s.faststart != "" {
+			os.Remove(s.faststart)
 		}
 	})
 }

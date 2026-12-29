@@ -141,8 +141,8 @@ class TorchPlugin : MyGoPlugin {
 
 `PluginHost` has what they need of the host: on iOS the `presenter` to present
 over and `applicationEvent` for what reaches the app's delegate; on Android the
-`activity`, `startForResult` and `requestPermissions`. An error's code comes to
-Go as a `*mygo.NativeError`.
+`activity`, `startForResult`, `requestPermissions` and `hasPermissions`. An
+error's code comes to Go as a `*mygo.NativeError`.
 
 ### C code
 

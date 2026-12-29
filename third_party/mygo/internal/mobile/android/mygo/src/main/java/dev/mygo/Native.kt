@@ -30,6 +30,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
@@ -275,9 +276,9 @@ abstract class NativeModule {
                     demand.receive()
                 }
                 Native.send(KIND_ITEM, call, 3, null)
-            } catch (e: CancellationException) {
-                // Go stopped the stream, and hears no more of it.
             } catch (e: Throwable) {
+                // A cancellation too: as Go stops the stream, it hears no more
+                // of it, but one of the stream's own, Go waits to hear of.
                 w.reset()
                 Native.writeError(w, e)
                 Native.send(KIND_ITEM, call, 1, w.values())
@@ -486,6 +487,8 @@ object Native {
             is NativeUnsupportedException -> kind = ERR_UNSUPPORTED
             is NativeClosedException -> kind = ERR_CLOSED
             is NativeGoException -> kind = ERR_GO
+            // withTimeout's, the implementation's own: Go canceled nothing.
+            is TimeoutCancellationException -> domain = e.javaClass.name
             is CancellationException -> kind = ERR_CANCELED
             else -> domain = e.javaClass.name
         }

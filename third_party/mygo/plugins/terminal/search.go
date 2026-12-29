@@ -83,6 +83,7 @@ func (t *Terminal) selectMatch(back bool) {
 		f.s.Select(back)
 		f.show(t.term)
 		f.update()
+		t.afterScrollbackRead()
 	}
 	t.mu.Unlock()
 	t.redraw()

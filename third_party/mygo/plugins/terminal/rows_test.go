@@ -81,8 +81,13 @@ func TestTakenRowsDrawAsMade(t *testing.T) {
 		// Without the last frame's rows, every row is made again.
 		term.mu.Lock()
 		term.v.lines = nil
+		built := term.v.built
 		term.mu.Unlock()
+		term.redraw()
 		tt.Frame()
+		if n := term.v.built - built; n != term.v.rows {
+			t.Fatalf("%s: made %d rows again, want all %d", step, n, term.v.rows)
+		}
 		if want := tt.Image(); !slices.Equal(got.Pix, want.Pix) {
 			t.Errorf("%s: the frame differs from one whose rows were all made again", step)
 		}

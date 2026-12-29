@@ -117,7 +117,11 @@ func (e lineEnds) at(i int) byte {
 
 // replace returns e with the codes of breaks a to z replaced by codes.
 func (e lineEnds) replace(a, z int, codes string) lineEnds {
-	e.count(e.codes.Slice(a, z), -1)
+	old := e.codes.Slice(a, z)
+	if old == codes {
+		return e
+	}
+	e.count(old, -1)
 	e.count(codes, 1)
 	e.codes = e.codes.Replace(a, z, codes)
 	return e
@@ -171,6 +175,9 @@ func (e lineEnds) made(line, endLine, k int, own string) string {
 // makes no new such pair, as giving it \r would with another empty line
 // after it.
 func fixCR(text rope.Text, ends lineEnds, from, to int) lineEnds {
+	if ends.cr == 0 {
+		return ends
+	}
 	for j := max(from, 0); j <= to && j+1 < ends.codes.Len(); j++ {
 		if ends.at(j) == endCR && ends.at(j+1) == endLF && text.LineStart(j+1) == text.LineEnd(j+1) {
 			ends = ends.replace(j+1, j+2, string(endCRLF))

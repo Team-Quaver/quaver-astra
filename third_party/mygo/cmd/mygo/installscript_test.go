@@ -1037,3 +1037,166 @@ exit $status
 		})
 	}
 }
+
+func TestInstallLinuxDependsNormalization(t *testing.T) {
+	c := &Config{
+		Name: "GoCut",
+		Linux: Linux{
+			Depends: linuxDepends{
+				Deb:  []string{"libgtk-4-1 (>= 4.14)", "gstreamer1.0-plugins-good (>= 1.20)", "libfoo | libbar"},
+				RPM:  []string{"gstreamer1-plugins-good >= 1.20", "libnotify.so.4()(64bit)", "(gtk4 >= 4.14 or libgtk-4-1 >= 4.14)"},
+				Arch: []string{"gtk4>=1:4.14", "gst-plugins-good>=1.20", "gst-libav"},
+			},
+		},
+	}
+	manifests := []linuxManifest{{
+		Depends: linuxDepends{
+			Deb:  []string{"gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good"},
+			RPM:  []string{"gstreamer1-plugins-base"},
+			Arch: []string{"gst-plugins-base", "gst-libav"},
+		},
+	}}
+	deb, rpm, arch := installLinuxDepends(c, manifests)
+	if deb != "gstreamer1.0-plugins-good libfoo|libbar gstreamer1.0-plugins-base" {
+		t.Errorf("deb = %q", deb)
+	}
+	if rpm != "gstreamer1-plugins-good libnotify.so.4()(64bit) gstreamer1-plugins-base" {
+		t.Errorf("rpm = %q", rpm)
+	}
+	if arch != "gst-plugins-good>=1.20 gst-libav gst-plugins-base" {
+		t.Errorf("arch = %q", arch)
+	}
+
+	// Legacy Debian list maps to RPM and Arch packages, omitting GTK/WebKitGTK.
+	legacy := &Config{
+		Name: "Notes",
+		Linux: Linux{
+			Depends: linuxDepends{
+				Deb:    []string{"libnotify4", "gstreamer1.0-plugins-good"},
+				legacy: true,
+			},
+		},
+	}
+	deb, rpm, arch = installLinuxDepends(legacy, nil)
+	if deb != "libnotify4 gstreamer1.0-plugins-good" {
+		t.Errorf("legacy deb = %q", deb)
+	}
+	if rpm != "libnotify.so.4()(64bit)" {
+		t.Errorf("legacy rpm = %q", rpm)
+	}
+	if arch != "libnotify gst-plugins-good" {
+		t.Errorf("legacy arch = %q", arch)
+	}
+}
+
+func TestInstallScriptNoExtraDependsOmitsCheck(t *testing.T) {
+	script := installScript(&Config{Name: "Plain", Version: "1.0.0"})
+	if strings.Contains(script, "check_depends") {
+		t.Fatalf("expected no check_depends when no extra linux.depends are declared:\n%s", script)
+	}
+}
+
+func TestInstallScriptCheckDepends(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("runs install.sh")
+	}
+
+	c := &Config{
+		Name:    "GoCut",
+		Version: "1.0.0",
+		Linux: Linux{
+			Depends: linuxDepends{
+				Deb:  []string{"gstreamer1.0-plugins-base", "gstreamer1.0-plugins-good", "libfoo | libbar"},
+				RPM:  []string{"gstreamer1-plugins-base", "gstreamer1-plugins-good", "libnotify.so.4()(64bit)"},
+				Arch: []string{"gst-plugins-base", "gst-plugins-good>=1.20", "gst-libav"},
+			},
+		},
+	}
+	manifests := []linuxManifest{{
+		Depends: linuxDepends{
+			Deb:  []string{"gstreamer1.0-libav"},
+			RPM:  []string{"gstreamer1-plugin-libav"},
+			Arch: []string{"gst-plugins-bad"},
+		},
+	}}
+
+	runCheck := func(t *testing.T, distro string, stubs map[string]string) string {
+		t.Helper()
+		bin := t.TempDir()
+		for name, body := range stubs {
+			if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		script := strings.TrimSuffix(installScript(c, manifests...), "main \"$@\"\n") +
+			"linux_distro() { echo " + shQuote(distro) + "; }\ncheck_depends\n"
+		path := filepath.Join(t.TempDir(), "check.sh")
+		if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("sh", path)
+		cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("check_depends (%s) failed: %v\n%s", distro, err, out)
+		}
+		return string(out)
+	}
+
+	t.Run("arch_missing", func(t *testing.T) {
+		out := runCheck(t, "omarchy arch", map[string]string{
+			"pacman": "#!/bin/sh\n[ \"$1\" = -T ] && [ \"$2\" = gst-plugins-base ]\n",
+		})
+		want := "GoCut needs packages that are not installed. Install them with:\n  sudo pacman -S gst-plugins-good gst-libav gst-plugins-bad\n"
+		if out != want {
+			t.Errorf("got:\n%s\nwant:\n%s", out, want)
+		}
+	})
+
+	t.Run("arch_all_installed", func(t *testing.T) {
+		out := runCheck(t, "arch", map[string]string{
+			"pacman": "#!/bin/sh\nexit 0\n",
+		})
+		if out != "" {
+			t.Errorf("expected empty output when all Arch packages are installed, got:\n%s", out)
+		}
+	})
+
+	t.Run("debian_missing_and_alternative", func(t *testing.T) {
+		out := runCheck(t, "ubuntu debian", map[string]string{
+			// gstreamer1.0-plugins-base and libbar (alternative for libfoo|libbar) are installed.
+			"dpkg-query": "#!/bin/sh\nfor a in \"$@\"; do last=$a; done\ncase \"$last\" in gstreamer1.0-plugins-base|libbar) echo 'install ok installed' ;; *) exit 1 ;; esac\n",
+		})
+		want := "GoCut needs packages that are not installed. Install them with:\n  sudo apt install gstreamer1.0-plugins-good gstreamer1.0-libav\n"
+		if out != want {
+			t.Errorf("got:\n%s\nwant:\n%s", out, want)
+		}
+	})
+
+	t.Run("fedora_missing_with_soname_quoting", func(t *testing.T) {
+		out := runCheck(t, "fedora", map[string]string{
+			"rpm": "#!/bin/sh\n[ \"$3\" = gstreamer1-plugins-base ]\n",
+		})
+		want := "GoCut needs packages that are not installed. Install them with:\n  sudo dnf install gstreamer1-plugins-good 'libnotify.so.4()(64bit)' gstreamer1-plugin-libav\n"
+		if out != want {
+			t.Errorf("got:\n%s\nwant:\n%s", out, want)
+		}
+	})
+
+	t.Run("opensuse_missing", func(t *testing.T) {
+		out := runCheck(t, "opensuse-tumbleweed suse", map[string]string{
+			"rpm": "#!/bin/sh\n[ \"$3\" = gstreamer1-plugins-base ] || [ \"$3\" = 'libnotify.so.4()(64bit)' ]\n",
+		})
+		want := "GoCut needs packages that are not installed. Install them with:\n  sudo zypper install gstreamer1-plugins-good gstreamer1-plugin-libav\n"
+		if out != want {
+			t.Errorf("got:\n%s\nwant:\n%s", out, want)
+		}
+	})
+
+	t.Run("unknown_distro_silent", func(t *testing.T) {
+		out := runCheck(t, "nixos", nil)
+		if out != "" {
+			t.Errorf("expected empty output on unknown distro, got:\n%s", out)
+		}
+	})
+}

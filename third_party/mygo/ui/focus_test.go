@@ -609,7 +609,7 @@ func TestFocusPreventScroll(t *testing.T) {
 				if !tt.Focused("Below") {
 					t.Fatal("the element did not get the focus")
 				}
-				y := tt.e.ext[scroll.id].scrollY
+				y := tt.e.ext[scroll.id].scroll.scrollY
 				if prevent && y != 0 {
 					t.Errorf("PreventScroll scrolled to %v", y)
 				}

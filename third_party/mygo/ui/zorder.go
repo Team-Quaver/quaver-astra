@@ -159,13 +159,13 @@ func (e *engine) stickyShift(id nodeID) (dx, dy float32) {
 	cx, cy := pr.X+l, pr.Y+t
 	cw, ch := max(pr.W-l-r, 0), max(pr.H-t-b, 0)
 	if xe := e.ext[p]; xe != nil {
-		x -= xe.scrollX + xe.overX
-		y -= xe.scrollY + xe.overY
-		if sx, sy := ps.scrolls(); sx || sy || xe.virt != nil {
-			cx -= xe.scrollX
-			cy -= xe.scrollY
-			cw = max(cw, xe.contentW-l-r)
-			ch = max(ch, xe.contentH-t-b)
+		x -= xe.scroll.scrollX + xe.scroll.overX
+		y -= xe.scroll.scrollY + xe.scroll.overY
+		if sx, sy := ps.scrolls(); sx || sy || xe.scroll.virt != nil {
+			cx -= xe.scroll.scrollX
+			cy -= xe.scroll.scrollY
+			cw = max(cw, xe.scroll.contentW-l-r)
+			ch = max(ch, xe.scroll.contentH-t-b)
 		}
 	}
 	// The views it sticks in: the padding boxes of the containers around

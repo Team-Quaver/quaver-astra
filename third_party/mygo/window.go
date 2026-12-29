@@ -1123,6 +1123,7 @@ func (w *Window) show() {
 	}
 	w.native.Show()
 	w.shown = true
+	w.awaitFocus()
 	if !visible {
 		fire(&w.onShow)
 	}
@@ -1158,6 +1159,10 @@ func (w *Window) showInactive() {
 // until one of its windows takes the focus, as the user clicks it, or the
 // app becomes the active one. Main thread only.
 var backgroundShow = devBackground
+
+// focusWait is how long a window shown to take the keyboard may wait for it
+// before it is drawn as one without it (Window.awaitFocus). A var for tests.
+var focusWait = time.Second
 
 // fitShow sizes a hidden flyout of native UI that takes its content's
 // size to that content before it shows (fitContent.show). Main thread
@@ -1444,19 +1449,29 @@ func (w *Window) SetResizable(v bool) { w.do(func(n platform.Window) { n.SetResi
 // IsResizable reports whether the user can resize the window.
 func (w *Window) IsResizable() bool { return get(w, platform.Window.IsResizable) }
 
-// SetMovable sets whether the user can move the window.
+// SetMovable sets whether the user can move the window. On Linux it
+// controls drag regions (DragWindow, --app-region: drag) and the X11
+// _MOTIF_WM_HINTS move hint; window managers and Wayland compositors may
+// still let the user move a window themselves.
 func (w *Window) SetMovable(v bool) { w.do(func(n platform.Window) { n.SetMovable(v) }) }
 
 // IsMovable reports whether the user can move the window.
 func (w *Window) IsMovable() bool { return get(w, platform.Window.IsMovable) }
 
-// SetMinimizable sets whether the window can be minimized.
+// SetMinimizable sets whether the window can be minimized. On Linux it
+// controls the minimize button of a hidden title bar and the X11
+// _MOTIF_WM_HINTS minimize hint; window managers and Wayland compositors
+// may ignore the hint.
 func (w *Window) SetMinimizable(v bool) { w.do(func(n platform.Window) { n.SetMinimizable(v) }) }
 
 // IsMinimizable reports whether the window can be minimized.
 func (w *Window) IsMinimizable() bool { return get(w, platform.Window.IsMinimizable) }
 
-// SetMaximizable sets whether the window can be maximized.
+// SetMaximizable sets whether the window can be maximized. On Linux it
+// controls title-bar double-clicks, the maximize button of a hidden title
+// bar, and the X11 _MOTIF_WM_HINTS maximize hint; window managers and
+// Wayland compositors may ignore the hint, and a non-resizable window is
+// never maximizable.
 func (w *Window) SetMaximizable(v bool) { w.do(func(n platform.Window) { n.SetMaximizable(v) }) }
 
 // IsMaximizable reports whether the window can be maximized.
@@ -1652,6 +1667,9 @@ type ProgressBar struct {
 // that set it last wins.
 func (w *Window) SetProgressBar(p ProgressBar) {
 	state, value := p.State, min(max(p.Value, 0), 1)
+	if math.IsNaN(value) {
+		value = 0 // done / total of a total not known yet, 0; AppKit traps on it
+	}
 	if state == ProgressNone && p.Value > 0 {
 		state = ProgressNormal
 	}
@@ -2472,7 +2490,10 @@ func (p *Page) OnDidFailLoad(fn func(err *LoadError)) (off func()) {
 }
 
 // OnRenderProcessGone is called when the web content process crashed or
-// was killed. Call Reload to recover.
+// was killed. Call Reload to recover. On Windows, the reason
+// "browser-exited" is the end of WebView2's browser process, which the
+// app's pages share: each of them reports it, and Reload or LoadURL gives
+// the page a new web view, without its back and forward history.
 func (p *Page) OnRenderProcessGone(fn func(reason string)) (off func()) {
 	return p.w.onRenderGone.add(fn, false)
 }

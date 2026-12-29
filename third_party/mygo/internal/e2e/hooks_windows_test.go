@@ -464,6 +464,10 @@ func pinchPage(*mygo.Window, int, float64, float64, ...float64) bool { return fa
 // tests change theirs, which MyGo draws.
 const pageMenusHooked = true
 
+// pageMenusDownload: WebView2's items ask where to save in a dialog of the
+// system's.
+const pageMenusDownload = false
+
 // rightClickPage right-clicks (x, y) in a window's page, with the
 // DevTools protocol's mouse events.
 func rightClickPage(w *mygo.Window, x, y float64) (ok bool) {

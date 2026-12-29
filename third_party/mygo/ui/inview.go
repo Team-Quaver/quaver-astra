@@ -150,7 +150,7 @@ func (e *engine) inViewOf(id nodeID, o InViewOptions) bool {
 			continue
 		}
 		r := e.posedRect(p, st.clipTo(e.absRect(p)))
-		if x := e.ext[p]; x != nil && (x.contentH > 0 || x.contentW > 0 || x.virt != nil) {
+		if x := e.ext[p]; x != nil && (x.scroll.contentH > 0 || x.scroll.contentW > 0 || x.scroll.virt != nil) {
 			r = grow(r)
 		}
 		vis = vis.Intersect(r)

@@ -58,7 +58,7 @@ func CullCases() []CullCase {
 		add(b, scene.Op{Kind: scene.OpGlyphs, Start: start, End: int32(len(b.s.Glyphs))})
 	}
 	image := func(b *builder, r scene.Rect) {
-		add(b, scene.Op{Kind: scene.OpImage, Rect: r, Image: b.img, Src: scene.Rect{W: 8, H: 8}})
+		add(b, scene.Op{Kind: scene.OpImage, Rect: r, ImageIdx: b.s.AddImage(b.img), Src: scene.Rect{W: 8, H: 8}})
 	}
 	rect := func(x, y, w, h float32) scene.Rect { return scene.Rect{X: x, Y: y, W: w, H: h} }
 	var out []CullCase

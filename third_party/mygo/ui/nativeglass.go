@@ -62,8 +62,8 @@ func (el Element) NativeGlass(spec NativeGlassSpec) Element {
 	g.elems = append(g.elems, ge)
 	g.dirty = true
 	x := e.x(id)
-	x.draw = func(p *Painter, r Rect) { p.Hole(r, scene.Uniform(e.style(id).Radius)) }
-	x.gone = func() {
+	x.moreOf().draw = func(p *Painter, r Rect) { p.Hole(r, scene.Uniform(e.style(id).Radius)) }
+	x.moreOf().gone = func() {
 		g.elems = slices.DeleteFunc(g.elems, func(o *glassElem) bool { return o == ge })
 		g.dirty = true
 		e.wake()

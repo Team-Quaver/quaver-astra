@@ -221,7 +221,7 @@ func TestFingerDiffView(t *testing.T) {
 			oldBuf, newBuf := diffTouchBuffers()
 			d := &DiffState{
 				Old: oldBuf, New: newBuf,
-				Layout: tc.layout, ExpandUnchanged: true, LineSelection: true,
+				Layout: tc.layout, ExpandUnchanged: true,
 			}
 			tt := newTester(func() { DiffView(d).Style(fillStyle) }, tc.w, 600)
 			tt.Frame()
@@ -237,7 +237,8 @@ func TestFingerDiffView(t *testing.T) {
 				}
 			}
 
-			// Swipe starting in the gutter must scroll without selecting lines.
+			// Swipe starting in the gutter must scroll without selecting lines,
+			// whose numbers do not here (LineSelection).
 			gutterPt := ui.Point{X: 25, Y: 300}
 			swipe(tt, gutterPt, 0, -150)
 			if y := d.ScrollY(); y < 100 || y > 160 {
@@ -440,7 +441,7 @@ func TestFingerDiffViewSplitConnectorsAndGrip(t *testing.T) {
 // scrolls an enclosing ScrollView without selecting lines or text.
 func TestFingerScrollsAroundFitContentDiffView(t *testing.T) {
 	oldBuf, newBuf := diffTouchBuffers()
-	d := &DiffState{Old: oldBuf, New: newBuf, Layout: DiffUnified, ExpandUnchanged: false, FitContent: true, LineSelection: true}
+	d := &DiffState{Old: oldBuf, New: newBuf, Layout: DiffUnified, ExpandUnchanged: false, FitContent: true}
 	scroll := ui.NewScrollState()
 	tt := newTester(func() {
 		ui.ScrollView().TrackScroll(scroll).Style(fillStyle).Children(func() {
@@ -458,5 +459,421 @@ func TestFingerScrollsAroundFitContentDiffView(t *testing.T) {
 	}
 	if got := d.eds[1].selectedText(); got != "" {
 		t.Errorf("FitContent DiffView swipe selected %q", got)
+	}
+}
+
+// restThenSwipe is swipe by a finger that rested before it moved.
+func restThenSwipe(tt *tester, p ui.Point, rest time.Duration, dx, dy float32) {
+	const n = 10
+	tt.FingerDown(p)
+	tt.Advance(rest)
+	for i := float32(1); i <= n; i++ {
+		tt.Advance(16 * time.Millisecond)
+		tt.FingerMove(ui.Point{X: p.X + dx*i/n, Y: p.Y + dy*i/n})
+	}
+	tt.Advance(time.Second)
+	tt.FingerUp(ui.Point{X: p.X + dx, Y: p.Y + dy})
+	tt.Frame()
+}
+
+// thumbOf returns the middle of a scroll bar's thumb of ed, in the window,
+// and how far the view scrolls for each DIP it is dragged.
+func thumbOf(ed *editor, horizontal bool) (ui.Point, float64) {
+	r, b := ed.root.Bounds(), ed.bar(horizontal)
+	start, n := b.Thumb()
+	_, track := b.along()
+	k := float64(b.Content-b.View) / float64(track-2*b.Style.inset()-n)
+	if horizontal {
+		return ui.Point{X: r.X + start + n/2, Y: r.Y + ed.hbarY + ed.barWidth()/2}, k
+	}
+	return ui.Point{X: r.X + ed.r.W - ed.barWidth()/2, Y: r.Y + start + n/2}, k
+}
+
+// A finger drags the thumbs of scroll bars that stay (KeepScrollbars), at
+// once or having rested on them, and moves no caret. Elsewhere on a bar it
+// scrolls the text, as over thumbs only a pointer shows, and a tap jumps
+// there, as a click does.
+func TestFingerDragsScrollbars(t *testing.T) {
+	for _, rest := range []time.Duration{0, time.Second} {
+		st := &State{Buffer: NewBuffer(strings.Repeat("some words "+strings.Repeat("x", 100)+"\n", 200)), KeepScrollbars: true}
+		tt := newTester(func() { View(st).Style(fillStyle) }, 300, 400)
+		tt.Frame()
+		p, k := thumbOf(&st.ed, false)
+		restThenSwipe(tt, p, rest, 0, 100)
+		if y, want := st.ScrollY(), 100*k; y < want-1 || y > want+1 {
+			t.Errorf("a finger dragging the thumb down 100 after %v scrolled to %v, want %v", rest, y, want)
+		}
+		p, k = thumbOf(&st.ed, true)
+		restThenSwipe(tt, p, rest, 40, 0)
+		if x, want := float64(st.ScrollX()), 40*k; x < want-1 || x > want+1 {
+			t.Errorf("a finger dragging the thumb across 40 after %v scrolled to %v, want %v", rest, x, want)
+		}
+		if st.Selection() != (Selection{}) {
+			t.Errorf("dragging the thumbs selected %v", st.Selection())
+		}
+		if menu, _ := tt.EditMenu(); menu != nil {
+			t.Errorf("dragging the thumbs opened the edit menu %v", menu)
+		}
+
+		// The track: a finger going up on it scrolls down as over the text.
+		st.SetScrollY(0)
+		tt.Frame()
+		restThenSwipe(tt, ui.Point{X: 295, Y: 350}, rest/5, 0, -100)
+		if y := st.ScrollY(); y < 80 || y > 100 {
+			t.Errorf("a finger going up 100 on the track after %v scrolled to %v", rest/5, y)
+		}
+		tt.FingerDown(ui.Point{X: 295, Y: 350})
+		tt.FingerUp(ui.Point{X: 295, Y: 350})
+		tt.Frame()
+		if y := st.ScrollY(); y < 1000 {
+			t.Errorf("a tap on the track scrolled to %v, want far down", y)
+		}
+	}
+
+	st := &State{Buffer: NewBuffer(strings.Repeat("some words "+strings.Repeat("x", 100)+"\n", 200))}
+	tt := newTester(func() { View(st).Style(fillStyle) }, 300, 400)
+	tt.Frame()
+	p, _ := thumbOf(&st.ed, false)
+	swipe(tt, ui.Point{X: p.X, Y: p.Y + 10}, 0, -20)
+	if y := st.ScrollY(); y < 10 || y > 20 {
+		t.Errorf("a finger going up 20 over a thumb that did not show scrolled to %v", y)
+	}
+	p, _ = thumbOf(&st.ed, true)
+	swipe(tt, p, 0, -100)
+	if y := st.ScrollY(); y < 90 || y > 120 || st.ScrollX() != 0 {
+		t.Errorf("a finger going up 100 from a thumb that did not show scrolled to %v, and across %v", y, st.ScrollX())
+	}
+	tt.SetPreferences(ui.Preferences{AlwaysShowScrollbars: true})
+	tt.Frame()
+	st.SetScrollY(0)
+	tt.Frame()
+	p, k := thumbOf(&st.ed, false)
+	swipe(tt, p, 0, 100)
+	if y, want := st.ScrollY(), 100*k; y < want-1 || y > want+1 {
+		t.Errorf("a finger dragging a thumb the desktop shows down 100 scrolled to %v, want %v", y, want)
+	}
+
+	oldBuf, newBuf := diffTouchBuffers()
+	d := &DiffState{Old: oldBuf, New: newBuf, Layout: DiffSplit, ExpandUnchanged: true, KeepScrollbars: true}
+	tt = newTester(func() { DiffView(d).Style(fillStyle) }, 700, 400)
+	tt.Frame()
+	p, k = thumbOf(&d.eds[1], false)
+	swipe(tt, p, 0, 50)
+	if y, want := d.ScrollY(), 50*k; y < want-1 || y > want+1 || d.eds[0].scrollY != y {
+		t.Errorf("a finger dragging the diff's thumb down 50 scrolled its sides to %v and %v, want %v", d.eds[0].scrollY, y, want)
+	}
+	p, k = thumbOf(&d.eds[0], true)
+	swipe(tt, p, 30, 0)
+	if x, want := float64(d.ScrollX(DiffOld)), 30*k; x < want-1 || x > want+1 {
+		t.Errorf("a finger dragging the old side's thumb across 30 scrolled it to %v, want %v", x, want)
+	}
+}
+
+// A tap places the caret where the finger landed, selecting nothing, however
+// it wavers before it lifts.
+func TestFingerTapWavers(t *testing.T) {
+	st := &State{Buffer: NewBuffer(strings.Repeat("some words here\n", 50))}
+	tt := newTester(func() { View(st).Style(fillStyle) }, 300, 400)
+	tt.Frame()
+	lh := st.ed.view.lineHeight
+	for i := range 8 {
+		for _, rest := range []time.Duration{0, 300 * time.Millisecond} {
+			p := ui.Point{X: st.TextX() + 40 + float32(i), Y: lh * (3.5 + float32(i))}
+			want, ok := st.OffsetAt(p)
+			if !ok {
+				t.Fatalf("no text at %v", p)
+			}
+			tt.FingerDown(p)
+			tt.Advance(rest)
+			tt.FingerMove(ui.Point{X: p.X + 5, Y: p.Y + 3})
+			tt.FingerUp(ui.Point{X: p.X + 5, Y: p.Y + 3})
+			tt.Frame()
+			if got := st.Cursor(); got != want || st.SelectedText() != "" {
+				t.Errorf("a tap at %v that wavered after %v placed the caret at %d and selected %q, want %d", p, rest, got, st.SelectedText(), want)
+			}
+		}
+	}
+}
+
+// A finger that rested before it scrolls leaves the caret, what is selected,
+// the focus and the keyboard as they were, as one that scrolls at once.
+func TestFingerRestsBeforeScrolling(t *testing.T) {
+	const rest = 300 * time.Millisecond
+	st := &State{Buffer: NewBuffer(strings.Repeat("some words\n", 200))}
+	tt := newTester(func() { View(st).Style(fillStyle) }, 300, 400)
+	tt.Frame()
+	restThenSwipe(tt, ui.Point{X: 150, Y: 300}, rest, 0, -200)
+	active, _ := tt.TextInputActive()
+	if y := st.ScrollY(); y < 150 || y > 200 || st.Selection() != (Selection{}) || st.ed.focused || active {
+		t.Errorf("a finger that rested and went up 200 scrolled to %v, selected %v, gave the editor the focus %v and the keyboard %v",
+			y, st.Selection(), st.ed.focused, active)
+	}
+
+	for _, layout := range []DiffLayout{DiffUnified, DiffSplit} {
+		oldBuf, newBuf := diffTouchBuffers()
+		d := &DiffState{Old: oldBuf, New: newBuf, Layout: layout, ExpandUnchanged: true, LineSelection: true}
+		tt := newTester(func() { DiffView(d).Style(fillStyle) }, 700, 400)
+		tt.Frame()
+		tt.FingerDown(ui.Point{X: 500, Y: 100})
+		tt.Advance(time.Second)
+		tt.FingerUp(ui.Point{X: 500, Y: 100})
+		tt.Frame()
+		word := d.eds[1].selectedText()
+		restThenSwipe(tt, ui.Point{X: 500, Y: 300}, rest, 0, -100)
+		if y, got := d.ScrollY(), d.eds[1].selectedText(); word == "" || got != word || y < 80 || y > 100 {
+			t.Errorf("layout %v: a finger that rested and went up 100 scrolled to %v and left %q selected of %q", layout, y, got, word)
+		}
+	}
+}
+
+// A finger going up a page a little aslant scrolls the page over an editor
+// and a diff as high as their lines, whose long lines one going across scrolls.
+func TestFingerScrollsPageAslant(t *testing.T) {
+	oldBuf, newBuf := diffTouchBuffers()
+	st := &State{Buffer: newBuf, FitContent: true}
+	d := &DiffState{Old: oldBuf, New: newBuf, Layout: DiffUnified, ExpandUnchanged: true, FitContent: true}
+	for _, c := range []struct {
+		name string
+		view func() ui.Element
+		x    func() float32
+	}{
+		{"editor", func() ui.Element { return View(st) }, st.ScrollX},
+		{"diff", func() ui.Element { return DiffView(d) }, func() float32 { return d.ScrollX(DiffNew) }},
+	} {
+		page := ui.NewScrollState()
+		tt := newTester(func() {
+			ui.ScrollView().TrackScroll(page).Style(fillStyle).Children(func() {
+				c.view().Style(style.Width(style.Fill), style.NoShrink(true))
+			})
+		}, 390, 400)
+		tt.Frame()
+		tt.Frame()
+		swipe(tt, ui.Point{X: 200, Y: 300}, -20, -200)
+		if y := page.Y(); y < 150 || y > 200 || c.x() != 0 {
+			t.Errorf("%s: a finger going up 200 and across 20 scrolled the page %v and the lines across %v", c.name, y, c.x())
+		}
+		before := page.Y()
+		swipe(tt, ui.Point{X: 300, Y: 200}, -150, -20)
+		if x := c.x(); x < 100 || x > 150 || page.Y() != before {
+			t.Errorf("%s: a finger going across 150 and up 20 scrolled the lines %v and the page from %v to %v", c.name, x, before, page.Y())
+		}
+	}
+}
+
+// Over what lies on the lines of a split diff, as an annotation, a finger
+// scrolls the side it is on as far as its own lines run, but for what
+// scrolls in the annotation.
+func TestFingerScrollsDiffFromAnnotation(t *testing.T) {
+	oldBuf, _ := diffTouchBuffers()
+	inner := ui.NewScrollState()
+	d := &DiffState{
+		Old: oldBuf, New: NewBuffer(strings.Repeat("short\n", 150)), Layout: DiffSplit, ExpandUnchanged: true,
+		Annotations: []DiffAnnotation{{Side: DiffOld, Line: 2, Height: 80}, {Side: DiffNew, Line: 2, Height: 80}, {Side: DiffNew, Line: 8, Height: 80, Key: "list"}},
+	}
+	d.RenderAnnotation = func(a DiffAnnotation) {
+		if a.Key == nil {
+			ui.Text("a note")
+			return
+		}
+		ui.ScrollView().TrackScroll(inner).Style(fillStyle).Children(func() {
+			ui.Box().Style(style.Height(500), style.NoShrink(true))
+		})
+	}
+	tt := newTester(func() { DiffView(d).Style(fillStyle) }, 700, 600)
+	tt.Frame()
+	tt.Frame()
+	on := func(side DiffSide, line int) ui.Point {
+		ed := &d.eds[side]
+		r := ed.root.Bounds()
+		return ui.Point{X: r.X + r.W/2, Y: r.Y + float32(ed.view.heights.geometry(line).below) + 40}
+	}
+	// The mouse was over the old side before the finger came.
+	tt.Move(100, 20)
+	swipe(tt, on(DiffNew, 2), -100, 0)
+	if x := d.ScrollX(DiffOld); x != 0 {
+		t.Errorf("a finger going across the new side's annotation, whose lines fit, scrolled the old side %v", x)
+	}
+	swipe(tt, on(DiffOld, 2), -100, 0)
+	if x := d.ScrollX(DiffOld); x < 80 || x > 100 {
+		t.Errorf("a finger going across 100 on the old side's annotation scrolled it %v", x)
+	}
+	swipe(tt, on(DiffNew, 8), 0, -60)
+	if inner.Y() < 40 || d.ScrollY() != 0 {
+		t.Errorf("a finger on a list in an annotation scrolled it %v and the diff %v", inner.Y(), d.ScrollY())
+	}
+	swipe(tt, on(DiffNew, 2), 0, -60)
+	if y := d.ScrollY(); y < 40 || y > 60 {
+		t.Errorf("a finger going up 60 on an annotation scrolled the diff %v", y)
+	}
+}
+
+// A finger held on the number of a line selects the line where numbers do
+// (LineSelection), and the lines it moves over.
+func TestFingerHoldsLineNumber(t *testing.T) {
+	for _, layout := range []DiffLayout{DiffUnified, DiffSplit} {
+		oldBuf, newBuf := diffTouchBuffers()
+		var told []DiffLineRange
+		d := &DiffState{Old: oldBuf, New: newBuf, Layout: layout, ExpandUnchanged: true, LineSelection: true,
+			OnLineSelection: func(r DiffLineRange) { told = append(told, r) }}
+		tt := newTester(func() { DiffView(d).Style(fillStyle) }, 700, 600)
+		tt.Frame()
+		ed := &d.eds[1]
+		x := ed.root.Bounds().X + 10
+		at := func(line int) ui.Point { return ui.Point{X: x, Y: float32(ed.view.heights.geometry(line).rows) + 5} }
+		tt.FingerDown(at(3))
+		tt.Advance(time.Second)
+		if want := (DiffLineRange{Side: DiffNew, Start: 3, End: 3}); len(told) != 1 || told[0] != want {
+			t.Errorf("layout %v: a finger held on line 3's number selected %v", layout, told)
+		}
+		for line := 4; line <= 7; line++ {
+			tt.Advance(16 * time.Millisecond)
+			tt.FingerMove(at(line))
+		}
+		tt.FingerUp(at(7))
+		tt.Frame()
+		if r, ok := d.SelectedLines(); !ok || r != (DiffLineRange{Side: DiffNew, Start: 3, End: 7}) || d.ScrollY() != 0 || d.DraggingLines() {
+			t.Errorf("layout %v: a finger held on line 3's number and moved to 7's selected %v %v and scrolled %v", layout, r, ok, d.ScrollY())
+		}
+	}
+}
+
+// A finger landing on the number of a line drags over the numbers to select
+// lines where they do (LineSelection), at once and scrolling nothing: those
+// of either side of a split diff, and the deleted ones of a unified one. A
+// tap selects the line it landed on, and held past the bottom a finger
+// scrolls on. From what lies between the lines it scrolls.
+func TestFingerDragsLineNumbers(t *testing.T) {
+	var oldB, newB strings.Builder
+	for i := range 100 {
+		fmt.Fprintf(&oldB, "line %d\n", i)
+		switch {
+		case i < 5 || i > 9:
+			fmt.Fprintf(&newB, "line %d\n", i)
+		case i < 7:
+			fmt.Fprintf(&newB, "changed %d\n", i)
+		}
+	}
+	for _, c := range []struct {
+		name     string
+		layout   DiffLayout
+		side     DiffSide
+		from, to int
+	}{
+		{"unified", DiffUnified, DiffNew, 1, 4},
+		{"unified, up", DiffUnified, DiffNew, 12, 8},
+		{"unified, deleted", DiffUnified, DiffOld, 5, 8},
+		{"split, new", DiffSplit, DiffNew, 1, 12},
+		{"split, old", DiffSplit, DiffOld, 12, 6},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := &DiffState{Old: NewBuffer(oldB.String()), New: NewBuffer(newB.String()), Layout: c.layout, ExpandUnchanged: true, LineSelection: true,
+				Annotations:      []DiffAnnotation{{Side: DiffNew, Line: 2, Height: 60}},
+				RenderAnnotation: func(DiffAnnotation) { ui.Text("a note") }}
+			page := ui.NewScrollState()
+			tt := newTester(func() {
+				ui.ScrollView().TrackScroll(page).Style(fillStyle).Children(func() {
+					DiffView(d).Style(style.Width(style.Fill), style.Height(500), style.NoShrink(true))
+					ui.Box().Style(style.Height(1000), style.NoShrink(true))
+				})
+			}, 700, 600)
+			tt.Frame()
+			tt.Frame()
+			ed := d.viewerOf(c.side)
+			x := ed.root.Bounds().X + 10
+			at := func(line int) ui.Point {
+				return ui.Point{X: x, Y: float32(d.LineTop(c.side, line)-d.ScrollY()) + ed.view.lineHeight/2}
+			}
+			lines := func(a, b int) DiffLineRange { return DiffLineRange{Side: c.side, Start: min(a, b), End: max(a, b)} }
+			still := func(what string) {
+				t.Helper()
+				if d.ScrollY() != 0 || page.Y() != 0 || ed.selectedText() != "" {
+					t.Errorf("%s scrolled the diff to %v and the page to %v, and selected %q", what, d.ScrollY(), page.Y(), ed.selectedText())
+				}
+			}
+
+			a, b := at(c.from), at(c.to)
+			tt.FingerDown(a)
+			if r, ok := d.SelectedLines(); !ok || r != lines(c.from, c.from) || !d.DraggingLines() {
+				t.Errorf("a finger landing on %d selected %v %v", c.from, r, ok)
+			}
+			for i := float32(1); i <= 10; i++ {
+				tt.Advance(16 * time.Millisecond)
+				tt.FingerMove(ui.Point{X: x, Y: a.Y + (b.Y-a.Y)*i/10})
+			}
+			tt.FingerUp(b)
+			tt.Frame()
+			if r, ok := d.SelectedLines(); !ok || r != lines(c.from, c.to) || d.DraggingLines() {
+				t.Errorf("a finger dragged from %d to %d selected %v %v", c.from, c.to, r, ok)
+			}
+			still("dragging over the numbers")
+
+			// Near the next line, which it wavers over.
+			tap := ui.Point{X: x, Y: b.Y + ed.view.lineHeight/2 - 2}
+			tt.FingerDown(tap)
+			tt.FingerMove(ui.Point{X: x + 2, Y: tap.Y + 5})
+			tt.FingerUp(ui.Point{X: x + 2, Y: tap.Y + 5})
+			tt.Frame()
+			if r, ok := d.SelectedLines(); !ok || r != lines(c.to, c.to) {
+				t.Errorf("a tap on %d that wavered selected %v %v", c.to, r, ok)
+			}
+			still("a tap on a number")
+
+			// By the annotation under line 2, in the gutter.
+			d.SetSelectedLines(DiffLineRange{}, false)
+			tt.Frame()
+			note := ui.Point{X: x, Y: float32(d.LineTop(DiffNew, 2)) + ed.view.lineHeight + 50}
+			swipe(tt, note, 0, -40)
+			if _, ok := d.SelectedLines(); ok || d.ScrollY() < 20 {
+				t.Errorf("a finger going up 40 by an annotation scrolled the diff to %v, and selected lines %v", d.ScrollY(), ok)
+			}
+			d.SetScrollY(0)
+			tt.Frame()
+
+			// Held under the diff.
+			if c.side == DiffOld && c.layout == DiffUnified {
+				return // the deleted lines end above
+			}
+			tt.FingerDown(at(14))
+			tt.FingerMove(ui.Point{X: x, Y: 550})
+			for range 20 {
+				tt.Advance(16 * time.Millisecond)
+			}
+			tt.FingerUp(ui.Point{X: x, Y: 550})
+			tt.Frame()
+			if r, ok := d.SelectedLines(); !ok || r.Start != 14 || r.End < 30 || d.ScrollY() < 50 || page.Y() != 0 {
+				t.Errorf("a finger dragged from 14 and held under the diff selected %v %v, and scrolled it to %v and the page to %v", r, ok, d.ScrollY(), page.Y())
+			}
+		})
+	}
+}
+
+// A mouse still selects by dragging, and drags the numbers of lines and the
+// scroll bar, once the window followed a finger.
+func TestMouseDragsAfterFinger(t *testing.T) {
+	st := &State{Buffer: NewBuffer(strings.Repeat("some words\n", 200))}
+	tt := newTester(func() { View(st).Style(fillStyle) }, 300, 400)
+	tt.Frame()
+	swipe(tt, ui.Point{X: 150, Y: 300}, 0, -100)
+	st.SetScrollY(0)
+	tt.Frame()
+	drag := func(from, to ui.Point) {
+		tt.Press(from.X, from.Y)
+		tt.Move(to.X, to.Y)
+		tt.Release(to.X, to.Y)
+		tt.Frame()
+	}
+	lh := st.ed.view.lineHeight
+	drag(ui.Point{X: st.TextX(), Y: lh / 2}, ui.Point{X: 290, Y: lh * 1.5})
+	if got := st.SelectedText(); got != "some words\nsome words" {
+		t.Errorf("a mouse dragged over two lines selected %q", got)
+	}
+	drag(ui.Point{X: 10, Y: lh / 2}, ui.Point{X: 10, Y: lh * 2.5})
+	if got := st.SelectedText(); got != strings.Repeat("some words\n", 3) {
+		t.Errorf("a mouse dragged over the numbers of three lines selected %q", got)
+	}
+	p, k := thumbOf(&st.ed, false)
+	drag(p, ui.Point{X: p.X, Y: p.Y + 50})
+	if y, want := st.ScrollY(), 50*k; y < want-1 || y > want+1 {
+		t.Errorf("a mouse dragging the thumb down 50 scrolled to %v, want %v", y, want)
 	}
 }

@@ -208,16 +208,18 @@ func TestPageConsoleMessageClosed(t *testing.T) {
 	}
 }
 
-// On Windows, WebView2 serves the app's schemes at http://*.localhost: a
-// message names the app's URLs, as Page.URL does, in its place and its
-// stack, and keeps its text as the page wrote it.
+// On Windows and Android, the webview serves the app's schemes at
+// http://*.localhost (WebView2) or https://*.localhost (Android): a message
+// names the app's URLs, as Page.URL does, in its place and its stack, and
+// keeps its text as the page wrote it.
 func TestPageConsoleMessageSchemeHosts(t *testing.T) {
 	if err := protocol.Handle("assets", http.NotFoundHandler()); err != nil {
 		t.Fatal(err)
 	}
 	defer protocol.Unhandle("assets")
-	defer func(v bool) { schemeHosts = v }(schemeHosts)
-	schemeHosts = true // as on Windows
+	prevHosts, prevScheme := schemeHosts, schemeHostScheme
+	defer onMain(func() { schemeHosts, schemeHostScheme = prevHosts, prevScheme })
+	onMain(func() { schemeHosts, schemeHostScheme = true, "http" }) // as on Windows
 	w, fw := readyWindow(t, WindowOptions{Hidden: true})
 	var got []ConsoleMessage // appended on the main thread
 	defer w.Page().OnConsoleMessage(func(m ConsoleMessage) { got = append(got, m) })()
@@ -256,17 +258,56 @@ func TestPageConsoleMessageSchemeHosts(t *testing.T) {
 			"at eval (eval at k (mygo://localhost/f.js:1:2), <anonymous>:1:1)",
 		}, "\n"),
 	}
+	// On Android, custom schemes are served at https://*.localhost; other
+	// https:// URLs and http://*.localhost URLs are left alone.
+	onMain(func() { schemeHostScheme = "https" })
+	androidStack := strings.Join([]string{
+		"at f (https://mygo.localhost/a.js:3:7)",
+		"at https://abc.assets.localhost/b(1).js?v=2:1:2",
+		"at h (https://evil.localhost/c.js:1:1)",        // not a scheme of the app
+		"at i (https://assets.localhost:8080/d.js:1:1)", // a port: a server
+		"at j (https://cdn.example.com/lib.js:1:1)",     // external https script
+		"at k (http://mygo.localhost/e.js:1:1)",         // wrong scheme on Android
+	}, "\n")
+	androidMsg, _ := json.Marshal(struct {
+		T string `json:"t"`
+		L string `json:"l"`
+		V string `json:"v"`
+		U string `json:"u"`
+		N int    `json:"n"`
+		C int    `json:"c"`
+		S string `json:"s"`
+	}{"console", "error", "Uncaught Error: no https://mygo.localhost/x", "https://abc.assets.localhost/b(1).js?v=2", 3, 7, androidStack})
+	page(fw, string(androidMsg))
+	wantAndroid := ConsoleMessage{
+		Level:  ConsoleError,
+		Text:   "Uncaught Error: no https://mygo.localhost/x",
+		URL:    "assets://abc/b(1).js?v=2",
+		Line:   3,
+		Column: 7,
+		Stack: strings.Join([]string{
+			"at f (mygo://localhost/a.js:3:7)",
+			"at assets://abc/b(1).js?v=2:1:2",
+			"at h (https://evil.localhost/c.js:1:1)",
+			"at i (https://assets.localhost:8080/d.js:1:1)",
+			"at j (https://cdn.example.com/lib.js:1:1)",
+			"at k (http://mygo.localhost/e.js:1:1)",
+		}, "\n"),
+	}
 	// Elsewhere, such a URL is a server on the loopback interface.
-	onMain(func() { schemeHosts = false })
+	onMain(func() { schemeHosts, schemeHostScheme = false, "http" })
 	page(fw, string(msg))
 	heard := onMainValue(func() []ConsoleMessage { return slices.Clone(got) })
-	if len(heard) != 2 {
+	if len(heard) != 3 {
 		t.Fatalf("heard %+v", heard)
 	}
 	if heard[0] != want {
 		t.Errorf("heard %+v,\nwant %+v", heard[0], want)
 	}
-	if heard[1].URL != "http://abc.assets.localhost/b(1).js?v=2" || heard[1].Stack != stack {
-		t.Errorf("outside Windows, heard %+v", heard[1])
+	if heard[1] != wantAndroid {
+		t.Errorf("android heard %+v,\nwant %+v", heard[1], wantAndroid)
+	}
+	if heard[2].URL != "http://abc.assets.localhost/b(1).js?v=2" || heard[2].Stack != stack {
+		t.Errorf("outside Windows/Android, heard %+v", heard[2])
 	}
 }

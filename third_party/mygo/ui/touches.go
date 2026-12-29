@@ -156,8 +156,8 @@ func (t *touches) event(ev platform.SurfaceEvent) bool {
 		cw = float32(math.Hypot(float64(across.X-at.X), float64(across.Y-at.Y)))
 		ch = float32(math.Hypot(float64(down.X-at.X), float64(down.Y-at.Y)))
 	}
-	pressure := float32(ev.Pressure)
-	if pressure == 0 && phase < TouchEnded {
+	pressure := float32(min(max(ev.Pressure, 0), 1))
+	if pressure == 0 && !ev.PressureKnown && phase < TouchEnded {
 		pressure = 0.5
 	}
 	touch := Touch{ID: ev.ID, X: at.X - r.X, Y: at.Y - r.Y, StartX: start.X - r.X, StartY: start.Y - r.Y,

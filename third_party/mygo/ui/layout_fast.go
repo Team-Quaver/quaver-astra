@@ -1,24 +1,49 @@
 package ui
 
 import (
+	"unsafe"
+
 	sa "github.com/egoist/mygo/internal/styleattr"
 	"github.com/egoist/mygo/style"
 )
 
-// layMeta is a compact, single-cache-line (64-byte) precomputed layout summary
-// for a style slot in styleTable. Computing it once on style creation lets hot
-// layout, absolute-positioning, and flow-indexing paths avoid touching the
-// ~640-byte cstyle and eliminates cache-line straddling.
+// layMeta is a compact, single-cache-line (64-byte) precomputed layout and
+// restyle summary for a style slot in styleTable. Computing it once on style
+// creation lets hot layout, restyle, absolute-positioning, and flow-indexing
+// paths avoid touching the ~850-byte cstyle and eliminates cache-line straddling.
 type layMeta struct {
 	flags                  uint32
 	padL, padT, padR, padB float32
 	gapX, gapY             float32
 	w, h, grow             float32
 	absL, absT             float32
+	restyle                uint16
 	align, justify         style.Alignment
 	extra                  uint8
-	_                      [9]byte
+	_                      [11]byte
 }
+
+// Compile-time check that layMeta stays exactly one 64-byte cache line.
+var _ [64]byte = [unsafe.Sizeof(layMeta{})]byte{}
+
+// Restyle summary flags (in layMeta.restyle), letting engine.restyle and
+// styleTable.resolve skip scattered cstyle reads on common updates.
+const (
+	rfHasHover uint16 = 1 << iota
+	rfHasCursor
+	rfHasTransition
+	rfHasExit
+	rfHasZIndex
+	rfHasPosition
+	rfHasShadow
+	rfHasBlur
+	rfHasPosed
+	rfHasInvisible
+	rfHasOpacity
+	rfHasStates
+	rfHasLogical
+	rfHasHitShape
+)
 
 // Extra metadata flags (in layMeta.extra).
 const (
@@ -204,6 +229,49 @@ func (t *styleTable) updateMeta(slot uint32) {
 	if s.AlignContent != 0 {
 		f |= lmHasAlignContent
 	}
+	var rf uint16
+	if s.Hover != nil {
+		rf |= rfHasHover
+	}
+	if s.Cursor != 0 {
+		rf |= rfHasCursor
+	}
+	if s.Transition != nil {
+		rf |= rfHasTransition
+	}
+	if s.Exit != nil {
+		rf |= rfHasExit
+	}
+	if s.ZIndex != 0 {
+		rf |= rfHasZIndex
+	}
+	if s.Position != 0 {
+		rf |= rfHasPosition
+	}
+	if s.Shadow != (style.BoxShadow{}) || s.Shadows != nil {
+		rf |= rfHasShadow
+	}
+	if s.Blur != 0 {
+		rf |= rfHasBlur
+	}
+	if s.posed() {
+		rf |= rfHasPosed
+	}
+	if s.Invisible {
+		rf |= rfHasInvisible
+	}
+	if s.Opacity != (style.Fraction{}) {
+		rf |= rfHasOpacity
+	}
+	if sa.HasStates(s.p()) {
+		rf |= rfHasStates
+	}
+	if s.anyLogical() {
+		rf |= rfHasLogical
+	}
+	if s.ClipInset != (style.Inset{}) || s.BackfaceHidden || s.HitSlop.IsSet() {
+		rf |= rfHasHitShape
+	}
 	gx, gy := s.gaps()
 	t.meta[slot] = layMeta{
 		flags: f,
@@ -211,7 +279,8 @@ func (t *styleTable) updateMeta(slot uint32) {
 		gapX: gx, gapY: gy,
 		w: w, h: h, grow: s.Grow,
 		absL: absL, absT: absT,
-		align: s.Align, justify: s.Justify,
+		restyle: rf,
+		align:   s.Align, justify: s.Justify,
 		extra: ex,
 	}
 }
@@ -237,6 +306,7 @@ func (e *engine) markPaintFast(id nodeID) {
 	if !e.access && !e.painting {
 		n := &e.nodes[id]
 		n.dirty |= dirtyPaint
+		e.notePaintDirty(id)
 		if p := n.parent; p != 0 && e.nodes[p].dirty&(dirtyPaint|dirtyPaint<<16) != 0 && e.nodes[p].kind != kindGroup {
 			return
 		}
@@ -311,7 +381,7 @@ func (e *engine) setTight(c nodeID, cn *node, cm *layMeta, wIndep, hIndep bool) 
 		cn.tight = false
 		return
 	}
-	if x := e.ext[c]; x != nil && (x.widget != nil || x.snap != nil) {
+	if x := e.ext[c]; x != nil && (x.widget != nil || x.scroll.snap != nil) {
 		cn.tight = false
 		return
 	}
@@ -611,7 +681,7 @@ func (e *engine) contentHeightWithConst(id nodeID, s *cstyle, m *layMeta, cw flo
 		h := e.textHeight(id, max(cw, 1))
 		return h, e.textHeightConst(id, max(cw, 1))
 	case n.flags&flagVirtual != 0:
-		_, h := e.ext[id].virt.contentSize()
+		_, h := e.ext[id].scroll.virt.contentSize()
 		return h, false
 	}
 	if meas := e.measurer(id); meas != nil {
@@ -696,6 +766,11 @@ func (e *engine) flexFast(id nodeID, m *layMeta, iw, ih float32, rtl, sx, sy boo
 	// Fast Row path for simple non-wrapping LTR rows.
 	if row {
 		if cw < inf && ch < inf {
+			if justify == 0 || justify == style.Start {
+				if uw, uh, ov, ok := e.fastSimpleRow(id, m, align, cw, ch, l, t, nw, nh); ok {
+					return uw, uh, cw, oofStart, ov, true
+				}
+			}
 			if uw, uh, ov, ok := e.fastRow(id, m, align, justify, cw, ch, l, t, nw, nh, oofStart); ok {
 				return uw, uh, cw, oofStart, ov, true
 			}
@@ -729,7 +804,7 @@ func (e *engine) finishFlowIndex(id nodeID, fi *flowIndex, spans []flowSpan, max
 	if trackFlow && len(spans) >= flowIndexMin {
 		if fi == nil {
 			fi = &flowIndex{}
-			e.x(id).flow = fi
+			e.x(id).moreOf().flow = fi
 		}
 		fi.spans = spans
 		fi.row = false
@@ -949,8 +1024,8 @@ func (e *engine) streamColumn(id nodeID, m *layMeta, align style.Alignment, cw, 
 	var maxPad, crossMin, crossMax float32
 	trackFlow := zOk && !hasGroups
 	if trackFlow {
-		if x := e.ext[id]; x != nil && x.flow != nil {
-			fi = x.flow
+		if x := e.ext[id]; x != nil && x.more.flow != nil {
+			fi = x.more.flow
 			fi.valid = false
 			spans = fi.spans[:0]
 		}
@@ -1125,7 +1200,7 @@ func (e *engine) streamColumn(id nodeID, m *layMeta, align style.Alignment, cw, 
 			kn := &e.nodes[c]
 			if kn.flags&(flagExiting|flagPosed|flagMoving|flagEntering|flagCollapsing|flagOverflows) != 0 || kn.lifted || cm.extra&lmeStickyOrZ != 0 {
 				trackFlow = false
-			} else if tx := e.ext[c]; tx != nil && (tx.draw != nil || tx.drawOver != nil || tx.fx != nil || tx.rules != nil && tx.rules.debug) {
+			} else if tx := e.ext[c]; tx != nil && (tx.more.draw != nil || tx.more.drawOver != nil || tx.more.fx != nil || tx.more.rules != nil && tx.more.rules.debug) {
 				trackFlow = false
 			} else {
 				s0, e0 := py, py+h
@@ -1174,27 +1249,197 @@ type fastKid struct {
 	minMain, maxMain float32
 	cross            float32
 	grow, shrink     float32
+	flags            uint16
 	align            style.Alignment
-	flags            uint8
 }
 
 const (
-	fkCrossKnown uint8 = 1 << iota
+	fkCrossKnown uint16 = 1 << iota
 	fkStretch
 	fkWIndep
 	fkHIndep
 	fkFrozen
 	fkUp
 	fkDown
+	fkEmptyLeaf
+	fkCanTight
 )
 
+const (
+	lmFastReject = lmHasMargin | lmHasCollapse | lmHasOrder | lmHasAspect | lmIntrinsicW | lmIntrinsicH | lmYieldGrow | lmRelative
+	lmFastPlain  = lmOutOfFlow | lmFastReject | lmHasAlignSelf | lmHasMinMaxW | lmHasMinMaxH | lmHasBasis | lmPctW | lmPctH | lmCustomShrink
+)
+
+// clearGroupDirty clears layout dirty bits on non-hidden kindGroup descendants
+// directly flattened into id's flow (matching firstKidCommit/nextKidCommit).
+func (e *engine) clearGroupDirty(id nodeID) {
+	for c := e.nodes[id].first; c != 0; c = e.nodes[c].next {
+		cn := &e.nodes[c]
+		if cn.kind == kindGroup && cn.flags&flagHidden == 0 {
+			if cn.dirtyKid == dirtyKidSome {
+				e.dropDirtyKids(c)
+			}
+			cn.dirty &^= dirtyLayout | dirtyLayout<<16
+			cn.dirtyKid = 0
+			if cn.first != 0 {
+				e.clearGroupDirty(c)
+			}
+		}
+	}
+}
+
+// fastSimpleRow lays out a non-wrapping LTR Row with Justify Start whose
+// children are all plain fixed-width or zero-pad Grow leaf boxes in two tight
+// register-resident passes over e.nodes with zero fkBuf writes/reads.
+func (e *engine) fastSimpleRow(id nodeID, m *layMeta, align style.Alignment, cw, ch, l, t, nw, nh float32) (usedW, usedH float32, over, ok bool) {
+	nodes := e.nodes
+	metas := e.styles.meta
+	ext := e.ext
+	first := nodes[id].first
+	if first == 0 {
+		if e.hasFlow && ext[id] != nil {
+			e.invalidateNodeFlow(id)
+		}
+		return 0, 0, false, true
+	}
+	// O(1) fast reject for mixed rows (e.g. Row{Box, Text} or nested containers)
+	// so falling back to fastRow never double-scans their children.
+	last := nodes[id].last
+	if nodes[first].kind != kindBox || nodes[first].first != 0 || nodes[last].kind != kindBox || nodes[last].first != 0 {
+		return 0, 0, false, false
+	}
+	const rejectLeaf = flagHidden | flagExiting | flagVirtual | flagMoving | flagEntering | flagPosed | flagCollapsing
+	const rejectMeta = lmFastPlain | lmGrid | lmScrollX | lmScrollY
+	var fixedSum, totalGrow float32
+	count := 0
+	for c := first; c != 0; c = nodes[c].next {
+		cn := &nodes[c]
+		if cn.kind != kindBox || cn.first != 0 || cn.flags&rejectLeaf != 0 || ext[c] != nil {
+			return 0, 0, false, false
+		}
+		cm := &metas[cn.rstyle&styleSlotMask]
+		if cm.flags&rejectMeta != 0 {
+			return 0, 0, false, false
+		}
+		if cm.flags&lmFixedH == 0 && align != style.Stretch {
+			return 0, 0, false, false
+		}
+		if cm.flags&lmHasGrow != 0 {
+			if cm.flags&lmFixedW != 0 || cm.padL+cm.padR != 0 {
+				return 0, 0, false, false
+			}
+			totalGrow += cm.grow
+		} else if cm.flags&lmFixedW != 0 {
+			fixedSum += cm.w
+		} else {
+			return 0, 0, false, false
+		}
+		count++
+	}
+	gap := m.gapX
+	gaps := gap * float32(count-1)
+	space := cw - gaps
+	if fixedSum > space {
+		return 0, 0, false, false
+	}
+	var growUnit float64
+	usedMain := fixedSum + gaps
+	if totalGrow > 0 {
+		growUnit = float64(space-fixedSum) / float64(totalGrow)
+		usedMain = cw
+	}
+	pos := float32(0)
+	var usedCross float32
+	parentPaintDirty := false
+	noAccessPaint := !e.access && !e.painting
+	noBottomInset := e.insets.Bottom == 0
+	prevHI := e.layHIndep
+	prevWI := e.layWIndep
+	for c := first; c != 0; c = nodes[c].next {
+		cn := &nodes[c]
+		cm := &metas[cn.rstyle&styleSlotMask]
+		var w float32
+		var wIndep bool
+		if cm.flags&lmHasGrow != 0 {
+			w = float32(growUnit * float64(cm.grow))
+			wIndep = prevWI && clipsX(cn, cm)
+		} else {
+			w = cm.w
+			wIndep = true
+		}
+		var h float32
+		hIndep := true
+		if cm.flags&lmFixedH != 0 {
+			h = cm.h
+		} else {
+			h = max(ch, cm.padT+cm.padB)
+			hIndep = prevHI
+		}
+		if h > usedCross {
+			usedCross = h
+		}
+		var crossOff float32
+		switch align {
+		case style.Center:
+			crossOff = (ch - h) / 2
+		case style.End:
+			crossOff = ch - h
+		}
+		px, py := l+pos, t+crossOff
+		isTight := wIndep && hIndep && noBottomInset && cm.flags&lmTightReject == 0
+		if !cn.laid || cn.x != px || cn.y != py || cn.w != w || cn.h != h {
+			e.stats.Arranged++
+			e.moved++
+			if layoutDirty(cn) {
+				e.clearLeafDirty(c, cn)
+			}
+			cn.x, cn.y, cn.w, cn.h, cn.laid, cn.deferred = px, py, w, h, true, false
+			cn.dirty &^= dirtyLayout | dirtyLayout<<16
+			cn.dirtyKid = 0
+			cn.flags &^= flagOverflows
+			cn.tight = isTight
+			if noAccessPaint {
+				cn.dirty |= dirtyPaint
+			} else {
+				e.mark(c, dirtyPaint)
+			}
+			parentPaintDirty = true
+		} else if layoutDirty(cn) || cn.deferred {
+			e.stats.Arranged++
+			e.clearLeafDirty(c, cn)
+			cn.deferred = false
+			cn.dirty &^= dirtyLayout | dirtyLayout<<16
+			cn.dirtyKid = 0
+			cn.flags &^= flagOverflows
+			cn.tight = isTight
+		} else {
+			cn.tight = isTight
+		}
+		if px < 0 || py < 0 || px+w > nw || py+h > nh {
+			over = true
+		}
+		pos += w + gap
+	}
+	if parentPaintDirty {
+		e.markPaintFast(id)
+	}
+	if count >= flowIndexMin {
+		e.updateFlowIndex(id, true, !e.zUsed || !e.zOrdered(id))
+	} else if e.hasFlow && ext[id] != nil {
+		e.invalidateNodeFlow(id)
+	}
+	return usedMain, usedCross, over, true
+}
+
 // fastRow lays out a simple non-wrapping LTR Row of any size using layMeta and
-// engine.fkBuf (never touching cstyle for simple children), single-pass flex
-// growth, and inline leaf placement.
+// engine.fkBuf (never touching cstyle for simple children), inline kindGroup
+// flattening, single-pass flex growth, and inline leaf placement.
 func (e *engine) fastRow(id nodeID, m *layMeta, align, justify style.Alignment, cw, ch, l, t, nw, nh float32, oofStart int) (usedW, usedH float32, over, ok bool) {
 	start := len(e.fkBuf)
 	gap := m.gapX
 	var sumHyp, totalGrow, totalShrink float32
+	var freeBase, gsum float64
+	growMayClamp := false
 	canShrinkAny := false
 	needCrossMeasure := false
 	prevWI, prevHI := e.layWIndep, e.layHIndep
@@ -1202,21 +1447,34 @@ func (e *engine) fastRow(id nodeID, m *layMeta, align, justify style.Alignment, 
 	styles := e.styles.list
 	metas := e.styles.meta
 	ext := e.ext
-	for c := nodes[id].first; c != 0; c = nodes[c].next {
+	hasGroups := false
+	for c := nodes[id].first; c != 0; {
 		cn := &nodes[c]
 		if cn.kind == kindGroup {
-			e.fkBuf = e.fkBuf[:start]
-			return 0, 0, false, false
+			hasGroups = true
+			c = e.flowFrom(c, id, false)
+			if c == 0 {
+				break
+			}
+			cn = &nodes[c]
 		}
-		if skipInFlow(cn.flags) {
-			continue
+		var nextC nodeID
+		if hasGroups {
+			nextC = e.nextKid(c, id)
+		} else {
+			nextC = cn.next
+			if skipInFlow(cn.flags) {
+				c = nextC
+				continue
+			}
 		}
 		cm := &metas[cn.rstyle&styleSlotMask]
 		if cm.flags&lmOutOfFlow != 0 {
 			e.oofBuf = append(e.oofBuf, c)
+			c = nextC
 			continue
 		}
-		if cm.flags&(lmHasMargin|lmHasCollapse|lmHasOrder|lmHasAspect|lmIntrinsicW|lmIntrinsicH|lmYieldGrow|lmRelative) != 0 {
+		if cm.flags&lmFastReject != 0 {
 			e.fkBuf = e.fkBuf[:start]
 			return 0, 0, false, false
 		}
@@ -1391,8 +1649,27 @@ func (e *engine) fastRow(id nodeID, m *layMeta, align, justify style.Alignment, 
 		if (wIndep || (!minFromContent && (hasBasis || owns))) && (fixedMain || prevWI) {
 			fk.flags |= fkWIndep
 		}
+		if isEmptyLeaf && cn.flags&(flagMoving|flagEntering|flagPosed) == 0 && cm.flags&(lmScrollX|lmScrollY) == 0 {
+			fk.flags |= fkEmptyLeaf
+			if cm.flags&lmTightReject == 0 && cm.extra&lmeAlignSelfBaseline == 0 && cn.flags&(flagHidden|flagExiting|flagCollapsing) == 0 {
+				fk.flags |= fkCanTight
+			}
+		}
 		sumHyp += fk.hyp
+		if fk.grow > 0 && fk.base <= fk.hyp {
+			freeBase += float64(fk.base)
+			gsum += float64(fk.grow)
+			if fk.minMain > 0 || fk.maxMain < inf {
+				growMayClamp = true
+			}
+		} else {
+			freeBase += float64(fk.hyp)
+		}
 		e.fkBuf = append(e.fkBuf, fk)
+		c = nextC
+	}
+	if hasGroups {
+		e.clearGroupDirty(id)
 	}
 	n := len(e.fkBuf) - start
 	if n == 0 {
@@ -1404,29 +1681,33 @@ func (e *engine) fastRow(id nodeID, m *layMeta, align, justify style.Alignment, 
 	growing := sumHyp < space
 	var usedMain float32
 	lineShrunk := false
+	inlineGrow := false
+	var growScale float64
 	switch {
 	case growing && totalGrow == 0:
 		usedMain = sumHyp + gaps
 	case !growing && (totalShrink == 0 || !canShrinkAny):
 		usedMain = sumHyp + gaps
 	case growing:
-		free := float64(space)
-		var gsum float64
-		for i := range n {
-			k := &buf[i]
-			if k.grow == 0 || k.base > k.hyp {
-				free -= float64(k.hyp)
-			} else {
-				free -= float64(k.base)
-				gsum += float64(k.grow)
-			}
-		}
 		if gsum == 0 {
 			usedMain = sumHyp + gaps
+		} else if freeGrow := float64(space) - freeBase; !growMayClamp && freeGrow >= 0 {
+			growScale = freeGrow / gsum
+			usedMain = cw
+			if needCrossMeasure {
+				for i := range n {
+					k := &buf[i]
+					if k.grow > 0 && k.base <= k.hyp {
+						k.main = float32(float64(k.base) + growScale*float64(k.grow))
+					}
+				}
+			} else {
+				inlineGrow = true
+			}
 		} else {
 			clampedAny := false
 			usedMain = gaps
-			invSum := free / gsum
+			invSum := freeGrow / gsum
 			for i := range n {
 				k := &buf[i]
 				if k.grow > 0 && k.base <= k.hyp {
@@ -1460,15 +1741,17 @@ func (e *engine) fastRow(id nodeID, m *layMeta, align, justify style.Alignment, 
 				usedCross = k.cross
 			}
 		}
+		buf = e.fkBuf[start:]
+		nodes = e.nodes
 	}
 	free := max(cw-usedMain, 0)
 	pos, between := spread(justify, free, n)
 	parentPaintDirty := false
 	clipped := e.layClipped
-	noAccessPaint := !e.access && !e.painting
+	noAccessPaint := !e.access && !e.painting && !hasGroups
 	noBottomInset := e.insets.Bottom == 0
 	for i := range n {
-		k := e.fkBuf[start+i]
+		k := &buf[i]
 		if !needCrossMeasure && k.cross > usedCross {
 			usedCross = k.cross
 		}
@@ -1482,18 +1765,17 @@ func (e *engine) fastRow(id nodeID, m *layMeta, align, justify style.Alignment, 
 		case style.End:
 			crossOff = lineCross - k.cross
 		}
-		px, py, w, h := l+pos, t+crossOff, k.main, k.cross
+		w := k.main
+		if inlineGrow && k.grow > 0 && k.base <= k.hyp {
+			w = float32(float64(k.base) + growScale*float64(k.grow))
+		}
+		px, py, h := l+pos, t+crossOff, k.cross
 		wIndep := k.flags&fkWIndep != 0 && (!lineShrunk || k.shrink == 0)
 		hIndep := k.flags&fkHIndep != 0
-		kn := &e.nodes[k.id]
-		cm := &e.styles.meta[kn.rstyle&styleSlotMask]
-		if kn.kind == kindBox && kn.first == 0 && kn.flags&(flagVirtual|flagMoving|flagEntering|flagPosed) == 0 &&
-			e.ext[k.id] == nil && cm.flags&(lmGrid|lmScrollX|lmScrollY) == 0 {
-			isTight := wIndep && hIndep && noBottomInset && cm.flags&lmTightReject == 0 && cm.extra&lmeAlignSelfBaseline == 0 &&
-				kn.flags&(flagHidden|flagExiting|flagCollapsing) == 0
-			posChanged := !kn.laid || kn.x != px || kn.y != py
-			sizeChanged := !kn.laid || kn.w != w || kn.h != h
-			if posChanged || sizeChanged {
+		if k.flags&fkEmptyLeaf != 0 {
+			kn := &nodes[k.id]
+			isTight := wIndep && hIndep && noBottomInset && k.flags&fkCanTight != 0
+			if !kn.laid || kn.x != px || kn.y != py || kn.w != w || kn.h != h {
 				e.stats.Arranged++
 				e.moved++
 				if layoutDirty(kn) {
@@ -1525,16 +1807,19 @@ func (e *engine) fastRow(id nodeID, m *layMeta, align, justify style.Alignment, 
 				over = true
 			}
 		} else {
-			e.place(k.id, px, py)
+			cid := k.id
+			e.place(cid, px, py)
 			e.layWIndep, e.layHIndep = wIndep, hIndep
 			if clipped {
-				e.arrangeClipped(k.id, px, py, w, h)
+				e.arrangeClipped(cid, px, py, w, h)
 			} else {
-				e.arrange(k.id, w, h)
+				e.arrange(cid, w, h)
 			}
 			e.layWIndep, e.layHIndep = prevWI, prevHI
-			kn = &e.nodes[k.id]
-			e.setTight(k.id, kn, &e.styles.meta[kn.rstyle&styleSlotMask], wIndep, hIndep)
+			nodes = e.nodes
+			buf = e.fkBuf[start:]
+			kn := &nodes[cid]
+			e.setTight(cid, kn, &e.styles.meta[kn.rstyle&styleSlotMask], wIndep, hIndep)
 			if px < 0 || py < 0 || px+w > nw || py+h > nh || kn.flags&(flagOverflows|flagPosed|flagMoving) != 0 {
 				over = true
 			}
@@ -1547,40 +1832,56 @@ func (e *engine) fastRow(id nodeID, m *layMeta, align, justify style.Alignment, 
 	}
 	if n >= flowIndexMin {
 		e.updateFlowIndex(id, true, !e.zUsed || !e.zOrdered(id))
-	} else if e.hasFlow {
+	} else if e.hasFlow && e.ext[id] != nil {
 		e.invalidateNodeFlow(id)
 	}
 	return usedMain, usedCross, over, true
 }
 
 // fastCol lays out a simple non-wrapping LTR Column of any size using layMeta
-// and engine.fkBuf, single-pass flex growth/shrinking, inline leaf placement,
-// and inline flowIndex construction for large columns.
+// and engine.fkBuf, inline kindGroup flattening, single-pass flex
+// growth/shrinking, inline leaf placement, and inline flowIndex construction
+// for large columns.
 func (e *engine) fastCol(id nodeID, m *layMeta, align, justify style.Alignment, cw, ch, l, t, nw, nh float32, oofStart int) (usedW, usedH float32, over, ok bool) {
 	start := len(e.fkBuf)
 	gap := m.gapY
 	var sumHyp, totalGrow, totalShrink float32
+	var freeBase, gsum float64
+	growMayClamp := false
 	canShrinkAny := false
 	prevWI, prevHI := e.layWIndep, e.layHIndep
 	nodes := e.nodes
 	styles := e.styles.list
 	metas := e.styles.meta
 	ext := e.ext
-	for c := nodes[id].first; c != 0; c = nodes[c].next {
+	hasGroups := false
+	for c := nodes[id].first; c != 0; {
 		cn := &nodes[c]
 		if cn.kind == kindGroup {
-			e.fkBuf = e.fkBuf[:start]
-			return 0, 0, false, false
+			hasGroups = true
+			c = e.flowFrom(c, id, false)
+			if c == 0 {
+				break
+			}
+			cn = &nodes[c]
 		}
-		if skipInFlow(cn.flags) {
-			continue
+		var nextC nodeID
+		if hasGroups {
+			nextC = e.nextKid(c, id)
+		} else {
+			nextC = cn.next
+			if skipInFlow(cn.flags) {
+				c = nextC
+				continue
+			}
 		}
 		cm := &metas[cn.rstyle&styleSlotMask]
 		if cm.flags&lmOutOfFlow != 0 {
 			e.oofBuf = append(e.oofBuf, c)
+			c = nextC
 			continue
 		}
-		if cm.flags&(lmHasMargin|lmHasCollapse|lmHasOrder|lmHasAspect|lmIntrinsicW|lmIntrinsicH|lmYieldGrow|lmRelative) != 0 {
+		if cm.flags&lmFastReject != 0 {
 			e.fkBuf = e.fkBuf[:start]
 			return 0, 0, false, false
 		}
@@ -1746,8 +2047,28 @@ func (e *engine) fastCol(id nodeID, m *layMeta, align, justify style.Alignment, 
 		if (owns && !hasBasis && grow == 0 && (fixedMain || prevHI)) || (prevHI && (hIndep || (!minFromContent && hasBasis))) {
 			fk.flags |= fkHIndep
 		}
+		if cn.kind == kindBox && cn.first == 0 && cn.flags&(flagVirtual|flagMoving|flagEntering|flagPosed) == 0 &&
+			ext[c] == nil && cm.flags&(lmGrid|lmScrollX|lmScrollY) == 0 {
+			fk.flags |= fkEmptyLeaf
+			if cm.flags&lmTightReject == 0 && cm.extra&lmeAlignSelfBaseline == 0 && cn.flags&(flagHidden|flagExiting|flagCollapsing) == 0 {
+				fk.flags |= fkCanTight
+			}
+		}
 		sumHyp += fk.hyp
+		if fk.grow > 0 && fk.base <= fk.hyp {
+			freeBase += float64(fk.base)
+			gsum += float64(fk.grow)
+			if fk.minMain > 0 || fk.maxMain < inf {
+				growMayClamp = true
+			}
+		} else {
+			freeBase += float64(fk.hyp)
+		}
 		e.fkBuf = append(e.fkBuf, fk)
+		c = nextC
+	}
+	if hasGroups {
+		e.clearGroupDirty(id)
 	}
 	n := len(e.fkBuf) - start
 	if n == 0 {
@@ -1759,29 +2080,24 @@ func (e *engine) fastCol(id nodeID, m *layMeta, align, justify style.Alignment, 
 	growing := sumHyp < space
 	var usedMain float32
 	lineShrunk := false
+	inlineGrow := false
+	var growScale float64
 	switch {
 	case growing && totalGrow == 0:
 		usedMain = sumHyp + gaps
 	case !growing && (totalShrink == 0 || !canShrinkAny):
 		usedMain = sumHyp + gaps
 	case growing:
-		free := float64(space)
-		var gsum float64
-		for i := range n {
-			k := &buf[i]
-			if k.grow == 0 || k.base > k.hyp {
-				free -= float64(k.hyp)
-			} else {
-				free -= float64(k.base)
-				gsum += float64(k.grow)
-			}
-		}
 		if gsum == 0 {
 			usedMain = sumHyp + gaps
+		} else if freeGrow := float64(space) - freeBase; !growMayClamp && freeGrow >= 0 {
+			growScale = freeGrow / gsum
+			inlineGrow = true
+			usedMain = ch
 		} else {
 			clampedAny := false
 			usedMain = gaps
-			invSum := free / gsum
+			invSum := freeGrow / gsum
 			for i := range n {
 				k := &buf[i]
 				if k.grow > 0 && k.base <= k.hyp {
@@ -1807,16 +2123,17 @@ func (e *engine) fastCol(id nodeID, m *layMeta, align, justify style.Alignment, 
 	pos, between := spread(justify, free, n)
 	parentPaintDirty := false
 	clipped := e.layClipped
-	noAccessPaint := !e.access && !e.painting
+	noAccessPaint := !e.access && !e.painting && !hasGroups
 	noBottomInset := e.insets.Bottom == 0
 	// Inline flowIndex construction for large columns (>= flowIndexMin).
 	var fi *flowIndex
 	var spans []flowSpan
 	var maxPad, crossMin, crossMax float32
-	trackFlow := n >= flowIndexMin && len(e.oofBuf) == oofStart && (!e.zUsed || !e.zOrdered(id))
+	zOk := !e.zUsed || !e.zOrdered(id)
+	trackFlow := !hasGroups && n >= flowIndexMin && len(e.oofBuf) == oofStart && zOk
 	if trackFlow {
-		if x := e.ext[id]; x != nil && x.flow != nil {
-			fi = x.flow
+		if x := e.ext[id]; x != nil && x.more.flow != nil {
+			fi = x.more.flow
 			fi.valid = false
 			spans = fi.spans[:0]
 		} else {
@@ -1824,7 +2141,7 @@ func (e *engine) fastCol(id nodeID, m *layMeta, align, justify style.Alignment, 
 		}
 	}
 	for i := range n {
-		k := e.fkBuf[start+i]
+		k := &buf[i]
 		if k.cross > usedCross {
 			usedCross = k.cross
 		}
@@ -1838,22 +2155,24 @@ func (e *engine) fastCol(id nodeID, m *layMeta, align, justify style.Alignment, 
 		case style.End:
 			crossOff = cw - k.cross
 		}
-		px, py, w, h := l+crossOff, t+pos, k.cross, k.main
+		h := k.main
+		if inlineGrow && k.grow > 0 && k.base <= k.hyp {
+			h = float32(float64(k.base) + growScale*float64(k.grow))
+		}
+		px, py, w := l+crossOff, t+pos, k.cross
 		wIndep := k.flags&fkWIndep != 0
 		hIndep := k.flags&fkHIndep != 0 && (!lineShrunk || k.shrink == 0)
-		kn := &e.nodes[k.id]
-		cm := &e.styles.meta[kn.rstyle&styleSlotMask]
-		if kn.kind == kindBox && kn.first == 0 && kn.flags&(flagVirtual|flagMoving|flagEntering|flagPosed) == 0 &&
-			e.ext[k.id] == nil && cm.flags&(lmGrid|lmScrollX|lmScrollY) == 0 {
-			isTight := wIndep && hIndep && noBottomInset && cm.flags&lmTightReject == 0 && cm.extra&lmeAlignSelfBaseline == 0 &&
-				kn.flags&(flagHidden|flagExiting|flagCollapsing) == 0
-			posChanged := !kn.laid || kn.x != px || kn.y != py
-			sizeChanged := !kn.laid || kn.w != w || kn.h != h
-			if posChanged || sizeChanged {
+		cid := k.id
+		var kn *node
+		var cm *layMeta
+		if k.flags&fkEmptyLeaf != 0 {
+			kn = &nodes[cid]
+			isTight := wIndep && hIndep && noBottomInset && k.flags&fkCanTight != 0
+			if !kn.laid || kn.x != px || kn.y != py || kn.w != w || kn.h != h {
 				e.stats.Arranged++
 				e.moved++
 				if layoutDirty(kn) {
-					e.clearLeafDirty(k.id, kn)
+					e.clearLeafDirty(cid, kn)
 				}
 				kn.x, kn.y, kn.w, kn.h, kn.laid, kn.deferred = px, py, w, h, true, false
 				kn.dirty &^= dirtyLayout | dirtyLayout<<16
@@ -1863,12 +2182,12 @@ func (e *engine) fastCol(id nodeID, m *layMeta, align, justify style.Alignment, 
 				if noAccessPaint {
 					kn.dirty |= dirtyPaint
 				} else {
-					e.mark(k.id, dirtyPaint)
+					e.mark(cid, dirtyPaint)
 				}
 				parentPaintDirty = true
 			} else if layoutDirty(kn) || kn.deferred {
 				e.stats.Arranged++
-				e.clearLeafDirty(k.id, kn)
+				e.clearLeafDirty(cid, kn)
 				kn.deferred = false
 				kn.dirty &^= dirtyLayout | dirtyLayout<<16
 				kn.dirtyKid = 0
@@ -1880,18 +2199,25 @@ func (e *engine) fastCol(id nodeID, m *layMeta, align, justify style.Alignment, 
 			if px < 0 || py < 0 || px+w > nw || py+h > nh {
 				over = true
 			}
+			if trackFlow {
+				cm = &metas[kn.rstyle&styleSlotMask]
+			}
 		} else {
-			e.place(k.id, px, py)
+			e.place(cid, px, py)
 			e.layWIndep, e.layHIndep = wIndep, hIndep
 			if clipped {
-				e.arrangeClipped(k.id, px, py, w, h)
+				e.arrangeClipped(cid, px, py, w, h)
 			} else {
-				e.arrange(k.id, w, h)
+				e.arrange(cid, w, h)
 			}
 			e.layWIndep, e.layHIndep = prevWI, prevHI
-			kn = &e.nodes[k.id]
-			cm = &e.styles.meta[kn.rstyle&styleSlotMask]
-			e.setTight(k.id, kn, cm, wIndep, hIndep)
+			nodes = e.nodes
+			metas = e.styles.meta
+			ext = e.ext
+			buf = e.fkBuf[start:]
+			kn = &nodes[cid]
+			cm = &metas[kn.rstyle&styleSlotMask]
+			e.setTight(cid, kn, cm, wIndep, hIndep)
 			if px < 0 || py < 0 || px+w > nw || py+h > nh || kn.flags&(flagOverflows|flagPosed|flagMoving) != 0 {
 				over = true
 			}
@@ -1899,7 +2225,7 @@ func (e *engine) fastCol(id nodeID, m *layMeta, align, justify style.Alignment, 
 		if trackFlow {
 			if kn.flags&(flagExiting|flagPosed|flagMoving|flagEntering|flagCollapsing|flagOverflows) != 0 || kn.lifted || cm.extra&lmeStickyOrZ != 0 {
 				trackFlow = false
-			} else if tx := e.ext[k.id]; tx != nil && (tx.draw != nil || tx.drawOver != nil || tx.fx != nil || tx.rules != nil && tx.rules.debug) {
+			} else if tx := ext[cid]; tx != nil && (tx.more.draw != nil || tx.more.drawOver != nil || tx.more.fx != nil || tx.more.rules != nil && tx.more.rules.debug) {
 				trackFlow = false
 			} else {
 				s0, e0 := py, py+h
@@ -1921,11 +2247,11 @@ func (e *engine) fastCol(id nodeID, m *layMeta, align, justify style.Alignment, 
 				if trackFlow {
 					if cm.extra&lmeHasInk != 0 {
 						cs := &e.styles.list[kn.rstyle&styleSlotMask]
-						if im := e.reach(k.id, false) + 3*max(cs.Blur, 0) + 16; im > maxPad {
+						if im := e.reach(cid, false) + 3*max(cs.Blur, 0) + 16; im > maxPad {
 							maxPad = im
 						}
 					}
-					spans = append(spans, flowSpan{id: k.id, start: s0, end: e0})
+					spans = append(spans, flowSpan{id: cid, start: s0, end: e0})
 				}
 			}
 		}
@@ -1935,7 +2261,7 @@ func (e *engine) fastCol(id nodeID, m *layMeta, align, justify style.Alignment, 
 	if parentPaintDirty {
 		e.markPaintFast(id)
 	}
-	e.finishFlowIndex(id, fi, spans, maxPad, crossMin, crossMax, trackFlow, false, n, false)
+	e.finishFlowIndex(id, fi, spans, maxPad, crossMin, crossMax, trackFlow, hasGroups, n, zOk)
 	return usedCross, usedMain, over, true
 }
 

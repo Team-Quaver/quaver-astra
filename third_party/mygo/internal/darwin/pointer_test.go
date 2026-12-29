@@ -58,8 +58,8 @@ func TestMouseDeviceTrackpadTouchSubtype(t *testing.T) {
 		if got := sendInt(ev, "subtype"); got != 3 {
 			t.Fatalf("event subtype = %d, want 3 (NSEventSubtypeTouch)", got)
 		}
-		if kind, pressure := mouseDevice(ev); kind != platform.PointerMouse || pressure != 0 {
-			t.Fatalf("mouseDevice(NSEventSubtypeTouch) = (%v, %v), want (%v, 0)", kind, pressure, platform.PointerMouse)
+		if kind, pressure, known := mouseDevice(ev); kind != platform.PointerMouse || pressure != 0 || known {
+			t.Fatalf("mouseDevice(NSEventSubtypeTouch) = (%v, %v, %v), want (%v, 0, false)", kind, pressure, known, platform.PointerMouse)
 		}
 	})
 }

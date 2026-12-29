@@ -300,8 +300,8 @@ func (e *engine) setPeekPose(id nodeID, xPercent float32) {
 
 // clearPeekPose drops the temporary paint-time pose set by setPeekPose.
 func (e *engine) clearPeekPose(id nodeID) {
-	if x := e.ext[id]; x != nil && x.motion != nil && x.motion.live != nil {
-		x.motion.live = nil
+	if x := e.ext[id]; x != nil && x.more.motion != nil && x.more.motion.live != nil {
+		x.more.motion.live = nil
 		e.n(id).live = false
 	}
 }
@@ -381,6 +381,7 @@ func (p *pagePeek) end(reset bool) {
 		inner.keep()
 	}
 	e.inertRoots = slices.DeleteFunc(e.inertRoots, func(id nodeID) bool { return id == p.under.frame.id })
+	e.hitDirty = true
 	for _, pg := range [2]*routePage{p.shown, p.under} {
 		if pg.frame.Valid() {
 			e.clearPeekPose(pg.frame.id)

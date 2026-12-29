@@ -117,3 +117,22 @@ func TestAppOrigin(t *testing.T) {
 		}
 	}
 }
+
+func TestAppOriginOf(t *testing.T) {
+	has := schemes("myapp", "mygo")
+	for _, c := range []struct{ in, want string }{
+		{"https://mygo.localhost", "mygo://localhost"},
+		{"https://myapp.localhost", "myapp://localhost"},
+		{"https://abc.myapp.localhost", "myapp://abc"},
+		{"https://a.b.myapp.localhost", "myapp://a.b"},
+		{"https://abc.myapp.localhost:5173", "https://abc.myapp.localhost:5173"},
+		{"https://abc.other.localhost", "https://abc.other.localhost"},
+		{"http://mygo.localhost", "http://mygo.localhost"},
+		{"https://localhost:5173", "https://localhost:5173"},
+		{"null", "null"},
+	} {
+		if got := AppOriginOf(c.in, "https", has); got != c.want {
+			t.Errorf("AppOriginOf(%q, https) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}

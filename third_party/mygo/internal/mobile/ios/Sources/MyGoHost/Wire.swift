@@ -132,6 +132,8 @@ public struct ThemeReply {
     public var longPressTimeout: Int = 0
     public var minimumFling: Double = 0
     public var maximumFling: Double = 0
+    public var touchscreen: Bool = false
+    public var mouse: Bool = false
     public init() {}
     func encode(_ w: inout WireWriter) {
         w.bool(dark)
@@ -145,6 +147,8 @@ public struct ThemeReply {
         w.int(longPressTimeout)
         w.float(minimumFling)
         w.float(maximumFling)
+        w.bool(touchscreen)
+        w.bool(mouse)
     }
 }
 
@@ -625,12 +629,14 @@ public struct OpenFilesCall {
     public var multiple: Bool = false
     public var directories: Bool = false
     public var extensions: [String] = []
+    public var mimeTypes: [String] = []
     public init() {}
     init(_ r: inout WireReader) {
         req = r.int()
         multiple = r.bool()
         directories = r.bool()
         extensions = r.strings()
+        mimeTypes = r.strings()
     }
 }
 
@@ -1069,18 +1075,22 @@ public struct SetCursorCall {
 public struct AccessibilityChangedCall {
     public var id: Int = 0
     public var focus: Int = 0
+    public var layout: Bool = false
     public init() {}
     init(_ r: inout WireReader) {
         id = r.int()
         focus = r.int()
+        layout = r.bool()
     }
 }
 
 public struct AnnounceCall {
     public var text: String = ""
+    public var interrupt: Bool = false
     public init() {}
     init(_ r: inout WireReader) {
         text = r.string()
+        interrupt = r.bool()
     }
 }
 
@@ -1560,7 +1570,7 @@ public protocol HostCalls: AnyObject {
     func appInfo() -> AppInfoReply
     /// the name of the system's time zone; any thread
     func timeZone() -> TimeZoneReply
-    /// the appearance, the accessibility preferences, and the thresholds of touch gestures where the system has its own (Android's ViewConfiguration), in DIPs, DIPs a second and milliseconds, 0 for MyGo's
+    /// the appearance, the accessibility preferences, and the thresholds of touch gestures where the system has its own (Android's ViewConfiguration), in DIPs, DIPs a second and milliseconds, 0 for MyGo's; and what points: Touchscreen, and Mouse, a mouse, a touchpad or a pen
     func theme() -> ThemeReply
     /// the appearance the app asks for: "light", "dark" or "system"
     func setAppearance(_ c: SetAppearanceCall)
@@ -1673,8 +1683,9 @@ public protocol HostCalls: AnyObject {
     func setTextInput(_ c: SetTextInputCall)
     /// the pointer's shape, for a mouse or a trackpad
     func setCursor(_ c: SetCursorCall)
-    /// the tree of accessible elements changed; Focus names the one with the focus
+    /// the tree of accessible elements changed; Focus names the one with the focus, and Layout is whether elements came, went or moved, or the focus did, rather than only what they say
     func accessibilityChanged(_ c: AccessibilityChangedCall)
+    /// a text for the screen reader to read out: after what it is reading, or at once with Interrupt, as an alert's
     func announce(_ c: AnnounceCall)
     /// the system's edit menu at a point, with the actions given (cut, copy, paste, selectAll); TextCommand answers
     func showMenu(_ c: ShowMenuCall)
@@ -2592,7 +2603,7 @@ public enum Event {
         w.int(id)
         return w.buf
     }
-    /// an assistive technology's action on an element: "press", "increment", "decrement", "focus", "scrollForward", …
+    /// an assistive technology's action on an element: "press", "increment", "decrement", "focus", "scrollIntoView", "scrollDown", …
     public static func accessibilityAction(id: Int, node: Int, action: String) -> [UInt8] {
         var w = WireWriter()
         w.uvarint(64)

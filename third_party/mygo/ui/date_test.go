@@ -234,6 +234,10 @@ func TestTimeInput(t *testing.T) {
 	if alarm.Peek().Hour() != 10 {
 		t.Errorf("incremented the hours to %v", alarm.Peek())
 	}
+	tt.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: hours.ID, Action: platform.AccessSetValue, Text: "18"})
+	if alarm.Peek().Hour() != 18 || alarm.Peek().Minute() != 2 {
+		t.Errorf("setting the hours: %v", alarm.Peek())
+	}
 }
 
 // Up and Down step over the hour the clocks skip the day they go

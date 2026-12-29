@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/style"
 )
 
@@ -352,8 +353,8 @@ func rowNodeOf(tt *Tester, s string) nodeID {
 // visible returns the rows the virtual container of the window shows.
 func visible(tt *Tester) (int, int) {
 	for id := range tt.e.nodes {
-		if x := tt.e.ext[nodeID(id)]; x != nil && x.virt != nil {
-			if v, ok := x.virt.(*virtual[string, string]); ok {
+		if x := tt.e.ext[nodeID(id)]; x != nil && x.scroll.virt != nil {
+			if v, ok := x.scroll.virt.(*virtual[string, string]); ok {
 				return v.first, v.last
 			}
 		}
@@ -393,4 +394,118 @@ func TestListReorderFinger(t *testing.T) {
 	if len(*moves) != 1 || !slices.Equal((*moves)[0], []int{1, 4}) || !slices.Equal(items.Peek(), []string{"a", "c", "d", "b", "e", "f"}) {
 		t.Fatalf("moves %v, items %q", *moves, items.Peek())
 	}
+}
+
+// Holding a List.Reorder drag near the top or bottom edge sleeps once the
+// list cannot scroll further (a short non-scrollable list, or a long list
+// scrolled to its end), and moving back out of the edge zone cancels the
+// edge-scroll timer immediately.
+func TestListReorderEdgeDragSleeps(t *testing.T) {
+	t.Run("short list at top edge", func(t *testing.T) {
+		tt, _, _, _ := reorderTester(t, false, false)
+		b := textBox(tt, "b")
+		tt.Press(b.Center(), 0)
+		tt.MoveTo(Point{b.X, 10}) // inside top reorderEdge (24 DIPs)
+		tt.Advance(2 * time.Second)
+		if tt.FrameRequested() || tt.Animating() {
+			t.Error("a reorder drag held at the top of a short list asks for a frame")
+		}
+		if d, ok := tt.NextTimer(); ok {
+			t.Errorf("a reorder drag held at the top of a short list sets a timer, due in %v", d)
+		}
+		tt.Release(Point{b.X, 10})
+	})
+
+	t.Run("scrollable list reaches bottom and top", func(t *testing.T) {
+		items := NewSignalFunc(make([]string, 20), nil)
+		for i := range items.Peek() {
+			items.Peek()[i] = fmt.Sprint("Row ", i)
+		}
+		tt := NewTester(func() {
+			List(items, func(s string) string { return s }, func(s string, _ ListRow) { Text(s) }).
+				RowHeight(30).Style(style.Height(200)).
+				Reorder(func([]int, int) {})
+		}, 300, 400)
+		r := textBox(tt, "Row 1")
+		list := tt.e.absRect(tt.e.n(rowNodeOf(tt, "Row 1")).parent)
+		tt.Press(r.Center(), 0)
+
+		// Drag near the bottom edge until it reaches the end, then hold still.
+		bottom := Point{r.X, list.Y + list.H - 2}
+		tt.MoveTo(bottom)
+		tt.Advance(4 * time.Second)
+		if _, last := visible(tt); last < 19 {
+			t.Fatalf("list did not reach the bottom: last=%d", last)
+		}
+		if tt.FrameRequested() || tt.Animating() {
+			t.Error("a reorder drag held at the bottom end asks for a frame")
+		}
+		if d, ok := tt.NextTimer(); ok {
+			t.Errorf("a reorder drag held at the bottom end sets a timer, due in %v", d)
+		}
+
+		// Drag near the top edge until it returns to row 0, then hold still.
+		top := Point{r.X, list.Y + 2}
+		tt.MoveTo(top)
+		tt.Advance(4 * time.Second)
+		if first, _ := visible(tt); first != 0 {
+			t.Fatalf("list did not return to the top: first=%d", first)
+		}
+		if tt.FrameRequested() || tt.Animating() {
+			t.Error("a reorder drag held at the top end asks for a frame")
+		}
+		if d, ok := tt.NextTimer(); ok {
+			t.Errorf("a reorder drag held at the top end sets a timer, due in %v", d)
+		}
+
+		// Start scrolling down again, then move back to the middle: the
+		// edge-scroll timer is cancelled immediately without an extra step.
+		tt.MoveTo(bottom)
+		if d, ok := tt.NextTimer(); !ok || d > 20*time.Millisecond {
+			t.Fatalf("expected active 16ms scroll timer near bottom, got (%v, %v)", d, ok)
+		}
+		firstBefore, _ := visible(tt)
+		mid := Point{r.X, list.Y + list.H/2}
+		tt.e.event(platform.SurfaceEvent{Kind: platform.PointerMove, X: float64(mid.X), Y: float64(mid.Y)})
+		if d, ok := tt.NextTimer(); ok && d <= 20*time.Millisecond {
+			t.Errorf("leaving the edge zone left the 16ms scroll timer armed (due in %v)", d)
+		}
+		tt.Advance(2 * time.Second)
+		if firstAfter, _ := visible(tt); firstAfter != firstBefore {
+			t.Errorf("scrolled after leaving edge zone: %d -> %d", firstBefore, firstAfter)
+		}
+		if d, ok := tt.NextTimer(); ok {
+			t.Errorf("timer still set after settling in middle, due in %v", d)
+		}
+		tt.Release(mid)
+	})
+
+	t.Run("removing list mid-drag stops edge timer", func(t *testing.T) {
+		items := NewSignalFunc(make([]string, 20), nil)
+		for i := range items.Peek() {
+			items.Peek()[i] = fmt.Sprint("Row ", i)
+		}
+		shown := NewSignal(true)
+		tt := NewTester(func() {
+			Show(shown, func() {
+				List(items, func(s string) string { return s }, func(s string, _ ListRow) { Text(s) }).
+					RowHeight(30).Style(style.Height(200)).
+					Reorder(func([]int, int) {})
+			})
+		}, 300, 400)
+		r := textBox(tt, "Row 1")
+		list := tt.e.absRect(tt.e.n(rowNodeOf(tt, "Row 1")).parent)
+		tt.Press(r.Center(), 0)
+		bottom := Point{r.X, list.Y + list.H - 2}
+		tt.MoveTo(bottom)
+		shown.Set(false)
+		tt.Advance(2 * time.Second)
+		if tt.FrameRequested() || tt.Animating() {
+			t.Error("removed list still requests frames during drag")
+		}
+		if d, ok := tt.NextTimer(); ok {
+			t.Errorf("removed list left timer armed, due in %v", d)
+		}
+		tt.Release(bottom)
+	})
 }

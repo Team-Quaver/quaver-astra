@@ -96,8 +96,9 @@ func TestPainterTransformCulls(t *testing.T) {
 		})
 	}, 100, 100)
 	images := 0
-	for _, op := range tt.scene().Ops {
-		if op.Image != nil {
+	sc := tt.scene()
+	for i := range sc.Ops {
+		if sc.ImageOf(&sc.Ops[i]) != nil {
 			images++
 		}
 	}

@@ -1,8 +1,8 @@
 upstream: https://github.com/egoist/mygo
-tag: v1.0.0-beta.16
-commit: 0ead0c07101e904f82fa9d5882052007ae6ed87c
-tarball: https://github.com/egoist/mygo/archive/0ead0c07101e904f82fa9d5882052007ae6ed87c.tar.gz
-tarball-sha256: 9d2757640287efe5c64136fae75bb9f627b5446eb2e558a41d7a399960bf7eff
+tag: v1.0.0-beta.18
+commit: 3770faaa06605dc395c95353ce6d518c97f9f6a3
+tarball: https://github.com/egoist/mygo/archive/3770faaa06605dc395c95353ce6d518c97f9f6a3.tar.gz
+tarball-sha256: a65a1571f9b9813d615b1cb4ad33d21010b4a5c5318033493db0223c2c7217b5
 team-patches: ../../mygo-team-patches.diff
 note: >
   third_party/mygo 是 vendored 源码，不是 submodule。团队改动单独保存在

@@ -368,3 +368,115 @@ func TestAFocusGroupAroundAListTakesItsPinnedHeaderFirst(t *testing.T) {
 		t.Errorf("Down from before went through %q; want %q first", got, want)
 	}
 }
+
+// The rows move by whole device pixels as the list scrolls by parts of
+// one; the header pinned at the top does not move at all.
+func TestListPinnedHeaderStaysStill(t *testing.T) {
+	for _, scale := range []float32{1, 1.25, 1.5, 1.75, 2} {
+		var l *ListElement[int, int]
+		tt := NewTester(func() {
+			l = List(ints(2100), self, laSectionRow).Header(laSection).Style(laFlat).RowStyle(laFlat)
+		}, 300, 400)
+		tt.SetScale(scale)
+		tt.Frame()
+		header := func() []uint8 {
+			img := tt.Image()
+			return slices.Clone(img.Pix[:img.Stride*int(24*scale)])
+		}
+		l.ScrollBy(100)
+		tt.Frame()
+		want := header()
+		for i := range 20 {
+			l.ScrollBy(0.37)
+			tt.Frame()
+			if !slices.Equal(header(), want) {
+				t.Errorf("at scale %v the header moved, scrolled by %v", scale, 0.37*float32(i+1))
+				break
+			}
+		}
+	}
+}
+
+// While the next section's header pushes the pinned header out of the top
+// of the list, the two meet without a seam, the pushed header never drops
+// below the top, and it moves up monotonically even with fractional row
+// heights and fractional scroll steps.
+func TestListPinnedHeaderPushedFlush(t *testing.T) {
+	red := style.RGB(255, 0, 0)
+	yellow := style.RGB(255, 255, 0)
+	blue := style.RGB(0, 0, 255)
+	green := style.RGB(0, 255, 0)
+	isRed := func(r, g, b uint8) bool { return r == 255 && g == 0 && b == 0 }
+	isYellow := func(r, g, b uint8) bool { return r == 255 && g == 255 && b == 0 }
+
+	for _, rowH := range []float32{30, 33.3} {
+		for _, scale := range []float32{1, 1.25, 1.5, 1.75, 2} {
+			var l *ListElement[int, int]
+			tt := NewTester(func() {
+				l = List(ints(100), self, func(i int, r ListRow) {
+					switch {
+					case i == 0:
+						Box().Style(style.Width(style.Fill), style.Height(24), style.Background(red))
+					case i == 10:
+						Box().Style(style.Width(style.Fill), style.Height(24), style.Background(yellow))
+					default:
+						Box().Style(style.Width(style.Fill), style.Height(rowH), style.Background(blue))
+					}
+				}).Header(func(i int) bool { return i == 0 || i == 10 }).Style(laFlat, style.Background(green)).RowStyle(laFlat)
+			}, 100, 300)
+			tt.SetScale(scale)
+			tt.Frame()
+
+			// Start just before section 10's header reaches the bottom of header 0.
+			startOff := 24 + 9*rowH - 28
+			l.ScrollBy(startOff)
+			tt.Frame()
+
+			headerPx := int(24 * scale)
+			prevRed := headerPx
+			sawPush := false
+			sawDone := false
+			for step := range 260 {
+				l.ScrollBy(0.13)
+				tt.Frame()
+				img := tt.Image()
+				x := img.Bounds().Dx() / 2
+				c0 := img.RGBAAt(x, 0)
+				if !isRed(c0.R, c0.G, c0.B) && !isYellow(c0.R, c0.G, c0.B) {
+					t.Fatalf("rowH=%v scale=%v step=%d: top pixel is %v, header dropped below top", rowH, scale, step, c0)
+				}
+				redH := 0
+				for y := 0; y < img.Bounds().Dy(); y++ {
+					c := img.RGBAAt(x, y)
+					if !isRed(c.R, c.G, c.B) {
+						break
+					}
+					redH++
+				}
+				if redH > prevRed {
+					t.Fatalf("rowH=%v scale=%v step=%d: red header grew from %dpx to %dpx", rowH, scale, step, prevRed, redH)
+				}
+				prevRed = redH
+				if redH > 0 && redH < headerPx {
+					sawPush = true
+					// The pixel immediately below the pushed header must be the
+					// incoming yellow header, with no blue/green seam.
+					if below := img.RGBAAt(x, redH); !isYellow(below.R, below.G, below.B) {
+						t.Fatalf("rowH=%v scale=%v step=%d: seam at y=%d (%v), want yellow", rowH, scale, step, redH, below)
+					}
+				}
+				if redH == 0 {
+					sawDone = true
+					for y := range headerPx {
+						if c := img.RGBAAt(x, y); !isYellow(c.R, c.G, c.B) {
+							t.Fatalf("rowH=%v scale=%v step=%d: after push, y=%d is %v, want yellow", rowH, scale, step, y, c)
+						}
+					}
+				}
+			}
+			if !sawPush || !sawDone {
+				t.Fatalf("rowH=%v scale=%v: did not exercise push transition (sawPush=%v sawDone=%v)", rowH, scale, sawPush, sawDone)
+			}
+		}
+	}
+}

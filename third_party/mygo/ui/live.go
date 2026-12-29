@@ -247,6 +247,7 @@ func mountPose(el Element, x style.Attr) {
 	if !l.posed {
 		l.posed = true
 		e.n(id).flags |= flagPosed
+		e.hitDirty = true
 		// Posed, it may reach out of its ancestors' boxes: hit testing
 		// looks for it there.
 		e.overflowUp(id)
@@ -291,14 +292,14 @@ func (e *engine) liveOf(id nodeID) *liveValues {
 // relive shows the paint-time values of id over st, its resolved style,
 // as that changes while its transition's tracks do not move it.
 func relive(e *engine, id nodeID, st *cstyle) {
-	m := e.ext[id].motion
+	m := e.ext[id].more.motion
 	m.style = *st
 	m.live.show(&m.style)
 }
 
 // setLive sets a part of id's paint-time values to v.
 func (e *engine) setLive(id nodeID, part int, v float32) {
-	l := e.ext[id].motion.live
+	l := e.ext[id].more.motion.live
 	p := &l.pose
 	var at *float32
 	switch part {
@@ -322,7 +323,7 @@ func (e *engine) setLive(id nodeID, part int, v float32) {
 
 // setLivePose sets id's paint-time pose to p.
 func (e *engine) setLivePose(id nodeID, p style.Transform) {
-	l := e.ext[id].motion.live
+	l := e.ext[id].more.motion.live
 	if l.pose == p {
 		return
 	}
@@ -334,7 +335,7 @@ func (e *engine) setLivePose(id nodeID, p style.Transform) {
 // anew, with what is inside it, as a change of its style's pose or
 // opacity has it do, and lays out nothing.
 func (e *engine) liveChanged(id nodeID) {
-	m := e.ext[id].motion
+	m := e.ext[id].more.motion
 	if e.n(id).flags&flagMoving == 0 {
 		m.live.apply(&m.style)
 	}

@@ -111,13 +111,14 @@ type pointerSample struct {
 	kind                platform.PointerKind
 	at                  point
 	pressure, time      float64
+	pressureKnown       bool
 	tiltX, tiltY, twist int
 	history             uint32
 }
 
 func (p *pointerSample) event(kind platform.SurfaceEventKind, x, y float64) platform.SurfaceEvent {
 	return platform.SurfaceEvent{Kind: kind, X: x, Y: y, Pointer: p.kind, Pressure: p.pressure,
-		Time: p.time, TiltX: p.tiltX, TiltY: p.tiltY, Twist: p.twist}
+		PressureKnown: p.pressureKnown, Time: p.time, TiltX: p.tiltX, TiltY: p.tiltY, Twist: p.twist}
 }
 
 // same reports whether q is the same sample but for when it was taken.
@@ -153,6 +154,7 @@ func penSample(info *pointerPenInfo, frequency uint64) pointerSample {
 		time: pointerTime(&info.Info, frequency), history: info.Info.HistoryCount}
 	if info.Mask&penMaskPressure != 0 {
 		p.pressure = float64(info.Pressure) / 1024
+		p.pressureKnown = true
 	}
 	if info.Mask&penMaskTiltX != 0 {
 		p.tiltX = int(info.TiltX)
@@ -186,6 +188,7 @@ func readPointer(id uint32) (pointerSample, bool) {
 				time: pointerTime(&touchInfo.Info, pointerFrequency())}
 			if touchInfo.Mask&touchMaskPressure != 0 {
 				p.pressure = float64(touchInfo.Pressure) / 1024
+				p.pressureKnown = true
 			}
 			return p, true
 		}
@@ -420,7 +423,7 @@ func (s *surface) sendFinger(m uint32, wp uintptr, x, y, pressure float64) {
 		return // hovering over the screen, as some can tell
 	}
 	w, h := touchContact(&touchInfo)
-	s.send(platform.SurfaceEvent{Kind: kind, ID: uint64(loword(wp)), X: x, Y: y, Mods: mods(), Pressure: pressure, Width: s.toDIP(w), Height: s.toDIP(h)})
+	s.send(platform.SurfaceEvent{Kind: kind, ID: uint64(loword(wp)), X: x, Y: y, Mods: mods(), Pressure: pressure, PressureKnown: s.sample.pressureKnown, Width: s.toDIP(w), Height: s.toDIP(h)})
 }
 
 // touchTracker tracks active fingers on a Windows surface so the primary
@@ -472,6 +475,7 @@ func (tr *touchTracker) center() (float64, float64) {
 // DefWindowProc.
 func (s *surface) fingerMessage(m uint32, wp uintptr, x, y, pressure float64, t uint32) bool {
 	sampleTime := s.sample.time
+	pressureKnown := s.sample.pressureKnown
 	id := uintptr(loword(wp))
 	tr := &s.touch
 	switch {
@@ -514,8 +518,8 @@ func (s *surface) fingerMessage(m uint32, wp uintptr, x, y, pressure float64, t 
 		tr.clicks = s.clicks.Press(0, x*scale, y*scale, t, dc)
 		s.takeKeyboard()
 		mod := mods()
-		s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: x, Y: y, Mods: mod, Touch: true, Pointer: platform.PointerTouch, Pressure: pressure, Time: sampleTime, TouchTime: sampleTime / 1000})
-		s.send(platform.SurfaceEvent{Kind: platform.PointerDown, X: x, Y: y, Button: 0, Clicks: tr.clicks, Mods: mod, Touch: true, Pointer: platform.PointerTouch, Pressure: pressure, Time: sampleTime, TouchTime: sampleTime / 1000})
+		s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: x, Y: y, Mods: mod, Touch: true, Pointer: platform.PointerTouch, Pressure: pressure, PressureKnown: pressureKnown, Time: sampleTime, TouchTime: sampleTime / 1000})
+		s.send(platform.SurfaceEvent{Kind: platform.PointerDown, X: x, Y: y, Button: 0, Clicks: tr.clicks, Mods: mod, Touch: true, Pointer: platform.PointerTouch, Pressure: pressure, PressureKnown: pressureKnown, Time: sampleTime, TouchTime: sampleTime / 1000})
 		return true
 
 	case !tr.holds(id):
@@ -533,14 +537,14 @@ func (s *surface) fingerMessage(m uint32, wp uintptr, x, y, pressure float64, t 
 			if tr.pinchDist > 0 && d > 0 && d != tr.pinchDist {
 				cx, cy := tr.center()
 				mod := mods()
-				s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: cx, Y: cy, Mods: mod, Touch: true, Pointer: platform.PointerTouch, Pressure: pressure, Time: sampleTime, TouchTime: sampleTime / 1000})
+				s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: cx, Y: cy, Mods: mod, Touch: true, Pointer: platform.PointerTouch, Pressure: pressure, PressureKnown: pressureKnown, Time: sampleTime, TouchTime: sampleTime / 1000})
 				s.send(platform.SurfaceEvent{Kind: platform.PointerZoom, X: cx, Y: cy, Scale: d / tr.pinchDist, Mods: mod, Touch: true, Pointer: platform.PointerTouch})
 			}
 			tr.pinchDist = d
 			return true
 		}
 		if tr.touching && id == tr.primary {
-			s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: x, Y: y, Mods: mods(), Touch: true, Pointer: platform.PointerTouch, Pressure: pressure, Time: sampleTime, TouchTime: sampleTime / 1000})
+			s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: x, Y: y, Mods: mods(), Touch: true, Pointer: platform.PointerTouch, Pressure: pressure, PressureKnown: pressureKnown, Time: sampleTime, TouchTime: sampleTime / 1000})
 		}
 		return true
 
@@ -562,7 +566,7 @@ func (s *surface) fingerMessage(m uint32, wp uintptr, x, y, pressure float64, t 
 		}
 		clicks := tr.clicks
 		tr.touching, tr.clicks = false, 0
-		s.send(platform.SurfaceEvent{Kind: platform.PointerUp, X: x, Y: y, Button: 0, Clicks: clicks, Mods: mods(), Touch: true, Pointer: platform.PointerTouch, Pressure: pressure, Time: sampleTime, TouchTime: sampleTime / 1000})
+		s.send(platform.SurfaceEvent{Kind: platform.PointerUp, X: x, Y: y, Button: 0, Clicks: clicks, Mods: mods(), Touch: true, Pointer: platform.PointerTouch, Pressure: pressure, PressureKnown: pressureKnown, Time: sampleTime, TouchTime: sampleTime / 1000})
 		s.send(platform.SurfaceEvent{Kind: platform.PointerLeave, Touch: true})
 		return true
 	}

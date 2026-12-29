@@ -675,7 +675,7 @@ final class Navigation: NSObject, UINavigationControllerDelegate, UITabBarContro
         let s = Sheet(window: w, nav: nav, detents: list, ids: ids)
         sheets[w.id] = s
         sheetByNav[ObjectIdentifier(nav)] = s
-        presentSheetVC(s, over: parent, animated: animated, tries: 20)
+        presentSheetVC(s, over: parent, animated: animated, tries: 200)
     }
 
     private func presentSheetVC(_ s: Sheet, over parent: HostWindow, animated: Bool, tries: Int) {
@@ -683,7 +683,7 @@ final class Navigation: NSObject, UINavigationControllerDelegate, UITabBarContro
         let p = controller(parent)
         var top: UIViewController = p.viewIfLoaded?.window != nil ? p : Host.shared.presenter
         while let next = top.presentedViewController { top = next }
-        if (top.isBeingDismissed || top.isBeingPresented) && tries > 0 {
+        if (Host.shared.presenting || top.isBeingDismissed || top.isBeingPresented) && tries > 0 {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                 self.presentSheetVC(s, over: parent, animated: animated, tries: tries - 1)
             }

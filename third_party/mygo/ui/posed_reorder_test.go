@@ -142,7 +142,7 @@ func TestEdgeScrollUnderPoses(t *testing.T) {
 				children()
 				Box().Style(style.Height(1000), style.NoShrink(true))
 			})
-			scrolled = func() float32 { return el.c.e.ext[el.id].scrollY }
+			scrolled = func() float32 { return el.c.e.ext[el.id].scroll.scrollY }
 		}
 	}
 	for what, view := range map[string]func(){

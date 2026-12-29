@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -45,7 +44,11 @@ func TestMain(m *testing.M) {
 			resizeKey, resizeCapacity = key, uint32(capacity)
 		}
 		for i, path := range paths {
-			fmt.Println((shell{}).TrashItem(path))
+			if result, err := (shell{}).TrashItemResult(path); err != nil {
+				fmt.Println(err)
+			} else {
+				fmt.Println(result)
+			}
 			if i == 0 && resizeKey != "" {
 				if err := setRegistryDWORD(resizeKey, "MaxCapacity", resizeCapacity); err != nil {
 					fmt.Fprintln(os.Stderr, err)
@@ -160,8 +163,9 @@ func setRecycleBinCapacity(t *testing.T, path string, capacity uint32) {
 	}
 }
 
-// trashItemInHelper runs TrashItem in a helper process (see TestMain) and
-// returns what it printed: its error, or <nil>.
+// trashItemInHelper runs TrashItemResult in a helper process (see TestMain)
+// and returns what it printed: where the recycle bin put the item, an
+// absolute path, or the error.
 func trashItemInHelper(t *testing.T, path string) string {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^$")
@@ -173,48 +177,49 @@ func trashItemInHelper(t *testing.T, path string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// inRecycleBin reports whether the recycle bin of path's drive holds the
-// item deleted from path, by the $I file Windows keeps for each item, which
-// names where it was deleted from. Counting the items would not tell: a
-// recycle bin fuller than its size drops its oldest items, at a moment of
-// its own, while an item is deleted or long after.
-func inRecycleBin(t *testing.T, path string) bool {
+// checkRecycled checks that the recycle bin holds the item deleted from path
+// at result, by the $I file Windows keeps beside each $R item, which names
+// where the item was deleted from. It reads the record of this item alone:
+// others come and go, as a recycle bin fuller than its size drops its oldest
+// items, at a moment of its own.
+func checkRecycled(t *testing.T, path, result string) {
 	t.Helper()
-	u, err := user.Current()
-	if err != nil {
-		t.Fatal(err)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("%s is still there: %v", path, err)
 	}
-	// The $I files name the item by its long path, which a temporary
+	if _, err := os.Stat(result); err != nil {
+		t.Errorf("%s went to %s, which is not there: %v", path, result, err)
+	}
+	id, ok := strings.CutPrefix(filepath.Base(result), "$R")
+	if !ok {
+		t.Errorf("%s went to %s, want a $R item of the recycle bin", path, result)
+		return
+	}
+	info := filepath.Join(filepath.Dir(result), "$I"+id)
+	b, err := os.ReadFile(info)
+	if err != nil {
+		t.Errorf("%s went to %s, whose record cannot be read: %v", path, result, err)
+		return
+	}
+	// Version 2: the version, the item's size, when it was deleted, and the
+	// length of the path, NUL included, before the path.
+	if len(b) < 28 || binary.LittleEndian.Uint64(b) != 2 || len(b) < 28+2*int(binary.LittleEndian.Uint32(b[24:])) {
+		t.Errorf("%s went to %s, whose record is not one of version 2, whole: % x", path, result, b)
+		return
+	}
+	name := make([]uint16, binary.LittleEndian.Uint32(b[24:]))
+	for i := range name {
+		name[i] = binary.LittleEndian.Uint16(b[28+2*i:])
+	}
+	// The record names the item by its long path, which a temporary
 	// directory's (RUNNER~1) may not be.
 	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := filepath.Join(dir, filepath.Base(path))
-	infos, err := filepath.Glob(filepath.Join(filepath.VolumeName(path)+`\`, "$Recycle.Bin", u.Uid, "$I*"))
-	if err != nil {
-		t.Fatal(err)
+	if got, want := syscall.UTF16ToString(name), filepath.Join(dir, filepath.Base(path)); !strings.EqualFold(got, want) {
+		t.Errorf("%s went to %s, whose record names %s", path, result, got)
 	}
-	for _, info := range infos {
-		// Version 2: the version, the item's size, when it was deleted,
-		// and the length of the path, NUL included, before the path.
-		b, err := os.ReadFile(info)
-		if err != nil || len(b) < 28 || binary.LittleEndian.Uint64(b) != 2 {
-			continue
-		}
-		n := int(binary.LittleEndian.Uint32(b[24:]))
-		if len(b) < 28+2*n {
-			continue
-		}
-		name := make([]uint16, n)
-		for i := range name {
-			name[i] = binary.LittleEndian.Uint16(b[28+2*i:])
-		}
-		if strings.EqualFold(syscall.UTF16ToString(name), want) {
-			return true
-		}
-	}
-	return false
 }
 
 func TestTrashItem(t *testing.T) {
@@ -223,21 +228,14 @@ func TestTrashItem(t *testing.T) {
 	procCoInitializeEx.Call(0, coinitApartmentThreaded)
 	dir := t.TempDir()
 
+	// TestTrashItemResult checks where items go.
 	file := filepath.Join(dir, "file.txt")
-	folder := filepath.Join(dir, "folder")
 	os.WriteFile(file, []byte("trash me"), 0o644)
-	os.MkdirAll(filepath.Join(folder, "inner"), 0o755)
-	os.WriteFile(filepath.Join(folder, "inner", "a.txt"), []byte("a"), 0o644)
-	for _, path := range []string{file, folder} {
-		if err := (shell{}).TrashItem(path); err != nil {
-			t.Fatalf("TrashItem(%s): %v", path, err)
-		}
-		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			t.Errorf("%s is still there: %v", path, err)
-		}
-		if !inRecycleBin(t, path) {
-			t.Errorf("TrashItem(%s): not in the recycle bin", path)
-		}
+	if err := (shell{}).TrashItem(file); err != nil {
+		t.Fatalf("TrashItem(%s): %v", file, err)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Errorf("%s is still there: %v", file, err)
 	}
 
 	if err := (shell{}).TrashItem(filepath.Join(dir, "missing")); err == nil {
@@ -272,47 +270,17 @@ func TestTrashItemResult(t *testing.T) {
 	file := filepath.Join(dir, "file.txt")
 	os.WriteFile(file, []byte("trash me"), 0o644)
 	folder := filepath.Join(dir, "folder")
-	os.MkdirAll(folder, 0o755)
-	for _, path := range []string{file, folder} {
-		result, err := (shell{}).TrashItemResult(path)
+	inner := filepath.Join("inner", "a.txt")
+	os.MkdirAll(filepath.Join(folder, "inner"), 0o755)
+	os.WriteFile(filepath.Join(folder, inner), []byte("trash me"), 0o644)
+	for _, tc := range []struct{ path, content string }{{file, ""}, {folder, inner}} {
+		result, err := (shell{}).TrashItemResult(tc.path)
 		if err != nil {
-			t.Fatalf("TrashItemResult(%s): %v", path, err)
+			t.Fatalf("TrashItemResult(%s): %v", tc.path, err)
 		}
-		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			t.Errorf("%s is still there: %v", path, err)
-		}
-		if _, err := os.Stat(result); err != nil {
-			t.Errorf("TrashItemResult(%s) = %s, which is not there: %v", path, result, err)
-		}
-		base := filepath.Base(result)
-		if !strings.HasPrefix(base, "$R") {
-			t.Errorf("TrashItemResult(%s) = %s, want a $R item of the recycle bin", path, result)
-			continue
-		}
-		// The $I file paired with the $R one names where the item was
-		// deleted from, as inRecycleBin reads it.
-		info := filepath.Join(filepath.Dir(result), "$I"+strings.TrimPrefix(base, "$R"))
-		b, err := os.ReadFile(info)
-		if err != nil || len(b) < 28 || binary.LittleEndian.Uint64(b) != 2 {
-			t.Errorf("TrashItemResult(%s): cannot read %s: %v", path, info, err)
-			continue
-		}
-		n := int(binary.LittleEndian.Uint32(b[24:]))
-		if len(b) < 28+2*n {
-			t.Errorf("TrashItemResult(%s): short $I file %s", path, info)
-			continue
-		}
-		name := make([]uint16, n)
-		for i := range name {
-			name[i] = binary.LittleEndian.Uint16(b[28+2*i:])
-		}
-		wantDir, err := filepath.EvalSymlinks(filepath.Dir(path))
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := filepath.Join(wantDir, filepath.Base(path))
-		if got := syscall.UTF16ToString(name); !strings.EqualFold(got, want) {
-			t.Errorf("TrashItemResult(%s) = %s, whose $I names %s", path, result, got)
+		checkRecycled(t, tc.path, result)
+		if b, err := os.ReadFile(filepath.Join(result, tc.content)); err != nil || string(b) != "trash me" {
+			t.Errorf("%s went to %s without what it held: %q, %v", tc.path, result, b, err)
 		}
 	}
 
@@ -345,7 +313,7 @@ func TestTrashItemKeepsAnItemTooBigForTheRecycleBin(t *testing.T) {
 		}
 	}
 	for _, path := range []string{file, folder} {
-		if result := trashItemInHelper(t, path); result == "" || result == "<nil>" {
+		if result := trashItemInHelper(t, path); result == "" || filepath.IsAbs(result) {
 			t.Errorf("TrashItem(%s) reported %q, want an error for an item bigger than the 1 MiB recycle bin", path, result)
 		} else {
 			t.Logf("TrashItem(%s): %s", path, result)
@@ -365,9 +333,6 @@ func TestTrashItemKeepsAnItemTooBigForTheRecycleBin(t *testing.T) {
 		} else if size != 4<<20 {
 			t.Errorf("TrashItem(%s) left %d bytes, want %d", path, size, 4<<20)
 		}
-		if inRecycleBin(t, path) {
-			t.Errorf("TrashItem(%s): in the recycle bin, want it kept at its path", path)
-		}
 	}
 }
 
@@ -384,15 +349,11 @@ func TestTrashItemRecyclesAFileAsBigAsTheRecycleBin(t *testing.T) {
 	if err := os.WriteFile(path, make([]byte, 1<<20), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if result := trashItemInHelper(t, path); result != "<nil>" {
-		t.Errorf("TrashItem(%s) reported %q, want <nil> for an item that fits the recycle bin", path, result)
+	result := trashItemInHelper(t, path)
+	if !filepath.IsAbs(result) {
+		t.Fatalf("TrashItem(%s) reported %q, want no error for an item that fits the recycle bin", path, result)
 	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Errorf("TrashItem(%s) did not remove the item: %v", path, err)
-	}
-	if !inRecycleBin(t, path) {
-		t.Errorf("TrashItem(%s): not in the recycle bin", path)
-	}
+	checkRecycled(t, path, result)
 }
 
 func TestDefaultRecycleBinCapacity(t *testing.T) {

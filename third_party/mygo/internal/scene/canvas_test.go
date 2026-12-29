@@ -87,10 +87,10 @@ func TestNewImages(t *testing.T) {
 // each once, those a canvas shows before it.
 func TestSceneEachCanvas(t *testing.T) {
 	a, b, loose := NewCanvas(4, 4), NewCanvas(4, 4), NewImageRGBA(2, 2, make([]byte, 16))
-	s := &Scene{Width: 10, Height: 10, Canvases: []*Image{a}, Ops: []Op{
-		{Kind: OpImage, Image: b, Src: Rect{W: 4, H: 4}},
-		{Kind: OpImage, Image: loose, Src: Rect{W: 2, H: 2}},
-		{Kind: OpImage, Image: a, Src: Rect{W: 4, H: 4}},
+	s := &Scene{Width: 10, Height: 10, Canvases: []*Image{a}, Images: []*Image{b, loose, a}, Ops: []Op{
+		{Kind: OpImage, ImageIdx: 1, Src: Rect{W: 4, H: 4}},
+		{Kind: OpImage, ImageIdx: 2, Src: Rect{W: 2, H: 2}},
+		{Kind: OpImage, ImageIdx: 3, Src: Rect{W: 4, H: 4}},
 	}}
 	var got []*Image
 	s.EachCanvas(func(c *Image) { got = append(got, c) })
@@ -103,7 +103,7 @@ func TestSceneEachCanvas(t *testing.T) {
 
 	// A canvas showing another canvas is drawn after it.
 	inner := NewCanvas(2, 2)
-	inner.Scene.Ops = []Op{{Kind: OpImage, Image: a, Src: Rect{W: 4, H: 4}}}
+	inner.Scene.Ops = []Op{{Kind: OpImage, ImageIdx: inner.Scene.AddImage(a), Src: Rect{W: 4, H: 4}}}
 	s = &Scene{Width: 10, Height: 10, Canvases: []*Image{b, inner}}
 	got = nil
 	s.EachCanvas(func(c *Image) { got = append(got, c) })

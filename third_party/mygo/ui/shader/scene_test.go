@@ -129,7 +129,7 @@ func dfdyScene() *scene.Scene {
 	sc := &scene.Scene{Width: 40, Height: 20}
 	sc.Ops = []scene.Op{
 		{Kind: scene.OpEffect, Rect: scene.Rect{W: 20, H: 20}},
-		{Kind: scene.OpImage, Rect: scene.Rect{X: 22, Y: 2, W: 16, H: 16}, Image: canvas, Src: scene.Rect{W: 16, H: 16}},
+		{Kind: scene.OpImage, Rect: scene.Rect{X: 22, Y: 2, W: 16, H: 16}, ImageIdx: sc.AddImage(canvas), Src: scene.Rect{W: 16, H: 16}},
 	}
 	sc.Effects = []scene.EffectOp{{Effect: s.fx, Uniforms: words}}
 	sc.Canvases = []*scene.Image{canvas}

@@ -37,13 +37,17 @@ func (d *drawer) blurImages(s *scene.Scene, area image.Rectangle, bounds []image
 	var used map[blurKey]bool
 	for i := range s.Ops {
 		op := &s.Ops[i]
-		if op.Kind != scene.OpImage || !(op.Blur > 0) || op.Image == nil || op.Image.W == 0 || op.Image.H == 0 {
+		if op.Kind != scene.OpImage || !(op.Blur > 0) || op.ImageIdx <= 0 {
 			continue
 		}
-		if s := op.Image.Surface; s != nil && s.Format == scene.SurfaceNV12 {
+		img := s.ImageOf(op)
+		if img == nil || img.W == 0 || img.H == 0 {
+			continue
+		}
+		if s := img.Surface; s != nil && s.Format == scene.SurfaceNV12 {
 			continue // drawn unblurred, as the GPU renderers sample its planes
 		}
-		key := blurKey{img: op.Image, version: op.Image.Version(), pixVersion: op.Image.PixVersion, src: op.Src, blur: op.Blur}
+		key := blurKey{img: img, version: img.Version(), pixVersion: img.PixVersion, src: op.Src, blur: op.Blur}
 		if used == nil {
 			used = map[blurKey]bool{}
 		}
@@ -53,7 +57,7 @@ func (d *drawer) blurImages(s *scene.Scene, area image.Rectangle, bounds []image
 		}
 		bimg := d.blurCache[key]
 		if bimg == nil {
-			bimg = blurImage(op.Image, op.Src, op.Blur)
+			bimg = blurImage(img, op.Src, op.Blur)
 			if bimg == nil {
 				continue // sample the original image
 			}

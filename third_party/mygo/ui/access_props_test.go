@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/style"
 )
 
@@ -422,6 +423,15 @@ func TestAccessPropsWin(t *testing.T) {
 	}, 300, 100)
 	if z := accessOf(t, tt, RoleSlider, "Zoom"); z.Min != 25 || z.Max != 400 || z.Now != 212.5 || z.Value != "212 percent" {
 		t.Errorf("Zoom: %+v", z)
+	}
+	n := accessNode(t, tt.accessTree(), RoleSlider, "Zoom")
+	if n.Actions&platform.ActionSetValue != 0 {
+		t.Errorf("Zoom with overridden Range advertises ActionSetValue: %v", n.Actions)
+	}
+	tt.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: n.ID, Action: platform.AccessSetValue, Text: "1"})
+	tt.Frame()
+	if at.Peek() != 0.5 {
+		t.Errorf("Zoom accepted SetValue with overridden Range: %v", at.Peek())
 	}
 }
 

@@ -5,6 +5,7 @@ package windows
 import (
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -40,6 +41,7 @@ var (
 	procUiaRaiseAutomationEvent                = uiaCore.NewProc("UiaRaiseAutomationEvent")
 	procUiaRaiseAutomationPropertyChangedEvent = uiaCore.NewProc("UiaRaiseAutomationPropertyChangedEvent")
 	procUiaRaiseStructureChangedEvent          = uiaCore.NewProc("UiaRaiseStructureChangedEvent")
+	procUiaRaiseNotificationEvent              = uiaCore.NewProc("UiaRaiseNotificationEvent")
 	procUiaClientsAreListening                 = uiaCore.NewProc("UiaClientsAreListening")
 	procUiaDisconnectProvider                  = uiaCore.NewProc("UiaDisconnectProvider")
 	procSysAllocString                         = oleaut32.NewProc("SysAllocString")
@@ -160,6 +162,8 @@ const (
 	uiaLiveRegionChangedEvent           = 20024
 	uiaTextSelectionChangedEvent        = 20014
 	uiaTextChangedEvent                 = 20015
+	uiaNotificationKindOther            = 4
+	uiaNotificationProcessingAll        = 2
 
 	// announcerID identifies the live region holding announcements, and
 	// alerterID the assertive one holding alerts.
@@ -368,8 +372,9 @@ func (e *uiaElement) supports(i int) bool {
 		}
 		return false
 	case ifaceSelection:
-		// A list, table or grid choosing its rows.
-		return (n.Role == platform.RoleList || n.Role == platform.RoleTree || n.Role.Tabular()) && n.States&platform.AccessSelectable != 0
+		// A tab list chooses its tab. Lists, trees and grids may choose rows.
+		return n.Role == platform.RoleTabList ||
+			(n.Role == platform.RoleList || n.Role == platform.RoleTree || n.Role.Tabular()) && n.States&platform.AccessSelectable != 0
 	case ifaceGrid, ifaceTable:
 		return n.Role.Tabular()
 	case ifaceGridItem, ifaceTableItem:
@@ -443,6 +448,9 @@ func (s *surface) accessRoot() *uiaElement {
 		t.quiet = true
 		s.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
 		t.quiet = false
+		if t.focus != 0 {
+			s.focusAccess()
+		}
 	}
 	return t.root
 }
@@ -468,6 +476,25 @@ func (s *surface) UpdateAccessibility(tree *platform.AccessTree) {
 	if t := s.access; t != nil && tree != nil {
 		t.update(tree)
 	}
+}
+
+// focusAccess reports the focused element after Windows reports the surface.
+func (s *surface) focusAccess() {
+	t := s.access
+	if t == nil || s.accessFocusPending {
+		return
+	}
+	s.accessFocusPending = true
+	s.w.b.post(func() {
+		s.accessFocusPending = false
+		focus, _, _ := procGetFocus.Call()
+		if s.w.closed || s.w.destroying || s.access != t || focus != s.hwnd || !listening() {
+			return
+		}
+		if e := t.nodes[t.focus]; e != nil && !e.dead {
+			raiseUIAFocus(t, e)
+		}
+	})
 }
 
 // destroyAccess disconnects the tree when the surface's window goes.
@@ -563,14 +590,37 @@ var listening = func() bool {
 	return r != 0
 }
 
+var raiseUIAFocus = func(t *uiaTree, e *uiaElement) {
+	procUiaRaiseAutomationEvent.Call(e.ptr(ifaceSimple), uiaFocusChangedEvent)
+	// Clients that follow focus through WinEvents then ask the window for it.
+	procNotifyWinEvent.Call(eventObjectFocus, t.s.hwnd, uintptr(objidClient&0xffffffff), 0)
+}
+
+var uiaNotifications = func() bool { return has(procUiaRaiseNotificationEvent) }
+
+var raiseUIANotification = func(provider uintptr, kind, processing uintptr, display, activity uintptr) {
+	procUiaRaiseNotificationEvent.Call(provider, kind, processing, display, activity)
+}
+
+var raiseUIALiveRegion = func(e *uiaElement) {
+	procUiaRaiseAutomationEvent.Call(e.ptr(ifaceSimple), uiaLiveRegionChangedEvent)
+}
+
+func (t *uiaTree) notify(text, activity string, processing uintptr) {
+	display := t.bstr(text)
+	id := t.bstr(activity)
+	raiseUIANotification(t.root.ptr(ifaceSimple), uiaNotificationKindOther, processing, display, id)
+	procSysFreeString.Call(display)
+	procSysFreeString.Call(id)
+}
+
 func (t *uiaTree) update(tree *platform.AccessTree) {
-	// Announcements go into a polite live region at the end of the tree,
-	// whose LiveRegionChanged screen readers read, as Flutter's alerts:
-	// notification events (UiaRaiseNotificationEvent), which a provider of
-	// another process raises, reached no client in tests, unlike its other
-	// events.
-	// Alerts go into an assertive one beside it, which interrupts.
-	if len(tree.Announcements) > 0 {
+	// On Windows 10 1709 and later, announcements are UIA Notification
+	// events, whose text is the event's own. Older Windows uses a polite
+	// live region at the end of the tree. Alerts always use an assertive
+	// live region beside it, which interrupts.
+	notifications := uiaNotifications()
+	if len(tree.Announcements) > 0 && !notifications {
 		t.announced = strings.Join(tree.Announcements, " ")
 	}
 	if len(tree.Alerts) > 0 {
@@ -602,7 +652,7 @@ func (t *uiaTree) update(tree *platform.AccessTree) {
 				e.notifyChanges(prev)
 			}
 		}
-		t.told(tree, notify)
+		t.told(tree, notify, notifications)
 		return
 	}
 	n := len(tree.Nodes)
@@ -693,7 +743,7 @@ func (t *uiaTree) update(tree *platform.AccessTree) {
 	}
 	clear(old)
 	t.spareNodes = old
-	t.told(tree, notify)
+	t.told(tree, notify, notifications)
 }
 
 // sameShape reports whether tree has the elements of the last, in the
@@ -712,21 +762,22 @@ func (t *uiaTree) sameShape(tree *platform.AccessTree) bool {
 
 // told raises the events of the focus moving and of what the tree
 // announces, once the elements took its nodes.
-func (t *uiaTree) told(tree *platform.AccessTree, notify bool) {
+func (t *uiaTree) told(tree *platform.AccessTree, notify, notifications bool) {
 	if tree.Focus != t.focus {
 		t.focus = tree.Focus
 		if e := t.nodes[t.focus]; e != nil && notify {
-			procUiaRaiseAutomationEvent.Call(e.ptr(ifaceSimple), uiaFocusChangedEvent)
-			// Clients that follow the focus through WinEvents, as those of
-			// System.Windows.Automation, then ask the window for it.
-			procNotifyWinEvent.Call(eventObjectFocus, t.s.hwnd, uintptr(objidClient&0xffffffff), 0)
+			raiseUIAFocus(t, e)
 		}
 	}
-	if e := t.nodes[announcerID]; e != nil && notify && len(tree.Announcements) > 0 {
-		procUiaRaiseAutomationEvent.Call(e.ptr(ifaceSimple), uiaLiveRegionChangedEvent)
+	if notify && len(tree.Announcements) > 0 {
+		if notifications {
+			t.notify(strings.Join(tree.Announcements, " "), "mygo-announcement", uiaNotificationProcessingAll)
+		} else if e := t.nodes[announcerID]; e != nil {
+			raiseUIALiveRegion(e)
+		}
 	}
 	if e := t.nodes[alerterID]; e != nil && notify && len(tree.Alerts) > 0 {
-		procUiaRaiseAutomationEvent.Call(e.ptr(ifaceSimple), uiaLiveRegionChangedEvent)
+		raiseUIALiveRegion(e)
 	}
 	// The elements hold copies of the nodes: let go of the content's
 	// strings and of its announcements, which it reuses.
@@ -883,11 +934,19 @@ func (e *uiaElement) screenRect() uiaRect {
 }
 
 // at returns the deepest element at a point of the screen, in pixels,
-// the topmost of those that overlap.
+// the topmost of those that show there: not a row a scroll container
+// cuts there.
 func (t *uiaTree) at(x, y float64) *uiaElement {
+	var origin point
+	procClientToScreen.Call(t.s.hwnd, uintptr(unsafe.Pointer(&origin)))
+	scale := float64(t.s.dpi()) / 96
+	return t.atDIP((x-float64(origin.X))/scale, (y-float64(origin.Y))/scale)
+}
+
+// atDIP is at for a point of the surface, in DIPs.
+func (t *uiaTree) atDIP(x, y float64) *uiaElement {
 	for i := len(t.order) - 1; i >= 0; i-- {
-		r := t.order[i].screenRect()
-		if x >= r.Left && y >= r.Top && x < r.Left+r.Width && y < r.Top+r.Height {
+		if t.order[i].n.Visible.Contains(x, y) {
 			return t.order[i]
 		}
 	}
@@ -1215,7 +1274,7 @@ func initUIA() {
 		rangeOf(rangeValue),
 		cb(func(this, p uintptr) uintptr { // get_IsReadOnly
 			n := uiaOf(this).n
-			setBool(p, n.Actions&platform.ActionIncrement == 0 || n.States&platform.AccessReadOnly != 0)
+			setBool(p, !canSetValue(n))
 			return sOK
 		}),
 		rangeOf(func(n platform.AccessNode) float64 { return n.Max }),
@@ -1230,7 +1289,8 @@ func initUIA() {
 			if e == nil {
 				return hr
 			}
-			if e.n.Actions&platform.ActionSetValue == 0 {
+			// A range's text describes the number. Only RangeValue sets it.
+			if e.n.Role.Ranged() || !canSetValue(e.n) {
 				return uiaInvalidOperation
 			}
 			return e.act(platform.AccessSetValue, wstr(s))
@@ -1241,7 +1301,7 @@ func initUIA() {
 		}),
 		cb(func(this, p uintptr) uintptr { // get_IsReadOnly
 			n := uiaOf(this).n
-			setBool(p, n.Actions&platform.ActionSetValue == 0 || n.States&platform.AccessReadOnly != 0)
+			setBool(p, n.Role.Ranged() || !canSetValue(n))
 			return sOK
 		}),
 	)
@@ -1272,17 +1332,24 @@ func initUIA() {
 	)
 }
 
-// setRangeValue moves a slider toward a value, as the arrow keys do.
+func canSetValue(n platform.AccessNode) bool {
+	return n.Actions&platform.ActionSetValue != 0 && n.States&platform.AccessReadOnly == 0
+}
+
+// SetValue gives the control the requested number in one action. The
+// control snaps it to its steps as it does when dragged.
 func (e *uiaElement) setRangeValue(v float64) uintptr {
 	switch {
-	case e.n.Actions&platform.ActionIncrement == 0:
+	case e.n.States&platform.AccessDisabled != 0:
+		return uiaElementNotEnabled
+	case !canSetValue(e.n):
 		return uiaInvalidOperation
-	case v > e.n.Now:
-		return e.act(platform.AccessIncrement, "")
-	case v < e.n.Now:
-		return e.act(platform.AccessDecrement, "")
+	case math.IsNaN(v) || math.IsInf(v, 0) || v < e.n.Min || v > e.n.Max:
+		return eInvalidArg
+	case v == e.n.Now:
+		return sOK
 	}
-	return sOK
+	return e.act(platform.AccessSetValue, strconv.FormatFloat(v, 'g', -1, 64))
 }
 
 // property fills in a property of the element, leaving the ones it has

@@ -184,12 +184,25 @@ func (b *Builder) planCull(s *scene.Scene) {
 			plan[i] = cullInfo{}
 			b.planOp(s, op, cur, &plan[i])
 		}
-		haveOccluder = haveOccluder || !plan[i].occ.Empty()
+		if !plan[i].occ.Empty() {
+			haveOccluder = true
+		}
 	}
 	b.planStack = stack[:0]
 	b.havePlan = true
+	if recording {
+		rp.haveOccluder = haveOccluder
+	}
 	if !haveOccluder {
 		return
+	}
+	var afterOcc []Scissor
+	if recording {
+		if cap(rp.afterOcc) < n {
+			rp.afterOcc = make([]Scissor, n)
+		}
+		afterOcc = rp.afterOcc[:n]
+		rp.afterOcc = afterOcc
 	}
 
 	// Backwards: an op inside an occluder after it is left out.
@@ -201,9 +214,15 @@ func (b *Builder) planCull(s *scene.Scene) {
 		op := &s.Ops[i]
 		pi := &plan[i]
 		if pi.barrier {
+			if recording {
+				afterOcc[i] = Scissor{}
+			}
 			count = 0
 			occUnion = Scissor{}
 			continue
+		}
+		if recording {
+			afterOcc[i] = occUnion
 		}
 		if count > 0 {
 			vis := pi.vis
@@ -364,7 +383,7 @@ func glyphsFirstBox(s *scene.Scene, op *scene.Op, sc Scissor) (v0 Scissor, ok, e
 		return Scissor{}, false, false
 	}
 	g := &s.Glyphs[op.Start]
-	if g.Transform.Set {
+	if g.TransformIdx != 0 && s.GlyphTransform(g).Set {
 		return Scissor{}, false, false
 	}
 	gx, gy := round32(g.X), round32(g.Y)
@@ -399,9 +418,10 @@ func glyphsVisible(s *scene.Scene, op *scene.Op, sc Scissor) Scissor {
 		x0, y0 := float32(math.MaxFloat32), float32(math.MaxFloat32)
 		x1, y1 := float64(-math.MaxFloat32), float64(-math.MaxFloat32)
 		fast := true
+		hasGlyphXF := len(s.GlyphTransforms) > 0
 		for i := range gs {
 			g := &gs[i]
-			if g.Transform.Set || !(g.X >= 0 && g.Y >= 0 && g.X < 1<<22 && g.Y < 1<<22) {
+			if (hasGlyphXF && g.TransformIdx != 0 && s.GlyphTransform(g).Set) || !(g.X >= 0 && g.Y >= 0 && g.X < 1<<22 && g.Y < 1<<22) {
 				fast = false
 				break
 			}
@@ -430,8 +450,9 @@ func glyphsVisible(s *scene.Scene, op *scene.Op, sc Scissor) Scissor {
 	for i := range gs {
 		g := &gs[i]
 		r := scene.Rect{X: round32(g.X), Y: round32(g.Y), W: float32(g.UW), H: float32(g.VH)}
-		if op.Transform.Set || g.Transform.Set {
-			m := op.Transform.Mul(g.Transform)
+		gm := s.GlyphTransform(g)
+		if op.Transform.Set || gm.Set {
+			m := op.Transform.Mul(gm)
 			margin = max(margin, cullMargin(m))
 			r = m.Bounds(r)
 		} else {

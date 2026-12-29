@@ -1,5 +1,7 @@
 package dev.mygo
 
+import android.os.Handler
+import android.os.Looper
 import com.android.billingclient.api.AcknowledgePurchaseParams
 import com.android.billingclient.api.BillingClient
 import com.android.billingclient.api.BillingClientStateListener
@@ -12,12 +14,18 @@ import com.android.billingclient.api.Purchase
 import com.android.billingclient.api.PurchasesUpdatedListener
 import com.android.billingclient.api.QueryProductDetailsParams
 import com.android.billingclient.api.QueryPurchasesParams
+import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONArray
 import org.json.JSONObject
 
 class PurchasesPlugin : MyGoPlugin {
     private var buying: PluginReply? = null
     private val details = HashMap<String, ProductDetails>()
+    private val main = Handler(Looper.getMainLooper())
+    /** The calls that wait for the connection to the store, on the UI thread. */
+    private val connecting = ArrayList<(BillingResult) -> Unit>()
+    /** The tokens of the paid purchases Go was told, by Buy or as an event. */
+    private val told = ConcurrentHashMap.newKeySet<String>()
 
     private val updated = PurchasesUpdatedListener { r, list ->
         val reply = buying
@@ -26,6 +34,7 @@ class PurchasesPlugin : MyGoPlugin {
             r.responseCode == BillingClient.BillingResponseCode.USER_CANCELED -> reply?.failure(PluginFailure("Canceled"))
             r.responseCode != BillingClient.BillingResponseCode.OK -> reply?.failure(PluginFailure("Failed", r.debugMessage))
             else -> list?.forEachIndexed { i, p ->
+                if (p.purchaseState == Purchase.PurchaseState.PURCHASED) told.add(p.purchaseToken)
                 if (i == 0 && reply != null) reply.success(encode(p)) else PluginHost.emit("purchases", "purchase", encode(p))
             }
         }
@@ -41,12 +50,32 @@ class PurchasesPlugin : MyGoPlugin {
 
     private fun ready(reply: PluginReply, then: () -> Unit) {
         if (client.isReady) return then()
+        connecting.add { r ->
+            if (r.responseCode == BillingClient.BillingResponseCode.OK) then() else reply.failure(PluginFailure("Failed", r.debugMessage))
+        }
+        // The client refuses to connect again while it does.
+        if (connecting.size > 1) return
         client.startConnection(object : BillingClientStateListener {
-            override fun onBillingServiceDisconnected() {}
-            override fun onBillingSetupFinished(r: BillingResult) {
-                if (r.responseCode == BillingClient.BillingResponseCode.OK) then() else reply.failure(PluginFailure("Failed", r.debugMessage))
-            }
+            override fun onBillingServiceDisconnected() = connected(BillingResult.newBuilder()
+                .setResponseCode(BillingClient.BillingResponseCode.SERVICE_DISCONNECTED).setDebugMessage("the store disconnected").build())
+            override fun onBillingSetupFinished(r: BillingResult) = connected(r)
         })
+    }
+
+    private fun connected(r: BillingResult) {
+        main.post {
+            val calls = connecting.toList()
+            connecting.clear()
+            for (c in calls) c(r)
+        }
+    }
+
+    /** What the user has, finished or not. */
+    private fun owned(done: (List<Purchase>) -> Unit) {
+        val q = { type: String, then: (List<Purchase>) -> Unit ->
+            client.queryPurchasesAsync(QueryPurchasesParams.newBuilder().setProductType(type).build()) { _, list -> then(list) }
+        }
+        q(BillingClient.ProductType.INAPP) { once -> q(BillingClient.ProductType.SUBS) { subs -> done(once + subs) } }
     }
 
     private fun query(ids: List<String>, type: String, done: (List<ProductDetails>) -> Unit) {
@@ -58,6 +87,17 @@ class PurchasesPlugin : MyGoPlugin {
 
     override fun call(method: String, args: JSONObject, reply: PluginReply) = ready(reply) {
         when (method) {
+            // What was paid for and never finished, as when the app ended first,
+            // or a payment went through while it was closed: Play tells of it
+            // only when asked.
+            "listen" -> owned { list ->
+                for (p in list) {
+                    if (p.purchaseState == Purchase.PurchaseState.PURCHASED && !p.isAcknowledged && told.add(p.purchaseToken)) {
+                        PluginHost.emit("purchases", "purchase", encode(p))
+                    }
+                }
+                reply.success(null)
+            }
             "products" -> {
                 val a = args.optJSONArray("ids") ?: JSONArray()
                 val ids = List(a.length()) { a.getString(it) }
@@ -102,15 +142,8 @@ class PurchasesPlugin : MyGoPlugin {
                     }
                 }
             }
-            "restore" -> {
-                val out = JSONArray()
-                val q = { type: String, next: () -> Unit ->
-                    client.queryPurchasesAsync(QueryPurchasesParams.newBuilder().setProductType(type).build()) { _, list ->
-                        list.forEach { out.put(encode(it)) }
-                        next()
-                    }
-                }
-                q(BillingClient.ProductType.INAPP) { q(BillingClient.ProductType.SUBS) { reply.success(JSONObject().put("purchases", out)) } }
+            "restore" -> owned { list ->
+                reply.success(JSONObject().put("purchases", JSONArray(list.map { encode(it) })))
             }
             else -> reply.failure(PluginFailure("NoMethod", method))
         }

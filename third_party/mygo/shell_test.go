@@ -131,6 +131,30 @@ func TestTrashItemResultRelativePath(t *testing.T) {
 	}
 }
 
+// TestItemWithoutPath checks that a path that names no item reaches no
+// backend: filepath.Abs makes the working directory of an empty one, which
+// TrashItem moved to the trash, and native calls cut a path at a NUL.
+func TestItemWithoutPath(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	defer func() { fake.Trashed, fake.Previewed, fake.Revealed = nil, nil, nil }()
+	for _, path := range []string{"", dir + "\x00ignored"} {
+		if err := Shell.TrashItem(path); !errors.Is(err, os.ErrInvalid) {
+			t.Errorf("TrashItem(%q) = %v, want %v", path, err, os.ErrInvalid)
+		}
+		if p, err := Shell.TrashItemResult(path); p != "" || !errors.Is(err, os.ErrInvalid) {
+			t.Errorf("TrashItemResult(%q) = %q, %v, want %v", path, p, err, os.ErrInvalid)
+		}
+		if err := Shell.PreviewItem(path); !errors.Is(err, os.ErrInvalid) {
+			t.Errorf("PreviewItem(%q) = %v, want %v", path, err, os.ErrInvalid)
+		}
+		Shell.ShowItemInFolder(path) // tells no error
+	}
+	if len(fake.Trashed) != 0 || len(fake.Previewed) != 0 || len(fake.Revealed) != 0 {
+		t.Errorf("trashed %q, previewed %q, showed %q, want nothing", fake.Trashed, fake.Previewed, fake.Revealed)
+	}
+}
+
 // TestPreviewItemRelativePath checks that a relative path reaches the
 // backend absolute, as the preview needs a file URL.
 func TestPreviewItemRelativePath(t *testing.T) {

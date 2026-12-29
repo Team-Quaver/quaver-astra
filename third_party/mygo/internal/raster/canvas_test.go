@@ -30,12 +30,13 @@ func TestCanvasRedraws(t *testing.T) {
 				parent.Scene.Reset(parent.W, parent.H, scene.Color{})
 				parent.Scene.Ops = append(parent.Scene.Ops,
 					scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 4, Y: 3, W: 32, H: 24},
-						Src: scene.Rect{W: float32(child.W), H: float32(child.H)}, Image: child},
+						Src: scene.Rect{W: float32(child.W), H: float32(child.H)}, ImageIdx: parent.Scene.AddImage(child)},
 					scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: 45, Y: 20, W: 8, H: 8},
 						Color: scene.Color{G: 210, A: 255}})
 				parent.Changed()
+				s.Images = []*scene.Image{parent}
 				s.Ops = []scene.Op{{Kind: scene.OpImage, Rect: scene.Rect{X: 3, Y: 5, W: 64, H: 48},
-					Src: scene.Rect{W: 64, H: 48}, Image: parent}}
+					Src: scene.Rect{W: 64, H: 48}, ImageIdx: 1}}
 				// Listing a child as well must not draw it twice.
 				s.Canvases = []*scene.Image{parent, child}
 				var got []byte
@@ -153,9 +154,10 @@ func TestCanvasRemovalReleasesBandInputs(t *testing.T) {
 		for range 32 {
 			c.Scene.Ops = append(c.Scene.Ops, scene.Op{Kind: scene.OpFill, Rect: scene.Rect{W: 256, H: 128}, Color: scene.Color{R: 90, A: 100}})
 		}
+		inIdx := c.Scene.AddImage(input)
 		c.Scene.Ops = append(c.Scene.Ops,
-			scene.Op{Kind: scene.OpPushClip, Rect: scene.Rect{W: 256, H: 128}, Image: input, Src: scene.Rect{W: 8, H: 8}},
-			scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 10, Y: 10, W: 220, H: 100}, Image: input, Src: scene.Rect{W: 8, H: 8}, Blur: 2},
+			scene.Op{Kind: scene.OpPushClip, Rect: scene.Rect{W: 256, H: 128}, ImageIdx: inIdx, Src: scene.Rect{W: 8, H: 8}},
+			scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 10, Y: 10, W: 220, H: 100}, ImageIdx: inIdx, Src: scene.Rect{W: 8, H: 8}, Blur: 2},
 			scene.Op{Kind: scene.OpPopClip})
 		s.Canvases = []*scene.Image{c}
 		r.Render(s)
@@ -188,7 +190,7 @@ func TestCanvasRedrawReadsPreviousPixels(t *testing.T) {
 	r.Render(s)
 	before := bytes.Clone(c.Pix)
 	c.Scene.Ops = []scene.Op{{Kind: scene.OpImage, Rect: scene.Rect{X: 4, W: 12, H: 8},
-		Src: scene.Rect{W: 12, H: 8}, Image: c}}
+		Src: scene.Rect{W: 12, H: 8}, ImageIdx: c.Scene.AddImage(c)}}
 	c.Changed()
 	r.Render(s)
 	for y := range c.H {
@@ -208,9 +210,9 @@ func BenchmarkCanvasRedraw(b *testing.B) {
 					Rect:  scene.Rect{X: float32(i * 13 % 1024), Y: float32(i * 7 % 128), W: 2, H: 7},
 					Color: scene.Color{R: 90, G: 140, B: 230, A: 180}})
 			}
-			s := &scene.Scene{Width: 1024, Height: 128, Canvases: []*scene.Image{c},
+			s := &scene.Scene{Width: 1024, Height: 128, Canvases: []*scene.Image{c}, Images: []*scene.Image{c},
 				Ops: []scene.Op{{Kind: scene.OpImage, Rect: scene.Rect{W: 1024, H: 128},
-					Src: scene.Rect{W: 1024, H: 128}, Image: c}}}
+					Src: scene.Rect{W: 1024, H: 128}, ImageIdx: 1}}}
 			var r Renderer
 			defer r.Release()
 			r.Render(s)

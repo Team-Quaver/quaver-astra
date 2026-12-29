@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -139,6 +140,18 @@ func TimeInput(tm *Signal[time.Time]) Element {
 					// A finger types the digits on an on-screen keyboard's.
 					digits = &digitsEditor{e: e}
 					e.x(seg.id).widget = digits
+					e.x(seg.id).accOf().setRange = func(v float64) {
+						st.typed = ""
+						t, n := tm.Peek(), int(math.Round(v))
+						switch {
+						case k == 1:
+							set(t.Hour(), n)
+						case tf.twelve:
+							set(t.Hour()/12*12+n%12, t.Minute())
+						default:
+							set(n, t.Minute())
+						}
+					}
 				}
 				seg.OnFocus(func(in bool) {
 					st.typed = ""
@@ -375,7 +388,7 @@ func timeSegmentView(c *Context, f *formats, tm *Signal[time.Time], group Elemen
 		return m.DayPeriod()
 	})
 	// Named after the field's label too.
-	e.x(id).access = func(an *platform.AccessNode) {
+	e.x(id).accOf().access = func(an *platform.AccessNode) {
 		if gl := e.x(group.id).label; gl != "" {
 			an.Label = gl + " " + an.Label
 		}
@@ -409,13 +422,13 @@ func timeSegmentView(c *Context, f *formats, tm *Signal[time.Time], group Elemen
 			if tf.twelve {
 				h, lo, hi = (h+11)%12+1, 1, 12
 			}
-			x.min, x.max, x.now = float64(lo), float64(hi), float64(h)
+			x.accOf().min, x.accOf().max, x.accOf().now = float64(lo), float64(hi), float64(h)
 		case 1:
-			x.min, x.max, x.now = 0, 59, float64(t.Minute())
+			x.accOf().min, x.accOf().max, x.accOf().now = 0, 59, float64(t.Minute())
 		case 2:
-			x.value = tf.am
+			x.accOf().value = tf.am
 			if t.Hour() >= 12 {
-				x.value = tf.pm
+				x.accOf().value = tf.pm
 			}
 		}
 		e.mark(id, dirtyAccess)

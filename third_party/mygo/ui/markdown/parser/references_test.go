@@ -6,6 +6,20 @@ import (
 	"testing"
 )
 
+func TestReferenceLabelCaseFolding(t *testing.T) {
+	d := New(0)
+	d.Set("[ılık] [ilik]\n\n[ılık]: /warm\n[ilik]: /marrow\n")
+	want := `<p><a href="/warm">ılık</a> <a href="/marrow">ilik</a></p>` + "\n"
+	if got := d.HTML(); got != want {
+		t.Fatalf("HTML = %q, want %q", got, want)
+	}
+	for _, pair := range [][2]string{{"Straße", "STRASSE"}, {"İ", "i\u0307"}, {"ﬀ", "ff"}} {
+		if NormalizeLabel(pair[0]) != NormalizeLabel(pair[1]) {
+			t.Errorf("labels %q and %q should match", pair[0], pair[1])
+		}
+	}
+}
+
 // refsOf lists the mentions and references of src's blocks, each as
 // kind:text@start, checking that its offsets are its source.
 func refsOf(t *testing.T, ext Extensions, src string) string {

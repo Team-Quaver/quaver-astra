@@ -504,8 +504,10 @@ builds that keep the inspector.
 Discovery records live in `mygo-automation` under
 `$XDG_RUNTIME_DIR` on Linux (the user cache if unset), `~/Library/Caches`
 on macOS and `%LOCALAPPDATA%` on Windows. Sockets live beside the records
-unless the path is too long on macOS or Linux, in which case only the
-socket moves to `/tmp/mygo-automation-<uid>`. On Unix both directories
+unless the path is too long, in which case only the socket moves to
+`/tmp/mygo-automation-<uid>` on macOS and Linux, or uses an 8.3 short
+path or a per-user private directory under `%TEMP%`, `%ProgramData%` or
+`%USERPROFILE%` on Windows. On Unix both directories
 must belong to the user with mode `0700`, and the records have mode `0600`.
 On Windows, discovery rejects a directory that grants access beyond the
 current user, LocalSystem and Administrators. Only the app creates the

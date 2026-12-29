@@ -130,6 +130,14 @@ m.ItemStyle(s.Padding(2, 8), s.Radius(6))
 m.SeparatorStyle(s.Margin(4, 8))
 ```
 
+高亮颜色来自主题的 `MenuHighlight` 和其上的文字颜色 `MenuHighlightText`；留空（零值）时分别是主题的 `Accent` 和 `AccentText`，如同系统菜单使用强调色高亮。如果希望菜单高亮像行悬停那样显示，只需设置这两个字段，窗口中绘制的每个菜单（包括文本框菜单，以及选择器和组合框的选项）都会使用它们，而按钮和勾选控件仍保留强调色：
+
+```go
+theme := ui.LightTheme()
+theme.MenuHighlight, theme.MenuHighlightText = s.Palette.SurfaceHover, s.Palette.Text
+c.SetTheme(theme)
+```
+
 ### 窗口的每个菜单
 
 `Context.SetMenuPresentation(ui.PopoverMenus)` 按主题外观在窗口中绘制每个 `ContextMenu` 和 `Element.Menu`（包括[代码编辑器](code-editor.md)和[富文本编辑器](rich-text-editor.md)等控件的菜单），无需改动任何菜单函数。传入 `ui.SystemMenus` 恢复默认值：

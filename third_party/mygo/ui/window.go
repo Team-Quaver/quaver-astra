@@ -132,6 +132,12 @@ func (v *Content) AttachContent(conn *surface.Conn) {
 	conn.Event = h.event
 	conn.ThemeChanged = func() {
 		h.uiFont()
+		// The text system is every window's: the first told of a new font
+		// changes it, and all lay out their text anew.
+		if gen := e.text.Generation(); gen != h.textGen {
+			h.textGen = gen
+			e.shapeAnew()
+		}
 		h.preferences()
 		e.systemTheme()
 	}
@@ -165,7 +171,9 @@ func (v *Content) AttachContent(conn *surface.Conn) {
 	h.preferences()
 	h.activeChanged()
 	e.text.SetLanguage(h.locale())
+	h.textGen = e.text.Generation()
 	h.direction()
+	h.watchFonts()
 	go text.Shared().Preload()
 	if h.preparesGPU() {
 		prepareGPU(conn.Surface, nil)
@@ -286,6 +294,9 @@ func currentConn() *surface.Conn {
 type windowHost struct {
 	conn *surface.Conn
 	e    *engine
+	// textGen is the text system's generation as the window last looked
+	// for a change of the interface font.
+	textGen uint64
 	// clock is a test's time, time.Now when nil.
 	clock func() time.Time
 	gpu   gpuRenderer
@@ -357,6 +368,21 @@ type windowHost struct {
 	idleTimer   *time.Timer
 	idleAt      time.Time
 	idleArmed   bool
+	// Activity watermarks so styles, shaped text and shared glyph atlases
+	// can rest once they go quiet even while small repaints keep
+	// presenting frames.
+	treeGen         uint64
+	treeAt          time.Time
+	treeRest        bool
+	stylesRest      bool
+	styleSweeps     uint64
+	styleGrown      int
+	styleGrownAt    time.Time
+	layoutsMade     uint64
+	shapeAt         time.Time
+	shapingRest     bool
+	atlasRetry      bool
+	atlasRetryFrame uint64
 }
 
 // frameIdle is how long after the last frame the host frees the frame
@@ -375,7 +401,7 @@ func (h *windowHost) armIdle(d time.Duration) {
 	if h.conn.Post == nil {
 		return
 	}
-	at := time.Now().Add(d)
+	at := h.now().Add(d)
 	if h.idleArmed && !h.idleAt.After(at) {
 		return
 	}
@@ -396,34 +422,151 @@ func (h *windowHost) armIdle(d time.Duration) {
 // once the window is idle.
 func (h *windowHost) tidyLater() { h.armIdle(frameIdle) }
 
+// noteActivity records when the window's tree, style table or text
+// shaping last changed, so idle can rest them once they go quiet even
+// while small repaints keep presenting frames.
+func (h *windowHost) noteActivity(now time.Time) {
+	e := h.e
+	if e.treeGen != h.treeGen {
+		h.treeGen = e.treeGen
+		h.treeAt = now
+		h.treeRest = true
+		h.stylesRest = true
+		h.atlasRetry = false
+	}
+	if e.styles.sweeps != h.styleSweeps {
+		h.styleSweeps = e.styles.sweeps
+		if e.styles.compactable() {
+			h.stylesRest = true
+		}
+	}
+	if e.styles.grown != h.styleGrown {
+		h.styleGrown = e.styles.grown
+		h.styleGrownAt = now
+	}
+	if e.text != nil {
+		if m := e.text.LayoutsMade(); m != h.layoutsMade {
+			h.layoutsMade = m
+			h.shapeAt = now
+			h.shapingRest = true
+		}
+	}
+}
+
+// stylesRested records that restStyles ran at now.
+func (h *windowHost) stylesRested(now time.Time) {
+	h.stylesRest = false
+	h.styleSweeps = h.e.styles.sweeps
+	h.styleGrown = h.e.styles.grown
+	h.styleGrownAt = now
+}
+
+// textRested records that ReleaseShaping and TrimAtlases ran at now; if an
+// atlas stayed oversized because recent frames' glyphs have not yet aged
+// out, it schedules one retry once KeptGlyphFrames have elapsed.
+func (h *windowHost) textRested(now time.Time) {
+	t := h.e.text
+	h.shapingRest = false
+	h.layoutsMade = t.LayoutsMade()
+	h.shapeAt = now
+	if t.AtlasOversized() {
+		h.atlasRetry = true
+		h.atlasRetryFrame = t.Frames() + text.KeptGlyphFrames
+	} else {
+		h.atlasRetry = false
+	}
+}
+
+// sharedTextInFrame reports whether any window sharing h's text system is
+// currently mid-frame (possible through a nested event loop): glyphs must
+// not move while a frame still uses their coordinates.
+func (h *windowHost) sharedTextInFrame() bool {
+	if h.e.text == nil {
+		return false
+	}
+	for _, c := range current {
+		if c.e != nil && c.e.inFrame && c.e.text == h.e.text {
+			return true
+		}
+	}
+	return false
+}
+
+// restActive rests the parts that do not need a quiet window (styles,
+// shaped text and oversized shared glyph atlases) once their own activity
+// has been quiet for frameIdle, while frames keep presenting. Frame
+// buffers (soft, GPU TrimIdle, IdleSurface) wait for a quiet window.
+func (h *windowHost) restActive(now time.Time) {
+	e := h.e
+	treeQuiet := !h.treeAt.IsZero() && now.Sub(h.treeAt) >= frameIdle
+	if len(e.retired) == 0 && (h.stylesRest && treeQuiet || e.styles.grown > 0 && !h.styleGrownAt.IsZero() && now.Sub(h.styleGrownAt) >= frameIdle) {
+		if e.restStyles() {
+			h.stylesRested(now)
+		}
+	}
+	if e.text == nil || h.sharedTextInFrame() {
+		return
+	}
+	shapingQuiet := h.shapingRest && !h.shapeAt.IsZero() && now.Sub(h.shapeAt) >= frameIdle
+	if shapingQuiet || h.shapingRest && h.treeRest && treeQuiet {
+		e.text.ReleaseShaping()
+		h.shapingRest = false
+		h.layoutsMade = e.text.LayoutsMade()
+		h.shapeAt = now
+	}
+	if h.treeRest && treeQuiet || shapingQuiet {
+		if treeQuiet {
+			h.treeRest = false
+		}
+		e.text.TrimAtlases()
+		if e.text.AtlasOversized() {
+			h.atlasRetry = true
+			h.atlasRetryFrame = e.text.Frames() + text.KeptGlyphFrames
+		} else {
+			h.atlasRetry = false
+		}
+	} else if h.atlasRetry && e.text.Frames() >= h.atlasRetryFrame {
+		h.atlasRetry = false
+		e.text.TrimAtlases()
+	}
+}
+
 // idle runs on the main thread after frames stop: it frees the frame drawn
 // in memory, what text shaped lately keeps and what the GPU renderer's
 // frames took, and has the surface give back memory, once the window is idle for
-// frameIdle. A frame since rearms it.
+// frameIdle. A frame since rearms it, still resting styles, shaped text and
+// oversized glyph atlases once they have been quiet for frameIdle.
 func (h *windowHost) idle() {
 	h.idleArmed = false
 	if h.detached {
 		return
 	}
-	if since := time.Since(h.lastPresent); since < frameIdle {
-		h.armIdle(frameIdle - since)
-		return
-	}
-	// A nested event loop can run idle during another window's frame.
-	// Don't move glyphs while that frame still uses their coordinates.
-	for _, c := range current {
-		if c.e != nil && c.e.inFrame && c.e.text == h.e.text {
-			h.armIdle(frameIdle)
+	now := h.now()
+	h.noteActivity(now)
+	if !h.lastPresent.IsZero() {
+		if since := now.Sub(h.lastPresent); since < frameIdle {
+			h.restActive(now)
+			h.armIdle(frameIdle - since)
 			return
 		}
 	}
+	// A nested event loop can run idle during another window's frame.
+	// Don't move glyphs while that frame still uses their coordinates.
+	if h.sharedTextInFrame() {
+		h.armIdle(frameIdle)
+		return
+	}
 	h.e.tidy()
-	h.e.restStyles()
+	if h.e.restStyles() {
+		h.stylesRested(now)
+	}
 	h.soft.Release()
 	if h.e.text != nil {
 		h.e.text.ReleaseShaping()
 		h.e.text.TrimAtlases()
+		h.textRested(now)
 	}
+	h.treeRest = false
 	if r, ok := h.gpu.(idleTrimmer); ok {
 		r.TrimIdle()
 	}
@@ -626,6 +769,12 @@ func (h *windowHost) event(ev platform.SurfaceEvent) bool {
 		}
 		h.requestFrame()
 		return false
+	case platform.SurfaceFocus, platform.SurfaceBlur:
+		// Showing a window can fire focus or blur synchronously before
+		// the first frame. Focus changes only update activity and input
+		// state, so handle them directly without forcing eager layout
+		// and paint.
+		return e.event(ev)
 	case platform.SurfaceHidden, platform.SurfaceShown:
 		if ev.Kind == platform.SurfaceHidden {
 			// Input that came before, as the click or key that hid the
@@ -699,8 +848,7 @@ func (h *windowHost) event(ev platform.SurfaceEvent) bool {
 		e.frame(time.Now())
 	}
 	switch ev.Kind {
-	case platform.SurfaceHidden, platform.SurfaceShown, platform.SurfaceFocus, platform.SurfaceBlur,
-		platform.SurfaceCommandEnabled:
+	case platform.SurfaceHidden, platform.SurfaceShown, platform.SurfaceCommandEnabled:
 	default:
 		// Input, and assistive technology turning on, which reads what
 		// the window shows now: the frame after it draws, out of sight
@@ -766,7 +914,9 @@ func (h *windowHost) present(s *scene.Scene) {
 		return
 	}
 	h.unshown = false
-	h.lastPresent = time.Now()
+	now := h.now()
+	h.lastPresent = now
+	h.noteActivity(now)
 	h.armIdle(frameIdle)
 	due := !h.retryAt.IsZero() && !time.Now().Before(h.retryAt)
 	switch {
@@ -1148,11 +1298,13 @@ func (e *engine) close() {
 	// engine itself (#3374): the style table of a window open long grows
 	// to megabytes.
 	e.nodes, e.texts, e.tcache, e.ext, e.inks = nil, nil, nil, nil, nil
-	e.keys, e.clips, e.free, e.retired, e.dirSigs = nil, nil, nil, nil, nil
+	e.keys, e.clips, e.free, e.retired, e.freeExt, e.dirSigs = nil, nil, nil, nil, nil, nil
+	e.forScratch = forScratch{}
 	e.pictures, e.picturesBy = nil, nil
 	e.styles = styleTable{}
 	e.painter = Painter{}
 	e.cur, e.prev = &scene.Scene{}, &scene.Scene{}
+	reactive.Trim()
 }
 
 // framePath tells how the window drew its last frame, for

@@ -388,9 +388,11 @@ func registerAppDelegate() {
 			return nsTerminateCancel
 		}),
 		// Power and session notifications (Backend.Power().Watch).
+		// NSNotificationCenter and KVO deliver synchronously on the
+		// posting/mutating thread; marshal callbacks to the main thread.
 		method("mygoPowerNotification:", func(self id, _ objc.SEL, n id) {
 			if event := powerEvents[goString(send(n, "name"))]; event != "" {
-				theBackend.h.PowerEvent(event)
+				theBackend.runOnMain(func() { theBackend.h.PowerEvent(event) })
 			}
 		}),
 		method("mygoHandleQuitEvent:withReplyEvent:", func(self id, _ objc.SEL, event, reply id) {
@@ -432,23 +434,31 @@ func registerAppDelegate() {
 		method("applicationShouldTerminateAfterLastWindowClosed:", func(self id, _ objc.SEL, app id) bool { return false }),
 		method("observeValueForKeyPath:ofObject:change:context:", func(self id, _ objc.SEL, keyPath, object, change id, ctx uintptr) {
 			if goString(keyPath) == "effectiveAppearance" {
-				theBackend.refreshSystemBackings()
-				theBackend.h.ThemeChanged()
+				theBackend.runOnMain(func() {
+					theBackend.refreshSystemBackings()
+					theBackend.h.ThemeChanged()
+				})
 			}
 		}),
 		method("screensChanged:", func(self id, _ objc.SEL, n id) {
-			// A display plugged in or out (relink).
-			for _, s := range theBackend.bySurface {
-				s.relink()
-			}
-			theBackend.h.DisplaysChanged()
+			theBackend.runOnMain(func() {
+				// A display plugged in or out (relink).
+				for _, s := range theBackend.bySurface {
+					s.relink()
+				}
+				theBackend.h.DisplaysChanged()
+			})
 		}),
 		method("preferencesChanged:", func(self id, _ objc.SEL, n id) {
-			theBackend.refreshSystemBackings()
-			theBackend.h.ThemeChanged()
+			theBackend.runOnMain(func() {
+				theBackend.refreshSystemBackings()
+				theBackend.h.ThemeChanged()
+			})
 		}),
 		method("localeChanged:", func(self id, _ objc.SEL, n id) {
-			theBackend.h.LocaleChanged()
+			theBackend.runOnMain(func() {
+				theBackend.h.LocaleChanged()
+			})
 		}),
 	})
 }

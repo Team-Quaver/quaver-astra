@@ -51,7 +51,9 @@ func TestX11HintsFirstShow(t *testing.T) {
 
 	t.Run("always on top", func(t *testing.T) {
 		w := newWindow(t, mygo.WindowOptions{Width: 300, Height: 200, AlwaysOnTop: true, Content: content()})
-		mappedHints(t, w, "above", func(h linux.X11Hints) bool { return has(h.States, "_NET_WM_STATE_ABOVE") && h.Input })
+		mappedHints(t, w, "above", func(h linux.X11Hints) bool {
+			return has(h.States, "_NET_WM_STATE_ABOVE") && h.Input && has(h.Protocols, "WM_TAKE_FOCUS")
+		})
 	})
 	t.Run("set before showing", func(t *testing.T) {
 		w := newWindow(t, mygo.WindowOptions{Width: 300, Height: 200, Hidden: true, Content: content()})
@@ -78,18 +80,85 @@ func TestX11HintsFirstShow(t *testing.T) {
 	})
 	t.Run("without focus", func(t *testing.T) {
 		w := newWindow(t, mygo.WindowOptions{Width: 300, Height: 200, DisableFocus: true, Content: content()})
-		mappedHints(t, w, "never given the keyboard", func(h linux.X11Hints) bool { return !h.Input && h.UserTime == 0 })
+		noInput := func(h linux.X11Hints) bool {
+			return !h.Input && has(h.Protocols, "WM_DELETE_WINDOW") && !has(h.Protocols, "WM_TAKE_FOCUS")
+		}
+		mappedHints(t, w, "never given the keyboard", func(h linux.X11Hints) bool { return noInput(h) && h.UserTime == 0 })
 		w.FlashFrame(true) // GDK sets WM_HINTS anew
-		mappedHints(t, w, "never given the keyboard, urgent", func(h linux.X11Hints) bool { return !h.Input })
+		mappedHints(t, w, "never given the keyboard, urgent", noInput)
+		// GDK rewriting WM_PROTOCOLS must not advertise WM_TAKE_FOCUS again.
+		mygo.RunOnMain(func() { linux.TestX11AddProtocol(w.NativeHandle(), "WM_TAKE_FOCUS") })
+		mappedHints(t, w, "WM_TAKE_FOCUS dropped after WM_PROTOCOLS rewrite", noInput)
+	})
+	t.Run("without focus panel remaps and ignores WM_TAKE_FOCUS", func(t *testing.T) {
+		target := newWindow(t, mygo.WindowOptions{Width: 300, Height: 200, Content: content()})
+		mappedHints(t, target, "target mapped", func(h linux.X11Hints) bool { return h.Input && has(h.Protocols, "WM_TAKE_FOCUS") })
+		other := newWindow(t, mygo.WindowOptions{Width: 300, Height: 200, Content: content()})
+		mappedHints(t, other, "other mapped", func(h linux.X11Hints) bool { return h.Input && has(h.Protocols, "WM_TAKE_FOCUS") })
+		var targetID uint64
+		mygo.RunOnMain(func() {
+			targetID = linux.TestX11WindowID(target.NativeHandle())
+			linux.TestX11SetInputFocus(target.NativeHandle())
+		})
+		eventually(t, "target holds X11 input focus", func() bool {
+			var cur uint64
+			mygo.RunOnMain(func() { cur = linux.TestX11InputFocus() })
+			return cur == targetID
+		})
+
+		panel := newWindow(t, mygo.WindowOptions{
+			Width: 240, Height: 120, Panel: true, Frameless: true, Hidden: true, DisableFocus: true,
+			Content: ui.View(func() { ui.Box().KeepFocus().OnClick(func() {}) }),
+		})
+		var panelFocused int
+		panel.OnFocus(func() { panelFocused++ })
+		noInput := func(h linux.X11Hints) bool {
+			return !h.Input && h.UserTime == 0 && has(h.Protocols, "WM_DELETE_WINDOW") && !has(h.Protocols, "WM_TAKE_FOCUS")
+		}
+		for i := range 3 {
+			panel.ShowInactive()
+			mappedHints(t, panel, "panel mapped without focus", noInput)
+			// Even if a WM sends WM_TAKE_FOCUS, GDK must not call XSetInputFocus.
+			mygo.RunOnMain(func() { linux.TestX11SendTakeFocus(panel.NativeHandle()) })
+			eventually(t, "X11 events handled", func() bool {
+				var pending bool
+				mygo.RunOnMain(func() { pending = linux.TestInputPending() })
+				return !pending
+			})
+			var gotFocus uint64
+			mygo.RunOnMain(func() { gotFocus = linux.TestX11InputFocus() })
+			if gotFocus != targetID {
+				t.Fatalf("show #%d: XGetInputFocus = %#x, want target %#x", i+1, gotFocus, targetID)
+			}
+			if panel.IsFocused() || panelFocused != 0 {
+				t.Fatalf("show #%d: panel focused=%v OnFocus=%d, want false / 0", i+1, panel.IsFocused(), panelFocused)
+			}
+			panel.Hide()
+			eventually(t, "panel hidden", func() bool { return !panel.IsVisible() })
+		}
+
+		// Control: sending WM_TAKE_FOCUS to a focusable window does move
+		// X11 input focus, proving TestX11SendTakeFocus exercises GDK's
+		// WM_TAKE_FOCUS -> XSetInputFocus path.
+		mygo.RunOnMain(func() { linux.TestX11SendTakeFocus(other.NativeHandle()) })
+		eventually(t, "focusable window takes X11 focus on WM_TAKE_FOCUS", func() bool {
+			var cur uint64
+			mygo.RunOnMain(func() { cur = linux.TestX11InputFocus() })
+			return cur != targetID && other.IsFocused()
+		})
 	})
 	t.Run("show inactive", func(t *testing.T) {
 		w := newWindow(t, mygo.WindowOptions{Width: 300, Height: 200, Hidden: true, Content: content()})
 		w.ShowInactive()
-		mappedHints(t, w, "mapped without the keyboard", func(h linux.X11Hints) bool { return h.Input && h.UserTime == 0 })
+		mappedHints(t, w, "mapped without the keyboard", func(h linux.X11Hints) bool {
+			return h.Input && h.UserTime == 0 && has(h.Protocols, "WM_TAKE_FOCUS")
+		})
 		w.Hide()
 		eventually(t, "the window hidden", func() bool { return !w.IsVisible() })
 		w.Show()
-		mappedHints(t, w, "mapped with the keyboard", func(h linux.X11Hints) bool { return h.Input && h.UserTime > 0 })
+		mappedHints(t, w, "mapped with the keyboard", func(h linux.X11Hints) bool {
+			return h.Input && h.UserTime > 0 && has(h.Protocols, "WM_TAKE_FOCUS")
+		})
 	})
 }
 

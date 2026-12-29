@@ -483,7 +483,7 @@ type clip struct {
 // pushed returns the clip that op (an OpPushClip) of s makes within top,
 // without a mask slot or texture.
 func (b *Builder) pushed(s *scene.Scene, top *clip, op *scene.Op, i int) clip {
-	shape := scene.ClipShapeOf(op, s.Stops)
+	shape := scene.ClipShapeOf(op, s.Stops, s.Images)
 	rect, transform := shape.Rect, shape.Transform
 	bounds := top.bounds.Intersect(transform.Bounds(rect))
 	// The innermost clip shapes its edges in the shader, the others cut
@@ -516,16 +516,24 @@ func (b *Builder) pushed(s *scene.Scene, top *clip, op *scene.Op, i int) clip {
 // corners of a clip around it: the others, and those holding content
 // only moved, cut in the shader as in a scene without transforms.
 func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene.Scene {
-	if !b.NoFold {
-		s = b.fold.Fold(s)
+	folded := false
+	if !b.NoFold && !b.canSkipFold(s) {
+		fs := b.fold.Fold(s)
+		folded = fs != s
+		s = fs
 	}
 	b.imageTexture = image
 	b.maskUsed = 0
 	if !b.sharedMasks {
 		b.frame++
 	}
+	if b.tryPatch(s, folded) {
+		b.imageTexture = nil
+		return s
+	}
 	b.clipShapes = b.clipShapes[:0]
 	b.startReplay(s)
+	b.rp.lastFolded = folded
 	b.markEnclosing(s)
 	b.Replayed = 0
 	b.Batches = b.Batches[:0]
@@ -559,6 +567,9 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 			b.rp.curOpRunBase = int32(len(b.rp.runs))
 			b.rp.opRun = append(b.rp.opRun, b.rp.curOpRunBase)
 			b.rp.ops = append(b.rp.ops, opRecord{cores: int32(b.OpaqueCores)})
+			if op.Kind == scene.OpImage || op.Kind == scene.OpEffect || op.Kind == scene.OpHole || op.Paint.HasStops() {
+				b.rp.hasNonReplayable = true
+			}
 		}
 		if b.culled[i] {
 			continue
@@ -574,6 +585,10 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 				b.maskUsed++
 			}
 			if b.rp.recording {
+				b.rp.hasClips = true
+				if c.masked {
+					b.rp.hasNonReplayable = true
+				}
 				c.clipID = int32(len(b.rp.clips))
 				b.rp.clips = append(b.rp.clips, clipCtx{c.rect, c.radii, c.scissor})
 			}
@@ -586,283 +601,8 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 				b.clipShapes = b.clipShapes[:len(b.clipShapes)-1]
 				b.curMatchClipID = -1
 			}
-		case scene.OpFill:
-			if op.Rect.Empty() {
-				continue
-			}
-			bw := op.Border
-			if op.BorderColor.A == 0 {
-				bw = [4]float32{}
-			}
-			radii := scene.Corners(op.Rect, op.Radii, op.Continuous)
-			var inner [4]float32
-			if scene.HasBorder(bw) {
-				_, inner = scene.InnerRadii(op.Rect, radii, bw)
-			}
-			dashed := float32(0)
-			if op.Dashed {
-				dashed = 1
-			}
-			if op.BorderPaint {
-				// Its gradient paints the border.
-				dashed += 2
-			}
-			w := b.wideOf(s, op.Wide)
-			c2 := wideColor(w, scene.WideColor2, op.Color2)
-			if op.Paint.HasStops() {
-				c2 = b.addStops(s, op)
-			}
-			in := Instance{
-				Rect: rect(op.Rect), Radii: radii, Inner: inner,
-				Color: wideColor(w, scene.WideColor, op.Color), Color2: c2, Border: wideColor(w, scene.WideBorder, op.BorderColor), Grad: op.Gradient,
-				UV:     bw,
-				Params: [4]float32{0, dashed, float32(op.Paint), opacity(op.Opacity)},
-			}
-			b.addFill(s, &in, op, i)
-		case scene.OpShadow:
-			if op.Inset {
-				// The box in Rect, the hole in UV and Inner, which an
-				// inner shadow's 1 in Params[1] tells.
-				if op.Cast.Empty() {
-					continue
-				}
-				sigma := op.Blur / 2
-				if sigma < 0.5 {
-					sigma = 0
-				}
-				in := Instance{
-					Rect: rect(op.Cast), Radii: scene.Corners(op.Cast, op.CastRadii, op.Continuous),
-					Color: wideColor(b.wideOf(s, op.Wide), scene.WideColor, op.Color), Params: [4]float32{1, 1, sigma, opacity(op.Opacity)},
-				}
-				if !op.Rect.Empty() {
-					in.UV, in.Inner = rect(op.Rect), scene.Corners(op.Rect, op.Radii, op.Continuous)
-				}
-				b.addPtr(&in, 0, op.Transform)
-				continue
-			}
-			if op.Rect.Empty() {
-				continue
-			}
-			sigma := op.Blur / 2
-			if sigma < 0.5 {
-				sigma = 0
-			}
-			in := Instance{
-				Rect: rect(op.Rect), Radii: scene.Corners(op.Rect, op.Radii, op.Continuous),
-				Color: wideColor(b.wideOf(s, op.Wide), scene.WideColor, op.Color), Params: [4]float32{1, 0, sigma, opacity(op.Opacity)},
-			}
-			if !op.Cast.Empty() {
-				in.UV, in.Inner = rect(op.Cast), scene.Corners(op.Cast, op.CastRadii, op.Continuous)
-			}
-			b.addShadow(&in, op, sigma)
-		case scene.OpGlyphs:
-			grad := op.Paint == scene.PaintLinear || op.Paint == scene.PaintOklab || op.Paint.HasStops()
-			var c1, c2 [4]float32
-			if grad {
-				w := b.wideOf(s, op.Wide)
-				c1, c2 = wideColor(w, scene.WideColor, op.Color), wideColor(w, scene.WideColor2, op.Color2)
-				if op.Paint.HasStops() {
-					c2 = b.addStops(s, op)
-				}
-			}
-			if op.Start >= op.End {
-				continue
-			}
-			maskAtlas, colorAtlas := s.MaskAtlas, s.ColorAtlas
-			var maskAW, maskAH, maskInvW, maskInvH float32
-			var maskPow2 bool
-			if maskAtlas != nil {
-				maskAW, maskAH = float32(maskAtlas.W), float32(maskAtlas.H)
-				if maskAtlas.W > 0 && maskAtlas.H > 0 && maskAtlas.W&(maskAtlas.W-1) == 0 && maskAtlas.H&(maskAtlas.H-1) == 0 {
-					maskPow2 = true
-					maskInvW, maskInvH = 1/maskAW, 1/maskAH
-				}
-			}
-			var colorAW, colorAH, colorInvW, colorInvH float32
-			var colorPow2 bool
-			if colorAtlas != nil {
-				colorAW, colorAH = float32(colorAtlas.W), float32(colorAtlas.H)
-				if colorAtlas.W > 0 && colorAtlas.H > 0 && colorAtlas.W&(colorAtlas.W-1) == 0 && colorAtlas.H&(colorAtlas.H-1) == 0 {
-					colorPow2 = true
-					colorInvW, colorInvH = 1/colorAW, 1/colorAH
-				}
-			}
-			baseText := s.Text
-			// The glyphs without transforms of their own are under the
-			// op's, in the same clip: what prepare finds of those, it
-			// finds once (plain), for each glyph the same.
-			var plain Instance
-			var plainMask uintptr
-			var plainScissor Scissor
-			var maskClass, colorClass, subpixelClass Class
-			var maskCont, colorCont, subpixelCont bool
-			var fixedScissor, clipCanShare bool
-			prepared, plainOK := false, false
-			frame := b.stack[0].scissor
-			var runStart, runCount int
-			var runSc Scissor
-			var runClass Class
-			var runCont bool
-			var runArea float32
-			flushRun := func() {
-				if runCount == 0 {
-					return
-				}
-				b.preparedMask = plainMask
-				fresh, steady, key := b.batchRunArea(runStart, runCount, 0, runSc, runClass, runCont, runArea, true)
-				if b.rp.recording {
-					runIdx := b.recordMetaRun(instMeta{mask: plainMask, sc: runSc, class: runClass, continuous: runCont, opaque: b.opaque}, runCount, runArea, true, fresh)
-					if fresh {
-						b.noteSteady(runIdx, int32(runStart), steady, key)
-					}
-				}
-				runCount = 0
-			}
-			b.Instances = slices.Grow(b.Instances, int(op.End-op.Start))
-			opWide := b.Wide
-			opGrad := op.Gradient
-			opPaint := float32(op.Paint)
-			opAlpha := opacity(op.Opacity)
-			for gi := op.Start; gi < op.End; gi++ {
-				g := &s.Glyphs[gi]
-				var a *scene.Atlas
-				var kind, aw, ah, invW, invH float32
-				var pow2 bool
-				var class Class
-				var cont bool
-				contrast := float32(0)
-				if !g.Shape {
-					contrast = baseText.Contrast
-				}
-				switch {
-				case g.Colored:
-					a, kind = colorAtlas, 3
-					aw, ah, invW, invH, pow2 = colorAW, colorAH, colorInvW, colorInvH, colorPow2
-					class, cont = colorClass, colorCont
-				case g.Subpixel:
-					a, kind = colorAtlas, 5
-					if !g.Shape {
-						contrast = baseText.SubpixelContrast
-					}
-					aw, ah, invW, invH, pow2 = colorAW, colorAH, colorInvW, colorInvH, colorPow2
-					class, cont = subpixelClass, subpixelCont
-				default:
-					a, kind = maskAtlas, 2
-					aw, ah, invW, invH, pow2 = maskAW, maskAH, maskInvW, maskInvH, maskPow2
-					class, cont = maskClass, maskCont
-				}
-				if a == nil {
-					continue
-				}
-				boost := float32(0)
-				if g.Thin && !g.Shape {
-					boost = scene.ThinBoost
-				}
-				if g.Transform.Set {
-					flushRun()
-					var in Instance
-					b.glyphInstance(&in, s, op, g, kind, contrast, boost, aw, ah, grad, c1, c2)
-					b.addPtr(&in, 0, op.Transform.Mul(g.Transform))
-					continue
-				}
-				if !prepared {
-					prepared = true
-					cur := &b.stack[len(b.stack)-1]
-					plain.Rect = [4]float32{0, 0, 1, 1}
-					plainOK = b.prepare(&plain, op.Transform, cur)
-					plainMask, plainScissor = b.preparedMask, b.batchScissor(cur)
-					plainCont := plain.Transform1[3] == 0 && continuous(plain.ClipRadii)
-					resolveClass := func(c Class, ct bool) (Class, bool) {
-						if !b.Classes || b.NoClasses || op.Transform.Set || b.GeneralClasses&(1<<c) != 0 {
-							return ClassGeneral, false
-						}
-						return c, ct
-					}
-					if grad {
-						maskClass, maskCont = ClassGeneral, false
-						subpixelClass, subpixelCont = ClassGeneral, false
-					} else {
-						maskClass, maskCont = resolveClass(ClassGlyph, plainCont)
-						subpixelClass, subpixelCont = resolveClass(ClassSubpixel, plainCont)
-					}
-					colorClass, colorCont = resolveClass(ClassImage, plainCont)
-					switch {
-					case g.Colored:
-						class, cont = colorClass, colorCont
-					case g.Subpixel:
-						class, cont = subpixelClass, subpixelCont
-					default:
-						class, cont = maskClass, maskCont
-					}
-					fixedScissor = plainScissor == frame || b.split || b.NoShareClips || plainMask != 0 || plain.Transform1[3] == 1 || plain.Transform1[3] == 2
-					if !fixedScissor && !op.Transform.Set {
-						c := plain.Clip
-						clipCanShare = !continuous(plain.ClipRadii) && c[2] > 0 && c[3] > 0 &&
-							float64(c[0]) >= float64(plainScissor.Left) && float64(c[1]) >= float64(plainScissor.Top) &&
-							float64(c[0])+float64(c[2]) <= float64(plainScissor.Right) && float64(c[1])+float64(c[3]) <= float64(plainScissor.Bottom)
-					}
-				}
-				if !plainOK || g.UW == 0 || g.VH == 0 {
-					continue
-				}
-				n := len(b.Instances)
-				b.Instances = b.Instances[:n+1]
-				in := &b.Instances[n]
-				rx, ry := round32(g.X), round32(g.Y)
-				uw, vh := float32(g.UW), float32(g.VH)
-				in.Rect = [4]float32{rx, ry, uw, vh}
-				if g.Shape {
-					in.Radii = [4]float32{}
-				} else {
-					in.Radii = baseText.GammaRatios
-				}
-				in.Inner = [4]float32{contrast, boost, 0, 0}
-				if pow2 {
-					in.UV = [4]float32{float32(g.U) * invW, float32(g.V) * invH, float32(g.U+g.UW) * invW, float32(g.V+g.VH) * invH}
-				} else {
-					in.UV = [4]float32{float32(g.U) / aw, float32(g.V) / ah, float32(g.U+g.UW) / aw, float32(g.V+g.VH) / ah}
-				}
-				if grad && !g.Colored {
-					in.Color, in.Color2, in.Border, in.Grad = c1, c2, [4]float32{}, opGrad
-					in.Params = [4]float32{kind, 0, opPaint, opAlpha}
-				} else {
-					if opWide && g.Wide != 0 && int(g.Wide) <= len(s.Wide) {
-						in.Color = s.Wide[g.Wide-1].Color
-					} else {
-						in.Color = straight(g.Color)
-					}
-					in.Color2, in.Border, in.Grad = [4]float32{}, [4]float32{}, [4]float32{}
-					in.Params = [4]float32{kind, 0, 0, 1}
-				}
-				in.Transform0, in.Transform1, in.Transform2 = plain.Transform0, plain.Transform1, plain.Transform2
-				in.Clip, in.ClipRadii = plain.Clip, plain.ClipRadii
-				sc := plainScissor
-				if !fixedScissor {
-					if !op.Transform.Set && rx >= -1e6 && ry >= -1e6 && rx+uw <= 1e6 && ry+vh <= 1e6 {
-						ix, iy := int32(rx), int32(ry)
-						quad := Scissor{ix, iy, ix + int32(g.UW), iy + int32(g.VH)}.intersect(frame)
-						if quad.intersect(plainScissor) == quad {
-							sc = frame
-						} else if clipCanShare && quad.area()-quad.intersect(plainScissor).area() <= shareMax {
-							sc = frame
-						}
-					} else {
-						b.preparedMask = plainMask
-						sc = b.sharedScissor(in, op.Transform, plainScissor)
-					}
-				}
-				gArea := (uw + 2) * (vh + 2)
-				if runCount > 0 && runSc == sc && runClass == class && runCont == cont {
-					runCount++
-					if runArea <= joinGlyphArea {
-						runArea += gArea
-					}
-				} else {
-					flushRun()
-					runStart, runCount, runSc, runClass, runCont, runArea = n, 1, sc, class, cont, gArea
-				}
-			}
-			flushRun()
+		case scene.OpFill, scene.OpShadow, scene.OpGlyphs:
+			b.emitDrawOp(s, i, op)
 		case scene.OpEffect:
 			if !op.Rect.Empty() && int(op.Start) < len(s.Effects) && s.Effects[op.Start].Effect != nil {
 				b.addEffect(s, op)
@@ -872,7 +612,7 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 				b.addHole(op)
 			}
 		case scene.OpImage:
-			img := op.Image
+			img := s.ImageOf(op)
 			if img == nil || op.Rect.Empty() || img.W == 0 || img.H == 0 {
 				continue
 			}
@@ -987,6 +727,292 @@ func (b *Builder) Build(s *scene.Scene, image func(*scene.Image) uintptr) *scene
 	}
 	b.imageTexture = nil
 	return s
+}
+
+// emitDrawOp emits instances and batch runs for an OpFill, OpShadow, or OpGlyphs.
+func (b *Builder) emitDrawOp(s *scene.Scene, i int, op *scene.Op) {
+	switch op.Kind {
+	case scene.OpFill:
+		if op.Rect.Empty() {
+			return
+		}
+		bw := op.Border
+		if op.BorderColor.A == 0 {
+			bw = [4]float32{}
+		}
+		radii := scene.Corners(op.Rect, op.Radii, op.Continuous)
+		var inner [4]float32
+		if scene.HasBorder(bw) {
+			_, inner = scene.InnerRadii(op.Rect, radii, bw)
+		}
+		dashed := float32(0)
+		if op.Dashed {
+			dashed = 1
+		}
+		if op.BorderPaint {
+			// Its gradient paints the border.
+			dashed += 2
+		}
+		w := b.wideOf(s, op.Wide)
+		c2 := wideColor(w, scene.WideColor2, op.Color2)
+		if op.Paint.HasStops() {
+			c2 = b.addStops(s, op)
+		}
+		in := Instance{
+			Rect: rect(op.Rect), Radii: radii, Inner: inner,
+			Color: wideColor(w, scene.WideColor, op.Color), Color2: c2, Border: wideColor(w, scene.WideBorder, op.BorderColor), Grad: op.Gradient,
+			UV:     bw,
+			Params: [4]float32{0, dashed, float32(op.Paint), opacity(op.Opacity)},
+		}
+		b.addFill(s, &in, op, i)
+	case scene.OpShadow:
+		if op.Inset {
+			// The box in Rect, the hole in UV and Inner, which an
+			// inner shadow's 1 in Params[1] tells.
+			if op.Cast.Empty() {
+				return
+			}
+			sigma := op.Blur / 2
+			if sigma < 0.5 {
+				sigma = 0
+			}
+			in := Instance{
+				Rect: rect(op.Cast), Radii: scene.Corners(op.Cast, op.CastRadii, op.Continuous),
+				Color: wideColor(b.wideOf(s, op.Wide), scene.WideColor, op.Color), Params: [4]float32{1, 1, sigma, opacity(op.Opacity)},
+			}
+			if !op.Rect.Empty() {
+				in.UV, in.Inner = rect(op.Rect), scene.Corners(op.Rect, op.Radii, op.Continuous)
+			}
+			b.addPtr(&in, 0, op.Transform)
+			return
+		}
+		if op.Rect.Empty() {
+			return
+		}
+		sigma := op.Blur / 2
+		if sigma < 0.5 {
+			sigma = 0
+		}
+		in := Instance{
+			Rect: rect(op.Rect), Radii: scene.Corners(op.Rect, op.Radii, op.Continuous),
+			Color: wideColor(b.wideOf(s, op.Wide), scene.WideColor, op.Color), Params: [4]float32{1, 0, sigma, opacity(op.Opacity)},
+		}
+		if !op.Cast.Empty() {
+			in.UV, in.Inner = rect(op.Cast), scene.Corners(op.Cast, op.CastRadii, op.Continuous)
+		}
+		b.addShadow(&in, op, sigma)
+	case scene.OpGlyphs:
+		grad := op.Paint == scene.PaintLinear || op.Paint == scene.PaintOklab || op.Paint.HasStops()
+		var c1, c2 [4]float32
+		if grad {
+			w := b.wideOf(s, op.Wide)
+			c1, c2 = wideColor(w, scene.WideColor, op.Color), wideColor(w, scene.WideColor2, op.Color2)
+			if op.Paint.HasStops() {
+				c2 = b.addStops(s, op)
+			}
+		}
+		if op.Start >= op.End {
+			return
+		}
+		maskAtlas, colorAtlas := s.MaskAtlas, s.ColorAtlas
+		var maskAW, maskAH, maskInvW, maskInvH float32
+		var maskPow2 bool
+		if maskAtlas != nil {
+			maskAW, maskAH = float32(maskAtlas.W), float32(maskAtlas.H)
+			if maskAtlas.W > 0 && maskAtlas.H > 0 && maskAtlas.W&(maskAtlas.W-1) == 0 && maskAtlas.H&(maskAtlas.H-1) == 0 {
+				maskPow2 = true
+				maskInvW, maskInvH = 1/maskAW, 1/maskAH
+			}
+		}
+		var colorAW, colorAH, colorInvW, colorInvH float32
+		var colorPow2 bool
+		if colorAtlas != nil {
+			colorAW, colorAH = float32(colorAtlas.W), float32(colorAtlas.H)
+			if colorAtlas.W > 0 && colorAtlas.H > 0 && colorAtlas.W&(colorAtlas.W-1) == 0 && colorAtlas.H&(colorAtlas.H-1) == 0 {
+				colorPow2 = true
+				colorInvW, colorInvH = 1/colorAW, 1/colorAH
+			}
+		}
+		baseText := s.Text
+		// The glyphs without transforms of their own are under the
+		// op's, in the same clip: what prepare finds of those, it
+		// finds once (plain), for each glyph the same.
+		var plain Instance
+		var plainMask uintptr
+		var plainScissor Scissor
+		var maskClass, colorClass, subpixelClass Class
+		var maskCont, colorCont, subpixelCont bool
+		var fixedScissor, clipCanShare bool
+		prepared, plainOK := false, false
+		frame := b.stack[0].scissor
+		var runStart, runCount int
+		var runSc Scissor
+		var runClass Class
+		var runCont bool
+		var runArea float32
+		flushRun := func() {
+			if runCount == 0 {
+				return
+			}
+			b.preparedMask = plainMask
+			fresh, steady, key := b.batchRunArea(runStart, runCount, 0, runSc, runClass, runCont, runArea, true)
+			if b.rp.recording {
+				runIdx := b.recordMetaRun(instMeta{mask: plainMask, sc: runSc, class: runClass, continuous: runCont, opaque: b.opaque}, runCount, runArea, true, fresh)
+				if fresh {
+					b.noteSteady(runIdx, int32(runStart), steady, key)
+				}
+			}
+			runCount = 0
+		}
+		b.Instances = slices.Grow(b.Instances, int(op.End-op.Start))
+		opWide := b.Wide
+		opGrad := op.Gradient
+		opPaint := float32(op.Paint)
+		opAlpha := opacity(op.Opacity)
+		hasGlyphXF := len(s.GlyphTransforms) > 0
+		for gi := op.Start; gi < op.End; gi++ {
+			g := &s.Glyphs[gi]
+			var a *scene.Atlas
+			var kind, aw, ah, invW, invH float32
+			var pow2 bool
+			var class Class
+			var cont bool
+			contrast := float32(0)
+			if !g.Shape {
+				contrast = baseText.Contrast
+			}
+			switch {
+			case g.Colored:
+				a, kind = colorAtlas, 3
+				aw, ah, invW, invH, pow2 = colorAW, colorAH, colorInvW, colorInvH, colorPow2
+				class, cont = colorClass, colorCont
+			case g.Subpixel:
+				a, kind = colorAtlas, 5
+				if !g.Shape {
+					contrast = baseText.SubpixelContrast
+				}
+				aw, ah, invW, invH, pow2 = colorAW, colorAH, colorInvW, colorInvH, colorPow2
+				class, cont = subpixelClass, subpixelCont
+			default:
+				a, kind = maskAtlas, 2
+				aw, ah, invW, invH, pow2 = maskAW, maskAH, maskInvW, maskInvH, maskPow2
+				class, cont = maskClass, maskCont
+			}
+			if a == nil {
+				continue
+			}
+			boost := float32(0)
+			if g.Thin && !g.Shape {
+				boost = scene.ThinBoost
+			}
+			if hasGlyphXF && g.TransformIdx != 0 {
+				if gm := s.GlyphTransform(g); gm.Set {
+					flushRun()
+					var in Instance
+					b.glyphInstance(&in, s, op, g, kind, contrast, boost, aw, ah, grad, c1, c2)
+					b.addPtr(&in, 0, op.Transform.Mul(gm))
+					continue
+				}
+			}
+			if !prepared {
+				prepared = true
+				cur := &b.stack[len(b.stack)-1]
+				plain.Rect = [4]float32{0, 0, 1, 1}
+				plainOK = b.prepare(&plain, op.Transform, cur)
+				plainMask, plainScissor = b.preparedMask, b.batchScissor(cur)
+				plainCont := plain.Transform1[3] == 0 && continuous(plain.ClipRadii)
+				resolveClass := func(c Class, ct bool) (Class, bool) {
+					if !b.Classes || b.NoClasses || op.Transform.Set || b.GeneralClasses&(1<<c) != 0 {
+						return ClassGeneral, false
+					}
+					return c, ct
+				}
+				if grad {
+					maskClass, maskCont = ClassGeneral, false
+					subpixelClass, subpixelCont = ClassGeneral, false
+				} else {
+					maskClass, maskCont = resolveClass(ClassGlyph, plainCont)
+					subpixelClass, subpixelCont = resolveClass(ClassSubpixel, plainCont)
+				}
+				colorClass, colorCont = resolveClass(ClassImage, plainCont)
+				switch {
+				case g.Colored:
+					class, cont = colorClass, colorCont
+				case g.Subpixel:
+					class, cont = subpixelClass, subpixelCont
+				default:
+					class, cont = maskClass, maskCont
+				}
+				fixedScissor = plainScissor == frame || b.split || b.NoShareClips || plainMask != 0 || plain.Transform1[3] == 1 || plain.Transform1[3] == 2
+				if !fixedScissor && !op.Transform.Set {
+					c := plain.Clip
+					clipCanShare = !continuous(plain.ClipRadii) && c[2] > 0 && c[3] > 0 &&
+						float64(c[0]) >= float64(plainScissor.Left) && float64(c[1]) >= float64(plainScissor.Top) &&
+						float64(c[0])+float64(c[2]) <= float64(plainScissor.Right) && float64(c[1])+float64(c[3]) <= float64(plainScissor.Bottom)
+				}
+			}
+			if !plainOK || g.UW == 0 || g.VH == 0 {
+				continue
+			}
+			n := len(b.Instances)
+			b.Instances = b.Instances[:n+1]
+			in := &b.Instances[n]
+			rx, ry := round32(g.X), round32(g.Y)
+			uw, vh := float32(g.UW), float32(g.VH)
+			in.Rect = [4]float32{rx, ry, uw, vh}
+			if g.Shape {
+				in.Radii = [4]float32{}
+			} else {
+				in.Radii = baseText.GammaRatios
+			}
+			in.Inner = [4]float32{contrast, boost, 0, 0}
+			if pow2 {
+				in.UV = [4]float32{float32(g.U) * invW, float32(g.V) * invH, float32(g.U+g.UW) * invW, float32(g.V+g.VH) * invH}
+			} else {
+				in.UV = [4]float32{float32(g.U) / aw, float32(g.V) / ah, float32(g.U+g.UW) / aw, float32(g.V+g.VH) / ah}
+			}
+			if grad && !g.Colored {
+				in.Color, in.Color2, in.Border, in.Grad = c1, c2, [4]float32{}, opGrad
+				in.Params = [4]float32{kind, 0, opPaint, opAlpha}
+			} else {
+				if opWide && g.Wide != 0 && int(g.Wide) <= len(s.Wide) {
+					in.Color = s.Wide[g.Wide-1].Color
+				} else {
+					in.Color = straight(g.Color)
+				}
+				in.Color2, in.Border, in.Grad = [4]float32{}, [4]float32{}, [4]float32{}
+				in.Params = [4]float32{kind, 0, 0, 1}
+			}
+			in.Transform0, in.Transform1, in.Transform2 = plain.Transform0, plain.Transform1, plain.Transform2
+			in.Clip, in.ClipRadii = plain.Clip, plain.ClipRadii
+			sc := plainScissor
+			if !fixedScissor {
+				if !op.Transform.Set && rx >= -1e6 && ry >= -1e6 && rx+uw <= 1e6 && ry+vh <= 1e6 {
+					ix, iy := int32(rx), int32(ry)
+					quad := Scissor{ix, iy, ix + int32(g.UW), iy + int32(g.VH)}.intersect(frame)
+					if quad.intersect(plainScissor) == quad {
+						sc = frame
+					} else if clipCanShare && quad.area()-quad.intersect(plainScissor).area() <= shareMax {
+						sc = frame
+					}
+				} else {
+					b.preparedMask = plainMask
+					sc = b.sharedScissor(in, op.Transform, plainScissor)
+				}
+			}
+			gArea := (uw + 2) * (vh + 2)
+			if runCount > 0 && runSc == sc && runClass == class && runCont == cont {
+				runCount++
+				if runArea <= joinGlyphArea {
+					runArea += gArea
+				}
+			} else {
+				flushRun()
+				runStart, runCount, runSc, runClass, runCont, runArea = n, 1, sc, class, cont, gArea
+			}
+		}
+		flushRun()
+	}
 }
 
 // glyphInstance makes in, zero, the instance of glyph g of op, of s,
@@ -1182,6 +1208,13 @@ func (b *Builder) markEnclosing(s *scene.Scene) {
 				if op.Transform.Set {
 					m := op.Transform
 					isReshaped = !(m.A == 1 && m.B == 0 && m.C == 0 && m.D == 1 && m.G == 0 && m.H == 0)
+				}
+				if recording {
+					if isReshaped {
+						reshaped[i] = 2
+					} else {
+						reshaped[i] = 1
+					}
 				}
 			case scene.OpGlyphs:
 				if valid {
@@ -1795,7 +1828,7 @@ func (b *Builder) addMaskedEffect(s *scene.Scene, op *scene.Op, fx *scene.Effect
 			Grad:   [4]float32{fx.Origin[0], fx.Origin[1], 1, 0},
 			Params: [4]float32{6, 1, 0, opacity(op.Opacity)},
 		}
-		if !b.prepare(&in, op.Transform.Mul(g.Transform), cur) {
+		if !b.prepare(&in, op.Transform.Mul(s.GlyphTransform(g)), cur) {
 			continue
 		}
 		if first {

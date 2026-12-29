@@ -142,10 +142,10 @@ func (el Element) Lang[V StringValue](v V) Element {
 	if id := el.node(); id != 0 {
 		e := el.c.e
 		bindString(v, func(tag string) {
-			if el.node() == 0 || e.x(id).lang == tag {
+			if el.node() == 0 || e.x(id).acc.lang == tag {
 				return
 			}
-			e.x(id).lang = tag
+			e.x(id).accOf().lang = tag
 			e.langs = true
 			e.bumpTextStyle()
 			e.markTree(id, dirtyText|dirtyLayout|dirtyPaint)
@@ -164,8 +164,8 @@ func (e *engine) openerLang(id nodeID) string {
 			break
 		}
 		for p := id; p != 0; p = e.n(p).parent {
-			if x := e.ext[p]; x != nil && x.lang != "" {
-				return x.lang
+			if x := e.ext[p]; x != nil && x.acc.lang != "" {
+				return x.acc.lang
 			}
 		}
 	}
@@ -180,10 +180,10 @@ func (e *engine) openerLang(id nodeID) string {
 func (el Element) Controls(target Element) Element {
 	if id := el.node(); id != 0 && target.node() != 0 {
 		x := el.c.e.x(id)
-		if slices.Contains(x.controls, target) {
+		if slices.Contains(x.acc.controls, target) {
 			return el
 		}
-		x.controls = append(x.controls, target)
+		x.accOf().controls = append(x.acc.controls, target)
 		el.c.e.mark(id, dirtyAccess)
 	}
 	return el

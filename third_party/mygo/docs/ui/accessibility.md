@@ -263,6 +263,10 @@ field := ui.Box().Draw(ed.draw).Focusable().TextInputClient(ed).
   `Value` (equal for the caret). `fn` gets them pre-filled with what
   `Value` and `Placeholder` told; positions outside the text are cut to
   it.
+- `Start`, where `Value` starts in the client's text, in UTF-16 code
+  units as its ranges count, when `Value` is only a part of it: what
+  assistive technology selects or replaces in `Value` is then selected
+  and replaced there, and the text around it stays.
 - `Placeholder`, read while the field is empty.
 - `Runs`, the formats screen readers announce (`ui.AccessTextRun`: family,
   size, `Weight`, italic, underline, strikethrough, `Color` and
@@ -275,7 +279,7 @@ field := ui.Box().Draw(ed.draw).Focusable().TextInputClient(ed).
 An element with a `TextInputClient` tells the client's text and selection
 by itself (converted from UTF-16 to runes) and whether it's read-only;
 `AccessText` replaces the text and selection, as `ui/editor` does to tell
-only the lines around the caret of a very large file.
+only the lines in view of a very large file, with their `Start`.
 
 `ui.AccessChild` is a `Key` (the same from frame to frame, unique among
 the element's children), a `Role`, a `Label`, `Value` and `Description`,

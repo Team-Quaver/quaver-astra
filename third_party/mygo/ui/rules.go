@@ -58,11 +58,11 @@ func (el Element) rules(id nodeID) *nodeRules {
 	e := el.c.e
 	e.rules = ruleCode{}
 	xe := e.x(id)
-	if xe.rules == nil {
-		xe.rules = &nodeRules{}
+	if xe.more.rules == nil {
+		xe.moreOf().rules = &nodeRules{}
 	}
 	e.mark(id, dirtyPaint)
-	return xe.rules
+	return xe.more.rules
 }
 
 func (ruleCode) dividers(p *Painter, id nodeID, box Rect, st *cstyle, d style.Rule) {
@@ -74,7 +74,7 @@ func (ruleCode) dividers(p *Painter, id nodeID, box Rect, st *cstyle, d style.Ru
 func (ruleCode) debug(p *Painter, id nodeID, x, y float32) {
 	e := p.e
 	for a := e.n(id).parent; a != 0; a = e.n(a).parent {
-		if xe := e.ext[a]; xe != nil && xe.rules != nil && xe.rules.debug && e.n(a).kind != kindGroup {
+		if xe := e.ext[a]; xe != nil && xe.more.rules != nil && xe.more.rules.debug && e.n(a).kind != kindGroup {
 			return
 		}
 	}
@@ -101,8 +101,8 @@ func (p *Painter) dividers(id nodeID, box Rect, st *cstyle, d style.Rule) {
 	bt, br, bb, bl := st.borders()
 	ox, oy := box.X, box.Y
 	if xe := e.ext[id]; xe != nil {
-		ox -= xe.scrollX + xe.overX
-		oy -= xe.scrollY + xe.overY
+		ox -= xe.scroll.scrollX + xe.scroll.overX
+		oy -= xe.scroll.scrollY + xe.scroll.overY
 	}
 	lo, hi := box.Y+bt, box.Y+box.H-bb
 	if !row {
@@ -110,7 +110,7 @@ func (p *Painter) dividers(id nodeID, box Rect, st *cstyle, d style.Rule) {
 	}
 	if n.flags&flagVirtual != 0 {
 		// Its rows, in any order: a line below each but the last.
-		off, content, _ := e.ext[id].virt.bar()
+		off, content, _ := e.ext[id].scroll.virt.bar()
 		_, gy := st.gaps()
 		for k := n.first; k != 0; k = e.n(k).next {
 			kn := e.n(k)
@@ -222,8 +222,8 @@ func (p *Painter) debug(id nodeID, x, y float32) {
 		p.fill(box, 0, style.Transparent, 1, debugBox)
 		cx, cy := x, y
 		if xe := e.ext[id]; xe != nil {
-			cx -= xe.scrollX + xe.overX
-			cy -= xe.scrollY + xe.overY
+			cx -= xe.scroll.scrollX + xe.scroll.overX
+			cy -= xe.scroll.scrollY + xe.scroll.overY
 		}
 		for c := n.first; c != 0; c = e.n(c).next {
 			walk(c, cx, cy)

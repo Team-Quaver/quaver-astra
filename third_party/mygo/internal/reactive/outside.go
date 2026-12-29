@@ -109,14 +109,15 @@ func (x *outside) signalFor(obs *node) *Signal[int] {
 		return x.global
 	}
 	root := obs.owner.Root()
-	if root.out != x || root.outSig == nil {
-		root.out = x
-		root.outSig = NewSignal(0)
+	ex := root.getExtra()
+	if ex.out != x || ex.outSig == nil {
+		ex.out = x
+		ex.outSig = NewSignal(0)
 		x.roots = append(slices.DeleteFunc(x.roots, func(w weak.Pointer[Signal[int]]) bool {
 			return w.Value() == nil
-		}), weak.Make(root.outSig))
+		}), weak.Make(ex.outSig))
 	}
-	return root.outSig
+	return ex.outSig
 }
 
 // endOutside makes obs, whose run began at m and ends, depend on the

@@ -73,8 +73,10 @@ var (
 
 // RegisterFormat registers a format for DecodeSound, OpenStream and
 // NewDecoder: magic is the start of its files, where '?' matches any
-// byte, and open returns a decoder reading r from its start. A file that
-// starts with an ID3 tag is of the format its bytes after the tag match,
+// byte, and open returns a decoder reading r from its start. If several
+// formats share a magic prefix, open can return ErrFormat to have
+// NewDecoder rewind r and try the next match. A file that starts with
+// an ID3 tag is of the format its bytes after the tag match,
 // and its decoder reads it from the tag. A package for a format calls it
 // in its init function. OpenStream wraps a closable r to share Close with
 // the decoder, preserving io.ReaderAt if r implements it.
@@ -129,6 +131,12 @@ func NewDecoder(r io.ReadSeeker) (Decoder, string, error) {
 		for _, f := range fs {
 			if len(b) > 0 && match(f.magic, b) {
 				d, err := f.open(r)
+				if errors.Is(err, ErrFormat) {
+					if _, err := r.Seek(start, io.SeekStart); err != nil {
+						return nil, "", err
+					}
+					continue
+				}
 				if err != nil {
 					return nil, f.name, err
 				}

@@ -223,6 +223,8 @@ ui.Box().Style(s.Grow(1)).OnScroll(func(ev ui.ScrollEvent) bool {
 
 `ui.ScrollEvent` 带有 `X`、`Y`（相对于元素的指针坐标）、`DX`、`DY`、`Precise`、`Momentum` 和 `Mods`。
 
+同时带有 `OnPointer` 的元素——接受文本输入的除外，手指在其上平移并长按选择——在 `Element.DragWhere` 说明的位置、沿 `Element.DragAxis` 认领的轴跟随手指；一个轴也不认领时，只在周围没有可滚动的内容时才跟随（见[触摸屏](input.md#触摸屏)）。
+
 对于放在 `ScrollView` 中的自定义虚拟化控件（如全高的编辑器），`Element.Placer` 与 `Element.Shown()` 配合使用，可在外层滚动视图移动时只重新放置可见的部分。
 
 ## 滚动条

@@ -20,7 +20,7 @@ func TestDirectBGRA(t *testing.T) {
 	img := scene.NewImageRGBA(64, 48, nil)
 	img.Restore = func() []byte { t.Fatal("unexpected CPU conversion"); return nil }
 	rect := scene.Rect{W: 64, H: 48}
-	s := &scene.Scene{Width: 64, Height: 48, Ops: []scene.Op{{Kind: scene.OpImage, Image: img, Rect: rect, Src: rect}}}
+	s := &scene.Scene{Width: 64, Height: 48, Images: []*scene.Image{img}, Ops: []scene.Op{{Kind: scene.OpImage, ImageIdx: 1, Rect: rect, Src: rect}}}
 	const pitch = 64*4 + 16
 	data := make([]byte, pitch*48)
 	img.Surface = &scene.Surface{Format: scene.SurfaceBGRA}

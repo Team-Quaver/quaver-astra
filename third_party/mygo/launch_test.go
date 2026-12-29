@@ -86,11 +86,15 @@ func TestLaunchExecutable(t *testing.T) {
 			if err := wait.For(t, "the launch", launched); err != nil {
 				t.Fatal(err)
 			}
-			wait.Until(t, "the child to report", func() bool { _, err := os.Stat(report); return err == nil })
-			data, err := os.ReadFile(report)
-			if err != nil {
-				t.Fatal(err)
-			}
+			// The child renames its report into place, and on Windows the
+			// report is there before that returns, not to be opened until it
+			// has: wait for what it says, not for the file.
+			var data []byte
+			wait.Until(t, "the child to report", func() bool {
+				var err error
+				data, err = os.ReadFile(report)
+				return err == nil
+			})
 			var got launchReport
 			if err := json.Unmarshal(data, &got); err != nil {
 				t.Fatal(err)

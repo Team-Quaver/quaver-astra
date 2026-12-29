@@ -25,8 +25,9 @@ type ClipShape struct {
 }
 
 // ClipShapeOf returns the shape of op, an OpPushClip of a scene with
-// stops, moved as MovedClipOp moves it: its Stops are a part of stops.
-func ClipShapeOf(op *Op, stops []Stop) ClipShape {
+// stops and images, moved as MovedClipOp moves it: its Stops are a part of
+// stops.
+func ClipShapeOf(op *Op, stops []Stop, images []*Image) ClipShape {
 	o := MovedClipOp(op)
 	c := ClipShape{Rect: o.Rect, Radii: o.Radii, Transform: o.Transform, Continuous: o.Continuous}
 	if o.Paint != PaintSolid {
@@ -41,8 +42,10 @@ func ClipShapeOf(op *Op, stops []Stop) ClipShape {
 			}
 		}
 	}
-	if o.Image != nil {
-		c.Mask, c.MaskSrc, c.MaskVersion = o.Image, o.Src, o.Image.Version()
+	if o.ImageIdx > 0 && int(o.ImageIdx) <= len(images) {
+		if img := images[o.ImageIdx-1]; img != nil {
+			c.Mask, c.MaskSrc, c.MaskVersion = img, o.Src, img.Version()
+		}
 	}
 	return c
 }
@@ -141,7 +144,7 @@ func MovedClip(r Rect, m Affine) (Rect, Affine) {
 func MovedClipOp(op *Op) Op {
 	o := *op
 	if m := o.Transform; scalesAlongAxes(m) && (m.A == m.D || o.Radii == [4]float32{}) &&
-		o.Paint == PaintSolid && o.Image == nil {
+		o.Paint == PaintSolid && o.ImageIdx == 0 {
 		o.Rect = m.Bounds(o.Rect)
 		for i := range o.Radii {
 			o.Radii[i] *= m.A
@@ -205,11 +208,13 @@ func Reshaped(s *Scene, op *Op) bool {
 			start, end = s.Effects[op.Start].Glyphs[0], s.Effects[op.Start].Glyphs[1]
 		}
 	}
-	if start >= 0 && start <= end && int(end) <= len(s.Glyphs) {
+	if start >= 0 && start <= end && int(end) <= len(s.Glyphs) && len(s.GlyphTransforms) > 0 {
 		for i := start; i < end; i++ {
 			g := &s.Glyphs[i]
-			if g.Transform.Set && !g.Transform.moves() {
-				return true
+			if g.TransformIdx != 0 {
+				if m := s.GlyphTransform(g); m.Set && !m.moves() {
+					return true
+				}
 			}
 		}
 	}

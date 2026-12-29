@@ -448,6 +448,8 @@ st.RenderHover = func(panel ui.Element, h *editor.HoverCard) {
 - `CompletionMenu`：`Items()`、`Selected()`（`*ui.Signal[int]`）、`Prefix()`、`Item(i)`（返回一个可单击的行元素）、`Choose(i)`、`Close()`、`Font()`、`LineHeight()`、`Theme()`。
 - `HoverCard`：`Diagnostics()`、`Text()`、`Content()`、`Range()`、`Font()`、`Theme()`。
 
+主题改变时，补全列表和悬停卡片会重新构建，因此从 `Theme()` 读取的颜色始终与编辑器一致。
+
 ## 辅助功能
 
 辅助技术将其识别为一个以 `Label` 命名的多行文本框（`RoleTextField`），带有缓冲区的文本、选区和行边界；替换以各自的 `Label` 命名，补全识别为 `RoleList`，查找栏识别为标签为“查找”的组。输入法在光标处内联组合文本。

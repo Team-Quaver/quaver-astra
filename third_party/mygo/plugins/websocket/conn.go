@@ -116,10 +116,16 @@ func dial(ctx context.Context, client *http.Client, rawURL string, protocols []s
 		return nil, "", err
 	}
 	for _, h := range headers {
+		// A header has a byte of each character pages write, which
+		// Headers keeps below 256.
+		value := make([]byte, 0, len(h[1]))
+		for _, c := range h[1] {
+			value = append(value, byte(c))
+		}
 		if http.CanonicalHeaderKey(h[0]) == "Host" {
-			req.Host = h[1]
+			req.Host = string(value)
 		} else {
-			req.Header.Add(h[0], h[1])
+			req.Header.Add(h[0], string(value))
 		}
 	}
 	var nonce [16]byte

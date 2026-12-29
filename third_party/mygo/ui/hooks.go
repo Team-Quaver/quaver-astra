@@ -45,7 +45,7 @@ func (el Element) Relayout() {
 	if id := el.node(); id != 0 {
 		e := el.c.e
 		if x := e.ext[id]; x != nil {
-			if p, ok := x.virt.(placesAlone); ok && p.placesAlone() {
+			if p, ok := x.scroll.virt.(placesAlone); ok && p.placesAlone() {
 				e.mark(id, dirtyWindow|dirtyPaint|dirtyAccess)
 				return
 			}
@@ -174,11 +174,11 @@ func (e *engine) readFocus(id nodeID) {
 		return
 	}
 	x := e.x(id)
-	if x.focus == nil {
-		x.focus = reactive.NewSignal(0).OwnedWrite()
+	if x.more.focus == nil {
+		x.moreOf().focus = reactive.NewSignal(0).OwnedWrite()
 		e.wakeFocus = e.wakeFocusReaders
 	}
-	x.focus.Get()
+	x.more.focus.Get()
 }
 
 // wakeFocusReaders wakes what read the focus of old and id, between
@@ -187,8 +187,8 @@ func (e *engine) readFocus(id nodeID) {
 // the engine's wakeFocus once something read the focus.
 func (e *engine) wakeFocusReaders(old, id nodeID) {
 	wake := func(f nodeID) {
-		if x := e.ext[f]; x != nil && x.focus != nil {
-			x.focus.Notify()
+		if x := e.ext[f]; x != nil && x.more.focus != nil {
+			x.more.focus.Notify()
 		}
 	}
 	if old == id {
@@ -491,8 +491,9 @@ func (el Element) OnScroll(fn func(ScrollEvent) bool) Element {
 	if id := el.node(); id != 0 {
 		e := el.c.e
 		x := e.x(id)
-		x.appScroll = true
-		x.onScroll = func(dx, dy float32) bool {
+		x.scrollOf().appScroll = true
+		e.hitDirty = true
+		x.scrollOf().onScroll = func(dx, dy float32) bool {
 			ev := e.wheel
 			r := e.absRect(id)
 			ev.X -= r.X
@@ -607,8 +608,8 @@ func (el Element) OnMenuPress(fn func(at Point)) Element {
 	if id := el.node(); id != 0 {
 		e := el.c.e
 		x := e.x(id)
-		prev := x.menuPress
-		x.menuPress = func(target nodeID) {
+		prev := x.more.menuPress
+		x.moreOf().menuPress = func(target nodeID) {
 			if prev != nil {
 				prev(target)
 			}

@@ -24,7 +24,7 @@ func Text[V StringValue](v V) Element {
 		s := *(*string)(unsafe.Pointer(&v))
 		if sayAgain != nil {
 			if say := sayAgain(s); say != nil {
-				reactive.Bind(say, func(s string) { e.setText(id, s) })
+				bindText(e, id, strSrcFunc, sa.FuncPtr(say))
 				return el
 			}
 		}
@@ -38,8 +38,78 @@ func Text[V StringValue](v V) Element {
 		}
 		return el
 	}
-	bindString(v, func(s string) { e.setText(id, s) })
+	bindTextAny(e, id, v)
 	return el
+}
+
+func stringSrc(v any) (uint8, unsafe.Pointer, bool) {
+	switch x := v.(type) {
+	case func() string:
+		return strSrcFunc, sa.FuncPtr(x), true
+	case *Signal[string]:
+		return strSrcSignal, unsafe.Pointer(x), true
+	case *Memo[string]:
+		return strSrcMemo, unsafe.Pointer(x), true
+	}
+	return 0, nil, false
+}
+
+func bindTextAny(e *engine, id nodeID, v any) {
+	if k, p, ok := stringSrc(v); ok {
+		bindText(e, id, k, p)
+		return
+	}
+	if !bindAsync(v, func(s string) { e.setText(id, s) }) {
+		s := anyString(v)
+		if e.n(id).kind == kindText {
+			e.texts[id] = s
+		} else {
+			e.setText(id, s)
+		}
+	}
+}
+
+const (
+	strSrcFunc uint8 = iota
+	strSrcSignal
+	strSrcMemo
+)
+
+func readStringSrc(srcK uint8, src unsafe.Pointer) string {
+	switch srcK {
+	case strSrcFunc:
+		return (*(*func() string)(unsafe.Pointer(&src)))()
+	case strSrcSignal:
+		return (*Signal[string])(src).Get()
+	default:
+		return (*Memo[string])(src).Get()
+	}
+}
+
+type textBinding struct {
+	eff   reactive.RunnerEffect
+	e     *engine
+	src   unsafe.Pointer
+	last  string
+	id    nodeID
+	srcK  uint8
+	wrote bool
+}
+
+func bindText(e *engine, id nodeID, srcK uint8, src unsafe.Pointer) {
+	b := &textBinding{e: e, id: id, srcK: srcK, src: src}
+	reactive.InitRunnerEffect(&b.eff, b)
+}
+
+func (b *textBinding) RunEffect() {
+	s := readStringSrc(b.srcK, b.src)
+	if b.wrote && s == b.last {
+		return
+	}
+	u := reactive.EnterUntrack()
+	defer reactive.ExitUntrack(u)
+	b.e.setText(b.id, s)
+	b.last, b.wrote = s, true
 }
 
 // Textf returns an element showing fmt.Sprintf(format, args...). Arguments
@@ -80,12 +150,9 @@ func Textf(format string, args ...any) Element {
 		// the binding runs.
 		read = func() string { return fmt.Sprintf(format, args...) }
 	}
-	bindReactive(read, func(s string) { e.setText(id, s) })
+	bindText(e, id, strSrcFunc, sa.FuncPtr(read))
 	return el
 }
-
-// bindReactive binds a string read.
-func bindReactive(read func() string, write func(string)) { reactive.Bind(read, write) }
 
 // setText changes the text of a text node.
 func (e *engine) setText(id nodeID, s string) {
@@ -93,8 +160,8 @@ func (e *engine) setText(id nodeID, s string) {
 	if n.flags&flagRemoved != 0 || e.texts[id] == s && n.dirty&dirtyText == 0 && e.tcache[id].ok {
 		return
 	}
-	if x := e.ext[id]; x != nil && x.content != nil && e.texts[id] != s {
-		x.content.changeText(e, id, s)
+	if x := e.ext[id]; x != nil && x.more.content != nil && e.texts[id] != s {
+		x.more.content.changeText(e, id, s)
 	}
 	e.texts[id] = s
 	e.tcache[id].ok = false
@@ -174,24 +241,24 @@ func (s *cstyle) hasAny(m [sa.MaskWords]uint64) bool {
 // textUnitsMask marks all text-related units in cstyle.set, and
 // rareTextUnitsMask marks the rarer subset checked by inheritText.
 var textUnitsMask = [sa.MaskWords]uint64{
-	1: 1<<(sa.UFont-64) | 1<<(sa.UFontSize-64) | 1<<(sa.UFontWeight-64) | 1<<(sa.UItalic-64) |
-		1<<(sa.UTextAlign-64) | 1<<(sa.UTextColor-64) | 1<<(sa.ULineHeight-64) | 1<<(sa.ULetterSpacing-64) |
-		1<<(sa.UMaxLines-64) | 1<<(sa.UNoWrap-64) | 1<<(sa.USingleLine-64) | 1<<(sa.UUnderline-64) |
-		1<<(sa.UStrikethrough-64) | 1<<(sa.UFixedLineHeight-64) | 1<<(sa.UWavyUnderline-64) | 1<<(sa.UDottedUnderline-64) |
-		1<<(sa.UDecorationColor-64) | 1<<(sa.UDecorationThickness-64) | 1<<(sa.UUnderlineOffset-64) | 1<<(sa.UBaselineShift-64) | 1<<(sa.UTextBackground-64) |
-		1<<(sa.UTextStroke-64) | 1<<(sa.UTextShadow-64) | 1<<(sa.UFontFeatures-64) | 1<<(sa.UTabSize-64) |
-		1<<(sa.UBalance-64) | 1<<(sa.UPretty-64) | 1<<(sa.UBreakAll-64) | 1<<(sa.UEllipsis-64) | 1<<(sa.USelectionColor-64) |
-		1<<(sa.UCaretColor-64) | 1<<(sa.UPlaceholderColor-64) | 1<<(sa.UCaretWidth-64),
-	2: 1<<(sa.UTextBoxTrim-128) | 1<<(sa.UTextBoxEdge-128),
+	0: 1<<sa.UFont | 1<<sa.UFontFeatures | 1<<sa.UEllipsis | 1<<sa.UMaxLines |
+		1<<sa.UFontSize | 1<<sa.ULineHeight | 1<<sa.ULetterSpacing | 1<<sa.UFixedLineHeight |
+		1<<sa.UDecorationThickness | 1<<sa.UUnderlineOffset | 1<<sa.UBaselineShift |
+		1<<sa.UTabSize | 1<<sa.UCaretWidth | 1<<sa.UTextColor | 1<<sa.UDecorationColor |
+		1<<sa.UTextBackground | 1<<sa.UTextStroke | 1<<sa.UTextShadow |
+		1<<sa.USelectionColor | 1<<sa.UCaretColor | 1<<sa.UPlaceholderColor |
+		1<<sa.UFontWeight | 1<<sa.UTextBoxEdge | 1<<sa.UItalic | 1<<sa.UTextAlign |
+		1<<sa.UNoWrap | 1<<sa.USingleLine | 1<<sa.UUnderline | 1<<sa.UStrikethrough |
+		1<<sa.UWavyUnderline | 1<<sa.UDottedUnderline | 1<<sa.UBalance | 1<<sa.UPretty |
+		1<<sa.UBreakAll | 1<<sa.UTextBoxTrim,
 }
 
 var rareTextUnitsMask = [sa.MaskWords]uint64{
-	1: 1<<(sa.UWavyUnderline-64) | 1<<(sa.UDottedUnderline-64) | 1<<(sa.UDecorationColor-64) |
-		1<<(sa.UDecorationThickness-64) | 1<<(sa.UUnderlineOffset-64) | 1<<(sa.UTextBackground-64) |
-		1<<(sa.UTextStroke-64) | 1<<(sa.UTextShadow-64) | 1<<(sa.UFontFeatures-64) | 1<<(sa.UTabSize-64) |
-		1<<(sa.USelectionColor-64) | 1<<(sa.UCaretColor-64) | 1<<(sa.UPlaceholderColor-64) | 1<<(sa.UCaretWidth-64) |
-		1<<(sa.UBreakAll-64),
-	2: 1 << (sa.UTextBoxEdge - 128),
+	0: 1<<sa.UFontFeatures | 1<<sa.UDecorationThickness | 1<<sa.UUnderlineOffset |
+		1<<sa.UTabSize | 1<<sa.UCaretWidth | 1<<sa.UDecorationColor |
+		1<<sa.UTextBackground | 1<<sa.UTextStroke | 1<<sa.UTextShadow |
+		1<<sa.USelectionColor | 1<<sa.UCaretColor | 1<<sa.UPlaceholderColor |
+		1<<sa.UTextBoxEdge | 1<<sa.UWavyUnderline | 1<<sa.UDottedUnderline | 1<<sa.UBreakAll,
 }
 
 // textStyleOf returns the inherited text style of id.
@@ -208,7 +275,7 @@ func (e *engine) textStyleOf(id nodeID) textStyle {
 	for p := id; p != 0; p = e.n(p).parent {
 		if lang == "" {
 			if x := e.ext[p]; x != nil {
-				lang = x.lang
+				lang = x.acc.lang
 			}
 		}
 		pn := e.n(p)
@@ -369,18 +436,26 @@ func (e *engine) setLanguage(tag string) {
 	e.text.SetLanguage(tag)
 	e.changed(e.localeSig)
 	e.tellLanguage(tag)
+	e.shapeAnew()
+}
+
+// shapeAnew has the next frame shape, lay out and draw every text anew,
+// as the fonts they draw in may be others.
+func (e *engine) shapeAnew() {
 	e.bumpTextStyle()
 	clear(e.tcache)
 	e.markAll(dirtyText | dirtyLayout | dirtyPaint)
 }
 
 var singleTextRejectMask = [sa.MaskWords]uint64{
-	0: 1<<sa.UPosition | 1<<sa.UAttach | 1<<sa.UAlignSelf |
-		1<<sa.UMarginTop | 1<<sa.UMarginRight | 1<<sa.UMarginBottom | 1<<sa.UMarginLeft | 1<<sa.UMarginFlags |
-		1<<sa.ULeft | 1<<sa.URight | 1<<sa.UTop | 1<<sa.UBottom | 1<<sa.UStart | 1<<sa.UEnd |
-		1<<sa.UWidth | 1<<sa.UHeight | 1<<sa.UMinWidth | 1<<sa.UMinHeight | 1<<sa.UMaxWidth | 1<<sa.UMaxHeight |
-		1<<sa.UAspectRatio | 1<<sa.UGrow | 1<<sa.UBasis | 1<<sa.UNoShrink | 1<<sa.UShrink,
-	1: 1 << (sa.UCollapse - 64),
+	0: 1<<sa.UWidth | 1<<sa.UHeight | 1<<sa.UMinWidth | 1<<sa.UMinHeight | 1<<sa.UMaxWidth,
+	1: 1<<(sa.UMaxHeight-64) |
+		1<<(sa.UMarginTop-64) | 1<<(sa.UMarginRight-64) | 1<<(sa.UMarginBottom-64) | 1<<(sa.UMarginLeft-64) | 1<<(sa.UMarginFlags-64) |
+		1<<(sa.UGrow-64) | 1<<(sa.UNoShrink-64) | 1<<(sa.UBasis-64) | 1<<(sa.UShrink-64) |
+		1<<(sa.UAspectRatio-64) | 1<<(sa.UAlignSelf-64) | 1<<(sa.UPosition-64) |
+		1<<(sa.UTop-64) | 1<<(sa.URight-64) | 1<<(sa.UBottom-64) | 1<<(sa.ULeft-64) |
+		1<<(sa.UStart-64) | 1<<(sa.UEnd-64) | 1<<(sa.UAttach-64),
+	2: 1 << (sa.UCollapse - 128),
 }
 
 //go:noinline
@@ -427,8 +502,8 @@ func (e *engine) shape(id nodeID, width float32) *text.Layout {
 		if e.n(id).first != 0 {
 			// Its children, as objects in its lines.
 			e.inline.fit(id, width)
-		} else if x := e.ext[id]; x != nil && x.inline != nil {
-			x.inline = nil
+		} else if x := e.ext[id]; x != nil && x.more.inline != nil {
+			x.more.inline = nil
 			e.tcache[id].ok = false
 		}
 	}
@@ -458,7 +533,7 @@ func (e *engine) shape(id nodeID, width float32) *text.Layout {
 	}
 	canOwn := e.n(id).first == 0
 	if canOwn {
-		if x := e.ext[id]; x != nil && x.content != nil {
+		if x := e.ext[id]; x != nil && x.more.content != nil {
 			canOwn = false
 		}
 	}
@@ -623,11 +698,11 @@ func (e *engine) textParams(id nodeID, width float32) (text.Params, textStyle) {
 		if s, ok := x.widget.(spanSource); ok {
 			p.Spans = s.spanParams()
 		}
-		if x.inline != nil {
-			p.Text, p.Spans = x.inline.text, x.inline.spans
+		if x.more.inline != nil {
+			p.Text, p.Spans = x.more.inline.text, x.more.inline.spans
 		}
-		p.TruncateMiddle, p.TruncateStart = x.textCut&cutMiddle != 0, x.textCut&cutStart != 0
-		p.KeepSpaces = x.textCut&keepSpaces != 0
+		p.TruncateMiddle, p.TruncateStart = x.more.textCut&cutMiddle != 0, x.more.textCut&cutStart != 0
+		p.KeepSpaces = x.more.textCut&keepSpaces != 0
 	}
 	if width < inf {
 		// No room is a width, the narrowest: a layout's 0 is none.

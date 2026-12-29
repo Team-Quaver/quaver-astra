@@ -100,12 +100,13 @@ func (s *service) fetch(ctx context.Context, req request, send func(part) error)
 		return fmt.Errorf("unsupported URL scheme %q", r.URL.Scheme)
 	}
 	for _, h := range req.Headers {
+		value := toBytes(h[1])
 		switch http.CanonicalHeaderKey(h[0]) {
 		case "Host":
-			r.Host = h[1]
+			r.Host = value
 		case "Content-Length": // the body's
 		default:
-			r.Header.Add(h[0], h[1])
+			r.Header.Add(h[0], value)
 		}
 	}
 	if s.opts.Allow != nil && !s.opts.Allow(r) {
@@ -162,7 +163,7 @@ func (s *service) fetch(ctx context.Context, req request, send func(part) error)
 
 	head := part{
 		Status:     res.StatusCode,
-		StatusText: strings.TrimSpace(strings.TrimPrefix(res.Status, fmt.Sprint(res.StatusCode))),
+		StatusText: fromBytes(strings.TrimSpace(strings.TrimPrefix(res.Status, fmt.Sprint(res.StatusCode)))),
 		URL:        res.Request.URL.String(),
 		Redirected: redirected,
 		Headers:    [][2]string{},
@@ -173,7 +174,7 @@ func (s *service) fetch(ctx context.Context, req request, send func(part) error)
 			continue
 		}
 		for _, v := range vs {
-			head.Headers = append(head.Headers, [2]string{k, v})
+			head.Headers = append(head.Headers, [2]string{k, fromBytes(v)})
 		}
 	}
 	if err := send(head); err != nil {
@@ -196,4 +197,25 @@ func (s *service) fetch(ctx context.Context, req request, send func(part) error)
 			return err
 		}
 	}
+}
+
+// fromBytes returns the text pages have for the bytes of a header: a
+// character of each, whatever their encoding, as the Fetch standard has
+// it. Response takes no others.
+func fromBytes(v string) string {
+	chars := make([]rune, len(v))
+	for i := range len(v) {
+		chars[i] = rune(v[i])
+	}
+	return string(chars)
+}
+
+// toBytes returns the bytes of a header that pages write as text: one of
+// each character, which Headers keeps below 256.
+func toBytes(v string) string {
+	b := make([]byte, 0, len(v))
+	for _, c := range v {
+		b = append(b, byte(c))
+	}
+	return string(b)
 }

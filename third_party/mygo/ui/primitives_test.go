@@ -534,6 +534,16 @@ func TestRangeSteps(t *testing.T) {
 			t.Errorf("%s: step %v, want %v", c.label, n.Step, c.step)
 		}
 	}
+	for _, c := range []struct {
+		role         platform.AccessRole
+		label, value string
+	}{{RoleSlider, "plain", "32.75"}, {RoleStepper, "stepper", "8.4"}, {RoleSlider, "stars", "4.8"}} {
+		n := accessNode(t, tree, c.role, c.label)
+		tt.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: n.ID, Action: platform.AccessSetValue, Text: c.value})
+	}
+	if a.Peek() != 32.75 || s.Peek() != 8.5 || stars.Peek() != 5 {
+		t.Errorf("slider %v, stepper %v, stars %d", a.Peek(), s.Peek(), stars.Peek())
+	}
 }
 
 // A path looks the same wherever it lands in the atlas of masks, after

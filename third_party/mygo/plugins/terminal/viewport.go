@@ -41,6 +41,7 @@ func (t *Terminal) ScrollToRow(row int) {
 		return
 	}
 	t.term.ScrollToRow(max(row, 0))
+	t.afterScrollbackRead()
 	t.mu.Unlock()
 	t.redraw()
 }
@@ -54,6 +55,7 @@ func (t *Terminal) ScrollToBottom() {
 		return
 	}
 	t.term.ScrollToBottom()
+	t.afterScrollbackRead()
 	t.mu.Unlock()
 	t.redraw()
 }
@@ -66,6 +68,7 @@ func (t *Terminal) RowText(y int) string {
 	if t.term == nil {
 		return ""
 	}
+	defer t.afterScrollbackRead()
 	text, _ := t.term.RowText(y)
 	return string(text)
 }

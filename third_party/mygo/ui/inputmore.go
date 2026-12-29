@@ -70,10 +70,10 @@ type inputTaker interface {
 // inputOf returns the inputExt of id, made on first use.
 func (e *engine) inputOf(id nodeID) *inputExt {
 	x := e.x(id)
-	in, _ := x.in.(*inputExt)
+	in, _ := x.more.in.(*inputExt)
 	if in == nil {
 		in = &inputExt{}
-		x.in = in
+		x.moreOf().in = in
 	}
 	return in
 }
@@ -81,7 +81,7 @@ func (e *engine) inputOf(id nodeID) *inputExt {
 // inputExtOf returns the inputExt of id, nil for none.
 func (e *engine) inputExtOf(id nodeID) *inputExt {
 	if x := e.ext[id]; x != nil {
-		in, _ := x.in.(*inputExt)
+		in, _ := x.more.in.(*inputExt)
 		return in
 	}
 	return nil
@@ -167,6 +167,8 @@ func (el Element) PassThrough[V BoolValue](v V) Element {
 func (el Element) HitTest(fn func(x, y float32, r Rect) bool) Element {
 	if id := el.node(); id != 0 {
 		el.c.e.inputOf(id).hit = fn
+		el.c.e.hasCustomHit = true
+		el.c.e.hitDirty = true
 	}
 	return el
 }

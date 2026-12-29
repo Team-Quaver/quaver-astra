@@ -442,6 +442,10 @@ func pinchPage(w *mygo.Window, webView int, x, y float64, scales ...float64) (ok
 // and dismissPageMenu.
 const pageMenusHooked = true
 
+// pageMenusDownload tells that the web view's menu has items that
+// download.
+const pageMenusDownload = true
+
 // rightClickPage clicks (x, y) in a window's page with the secondary
 // button, through XTEST.
 func rightClickPage(w *mygo.Window, x, y float64) bool {

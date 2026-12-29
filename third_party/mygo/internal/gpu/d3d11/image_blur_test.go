@@ -20,8 +20,9 @@ func stillBlurScene(size int) *scene.Scene {
 	side := float32(size)
 	return &scene.Scene{
 		Width: size + 176, Height: size, Clear: scene.Color{A: 255},
+		Images: []*scene.Image{scene.NewImageRGBA(size, size, pixels)},
 		Ops: []scene.Op{
-			{Kind: scene.OpImage, Rect: scene.Rect{W: side, H: side}, Src: scene.Rect{W: side, H: side}, Image: scene.NewImageRGBA(size, size, pixels), Blur: 12},
+			{Kind: scene.OpImage, Rect: scene.Rect{W: side, H: side}, Src: scene.Rect{W: side, H: side}, ImageIdx: 1, Blur: 12},
 			{Kind: scene.OpFill, Rect: scene.Rect{X: side + 96, Y: 50, W: 14, H: 14}, Color: scene.Color{R: 255, A: 255}},
 		},
 	}
@@ -62,17 +63,19 @@ func TestStillImageBlur(t *testing.T) {
 
 		// A fresh image ID makes the reference renderer compute the blur.
 		op := &s.Ops[0]
-		img := op.Image
+		img := s.ImageOf(op)
 		canvases := s.Canvases
+		origIdx := op.ImageIdx
 		if img.Scene != nil {
-			op.Image = scene.NewCanvas(img.W, img.H)
-			op.Image.Scene = img.Scene
-			s.Canvases = []*scene.Image{op.Image}
+			fresh := scene.NewCanvas(img.W, img.H)
+			fresh.Scene = img.Scene
+			s.Images[origIdx-1] = fresh
+			s.Canvases = []*scene.Image{fresh}
 		} else {
-			op.Image = scene.NewImageRGBA(img.W, img.H, img.Pix)
+			s.Images[origIdx-1] = scene.NewImageRGBA(img.W, img.H, img.Pix)
 		}
 		err = whole.draw(s)
-		op.Image, s.Canvases = img, canvases
+		s.Images[origIdx-1], s.Canvases = img, canvases
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -99,18 +102,18 @@ func TestStillImageBlur(t *testing.T) {
 	check("different crop", true)
 	s.Ops[0].Blur = 13
 	check("different blur", true)
-	img := s.Ops[0].Image
+	img := s.ImageOf(&s.Ops[0])
 	img.Pix[0] = 255
 	img.Changed()
 	check("different image version", true)
-	s.Ops[0].Image = scene.NewImageRGBA(img.W, img.H, bytes.Clone(img.Pix))
+	s.SetOpImage(&s.Ops[0], scene.NewImageRGBA(img.W, img.H, bytes.Clone(img.Pix)))
 	check("different image", true)
 	s.Ops[1].Rect.Y -= 20
 	check("unchanged replacement", false)
 
 	canvas := scene.NewCanvas(img.W, img.H)
 	canvas.Scene.Ops = []scene.Op{{Kind: scene.OpFill, Rect: scene.Rect{W: float32(img.W), H: float32(img.H)}, Color: scene.Color{B: 200, A: 255}}}
-	s.Ops[0].Image = canvas
+	s.SetOpImage(&s.Ops[0], canvas)
 	s.Canvases = []*scene.Image{canvas}
 	check("first canvas", true)
 	s.Ops[1].Rect.Y += 20
@@ -130,10 +133,10 @@ func BenchmarkStillImageBlur(b *testing.B) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	s := stillBlurScene(1024)
-	img := s.Ops[0].Image
+	img := s.ImageOf(&s.Ops[0])
 	canvas := scene.NewCanvas(img.W, img.H)
-	canvas.Scene.Ops = []scene.Op{{Kind: scene.OpImage, Rect: s.Ops[0].Rect, Src: s.Ops[0].Src, Image: img}}
-	s.Ops[0].Image = canvas
+	canvas.Scene.Ops = []scene.Op{{Kind: scene.OpImage, Rect: s.Ops[0].Rect, Src: s.Ops[0].Src, ImageIdx: canvas.Scene.AddImage(img)}}
+	s.SetOpImage(&s.Ops[0], canvas)
 	s.Canvases = []*scene.Image{canvas}
 	off, err := NewOffscreen(s.Width, s.Height)
 	if err != nil {

@@ -213,7 +213,7 @@ at rest reads nothing and leans as far in every direction.
 |---|---|---|
 | macOS | GameController.framework | Xbox, PlayStation, Switch Pro and MFi controllers |
 | Windows | XInput | Xbox controllers and those that act as one (Steam Input makes others so); Guide through `XInputGetStateEx` |
-| Linux | evdev, `/dev/input/event*` | what the kernel's drivers report as gamepads, readable by the user at the seat; Xbox controllers' X and Y, reported as BTN_X and BTN_Y, read in place |
+| Linux | evdev, `/dev/input/event*` | what the kernel's drivers report as gamepads, readable by the user at the seat; X and Y of Xbox controllers and of most pads over Bluetooth, reported as BTN_X and BTN_Y, read in place |
 | browsers | the Gamepad API | those with the standard mapping; others in the order the browser gives |
 
 On macOS, a pad's input reaches the app in front only: in the background

@@ -71,6 +71,8 @@ func Current(ctx context.Context) (Fix, error) {
 var watches atomic.Int64
 
 // Watch calls fn on the main thread as the device moves, until stop is called.
+// It asks for permission if it must, and fails without: call it off the main
+// goroutine, as it waits for the user.
 func Watch(ctx context.Context, fn func(Fix)) (stop func(), err error) {
 	p := mygo.Native(pluginID)
 	off := p.On("fix", func(data []byte) {

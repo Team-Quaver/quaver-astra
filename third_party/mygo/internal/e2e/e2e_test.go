@@ -143,12 +143,20 @@ func TestMain(m *testing.M) {
 		cookieViewApp()
 		return
 	}
+	if os.Getenv("MYGO_E2E_BROWSER_EXIT") == "1" {
+		browserExitApp()
+		return
+	}
 	if os.Getenv("MYGO_E2E_AUTOMATION_APP") == "1" {
 		automationApp()
 		return
 	}
 	if os.Getenv("MYGO_E2E_PROGRAM_NAME") == "1" {
 		programName()
+		return
+	}
+	if os.Getenv("MYGO_E2E_FLATPAK_APP") == "1" {
+		flatpakApp()
 		return
 	}
 	if os.Getenv("MYGO_E2E_SHOW_INACTIVE_MAXIMIZED") == "1" {
@@ -169,6 +177,10 @@ func TestMain(m *testing.M) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Disposition", `attachment; filename="report.bin"`)
 		io.WriteString(w, "binary report")
+	})
+	mux.HandleFunc("/notes.txt", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		io.WriteString(w, "plain notes")
 	})
 	mux.HandleFunc("/big.bin", func(w http.ResponseWriter, r *http.Request) {
 		serveBigDownload(w)
@@ -773,6 +785,7 @@ func TestEvalForms(t *testing.T) {
 		{"const xs = [1, 2]; return xs.map(x => x * 3)", "[3 6]"},
 		{"new Promise(r => setTimeout(() => r({ok: true}), 10))", "map[ok:true]"},
 		{"undefined", "<nil>"},
+		{"'a\\u{1f600}'.slice(0, 2)", "a\uFFFD"}, // half of the emoji
 	}
 	for _, c := range cases {
 		v, err := w.Page().Eval(c.code)
@@ -2812,6 +2825,16 @@ func TestDownloads(t *testing.T) {
 	// A response sent as an attachment.
 	mustEval(t, w, `(location.href = "report.bin", true)`)
 	check("attachment", "report.bin", "binary report")
+	// Links with the attribute to what the app's own scheme serves, which
+	// the engine cannot download: a file the page could show, named after
+	// its URL, and an attachment, which names itself.
+	mustEval(t, w, `(() => { const a = document.createElement("a"); a.href = "notes.txt"; a.download = ""; document.body.append(a); a.click(); return true })()`)
+	check("download link to a page of the app", "notes.txt", "plain notes")
+	mustEval(t, w, `(() => { const a = document.createElement("a"); a.href = "report.bin?again"; a.download = "other.bin"; document.body.append(a); a.click(); return true })()`)
+	check("download link to an attachment of the app", "report.bin", "binary report")
+	if got := mustEval(t, w, `!!window.run`); got != true {
+		t.Error("a download link left the page")
+	}
 }
 
 func TestClearBrowsingData(t *testing.T) {

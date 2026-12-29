@@ -107,18 +107,19 @@ func Scene() *scene.Scene {
 	s.Glyphs = append(s.Glyphs, scene.Glyph{X: 160, Y: 180, W: 10, H: 10, U: uint16(cx), V: uint16(cy), UW: 10, VH: 10, Color: scene.Color{A: 255}, Colored: true})
 	add(scene.Op{Kind: scene.OpGlyphs, Start: start, End: int32(len(s.Glyphs))})
 	add(scene.Op{Kind: scene.OpPopClip})
-	add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 240, Y: 120, W: 8, H: 8}, Image: img, Src: scene.Rect{W: 8, H: 8}})
-	add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 240, Y: 140, W: 64, H: 64}, Radii: r4(10), Image: img, Src: scene.Rect{W: 8, H: 8}})
+	imgIdx := s.AddImage(img)
+	add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 240, Y: 120, W: 8, H: 8}, ImageIdx: imgIdx, Src: scene.Rect{W: 8, H: 8}})
+	add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 240, Y: 140, W: 64, H: 64}, Radii: r4(10), ImageIdx: imgIdx, Src: scene.Rect{W: 8, H: 8}})
 	// Pixel art: the whole image 2.5 times as large, each pixel a square of
 	// its own color with smooth edges, and a part of it four times, with
 	// none.
-	add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 256, Y: 118, W: 20, H: 20}, Image: img, Src: scene.Rect{W: 8, H: 8}, Pixelated: true})
-	add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 284, Y: 120, W: 16, H: 16}, Image: img, Src: scene.Rect{X: 2, Y: 3, W: 4, H: 4}, Pixelated: true})
+	add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 256, Y: 118, W: 20, H: 20}, ImageIdx: imgIdx, Src: scene.Rect{W: 8, H: 8}, Pixelated: true})
+	add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 284, Y: 120, W: 16, H: 16}, ImageIdx: imgIdx, Src: scene.Rect{X: 2, Y: 3, W: 4, H: 4}, Pixelated: true})
 	// Sprites: a part flipped across both axes and tinted, pixelated, and
 	// one flipped across one, smooth, showing none of the pixels around.
-	add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 284, Y: 60, W: 16, H: 16}, Image: img, Src: scene.Rect{X: 6, Y: 7, W: -4, H: -4}, Pixelated: true,
+	add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 284, Y: 60, W: 16, H: 16}, ImageIdx: imgIdx, Src: scene.Rect{X: 6, Y: 7, W: -4, H: -4}, Pixelated: true,
 		Color: scene.Color{R: 255, G: 200, B: 80, A: 220}})
-	add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 284, Y: 80, W: 20, H: 20}, Image: img, Src: scene.Rect{X: 7, Y: 1, W: -5, H: 5}})
+	add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 284, Y: 80, W: 20, H: 20}, ImageIdx: imgIdx, Src: scene.Rect{X: 7, Y: 1, W: -5, H: 5}})
 
 	// Borders of different widths, dashed ones, Oklab gradients, stripes,
 	// glyphs in gradients and a gray image.
@@ -136,7 +137,7 @@ func Scene() *scene.Scene {
 		s.Glyphs = append(s.Glyphs, scene.Glyph{X: float32(200 + i*18), Y: 288, W: 16, H: 16, U: uint16(dx), V: uint16(dy), UW: 16, VH: 16, Color: ink})
 	}
 	add(scene.Op{Kind: scene.OpGlyphs, Start: start, End: int32(len(s.Glyphs)), Paint: scene.PaintOklab, Color: red, Color2: blue, Gradient: [4]float32{200, 288, 252, 304}})
-	add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 270, Y: 280, W: 32, H: 32}, Radii: r4(6), Image: img, Src: scene.Rect{W: 8, H: 8}, Grayscale: true})
+	add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 270, Y: 280, W: 32, H: 32}, Radii: r4(6), ImageIdx: imgIdx, Src: scene.Rect{W: 8, H: 8}, Grayscale: true})
 
 	// Shadows that show only outside the boxes casting them: under a
 	// translucent card, without blur, and alone.
@@ -261,7 +262,7 @@ func Scene() *scene.Scene {
 	}
 	add(scene.Op{Kind: scene.OpGlyphs, Start: start, End: int32(len(s.Glyphs)), Paint: scene.PaintConic,
 		Gradient: [4]float32{36, 684, 0, 0}, Stops: stops(scene.Stop{Color: red, At: 0}, scene.Stop{Color: blue, At: 0.5}, scene.Stop{Color: yellow, At: 1})})
-	add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 70, Y: 672, W: 48, H: 48}, Image: img, Src: scene.Rect{W: 8, H: 8}, Blur: 1.2})
+	add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 70, Y: 672, W: 48, H: 48}, ImageIdx: imgIdx, Src: scene.Rect{W: 8, H: 8}, Blur: 1.2})
 	big := make([]byte, 64*64*4)
 	for y := range 64 {
 		for x := range 64 {
@@ -273,7 +274,7 @@ func Scene() *scene.Scene {
 			}
 		}
 	}
-	add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 130, Y: 672, W: 64, H: 64}, Radii: r4(8), Image: scene.NewImageRGBA(64, 64, big), Src: scene.Rect{W: 64, H: 64}, Blur: 12})
+	add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 130, Y: 672, W: 64, H: 64}, Radii: r4(8), ImageIdx: s.AddImage(scene.NewImageRGBA(64, 64, big)), Src: scene.Rect{W: 64, H: 64}, Blur: 12})
 	return s
 }
 
@@ -379,7 +380,7 @@ func ContinuousScene() *scene.Scene {
 	add(scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: 166.5, Y: 8.25, W: 40, H: 54}, Radii: [4]float32{26, 6, 0, 0}, Color: red})
 	add(scene.Op{Kind: scene.OpPushClip, Rect: scene.Rect{X: 214, Y: 6, W: 50, H: 58}, Radii: r4(16)})
 	add(scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: 204, Y: 0, W: 70, H: 70}, Color: yellow})
-	add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 222, Y: 14, W: 34, H: 34}, Radii: r4(9), Image: img, Src: scene.Rect{W: 8, H: 8}})
+	add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 222, Y: 14, W: 34, H: 34}, Radii: r4(9), ImageIdx: s.AddImage(img), Src: scene.Rect{W: 8, H: 8}})
 	add(scene.Op{Kind: scene.OpPopClip})
 	card = scene.Rect{X: 272.5, Y: 10.25, W: 40, H: 40}
 	add(scene.Op{Kind: scene.OpShadow, Rect: scene.Rect{X: 275.5, Y: 14.25, W: 40, H: 40}, Radii: r4(12), Color: ink, Cast: card, CastRadii: r4(12)})
@@ -830,7 +831,7 @@ func CardsScene(w, h int) *scene.Scene {
 			// differently.
 			in := scene.Rect{X: float32(math.Round(float64(card.X + 20))), Y: float32(math.Round(float64(card.Y + 20))),
 				W: float32(math.Round(float64(card.W - 40))), H: float32(math.Round(float64(card.H - 40)))}
-			s.Ops = append(s.Ops, scene.Op{Kind: scene.OpImage, Rect: in, Radii: r4(20), Image: img, Src: scene.Rect{W: 32, H: 32}, Continuous: true})
+			s.Ops = append(s.Ops, scene.Op{Kind: scene.OpImage, Rect: in, Radii: r4(20), ImageIdx: s.AddImage(img), Src: scene.Rect{W: 32, H: 32}, Continuous: true})
 		case 9:
 			in := scene.Rect{X: card.X + 10, Y: card.Y + 10, W: card.W - 20, H: card.H - 20}
 			s.Ops = append(s.Ops, scene.Op{Kind: scene.OpShadow, Inset: true, Rect: in, Radii: r4(12), Color: scene.Color{R: 220, G: 40, B: 40, A: 160},

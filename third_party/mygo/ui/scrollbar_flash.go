@@ -26,7 +26,7 @@ func barFlashBlocked(xe *nodeExt) bool {
 	if xe == nil {
 		return true
 	}
-	b := xe.bars
+	b := xe.scroll.bars
 	return b != nil && (b.hide&barHideAll != 0 || b.hide&(barHideX|barHideY) == barHideX|barHideY || b.keep)
 }
 

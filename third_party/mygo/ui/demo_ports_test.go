@@ -267,7 +267,7 @@ func TestRecycledStateIsFresh(t *testing.T) {
 	}, 200, 200)
 	tt.Scroll(Point{10, 10}, 0, 30)
 	a := made[0]
-	if x := tt.e.ext[a.node()]; x == nil || x.scrollY == 0 {
+	if x := tt.e.ext[a.node()]; x == nil || x.scroll.scrollY == 0 {
 		t.Fatal("a kept no scroll offset")
 	}
 	key.Set("")
@@ -276,7 +276,7 @@ func TestRecycledStateIsFresh(t *testing.T) {
 	key.Set("b")
 	tt.Frame()
 	b := made[len(made)-1]
-	if x := tt.e.ext[b.node()]; x != nil && x.scrollY != 0 {
-		t.Errorf("b took a's scroll offset %v", x.scrollY)
+	if x := tt.e.ext[b.node()]; x != nil && x.scroll.scrollY != 0 {
+		t.Errorf("b took a's scroll offset %v", x.scroll.scrollY)
 	}
 }

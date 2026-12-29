@@ -66,7 +66,7 @@ func TestExitTransitionReleasesGroupLayer(t *testing.T) {
 // an element inside it, paints into.
 func layerPixels(tt *Tester, id nodeID) weak.Pointer[scene.Image] {
 	if x := tt.e.ext[id]; x != nil {
-		for _, st := range []*effectState{x.fading, effectOf(x)} {
+		for _, st := range []*effectState{x.more.fading, effectOf(x)} {
 			if st != nil && st.img != nil {
 				return weak.Make(st.img)
 			}
@@ -89,6 +89,6 @@ func released(pixels weak.Pointer[scene.Image]) bool {
 
 // effectOf returns the layer of an element's effect, if it has one.
 func effectOf(x *nodeExt) *effectState {
-	st, _ := x.fx.(*effectState)
+	st, _ := x.more.fx.(*effectState)
 	return st
 }

@@ -353,10 +353,10 @@ const (
 // barsOf returns the bars' configuration of id, made the first time.
 func (e *engine) barsOf(id nodeID) *barConf {
 	x := e.x(id)
-	if x.bars == nil {
-		x.bars = &barConf{}
+	if x.scroll.bars == nil {
+		x.scrollOf().bars = &barConf{}
 	}
-	return x.bars
+	return x.scroll.bars
 }
 
 // ScrollbarStyle styles this scroll container's scroll bars, as a theme's
@@ -576,7 +576,7 @@ func (e *engine) barGeometryAt(id nodeID, box Rect, shift Point) scrollGeometry 
 	if xe == nil {
 		return g
 	}
-	conf := xe.bars
+	conf := xe.scroll.bars
 	var own ScrollbarStyle
 	var hide uint8
 	var in style.Edges
@@ -605,13 +605,13 @@ func (e *engine) barGeometryAt(id nodeID, box Rect, shift Point) scrollGeometry 
 	g.style = own.Resolve(e.theme)
 	sx, sy := e.style(id).scrolls()
 	g.viewW, g.viewH = box.W, box.H
-	g.contentW, g.contentH = xe.contentW, xe.contentH
-	g.offX, g.offY = xe.scrollX, xe.scrollY
-	if xe.virt != nil {
-		off, content, view := xe.virt.bar()
+	g.contentW, g.contentH = xe.scroll.contentW, xe.scroll.contentH
+	g.offX, g.offY = xe.scroll.scrollX, xe.scroll.scrollY
+	if xe.scroll.virt != nil {
+		off, content, view := xe.scroll.virt.bar()
 		sy = true
 		g.viewH, g.contentH, g.offY = float32(view), float32(content), float32(off)
-		if sb, ok := xe.virt.(sideBar); ok {
+		if sb, ok := xe.scroll.virt.(sideBar); ok {
 			// Rows wider than the view (RowWidth) scroll sideways.
 			if off, content, view := sb.barX(); content > view+0.5 && view > 0 {
 				sx = true
@@ -680,7 +680,7 @@ func (e *engine) barsShown(id nodeID, xe *nodeExt) bool {
 		// A finger shows its indicators as it moves the content.
 		return false
 	}
-	if b := xe.bars; b != nil {
+	if b := xe.scroll.bars; b != nil {
 		if b.hide&barHideAll != 0 {
 			return false
 		}
@@ -749,7 +749,7 @@ func (p *Painter) scrollbars(id nodeID, box Rect, xe *nodeExt, alpha float32) {
 	}
 	// Hover colors the bar the pointer is over, and both while kept, as
 	// they show as on hover.
-	keep := xe.bars != nil && xe.bars.keep
+	keep := xe.scroll.bars != nil && xe.scroll.bars.keep
 	d := e.barDrag
 	dragV, dragH := d.id == id && !d.horizontal, d.id == id && d.horizontal
 	vc, hc := st.Thumb, st.Thumb
@@ -895,8 +895,8 @@ func (e *engine) scrollBar(id nodeID, xe *nodeExt, dx, dy float32) {
 		ob.ownBarScroll(dx, dy)
 		return
 	}
-	if xe.virt != nil && xe.onScroll != nil {
-		fn := xe.onScroll
+	if xe.scroll.virt != nil && xe.scroll.onScroll != nil {
+		fn := xe.scroll.onScroll
 		e.handle(func() {
 			if dx != 0 {
 				fn(dx, 0)
@@ -913,11 +913,11 @@ func (e *engine) scrollBar(id nodeID, xe *nodeExt, dx, dy float32) {
 // barOffsets returns how far xe scrolls its content each way, as its bars
 // show it: a virtual list's rows, down and sideways, by their own.
 func barOffsets(xe *nodeExt) (x, y float32) {
-	x, y = xe.scrollX, xe.scrollY
-	if xe.virt != nil {
-		off, _, _ := xe.virt.bar()
+	x, y = xe.scroll.scrollX, xe.scroll.scrollY
+	if xe.scroll.virt != nil {
+		off, _, _ := xe.scroll.virt.bar()
 		y = float32(off)
-		if sb, ok := xe.virt.(sideBar); ok {
+		if sb, ok := xe.scroll.virt.(sideBar); ok {
 			if off, content, view := sb.barX(); content > view {
 				x = float32(off)
 			}
@@ -954,11 +954,11 @@ func (e *engine) dragBar(p Point) {
 		if d.horizontal {
 			now = g.contentW - g.viewW
 		}
-	} else if xe.virt != nil {
+	} else if xe.scroll.virt != nil {
 		if !d.horizontal {
-			_, content, view := xe.virt.bar()
+			_, content, view := xe.scroll.virt.bar()
 			now = float32(content - view)
-		} else if sb, ok := xe.virt.(sideBar); ok {
+		} else if sb, ok := xe.scroll.virt.(sideBar); ok {
 			_, content, view := sb.barX()
 			now = float32(content - view)
 		}
@@ -1002,12 +1002,12 @@ func (e *engine) overflowing(id nodeID) bool {
 	if xe == nil || e.touch != nil && e.lastTouch {
 		return false
 	}
-	if xe.virt != nil {
+	if xe.scroll.virt != nil {
 		return true
 	}
 	n := e.n(id)
 	sx, sy := e.style(id).scrolls()
-	return sx && xe.contentW > n.w+0.5 || sy && xe.contentH > n.h+0.5
+	return sx && xe.scroll.contentW > n.w+0.5 || sy && xe.scroll.contentH > n.h+0.5
 }
 
 // barsHover paints id anew as the pointer enters or leaves it, if it is a

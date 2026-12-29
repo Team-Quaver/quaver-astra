@@ -45,8 +45,16 @@ type passKey struct {
 	blur   bool
 }
 
-// general is the class of the general pipeline.
+// general is the class of the full general pipeline (all op kinds,
+// transforms and continuous corners).
 const general = 1 << gpu.ClassGeneral
+
+// plainGeneral is the class of the untransformed general pipeline: every
+// op kind without transforms (kTransformed=false). Without kTransformed
+// (and, when cont is false, kContinuous=false), the shader is much smaller
+// and compiles several times faster than the full general pipeline while
+// drawing the same pixels for untransformed batches.
+const plainGeneral = (1<<gpu.NumClasses - 1) &^ general
 
 // syncPipelines makes pipeFor make a missing pipeline at once, for tests
 // that compare the specialized pipelines with the general ones.
@@ -74,8 +82,8 @@ type warmer struct {
 	work    chan pipeKey
 	wg      sync.WaitGroup
 	closed  bool
-	warmed  map[uint32]bool // the formats whose likely pipelines were asked for
-	opaque  map[uint32]bool // the formats whose opaque general pipeline was asked for
+	warmed  map[uint32]bool  // the formats whose likely pipelines were asked for
+	opaque  map[pipeKey]bool // the opaque fallback pipelines asked for
 	nbuilt  int
 	nfailed int
 }
@@ -102,38 +110,69 @@ func specializable(format, cl uint32, mode blendMode) bool {
 func coresBlend(format uint32) bool { return format == formatR16G16B16A16Float }
 
 // warmSet returns the pipelines that frames most likely draw with in a
-// target of format: every class with and without continuous corners drawn
-// over what is there, the plain and other fills drawn as opaque cores, and
-// the classes that small batches join most.
+// target of format: every class without continuous corners drawn over
+// what is there, the plain and other fills drawn as opaque cores, and the
+// classes that small batches join most. Continuous corners are macOS-only
+// in MyGo's themes, so pipelines with them are built on demand when a
+// batch uses them.
 func warmSet(format uint32) (keys []pipeKey) {
 	for _, cl := range []uint32{1 << gpu.ClassPlain, 1 << gpu.ClassGlyph, 1 << gpu.ClassImage, 1 << gpu.ClassFill, 1 << gpu.ClassShadow, 1 << gpu.ClassSubpixel,
 		1<<gpu.ClassShadow | 1<<gpu.ClassPlain, 1<<gpu.ClassPlain | 1<<gpu.ClassGlyph} {
-		for _, cont := range []bool{false, true} {
-			if specializable(format, cl, blendOver) {
-				keys = append(keys, pipeKey{format, cl, cont, blendOver})
-			}
-			if (cl == 1<<gpu.ClassPlain || cl == 1<<gpu.ClassFill) && specializable(format, cl, blendNone) {
-				keys = append(keys, pipeKey{format, cl, cont, blendNone})
-			}
+		if specializable(format, cl, blendOver) {
+			keys = append(keys, pipeKey{format, cl, false, blendOver})
+		}
+		if (cl == 1<<gpu.ClassPlain || cl == 1<<gpu.ClassFill) && specializable(format, cl, blendNone) {
+			keys = append(keys, pipeKey{format, cl, false, blendNone})
 		}
 	}
 	return keys
 }
 
-// generalPipe returns the general pipeline of format blended as mode,
-// making it the first time.
-func (d *device) generalPipe(format uint32, mode blendMode) (uintptr, error) {
+// specFor returns the specialization constants (shader.glsl) of k.
+func specFor(k pipeKey) [8]uint32 {
+	var spec [8]uint32
+	for i := range spec {
+		for c, on := range classConstants {
+			if on[i] && k.classes&(1<<c) != 0 || i == 1 && k.cont {
+				spec[i] = 1
+			}
+		}
+	}
+	return spec
+}
+
+// fallbackKey returns the general pipeline key that can draw batches of
+// classes cl (with continuous corners when cont) in format blended as mode.
+func fallbackKey(format, cl uint32, cont bool, mode blendMode) pipeKey {
 	if mode == blendNone && coresBlend(format) {
 		mode = blendOver
 	}
-	k := pipeKey{format: format, classes: general, cont: true, mode: mode}
+	// Float16 shadows keep the full general pipeline so shadow blur
+	// matches the general shader to the last bit (see specializable).
+	if cl&general != 0 || cl >= 1<<gpu.NumClasses || format == formatR16G16B16A16Float {
+		return pipeKey{format: format, classes: general, cont: true, mode: mode}
+	}
+	return pipeKey{format: format, classes: plainGeneral, cont: cont, mode: mode}
+}
+
+// generalPipe returns the general pipeline k (from fallbackKey), making
+// it the first time.
+func (d *device) generalPipe(k pipeKey) (uintptr, error) {
+	if k.mode == blendNone && coresBlend(k.format) {
+		k.mode = blendOver
+	}
 	d.mu.Lock()
 	p, ok := d.pipelines[k]
 	d.mu.Unlock()
 	if ok && p != 0 {
 		return p, nil
 	}
-	p, err := d.newPipeline(d.fs, nil, format, mode, d.dual)
+	var spec *[8]uint32
+	if k.classes != general {
+		s := specFor(k)
+		spec = &s
+	}
+	p, err := d.newPipeline(d.fs, spec, k.format, k.mode, d.dual)
 	if err != nil {
 		return 0, err
 	}
@@ -149,26 +188,55 @@ func (d *device) generalPipe(format uint32, mode blendMode) (uintptr, error) {
 }
 
 // pipeFor returns the pipeline drawing batches of the classes cl in
-// targets of format, blended as mode, and whether it is the general one
+// targets of format, blended as mode, and whether it is a general one
 // standing in for a specialized one being made. It never waits for a
 // compile, but with syncPipelines.
 func (d *device) pipeFor(format, cl uint32, cont bool, mode blendMode) (pipe uintptr, fallback bool, err error) {
 	if mode == blendNone && coresBlend(format) {
 		mode = blendOver
 	}
-	if mode == blendNone && !syncPipelines && !d.made(pipeKey{format: format, classes: general, cont: true, mode: blendNone}) {
-		// Opaque cores blended over draw the same pixels, as coresBlend's
-		// do. The general pipeline is the largest the driver compiles, a
-		// second or so with no cache: the first frame waits for the one
-		// blending over only, and the opaque one is made meanwhile.
-		d.opaqueLater(format)
-		mode = blendOver
+	specOK := specializable(format, cl, mode)
+	k := pipeKey{format, cl, cont, mode}
+	if specOK {
+		d.mu.Lock()
+		p, known := d.pipelines[k]
+		d.mu.Unlock()
+		if known && p != 0 {
+			return p, false, nil
+		}
+		if syncPipelines && !known {
+			d.buildPipeline(k)
+			d.mu.Lock()
+			p = d.pipelines[k]
+			d.mu.Unlock()
+			if p != 0 {
+				return p, false, nil
+			}
+		}
 	}
-	gen, err := d.generalPipe(format, mode)
-	if err != nil || !specializable(format, cl, mode) {
+	fk := fallbackKey(format, cl, cont, mode)
+	if mode == blendNone && !syncPipelines && !d.made(fk) {
+		// Opaque cores blended over draw the same pixels, as coresBlend's
+		// do. The first frame uses the already-prepared blended pipeline,
+		// and the opaque one is made in the background meanwhile.
+		d.opaqueLater(fk)
+		mode = blendOver
+		specOK = specializable(format, cl, mode)
+		k = pipeKey{format, cl, cont, mode}
+		fk = fallbackKey(format, cl, cont, mode)
+		if specOK {
+			d.mu.Lock()
+			p, known := d.pipelines[k]
+			d.mu.Unlock()
+			if known && p != 0 {
+				return p, false, nil
+			}
+		}
+	}
+	gen, err := d.generalPipe(fk)
+	if err != nil || !specOK {
 		return gen, false, err
 	}
-	k := pipeKey{format, cl, cont, mode}
 	d.mu.Lock()
 	p, known := d.pipelines[k]
 	d.mu.Unlock()
@@ -177,13 +245,6 @@ func (d *device) pipeFor(format, cl uint32, cont bool, mode blendMode) (pipe uin
 			return gen, false, nil // failed: the general one
 		}
 		return p, false, nil
-	}
-	if syncPipelines {
-		d.buildPipeline(k)
-		d.mu.Lock()
-		p = d.pipelines[k]
-		d.mu.Unlock()
-		return or(p, gen), false, nil
 	}
 	d.warm(format)
 	d.enqueue(k)
@@ -197,23 +258,23 @@ func (d *device) made(k pipeKey) bool {
 	return d.pipelines[k] != 0
 }
 
-// opaqueLater makes the general pipeline of format writing opaque cores,
-// in the background, once.
-func (d *device) opaqueLater(format uint32) {
+// opaqueLater makes the opaque general fallback pipeline fk in the
+// background, once.
+func (d *device) opaqueLater(fk pipeKey) {
 	w := &d.warmer
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.closed || w.opaque[format] {
+	if w.closed || w.opaque[fk] {
 		return
 	}
 	if w.opaque == nil {
-		w.opaque = map[uint32]bool{}
+		w.opaque = map[pipeKey]bool{}
 	}
-	w.opaque[format] = true
+	w.opaque[fk] = true
 	w.wg.Add(1)
 	goLater(func() {
 		defer w.wg.Done()
-		if _, err := d.generalPipe(format, blendNone); err != nil {
+		if _, err := d.generalPipe(fk); err != nil {
 			fmt.Fprintf(os.Stderr, "%v: drawing opaque cores blended\n", err)
 		}
 		d.saveCache()
@@ -223,13 +284,6 @@ func (d *device) opaqueLater(format uint32) {
 
 // goLater runs f in the background: a test holds it back.
 var goLater = func(f func()) { go f() }
-
-func or(a, b uintptr) uintptr {
-	if a != 0 {
-		return a
-	}
-	return b
-}
 
 // warm asks the worker for the likely pipelines of format, once.
 func (d *device) warm(format uint32) {
@@ -307,14 +361,7 @@ func (d *device) buildPipeline(k pipeKey) {
 	if made {
 		return
 	}
-	var spec [8]uint32
-	for i := range spec {
-		for c, on := range classConstants {
-			if on[i] && k.classes&(1<<c) != 0 || i == 1 && k.cont {
-				spec[i] = 1
-			}
-		}
-	}
+	spec := specFor(k)
 	p, err := d.newPipeline(d.fs, &spec, k.format, k.mode, d.dual)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%v: drawing with the general shader\n", err)

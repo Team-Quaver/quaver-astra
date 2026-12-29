@@ -22,6 +22,7 @@ const surfaceClass = "MyGoSurface"
 var (
 	imm32 = systemDLL("imm32.dll")
 
+	procGetCapture            = user32.NewProc("GetCapture")
 	procSetCapture            = user32.NewProc("SetCapture")
 	procSetCursor             = user32.NewProc("SetCursor")
 	procBeginPaint            = user32.NewProc("BeginPaint")
@@ -174,6 +175,10 @@ type surface struct {
 
 	// capture gives the content every key pressed first (CaptureKeys).
 	capture bool
+	// captured is the key that went down last while capture was on, until
+	// it goes up: a shortcut recorder stops capturing at the press it
+	// records, whose repeats and release are not the window's either.
+	captured uintptr
 	// keyTaken tells that the content took the key down, whose
 	// WM_SYSCHAR then opens no menu.
 	keyTaken bool
@@ -195,9 +200,10 @@ type surface struct {
 	dropTarget uintptr // IDropTarget
 	// dm takes a precision touchpad's scrolling (dmanip.go); nil where
 	// DirectManipulation is missing.
-	dm         *dmViewport
-	access     *uiaTree
-	dragSource *oleDragSource
+	dm                 *dmViewport
+	access             *uiaTree
+	accessFocusPending bool
+	dragSource         *oleDragSource
 
 	// comp shows the frames drawn in memory in a window without a
 	// redirection bitmap, where GDI cannot (compositor.go); nil while none
@@ -804,19 +810,56 @@ func setDIBitsToDevice(dc uintptr, pix unsafe.Pointer, stride, width, height int
 
 // CaptureKeys gives the content every key pressed first: the shortcuts of
 // the menus run for none, and DefWindowProc gets no system key (Alt
-// opening the menu bar, F10, Alt+Space, Alt+F4).
+// opening the menu bar, F10, Alt+Space, Alt+F4), nor the rest of the key
+// that turns capturing off.
 func (s *surface) CaptureKeys(on bool) { s.capture = on }
 
 func (s *surface) SetCursor(c platform.Cursor) {
 	s.cursor = c
+	if s.ownsCursor() {
+		procSetCursor.Call(cursorHandle(c))
+	}
+}
+
+// ownsCursor reports whether the surface currently controls the OS cursor, so
+// SetCursor may apply the new cursor immediately without overwriting one owned
+// by a native move loop (StartDrag), OLE drag (DoDragDrop), another capturing
+// window, or an overlapping window.
+func (s *surface) ownsCursor() bool {
+	if s.hwnd == 0 || s.dragSource != nil || s.w != nil && s.w.dragging {
+		return false
+	}
+	if cap, _, _ := procGetCapture.Call(); cap != 0 {
+		return cap == s.hwnd
+	}
 	var pt point
-	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	if ok, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt))); ok == 0 {
+		return false
+	}
+	under, _, _ := procWindowFromPoint.Call(uintptr(uint32(pt.X)) | uintptr(uint32(pt.Y))<<32)
 	procScreenToClient.Call(s.hwnd, uintptr(unsafe.Pointer(&pt)))
 	var r rect
 	procGetClientRect.Call(s.hwnd, uintptr(unsafe.Pointer(&r)))
-	if pt.X >= r.Left && pt.Y >= r.Top && pt.X < r.Right && pt.Y < r.Bottom {
-		procSetCursor.Call(cursorHandle(c))
+	return s.canApplyCursor(0, under, pt, r)
+}
+
+// canApplyCursor reports whether the surface may write the OS cursor given the
+// thread's capture window, the window under the pointer, the pointer in client
+// coordinates, and the surface's client rectangle.
+func (s *surface) canApplyCursor(capture, under uintptr, pt point, client rect) bool {
+	if s.hwnd == 0 || s.dragSource != nil || s.w != nil && s.w.dragging {
+		return false
 	}
+	if capture != 0 {
+		return capture == s.hwnd
+	}
+	if under == 0 {
+		return false
+	}
+	if under != s.hwnd && (s.w == nil || s.w.caption == nil || under != s.w.caption.snap) {
+		return false
+	}
+	return pt.X >= client.Left && pt.Y >= client.Top && pt.X < client.Right && pt.Y < client.Bottom
 }
 
 func cursorHandle(c platform.Cursor) uintptr {
@@ -1327,6 +1370,7 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 		return dlgcWantAllKeys | dlgcWantChars, true
 	case wmSetFocus:
 		s.send(platform.SurfaceEvent{Kind: platform.SurfaceFocus})
+		s.focusAccess()
 		// A field that took the focus before the window had the keyboard
 		// switches now: the content need not tell it again.
 		if s.ime && s.input.Traits.Keyboard.ASCII() && !s.imeASCII {
@@ -1340,13 +1384,20 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 	case wmKeyDown, wmSysKeyDown:
 		s.clientComposition.Reset()
 		s.keyTaken, s.menuRan, s.acted = false, false, false
+		if lp&(1<<30) == 0 {
+			s.captured = 0
+		}
+		if s.capture {
+			s.captured = wp
+		}
+		captured := s.captured == wp
 		modifiers := mods()
 		if modifierKey(wp) {
 			s.send(platform.SurfaceEvent{Kind: platform.ModifiersChanged, Mods: modifiers})
 		}
 		// The shortcuts of the app's own items run before the content,
 		// unless it records the keys pressed (CaptureKeys).
-		if !s.capture && s.menuShortcut(wp, false) {
+		if !captured && s.menuShortcut(wp, false) {
 			return 0, true
 		}
 		rawTaken := false
@@ -1357,13 +1408,17 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 			rawTaken = s.rawKey(platform.RawKeyPressed, wp, lp, physical, modifiers)
 			s.keyTaken = rawTaken
 		}
-		if !s.keyTaken && !s.capture && s.menuShortcut(wp, true) {
+		if !s.keyTaken && !captured && !s.capture && s.menuShortcut(wp, true) {
 			return 0, true
 		}
 		// Alt+F4, Alt+Space and F10 keep working, and Alt the menu bar, unless
 		// the content took it as a key of its own, or records the keys.
-		return 0, m == wmKeyDown || rawTaken || s.capture
+		return 0, m == wmKeyDown || rawTaken || captured || s.capture
 	case wmKeyUp, wmSysKeyUp:
+		captured := s.captured == wp
+		if captured {
+			s.captured = 0
+		}
 		modifiers := mods()
 		if modifierKey(wp) {
 			s.send(platform.SurfaceEvent{Kind: platform.ModifiersChanged, Mods: modifiers})
@@ -1382,12 +1437,12 @@ func (s *surface) message(hwnd uintptr, m uint32, wp, lp uintptr) (uintptr, bool
 		}
 		// Alt let go of alone opens the menu bar, unless the content
 		// records the keys.
-		return 0, m == wmKeyUp || rawTaken || s.capture
+		return 0, m == wmKeyUp || rawTaken || captured || s.capture
 	case wmSysChar:
 		if s.menuRan {
 			return 0, true
 		}
-		if s.keyTaken || s.capture {
+		if s.keyTaken || s.capture || s.captured != 0 {
 			// The content took Alt and the key, as a terminal does, or
 			// records the keys.
 			return 0, true
@@ -1662,7 +1717,7 @@ func (s *surface) menuShortcut(vk uintptr, roles bool) bool {
 		return false
 	}
 	e := w.b.menus.entries[cmd]
-	if e == nil || (e.role != "") != roles {
+	if e == nil || e.disabled || (e.role != "") != roles {
 		return false
 	}
 	if roles {

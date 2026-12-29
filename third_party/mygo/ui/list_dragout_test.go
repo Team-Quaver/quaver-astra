@@ -174,11 +174,11 @@ func TestDragScrollsContainers(t *testing.T) {
 	tt.MoveTo(Point{src.X, b.Y + 50})
 	at := Point{b.X + 50, b.Y + b.H - 4}
 	tt.MoveTo(at)
-	before := tt.e.x(view.id).scrollY
+	before := tt.e.x(view.id).scroll.scrollY
 	for range 60 {
 		tt.Frame()
 	}
-	after := tt.e.x(view.id).scrollY
+	after := tt.e.x(view.id).scroll.scrollY
 	if after <= before {
 		t.Fatalf("the view did not scroll near its bottom: %v then %v", before, after)
 	}

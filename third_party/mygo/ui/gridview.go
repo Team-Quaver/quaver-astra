@@ -195,7 +195,7 @@ func GridView[T any, K comparable, V ListValue[T]](items V, key func(T) K, cell 
 		g.items = list
 		g.gen++
 		v.setItems(g.rows())
-		e.x(el.id).setSize = len(list)
+		e.x(el.id).accOf().setSize = len(list)
 	})
 	return g
 }
@@ -260,7 +260,7 @@ func (g *GridElement[T, K]) placeCell(c *Context, row nodeID, j int, same func(a
 			cr.owner.Run(func() { g.mountCell(c, cr, cell) })
 			ok = true
 		}()
-		e.x(cr.node).owner = cr.owner
+		e.x(cr.node).moreOf().owner = cr.owner
 		e.setNodeKey(cr.node, k)
 		cr.placed = g.gen
 		g.cells[k] = cr
@@ -281,7 +281,8 @@ func (g *GridElement[T, K]) placeCell(c *Context, row nodeID, j int, same func(a
 		}
 	}
 	x := e.x(cr.node)
-	x.posInSet, x.setSize = j+1, len(g.items)
+	ac := x.accOf()
+	ac.posInSet, ac.setSize = j+1, len(g.items)
 	if g.label != nil {
 		x.label = g.label(item)
 	}
@@ -298,7 +299,8 @@ func (g *GridElement[T, K]) mountCell(c *Context, cr *gridCellRow[T], cell func(
 	cr.node, cr.gen = id, e.n(id).gen
 	e.n(id).grp |= groupBoundary
 	x := e.x(id)
-	x.posInSet, x.setSize = cr.i+1, len(g.items)
+	ac := x.accOf()
+	ac.posInSet, ac.setSize = cr.i+1, len(g.items)
 	if g.label != nil {
 		x.label = g.label(item)
 	}
@@ -362,7 +364,7 @@ func (g *GridElement[T, K]) mountCell(c *Context, cr *gridCellRow[T], cell func(
 			return nil
 		})
 	}
-	e.x(id).menuPress = func(nodeID) {
+	e.x(id).moreOf().menuPress = func(nodeID) {
 		if i, ok := g.current(cr.i, k); ok {
 			g.ch.menuPress(i)
 		} else {

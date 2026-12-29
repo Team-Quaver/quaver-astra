@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/style"
 )
 
@@ -273,4 +274,83 @@ func TestDraggableKeepsOnPointer(t *testing.T) {
 	if before == 0 || before != after || offset.Peek().X != 100 {
 		t.Fatalf("the handlers ran %d and %d times, the offset is %v", before, after, offset.Peek())
 	}
+}
+
+// Draggable times its velocity samples by PointerEvent.Time when the
+// platform reports one, so batched historical samples arriving microseconds
+// apart do not read as a fast throw; samples of the host and window clocks
+// never mix.
+func TestDraggableUsesPointerEventTime(t *testing.T) {
+	t.Run("batched historical samples", func(t *testing.T) {
+		offset := NewSignal(Point{})
+		var thrown Point
+		clicks := 0
+		tt := dragTester(offset, DraggableOptions{
+			Axis: style.Horizontal, Bounds: &Rect{W: 300},
+			Snap:      Nearest(Point{}, Point{X: 300}),
+			OnDragEnd: func(v Point) { thrown = v },
+		}, &clicks)
+		const (
+			startX = 25.0
+			travel = 45.0 // 150 DIP/s -> Project(45, 150) ≈ 120 < 150, snaps back to 0
+			steps  = 20
+			baseMS = 1000.0
+			durMS  = 300.0
+		)
+		tt.e.event(platform.SurfaceEvent{Kind: platform.PointerMove, X: startX, Y: 25, Time: baseMS})
+		tt.e.event(platform.SurfaceEvent{Kind: platform.PointerDown, X: startX, Y: 25, Clicks: 1, Time: baseMS})
+		for i := 1; i <= steps; i++ {
+			tt.h.clock = tt.h.clock.Add(10 * time.Microsecond)
+			x := startX + travel*float64(i)/steps
+			tt.e.event(platform.SurfaceEvent{Kind: platform.PointerMove, X: x, Y: 25, Time: baseMS + durMS*float64(i)/steps})
+		}
+		tt.h.clock = tt.h.clock.Add(10 * time.Microsecond)
+		tt.e.event(platform.SurfaceEvent{Kind: platform.PointerUp, X: startX + travel, Y: 25, Time: baseMS + durMS})
+		if want := float32(travel / (durMS / 1000)); math.Abs(float64(thrown.X-want)) > 5 {
+			t.Fatalf("velocity = %.1f DIP/s, want ~%.1f DIP/s", thrown.X, want)
+		}
+		if offset.Peek() != (Point{}) {
+			t.Fatalf("slow drag snapped to %v, want {0 0}", offset.Peek())
+		}
+	})
+
+	t.Run("paused before release on host clock", func(t *testing.T) {
+		offset := NewSignal(Point{})
+		var thrown Point
+		clicks := 0
+		tt := dragTester(offset, DraggableOptions{
+			Axis:      style.Horizontal,
+			OnDragEnd: func(v Point) { thrown = v },
+		}, &clicks)
+		tt.e.event(platform.SurfaceEvent{Kind: platform.PointerDown, X: 25, Y: 25, Clicks: 1, Time: 1000})
+		tt.h.clock = tt.h.clock.Add(16 * time.Millisecond)
+		tt.e.event(platform.SurfaceEvent{Kind: platform.PointerMove, X: 45, Y: 25, Time: 1016})
+		tt.h.clock = tt.h.clock.Add(16 * time.Millisecond)
+		tt.e.event(platform.SurfaceEvent{Kind: platform.PointerMove, X: 65, Y: 25, Time: 1032})
+		tt.h.clock = tt.h.clock.Add(time.Millisecond)
+		tt.e.event(platform.SurfaceEvent{Kind: platform.PointerUp, X: 65, Y: 25, Time: 1200})
+		if thrown != (Point{}) {
+			t.Fatalf("velocity after 168 ms pause = %v, want zero", thrown)
+		}
+	})
+
+	t.Run("host and window clocks never mix", func(t *testing.T) {
+		offset := NewSignal(Point{})
+		var thrown Point
+		clicks := 0
+		tt := dragTester(offset, DraggableOptions{
+			Axis:      style.Horizontal,
+			OnDragEnd: func(v Point) { thrown = v },
+		}, &clicks)
+		tt.e.event(platform.SurfaceEvent{Kind: platform.PointerDown, X: 25, Y: 25, Clicks: 1, Time: 1000})
+		tt.h.clock = tt.h.clock.Add(16 * time.Millisecond)
+		tt.e.event(platform.SurfaceEvent{Kind: platform.PointerMove, X: 45, Y: 25, Time: 1016})
+		tt.h.clock = tt.h.clock.Add(16 * time.Millisecond)
+		tt.e.event(platform.SurfaceEvent{Kind: platform.PointerMove, X: 65, Y: 25, Time: 1032})
+		tt.h.clock = tt.h.clock.Add(16 * time.Millisecond)
+		tt.e.event(platform.SurfaceEvent{Kind: platform.PointerUp, X: 65, Y: 25, Time: 0})
+		if thrown != (Point{}) {
+			t.Fatalf("untimed release after host-timed moves = %v, want zero", thrown)
+		}
+	})
 }

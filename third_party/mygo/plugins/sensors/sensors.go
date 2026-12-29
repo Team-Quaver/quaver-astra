@@ -18,7 +18,8 @@ const pluginID = "sensors"
 type Sensor string
 
 const (
-	// Accelerometer reads acceleration, in m/s², with gravity.
+	// Accelerometer reads acceleration, in m/s², with gravity: at rest it says
+	// 9.81 for the axis that points up.
 	Accelerometer Sensor = "accelerometer"
 	// Gyroscope reads rotation, in radians a second.
 	Gyroscope Sensor = "gyroscope"

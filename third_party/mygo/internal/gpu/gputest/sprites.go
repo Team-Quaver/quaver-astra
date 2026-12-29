@@ -34,7 +34,7 @@ func SpriteScene(w, h int, scale float32, layers, sprites int) *scene.Scene {
 					continue // upper layers cover a third
 				}
 				s.Ops = append(s.Ops, scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: float32(c) * size, Y: float32(r) * size, W: size, H: size},
-					Image: sheet, Src: src, Pixelated: true})
+					ImageIdx: s.AddImage(sheet), Src: src, Pixelated: true})
 			}
 		}
 	}
@@ -45,7 +45,7 @@ func SpriteScene(w, h int, scale float32, layers, sprites int) *scene.Scene {
 		if i%2 == 1 {
 			src.X, src.W = src.X+src.W, -src.W // facing left
 		}
-		s.Ops = append(s.Ops, scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: x, Y: y, W: size, H: 2 * size}, Image: sheet, Src: src, Pixelated: true})
+		s.Ops = append(s.Ops, scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: x, Y: y, W: size, H: 2 * size}, ImageIdx: s.AddImage(sheet), Src: src, Pixelated: true})
 	}
 	return s
 }

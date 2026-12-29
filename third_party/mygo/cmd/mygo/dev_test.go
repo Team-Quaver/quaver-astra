@@ -284,7 +284,7 @@ func TestWatcher(t *testing.T) {
 		// miss a spurious change, never fail a right watcher.
 		select {
 		case reported = <-changes:
-			t.Fatalf("%s: change reported", what)
+			t.Fatalf("%s: change reported: %v", what, reported)
 		case <-time.After(300 * time.Millisecond):
 		}
 	}
@@ -406,6 +406,59 @@ func TestWatcherSet(t *testing.T) {
 		filepath.Join(dir, "main.go"), filepath.Join(dir, "new.go"), filepath.Join(dir, "old.go")}
 	if !slices.Equal(got, want) {
 		t.Errorf("reported %v, want %v", got, want)
+	}
+}
+
+// TestSnapshotOpenFile edits a file and leaves it open, as a virus scanner
+// may too: on Windows the file's directory lists it as it was until it is
+// closed, which would then look like another edit.
+func TestSnapshotOpenFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "data.go")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	for what, in := range map[string]*buildInputs{
+		"source": {sourceDirs: []string{dir}}, "file": {fileDirs: []string{dir}},
+		"embedded directory": {embedTrees: []string{dir}}, "resource": {trees: []string{dir}},
+		"resources": {resources: dir}, "native library": {natives: []string{dir}},
+	} {
+		before := snapshot(in)[path]
+		if _, err := f.WriteString("more"); err != nil {
+			t.Fatal(err)
+		}
+		if got := snapshot(in)[path]; got == "" || got == before {
+			t.Errorf("%s: %q before the edit and %q after it", what, before, got)
+		}
+	}
+}
+
+// TestSnapshotDelete deletes directories while the watcher looks at them,
+// as bundlers do: on Windows that fails while something has one open that
+// does not share it for deletion.
+func TestSnapshotDelete(t *testing.T) {
+	dir := t.TempDir()
+	in := &buildInputs{embedTrees: []string{dir}, natives: []string{dir}, trees: []string{dir}}
+	done, looked := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(looked)
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				snapshot(in)
+			}
+		}
+	}()
+	defer func() { close(done); <-looked }()
+	for range 200 {
+		writeFiles(t, dir, map[string]string{"dist/assets/app.js": "x"})
+		if err := os.RemoveAll(filepath.Join(dir, "dist")); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

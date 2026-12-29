@@ -399,7 +399,7 @@ func TestRelayoutBoundaryAndDeferredCacheInvalidation(t *testing.T) {
 		tt.e.width = 360
 		tt.Frame()
 		sv := tt.e.n(tt.e.root).first
-		beforeContentH := tt.e.ext[sv].contentH
+		beforeContentH := tt.e.ext[sv].scroll.contentH
 		// 100 rows * (20 + 8) = 2800.
 		if !nearF(beforeContentH, 2800) {
 			t.Fatalf("initial contentH = %v, want 2800", beforeContentH)
@@ -408,7 +408,7 @@ func TestRelayoutBoundaryAndDeferredCacheInvalidation(t *testing.T) {
 		// Now mutate child height inside the deferred farRow: must invalidate hpass/hConst!
 		farH.Set(sty.Px(70))
 		tt.Frame()
-		afterContentH := tt.e.ext[sv].contentH
+		afterContentH := tt.e.ext[sv].scroll.contentH
 		if !nearF(afterContentH, 2850) {
 			t.Errorf("contentH after mutating deferred row = %v, want 2850", afterContentH)
 		}
@@ -709,10 +709,10 @@ func TestLayoutReviewRegressions(t *testing.T) {
 
 		// Scroll down, then shrink svInner: scrollY must clamp back down.
 		svID := tt.find("sv")
-		tt.e.x(svID).scrollY = 300
+		tt.e.x(svID).scrollOf().scrollY = 300
 		innerH.Set(sty.Px(120))
 		tt.Frame()
-		if sy := tt.e.ext[svID].scrollY; sy > 20.5 {
+		if sy := tt.e.ext[svID].scroll.scrollY; sy > 20.5 {
 			t.Errorf("scrollY after shrinking content = %v, want <= 20", sy)
 		}
 
@@ -814,7 +814,7 @@ func TestLayoutReviewRegressions(t *testing.T) {
 
 		// Verify flow index was built on the 40-child Column.
 		colID := tt.e.n(tt.e.root).first
-		if x := tt.e.ext[colID]; x == nil || x.flow == nil || !x.flow.valid {
+		if x := tt.e.ext[colID]; x == nil || x.more.flow == nil || !x.more.flow.valid {
 			t.Fatalf("expected valid flowIndex on 40-child Column")
 		}
 

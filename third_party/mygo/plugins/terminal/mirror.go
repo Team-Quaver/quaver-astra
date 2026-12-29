@@ -112,6 +112,9 @@ func (m *Mirror) Frame() (frame []byte, due bool) {
 	}
 	var out bytes.Buffer
 	m.frame(&out)
+	if out.Len() != 0 {
+		t.afterScrollbackRead()
+	}
 	return out.Bytes(), false
 }
 
@@ -876,6 +879,7 @@ var shapeNames = []string{"default", "context-menu", "help", "pointer", "progres
 // frames do, and only takes the state from the library's formatter, which
 // leaves out links, soft wraps and rows that only show a background.
 func (t *Terminal) snapshot() []byte {
+	defer t.afterScrollbackRead()
 	term := t.term
 	_, rows := term.Size()
 	top := 0
@@ -941,6 +945,7 @@ func (t *Terminal) History() []byte {
 	if term == nil || term.AltScreen() {
 		return nil
 	}
+	defer t.afterScrollbackRead()
 	cols, rows := term.Size()
 	sb := term.ScrollbackRows()
 	if !term.AtBottom() {

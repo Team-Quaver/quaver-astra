@@ -634,11 +634,11 @@ func TestTabsBaseReorderScrolls(t *testing.T) {
 	tt.MoveTo(Point{first.X + 15, first.Y + 5})
 	tt.MoveTo(edge)
 	// Held there until the list is at its end.
-	for at := float32(-1); tt.e.x(list.id).scrollX != at; {
-		at = tt.e.x(list.id).scrollX
+	for at := float32(-1); tt.e.x(list.id).scroll.scrollX != at; {
+		at = tt.e.x(list.id).scroll.scrollX
 		tt.Advance(100 * time.Millisecond)
 	}
-	if tt.e.x(list.id).scrollX == 0 {
+	if tt.e.x(list.id).scroll.scrollX == 0 {
 		t.Fatalf("the list did not scroll as a tab was held at its edge")
 	}
 	tt.Release(edge)

@@ -95,9 +95,11 @@ func (el Element) Mask(layers ...Mask) Element {
 	e := el.c.e
 	x := e.x(id)
 	if len(layers) == 0 {
-		x.mask = nil
+		if x.more != &emptyMore {
+			x.more.mask = nil
+		}
 	} else {
-		x.mask = &maskState{layers: slices.Clone(layers)}
+		x.moreOf().mask = &maskState{layers: slices.Clone(layers)}
 	}
 	e.mark(id, dirtyPaint)
 	return el
@@ -134,8 +136,8 @@ func (p *Painter) clipSelf(id nodeID, box Rect, st *cstyle, xe *nodeExt) bool {
 		return false
 	}
 	p.clip = p.clip.Intersect(r)
-	if xe != nil && xe.mask != nil {
-		xe.mask.pushMask(p, id, r, radius, box)
+	if xe != nil && xe.more.mask != nil {
+		xe.more.mask.pushMask(p, id, r, radius, box)
 	} else {
 		p.pushClip(r, radius)
 	}
@@ -154,7 +156,7 @@ func insetHides(st *cstyle, box Rect, p Point) bool {
 // across the box by the clip's paint, others by the alpha of a mask they
 // draw.
 func (p *Painter) pushMask(id nodeID, r Rect, radius float32, box Rect) {
-	layers := p.e.ext[id].mask.(*maskState).layers
+	layers := p.e.ext[id].more.mask.(*maskState).layers
 	if len(layers) == 1 && layers[0].Box == MaskBorderBox && layers[0].Image != nil {
 		if _, stripes := layers[0].Image.(Stripes); !stripes {
 			op := scene.Op{Kind: scene.OpPushClip, Rect: p.snap(box)}
@@ -217,7 +219,7 @@ func (p *Painter) pushMaskLayers(id nodeID, layers []Mask, r Rect, radius float3
 	}
 	// The part of the mask under the clip.
 	src := scene.Rect{X: (rp.X - bp.X) * kx, Y: (rp.Y - bp.Y) * ky, W: rp.W * kx, H: rp.H * ky}
-	p.add(scene.Op{Kind: scene.OpPushClip, Rect: rp, Radii: p.radii(radius), Continuous: continuousCorners, Image: img, Src: src})
+	p.add(scene.Op{Kind: scene.OpPushClip, Rect: rp, Radii: p.radii(radius), Continuous: continuousCorners, ImageIdx: p.s.AddImage(img), Src: src})
 }
 
 // maskBox returns the box b of an element of style st whose border box is
@@ -384,7 +386,7 @@ func (p *Painter) pushPathClip(f *flatPath) {
 	img := p.e.clipMask(f, ox, oy, w, h)
 	r := scene.Rect{X: ox, Y: oy, W: float32(w), H: float32(h)}
 	p.clip = p.clip.Intersect(Rect{ox / p.scale, oy / p.scale, float32(w) / p.scale, float32(h) / p.scale})
-	p.add(scene.Op{Kind: scene.OpPushClip, Rect: r, Image: img, Src: scene.Rect{W: float32(w), H: float32(h)}})
+	p.add(scene.Op{Kind: scene.OpPushClip, Rect: r, ImageIdx: p.s.AddImage(img), Src: scene.Rect{W: float32(w), H: float32(h)}})
 }
 
 // pathClip is a mask a clip was cut to (Painter.ClipPath, Element.Mask),

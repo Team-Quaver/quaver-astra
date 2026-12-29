@@ -186,7 +186,7 @@ func (w *Window) sendPreferences(prefs ThemePreferences, script string) {
 }
 
 // decodeResult decodes the JSON result of eval into v.
-func decodeResult(raw []byte, v any) error { return json.Unmarshal(raw, v) }
+func decodeResult(raw []byte, v any) error { return json.Unmarshal(raw, v, decodeOptions) }
 
 // evalCanceled, a hook of tests, runs after eval delivered the
 // cancellation of its context. Cancellations run on goroutines of their
@@ -280,7 +280,7 @@ func (w *Window) eval(ctx context.Context, code string) (jsontext.Value, error) 
 		E    string   `json:"e"`
 		Left bool     `json:"left"`
 	}
-	if err := json.Unmarshal(stringBytes(r.raw), &out); err != nil {
+	if err := json.Unmarshal(stringBytes(r.raw), &out, decodeOptions); err != nil {
 		return nil, fmt.Errorf("mygo: unexpected eval result %q: %w", r.raw, err)
 	}
 	if out.Left {

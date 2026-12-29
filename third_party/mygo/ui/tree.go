@@ -121,7 +121,8 @@ func newTreeModel[T any, K comparable](c *Context, l *ListElement[treeEntry[T], 
 	l.v.same = func(a, b treeEntry[T]) bool { return a.depth == b.depth && a.kids == b.kids && same(a.item, b.item) }
 	l.v.placed = func(r *vrow[treeEntry[T], K]) {
 		x := e.x(r.node)
-		x.posInSet, x.setSize, x.level = int(r.item.pos)+1, int(r.item.size), int(r.item.depth)+1
+		ac := x.accOf()
+		ac.posInSet, ac.setSize, ac.level = int(r.item.pos)+1, int(r.item.size), int(r.item.depth)+1
 		if r.item.kids {
 			x.states |= platform.AccessExpandable
 		}
@@ -160,7 +161,7 @@ func newTreeModel[T any, K comparable](c *Context, l *ListElement[treeEntry[T], 
 			spare = previous[:0]
 		}
 	}, nil)
-	keys := e.x(l.id).onKey
+	keys := e.x(l.id).more.onKey
 	l.OnKey(func(k KeyEvent) bool { return t.keyDown(k) || keys(k) })
 	return t
 }

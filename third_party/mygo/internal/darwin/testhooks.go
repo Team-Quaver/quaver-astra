@@ -1652,6 +1652,32 @@ func TestAccessibility(handle uintptr) []TestAccessNode {
 	return out
 }
 
+// TestAccessibilityHitTest asks the view of a window showing native UI
+// for the element at a point of the screen, in points with the origin at
+// the bottom left (as TestAccessNode.Frame), as assistive technology does
+// through AXUIElementCopyElementAtPosition: the role of the element found
+// and its name (its label and title, or else its value, as static text
+// has it), and whether there was one other than the view.
+func TestAccessibilityHitTest(handle uintptr, x, y float64) (role, name string, ok bool) {
+	w := theBackend.byNSWindow[id(handle)]
+	if w == nil || w.surface == nil {
+		return "", "", false
+	}
+	withPool(func() {
+		obj := msgHitTest(w.surface.view, sel("accessibilityHitTest:"), NSPoint{x, y})
+		if obj == 0 || obj == w.surface.view {
+			return
+		}
+		role = goString(send(obj, "accessibilityRole"))
+		name = goString(send(obj, "accessibilityLabel")) + goString(send(obj, "accessibilityTitle"))
+		if v := send(obj, "accessibilityValue"); name == "" && v != 0 {
+			name = goString(send(v, "description"))
+		}
+		ok = true
+	})
+	return role, name, ok
+}
+
 // TestAccessibilityPerform performs action ("press", "increment",
 // "decrement", "focus" or "value" with value) on the element of a window
 // showing native UI labeled label, as assistive technology does, and

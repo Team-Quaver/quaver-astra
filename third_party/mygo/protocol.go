@@ -230,48 +230,61 @@ func allowCORS(win *Window, header textproto.MIMEHeader, r *schemeserve.Request)
 }
 
 // schemeHosts is set where the webview serves custom schemes at
-// http://[<host>.]<scheme>.localhost (WebView2). Elsewhere, such an origin
-// is a server on the loopback interface, not the app's.
-var schemeHosts = runtime.GOOS == "windows"
+// http://[<host>.]<scheme>.localhost (WebView2) or
+// https://[<host>.]<scheme>.localhost (Android WebView). Elsewhere, such an
+// origin is a server on the loopback interface, not the app's.
+var schemeHosts = runtime.GOOS == "windows" || runtime.GOOS == "android"
 
-// appOrigin maps the origin WebView2 gives pages of a custom scheme,
-// http://<scheme>.localhost or http://<host>.<scheme>.localhost, back to
-// <scheme>://localhost or <scheme>://<host>, as the rest of MyGo names it.
+// schemeHostScheme is the scheme of those loopback URLs on this platform.
+var schemeHostScheme = defaultSchemeHostScheme()
+
+func defaultSchemeHostScheme() string {
+	if runtime.GOOS == "android" {
+		return "https"
+	}
+	return "http"
+}
+
+// appOrigin maps the origin WebView2 or Android WebView gives pages of a
+// custom scheme, <webScheme>://<scheme>.localhost or
+// <webScheme>://<host>.<scheme>.localhost, back to <scheme>://localhost or
+// <scheme>://<host>, as the rest of MyGo names it.
 func appOrigin(origin string) string {
 	if !schemeHosts {
 		return origin
 	}
-	return schemehost.AppOrigin(origin, isAppScheme)
+	return schemehost.AppOriginOf(origin, schemeHostScheme, isAppScheme)
 }
 
 func isAppScheme(scheme string) bool { return scheme == frontendScheme || isHandled(scheme) }
 
-// appURL maps a URL WebView2 gives a page of a custom scheme back to that
-// scheme's, as the Windows backend does for Page.URL.
+// appURL maps a URL WebView2 or Android WebView gives a page of a custom
+// scheme back to that scheme's, as the platform backend does for Page.URL.
 func appURL(raw string) string {
 	if !schemeHosts {
 		return raw
 	}
-	return schemehost.AppURL(raw, isAppScheme)
+	return schemehost.AppURLOf(raw, schemeHostScheme, isAppScheme)
 }
 
-// appURLs maps the URLs of text, a stack, that WebView2 gives scripts of
-// custom schemes back to those schemes' (appURL), leaving the rest as it
-// is. A URL ends at a space or a parenthesis, as in V8's frames ("at f
-// (http://app.localhost/main.js:3:7)"), and only its scheme and host
+// appURLs maps the URLs of text, a stack, that WebView2 or Android WebView
+// gives scripts of custom schemes back to those schemes' (appURL), leaving
+// the rest as it is. A URL ends at a space or a parenthesis, as in V8's frames
+// ("at f (http://app.localhost/main.js:3:7)"), and only its scheme and host
 // change, so the end matters only after the host.
 func appURLs(text string) string {
-	if !schemeHosts || !strings.Contains(text, "http://") {
+	prefix := schemeHostScheme + "://"
+	if !schemeHosts || !strings.Contains(text, prefix) {
 		return text
 	}
 	var b strings.Builder
 	for {
-		i := strings.Index(text, "http://")
+		i := strings.Index(text, prefix)
 		if i < 0 {
 			break
 		}
 		b.WriteString(text[:i])
-		rest := text[i+len("http://"):]
+		rest := text[i+len(prefix):]
 		end := strings.IndexAny(rest, "/?# \t\r\n()")
 		if end < 0 {
 			end = len(rest)
@@ -280,7 +293,7 @@ func appURLs(text string) string {
 		if scheme, h, ok := schemehost.AppHost(host, isAppScheme); ok && !strings.ContainsAny(host, ":@") {
 			b.WriteString(scheme + "://" + h)
 		} else {
-			b.WriteString("http://" + host)
+			b.WriteString(prefix + host)
 		}
 		text = rest[end:]
 	}

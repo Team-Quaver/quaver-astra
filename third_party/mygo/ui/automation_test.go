@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/surface"
 	"github.com/egoist/mygo/internal/wait"
+	"github.com/egoist/mygo/style"
 )
 
 // automationFixture is a view with what plugins/automation drives: a
@@ -50,6 +51,41 @@ func TestAutomationKeys(t *testing.T) {
 		if byKey[k] != label {
 			t.Errorf("key %v names %q, not %q (keys %v)", k, byKey[k], label, byKey)
 		}
+	}
+}
+
+// TestAutomationKeysVirtualList: rows of a virtual List expose their keys
+// through automationKeys without populating engine.keys, while explicit
+// Element.Key overrides on a row still win.
+func TestAutomationKeysVirtualList(t *testing.T) {
+	items := NewSignalFunc([]string{"alpha", "beta"}, nil)
+	tt := NewTester(func() {
+		List(items, func(s string) string { return s }, func(s string, r ListRow) {
+			if s == "beta" {
+				r.Element().Key("custom-beta")
+			}
+			Text("Item " + s)
+		}).RowHeight(24).RowLabel(func(s string) string { return "Item " + s }).
+			Style(style.Width(style.Fill), style.Height(style.Fill))
+	}, 300, 120)
+	if len(tt.e.keys) != 1 {
+		t.Errorf("engine.keys has %d entries, want 1 (only explicit override)", len(tt.e.keys))
+	}
+	tree := tt.accessTree()
+	keys := tt.e.automationKeys(tree)
+	byKey := map[any]string{}
+	for _, n := range tree.Nodes {
+		if k, ok := keys[n.ID]; ok {
+			byKey[k] = n.Label
+		}
+	}
+	for k, label := range map[any]string{"alpha": "Item alpha", "custom-beta": "Item beta"} {
+		if byKey[k] != label {
+			t.Errorf("key %v names %q, not %q (keys %v)", k, byKey[k], label, byKey)
+		}
+	}
+	if _, ok := byKey["beta"]; ok {
+		t.Errorf("overridden row key \"beta\" still reported in automationKeys: %v", byKey)
 	}
 }
 

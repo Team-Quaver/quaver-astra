@@ -265,6 +265,7 @@ const (
 	wmQuit              = 0x0012
 	wmEraseBkgnd        = 0x0014
 	wmEndSession        = 0x0016
+	endSessionCloseApp  = 0x00000001 // ENDSESSION_CLOSEAPP in WM_ENDSESSION's lParam
 	wmShowWindow        = 0x0018
 	wmSettingChange     = 0x001A
 	wmGetMinMaxInfo     = 0x0024

@@ -41,14 +41,32 @@ func Reconcile[E any, K comparable](dst *[]E, src []E, key func(E) K) {
 	var prefixMono, allMono bool
 	if info.flat && len(old) == len(src) {
 		prefix = len(old)
+		firstDiff := -1
 		for i := range old {
 			ko := key(old[i])
 			if ko != key(src[i]) || ko != ko {
 				prefix = i
 				break
 			}
+			if firstDiff < 0 && info.safeEq && any(old[i]) != any(src[i]) {
+				firstDiff = i
+			}
 		}
 		if prefix == len(old) {
+			if info.safeEq {
+				if firstDiff < 0 {
+					return
+				}
+				out := slices.Clone(old)
+				out[firstDiff] = src[firstDiff]
+				for i := firstDiff + 1; i < len(src); i++ {
+					if any(old[i]) != any(src[i]) {
+						out[i] = src[i]
+					}
+				}
+				*dst = out
+				return
+			}
 			*dst = mergeSameKeys(old, src, info)
 			return
 		}

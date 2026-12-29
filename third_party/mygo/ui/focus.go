@@ -45,6 +45,7 @@ func (el Element) TabStop(stop bool) Element {
 	if id := el.node(); id != 0 {
 		e := el.c.e
 		e.n(id).flags |= flagFocusable
+		e.hitDirty = true
 		e.x(id).noTab = !stop
 		if !stop {
 			e.skipTab = e.skipsTab
@@ -73,13 +74,13 @@ func (el Element) TabStop(stop bool) Element {
 func (el Element) FocusGroup(o Orientation) Element {
 	if id := el.node(); id != 0 {
 		e := el.c.e
-		e.x(id).group = o
+		e.x(id).moreOf().group = o
 		if e.groupKeys == nil {
 			e.skipTab = e.skipsTab
 			e.groupKeys = e.focusGroupKey
 			e.focusMoved = append(e.focusMoved, func(_, to nodeID) {
 				if g := e.focusGroupOf(to); g != 0 {
-					e.x(g).stop = to
+					e.x(g).moreOf().stop = to
 				}
 			})
 		}
@@ -91,7 +92,7 @@ func (el Element) FocusGroup(o Orientation) Element {
 func (e *engine) focusGroupOf(id nodeID) nodeID {
 	g := nodeID(0)
 	for p := id; p != 0; p = e.n(p).parent {
-		if x := e.ext[p]; x != nil && x.group != 0 && p != id {
+		if x := e.ext[p]; x != nil && x.more.group != 0 && p != id {
 			g = p
 		}
 	}
@@ -141,8 +142,8 @@ func (e *engine) groupEntry(g nodeID) nodeID {
 			break
 		}
 	}
-	if x.stop != 0 && slices.Contains(members, x.stop) && (checked == 0 || !chooses) {
-		return x.stop
+	if x.more.stop != 0 && slices.Contains(members, x.more.stop) && (checked == 0 || !chooses) {
+		return x.more.stop
 	}
 	if checked != 0 && x.role != platform.RoleToolbar {
 		return checked
@@ -164,7 +165,7 @@ func (e *engine) focusGroupKey(k KeyEvent) bool {
 	if g == 0 || k.Mods != 0 {
 		return false
 	}
-	o := e.ext[g].group
+	o := e.ext[g].more.group
 	members := e.groupMembers(g)
 	at := slices.Index(members, e.focused)
 	n := len(members)
@@ -184,8 +185,12 @@ func (e *engine) focusGroupKey(k KeyEvent) bool {
 	default:
 		return false
 	}
-	e.setFocus(members[to], true)
-	e.reveal(members[to])
+	target := members[to]
+	targetGen := e.n(target).gen
+	e.setFocus(target, true)
+	if e.focused == target && e.alive(target, targetGen) {
+		e.reveal(target)
+	}
 	return true
 }
 
@@ -216,6 +221,7 @@ func (el Element) FocusBind[T comparable](sig *Signal[T], value T) Element {
 	}
 	e := el.c.e
 	e.n(id).flags |= flagFocusable
+	e.hitDirty = true
 	b := focusBindingOf(e, sig)
 	for _, m := range b.members {
 		// One a Dynamic making its elements anew replaces is still bound

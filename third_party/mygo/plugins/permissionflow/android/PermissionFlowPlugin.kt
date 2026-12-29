@@ -42,7 +42,7 @@ class PermissionFlowPlugin : MyGoPlugin {
         if (p == "notifications" && !(ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).areNotificationsEnabled()) {
             return if (asked.getBoolean(p, false) || perms.isEmpty()) "denied" else "notDetermined"
         }
-        if (perms.all { ctx.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) return "granted"
+        if (PluginHost.hasPermissions(perms)) return "granted"
         return if (asked.getBoolean(p, false)) "denied" else "notDetermined"
     }
 

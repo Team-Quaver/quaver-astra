@@ -118,13 +118,12 @@ func ShapeRichText(spans []Span, st style.Attr, width float32) *TextLayout {
 //		ui.TextShape{Width: column, Justify: true, Indent: 17 * 1.2})
 func ShapeRichTextWith(spans []Span, st style.Attr, shape TextShape) *TextLayout {
 	look := resolved(st)
-	ts := text.Style{Family: look.Font, Size: look.FontSize, Weight: int(look.FontWeight), Italic: look.Italic,
-		LineHeight: look.LineHeight, LetterSpacing: look.LetterSpacing, Features: look.FontFeatures}
-	if ts.Size == 0 {
-		ts.Size = defaultFontSize()
+	size := look.FontSize
+	if size == 0 {
+		size = defaultFontSize()
 	}
 	shape.trim, shape.edges = look.TextBoxTrim, look.TextBoxEdge
-	return shapeRich(text.Shared(), spans, ts, shape)
+	return shapeRich(text.Shared(), spans, shapeStyle(look, look.Font, size), shape)
 }
 
 // shapeRich lays spans out in sys, over the text style ts, as shape says.

@@ -104,6 +104,81 @@ func TestAccessibilityScrollsToARowNoLongerBuilt(t *testing.T) {
 	}
 }
 
+// accessAtPoint is the node a backend's hit test finds at (x, y): the
+// last of the tree, the deepest or topmost, whose Visible holds it, as
+// darwin's accessAt and windows' uiaTree.at take it.
+func accessAtPoint(tree *platform.AccessTree, x, y float64) (platform.AccessNode, bool) {
+	for i := len(tree.Nodes) - 1; i >= 0; i-- {
+		if tree.Nodes[i].Visible.Contains(x, y) {
+			return tree.Nodes[i], true
+		}
+	}
+	return platform.AccessNode{}, false
+}
+
+// TestAccessibilityHitTestsWhatShows: a hit test at a button above a
+// list, or above a column that scrolls, finds the button once they are
+// scrolled, not the row scrolled up under their edge whose box still
+// covers it (#4362): the rows' Visible is cut by the scroll container,
+// their Bounds stays their box, also zoomed.
+func TestAccessibilityHitTestsWhatShows(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		scroll float32
+		row    string  // the row whose box covers the button, scrolled
+		shows  float64 // how much of it shows below the container's top
+	}{
+		{"List", 130, "Row 1", 50},
+		{"Column", 130, "Row 1", 50},
+		{"Column", 900, "Row 9", 0},
+	} {
+		t.Run(fmt.Sprintf("%s%.0f", c.name, c.scroll), func(t *testing.T) {
+			var scroll func()
+			tt := NewTester(func() {
+				Column().Style(style.Grow(1), style.MinHeight(0)).Children(func() {
+					Row().Style(style.Height(60), style.NoShrink(true), style.Padding(12)).Children(func() {
+						Button("Press me")
+					})
+					row := func(i int) {
+						Textf("Row %d", i).Style(style.Height(90), style.NoShrink(true))
+					}
+					if c.name == "List" {
+						l := List(ints(200), self, func(i int, _ ListRow) { row(i) }).Style(style.Grow(1), style.MinHeight(0))
+						scroll = func() { l.ScrollBy(c.scroll) }
+						return
+					}
+					col := Column().Style(style.Grow(1), style.MinHeight(0), style.Overflow(style.Scroll)).Children(func() {
+						for i := range 20 {
+							row(i)
+						}
+					})
+					scroll = func() { col.ScrollTo(0, c.scroll) }
+				})
+			}, 480, 480)
+			tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
+			handle(scroll)
+			tt.Frame()
+			for _, z := range []float64{1, 2} {
+				if z != 1 {
+					tt.SetZoom(float32(z))
+				}
+				tree := tt.h.access
+				button := accessHaving(t, tree, RoleButton, "Press me")
+				b := button.Bounds
+				x, y := b.X+b.W/2, b.Y+b.H/2
+				if hit, ok := accessAtPoint(tree, x, y); !ok || hit.ID != button.ID {
+					t.Errorf("zoom %v: at the button's center (%v, %v) a hit test finds %q (%v), not the button", z, x, y, hit.Label, ok)
+				}
+				covering := accessHaving(t, tree, RoleText, c.row)
+				v := covering.Visible
+				if r := covering.Bounds; !r.Contains(x, y) || r.H != 90*z || v.H != c.shows*z || v.H > 0 && v.Y != 60*z {
+					t.Errorf("zoom %v: %s's Bounds %v should be its box, covering the button, and its Visible %v the %v DIPs below the container's top", z, c.row, r, v, c.shows*z)
+				}
+			}
+		})
+	}
+}
+
 // TestAccessibilityOfTables checks a table's rows to assistive
 // technology: the header first, then rows that say which of all they are
 // and hold their cells alone; a click on a row gives assistive

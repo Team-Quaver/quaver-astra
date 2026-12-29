@@ -17,8 +17,8 @@ func TestZeroRadiusImageBlur(t *testing.T) {
 	}
 	img := scene.NewImageRGBA(16, 8, pix)
 	full := scene.Rect{W: 16, H: 8}
-	op := scene.Op{Kind: scene.OpImage, Image: img, Rect: scene.Rect{W: 71, H: 83}, Src: full, Blur: .1}
-	s := &scene.Scene{Width: 71, Height: 83, Ops: []scene.Op{op}}
+	op := scene.Op{Kind: scene.OpImage, ImageIdx: 1, Rect: scene.Rect{W: 71, H: 83}, Src: full, Blur: .1}
+	s := &scene.Scene{Width: 71, Height: 83, Images: []*scene.Image{img}, Ops: []scene.Op{op}}
 	area := image.Rect(0, 0, s.Width, s.Height)
 	var d drawer
 	if got := d.blurImages(s, area, []image.Rectangle{area}); got != nil || len(d.blurCache) != 0 {
@@ -33,13 +33,14 @@ func TestZeroRadiusImageBlur(t *testing.T) {
 		crop = append(crop, pix[4*(y*img.W+box.Min.X):4*(y*img.W+box.Max.X)]...)
 	}
 	for _, r := range []scene.Rect{full, src} {
+		s.Images = []*scene.Image{img}
 		s.Ops[0] = op
 		s.Ops[0].Src = r
 		got, want := NewImage(s.Width, s.Height), NewImage(s.Width, s.Height)
 		Render(got, s)
 		s.Ops[0].Blur = 0
 		if r == src {
-			s.Ops[0].Image = scene.NewImageRGBA(box.Dx(), box.Dy(), crop)
+			s.SetOpImage(&s.Ops[0], scene.NewImageRGBA(box.Dx(), box.Dy(), crop))
 			s.Ops[0].Src = scene.ImageBlur(box, op.Blur).ImageSrc(src)
 		}
 		Render(want, s)
@@ -65,8 +66,8 @@ func TestBlurImagesCaches(t *testing.T) {
 		pix[i] = byte(i)
 	}
 	img := scene.NewImageRGBA(16, 16, pix)
-	op := scene.Op{Kind: scene.OpImage, Rect: scene.Rect{W: 16, H: 16}, Src: scene.Rect{W: 16, H: 16}, Image: img, Blur: 2}
-	s := &scene.Scene{Width: 16, Height: 16, Ops: []scene.Op{op}}
+	op := scene.Op{Kind: scene.OpImage, Rect: scene.Rect{W: 16, H: 16}, Src: scene.Rect{W: 16, H: 16}, ImageIdx: 1, Blur: 2}
+	s := &scene.Scene{Width: 16, Height: 16, Images: []*scene.Image{img}, Ops: []scene.Op{op}}
 	area := image.Rect(0, 0, 16, 16)
 	bounds := []image.Rectangle{area}
 	d := &drawer{}
@@ -119,7 +120,7 @@ func TestBlurImagesCaches(t *testing.T) {
 
 	// An image too short on pixels blurs to nothing, kept nowhere.
 	short := scene.NewImageRGBA(16, 16, make([]byte, 4))
-	s2 := &scene.Scene{Width: 16, Height: 16, Ops: []scene.Op{{Kind: scene.OpImage, Rect: scene.Rect{W: 16, H: 16}, Src: scene.Rect{W: 16, H: 16}, Image: short, Blur: 2}}}
+	s2 := &scene.Scene{Width: 16, Height: 16, Images: []*scene.Image{short}, Ops: []scene.Op{{Kind: scene.OpImage, Rect: scene.Rect{W: 16, H: 16}, Src: scene.Rect{W: 16, H: 16}, ImageIdx: 1, Blur: 2}}}
 	a := d.blurImages(s2, area, bounds)
 	b := d.blurImages(s2, area, bounds)
 	if a[0] == nil || a[0].img.W != 0 {

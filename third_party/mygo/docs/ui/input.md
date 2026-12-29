@@ -70,7 +70,11 @@ ui.Column().Style(cardStyle).Focusable().OnPointer(func(ev ui.PointerEvent) {
   itself (a slider, a `Draggable`, a base), it runs before the widget's
   own handler, which still runs, as Base UI merges an app's handlers with
   its components': a slider given an `OnPointer` still drags. Of two
-  `OnPointer` on one element, the last given runs first.
+  `OnPointer` on one element, the last given runs first. On a touch
+  screen, a finger that goes on to swipe along an axis the element does
+  not claim (see [Touchscreens](#touchscreens)) scrolls what scrolls
+  around it, whatever the element's shape; with nothing scrolling around
+  it, the drag is the element's, as a mouse's is.
 - **`OnPointerMove(func(x, y float32))`** runs as the unpressed pointer
   moves over the element or its children (and again if modifier keys
   change while resting), with `(x, y)` in the element's box.
@@ -203,11 +207,13 @@ scrolls enclosing scroll containers just enough to reveal the element.
   its text, the completions of an editor. Only the primary button moves
   the focus; a press of another leaves it.
 - A finger moves the focus out of a text input as it lifts in a tap, not
-  as it goes down, as a phone's browser does: the software keyboard hides
-  after the tap clicks what it pressed, not under the finger, and a finger
-  that pans or that the system takes leaves the focus in the input. To
-  keep the keyboard up as a button is tapped, as a chat's Send, give the
-  button `KeepFocus`.
+  as it goes down, as a phone's browser does after touchend and before
+  click: the software keyboard hides as the finger lifts, never under it,
+  and what the input does as it loses the focus, as committing what an
+  input method composed, runs before what the tap clicks, as a mouse's
+  click has it. A finger that pans or that the system takes leaves the
+  focus in the input. To keep the keyboard up as a button is tapped, as a
+  chat's Send, give the button `KeepFocus`.
 - `c.Blur()` clears keyboard focus and dismisses the software keyboard.
 - `c.FocusTakesText()` reports whether the focused element takes typed
   text (a text field, an editor not read only). Shortcuts already leave
@@ -402,9 +408,22 @@ On touchscreens (Windows, Linux, browsers, iOS and Android):
   `Pressure` and contact `Width`/`Height` (where reported).
 - `Element.OnLongPress(func())` runs when a finger holds still on the
   element.
-- `Element.DragAxis(s.Horizontal | s.Vertical)` lets an `OnPointer`
-  element claim touch drags along one axis without blocking an enclosing
-  scroll container along the other.
+- `Element.DragAxis(axes...)` lets an `OnPointer` element claim touch
+  drags along `s.Horizontal`, `s.Vertical`, or both (calling it with no
+  axis or with both claims both, as an XY pad or a dedicated scrubber
+  does). An element with `OnPointer` that does not call `DragAxis` (or
+  `DragWhere`) yields both axes to what scrolls around it, whatever its
+  shape; drags starting outside the control still scroll it. A mouse
+  drags it too from an element inside it that takes clicks, which then
+  hears none.
+- `Element.DragWhere(func(x, y float32) bool)` says where in an `OnPointer`
+  element a finger drags it: landing at a point of its box, as
+  `PointerEvent`'s `X` and `Y`, where the function returns `true`, the
+  finger is the element's at once, whichever way it goes. Elsewhere it
+  scrolls what is there, the element itself with `OnScroll` or what is
+  around it, but along the axes `DragAxis` claims. A widget that draws all
+  of itself lets a finger scroll its content so, and still drag the thumb
+  of its scroll bar. A mouse drags all of the element.
 - `Element.PullToRefresh(refreshing, fn)` adds pull-to-refresh to a scroll
   container, calling `fn` when pulled past the threshold while
   `refreshing` (`*ui.Signal[bool]`) tracks completion.

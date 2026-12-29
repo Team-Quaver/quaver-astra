@@ -2,6 +2,7 @@ package ui
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/internal/platform"
@@ -383,4 +384,56 @@ func TestPlaceholderAfterStyle(t *testing.T) {
 			t.Errorf("%q shows %d times, want it in the select and the recorder: %q", want, shown, tt.Texts())
 		}
 	}
+}
+
+// TestAccessibilityEditsPartOfLongText: a client that tells assistive
+// technology only a part of its text, as an editor does of a long
+// document, has that part replaced and selected in, where it is in the
+// text, not the whole text, nor its start.
+func TestAccessibilityEditsPartOfLongText(t *testing.T) {
+	client := &accessClient{text: "😀one two three four"}
+	part := "two three"
+	start := UTF16Len(client.text[:strings.Index(client.text, part)])
+	tt := NewTester(func() {
+		Box().Style(style.Width(250), style.Height(80)).Role(RoleTextField).Label("Long").
+			TextInputClient(selectingClient{client}).
+			AccessText(func(t *AccessText) {
+				t.Value = part
+				t.Start = start
+			})
+	}, 300, 100)
+	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
+	field := accessNode(t, tt.h.access, RoleTextField, "Long")
+	tt.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: field.ID, Action: platform.AccessFocus})
+	tt.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: field.ID, Action: platform.AccessSelectText, From: 4, To: 9})
+	if got, _ := client.TextForRange(client.selection.Range); got != "three" {
+		t.Errorf("selecting three selected %q", got)
+	}
+	tt.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: field.ID, Action: platform.AccessSetValue, Text: "2 3"})
+	if client.text != "😀one 2 3 four" {
+		t.Errorf("setting the part's value left %q", client.text)
+	}
+}
+
+// TestAccessibilitySelectsRunes: assistive technology selects characters,
+// which the client takes in UTF-16 code units.
+func TestAccessibilitySelectsRunes(t *testing.T) {
+	client := &accessClient{text: "A😀你bc"}
+	tt := NewTester(func() {
+		Box().Style(style.Width(250), style.Height(80)).Role(RoleTextField).Label("Editor").TextInputClient(selectingClient{client})
+	}, 300, 100)
+	tt.send(platform.SurfaceEvent{Kind: platform.AccessibilityOn})
+	field := accessNode(t, tt.h.access, RoleTextField, "Editor")
+	tt.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: field.ID, Action: platform.AccessFocus})
+	tt.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: field.ID, Action: platform.AccessSelectText, From: 2, To: 4})
+	if got, _ := client.TextForRange(client.selection.Range); got != "你b" {
+		t.Errorf("selecting 你b selected %q", got)
+	}
+}
+
+// selectingClient is an accessClient whose selection can be moved.
+type selectingClient struct{ *accessClient }
+
+func (c selectingClient) SetTextSelection(r TextInputRange) {
+	c.selection = TextInputSelection{Range: r}
 }

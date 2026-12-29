@@ -250,7 +250,7 @@ func (w *window) nativeContextItem(item ptr, it *platform.MenuItem, natives []pt
 	// theirs.
 	const noAction, custom = 0, 10000
 	if action := webkitContextMenuItemGetStockAction(item); it.Label != label && sub == 0 && action != noAction && action != custom {
-		item = webkitContextMenuItemNewFromStockActionWithLabel(action, cs(mnemonicLabel(it.Label)))
+		item = webkitContextMenuItemNewFromStockActionWithLabel(action, textCS(mnemonicLabel(it.Label)))
 	}
 	if a := webkitContextMenuItemGetGAction(item); a != 0 && gTypeCheckInstanceIsA(a, gSimpleActionGetType()) {
 		gSimpleActionSetEnabled(a, it.Enabled)
@@ -272,7 +272,7 @@ func (w *window) appContextItem(it *platform.MenuItem, natives []ptr) ptr {
 	if it.Type == platform.MenuItemSeparator {
 		return webkitContextMenuItemNewSeparator()
 	}
-	label := cs(mnemonicLabel(it.LabelWithSubtitle()))
+	label := textCS(mnemonicLabel(it.LabelWithSubtitle()))
 	if it.Submenu != nil {
 		sub := webkitContextMenuNew()
 		w.fillContextMenu(sub, it.Submenu.Items, natives)

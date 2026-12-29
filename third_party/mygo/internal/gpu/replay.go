@@ -1,6 +1,10 @@
 package gpu
 
-import "github.com/egoist/mygo/internal/scene"
+import (
+	"unsafe"
+
+	"github.com/egoist/mygo/internal/scene"
+)
 
 // Replaying ops. Most of a frame is the last one's: typing into a field
 // changes its line, and the rest of the window draws what it drew. With a
@@ -94,8 +98,9 @@ type opRecord struct {
 
 // frameKey is what the instances of every op depend on beside the op.
 type frameKey struct {
+	_                                                                                                   [0]func()
 	classes, noClasses, opaque, noCull, generalFill, noClipSkip, clipSkip, noJoin, noFold, noShareClips bool
-	noShadowSplit, noRingSplit, noCornerSplit, splitCorners, contClips, wide                            bool
+	noShadowSplit, noRingSplit, noCornerSplit, splitCorners, contClips, wide, foldOn                    bool
 	generalClasses                                                                                      uint32
 	width, height                                                                                       int
 	mask, color                                                                                         *scene.Atlas
@@ -130,6 +135,15 @@ type replay struct {
 	// reshaped caches per-op Reshaped(s, op) results for markEnclosing across
 	// replayed frames: 0 unknown, 1 false, 2 true.
 	reshaped, lastReshaped []uint8
+	// In-place patch metadata recorded during Build/planCull for tryPatch.
+	hasNonReplayable, hasClips, lastFolded bool
+	replayableCount                        int
+	haveOccluder                           bool
+	afterOcc                               []Scissor
+	patchInst                              []Instance
+	patchBatches                           []Batch
+	patchRuns                              []metaRun
+	patchSteady                            []steadySpan
 }
 
 // cullCache is what planCull found of an op within its clip.
@@ -150,6 +164,7 @@ func (b *Builder) frameKey(s *scene.Scene) frameKey {
 		noClipSkip: b.NoClipSkip, clipSkip: b.ClipSkip, noJoin: b.NoJoin, noFold: b.NoFold, noShareClips: b.NoShareClips,
 		noShadowSplit: b.NoShadowSplit, noRingSplit: b.NoRingSplit, noCornerSplit: b.NoCornerSplit,
 		splitCorners: b.cutCorners != nil, contClips: b.contClips, wide: b.Wide,
+		foldOn: !b.NoFold && scene.TranslationsFolded(),
 		generalClasses: b.GeneralClasses, width: s.Width, height: s.Height,
 		mask: s.MaskAtlas, color: s.ColorAtlas, text: s.Text,
 	}
@@ -162,6 +177,24 @@ func (b *Builder) frameKey(s *scene.Scene) frameKey {
 	return k
 }
 
+func (b *Builder) sameFrameKey(s *scene.Scene, k *frameKey) bool {
+	if s.Width != k.width || s.Height != k.height || s.MaskAtlas != k.mask || s.ColorAtlas != k.color || s.Text != k.text {
+		return false
+	}
+	if a := s.MaskAtlas; a != nil && (a.W != k.maskW || a.H != k.maskH) {
+		return false
+	}
+	if a := s.ColorAtlas; a != nil && (a.W != k.colorW || a.H != k.colorH) {
+		return false
+	}
+	return b.Classes == k.classes && b.NoClasses == k.noClasses && b.Opaque == k.opaque && b.NoCull == k.noCull &&
+		b.GeneralFill == k.generalFill && b.NoClipSkip == k.noClipSkip && b.ClipSkip == k.clipSkip &&
+		b.NoJoin == k.noJoin && b.NoFold == k.noFold && b.NoShareClips == k.noShareClips &&
+		b.NoShadowSplit == k.noShadowSplit && b.NoRingSplit == k.noRingSplit && b.NoCornerSplit == k.noCornerSplit &&
+		(b.cutCorners != nil) == k.splitCorners && b.contClips == k.contClips && b.Wide == k.wide &&
+		(!b.NoFold && scene.TranslationsFolded()) == k.foldOn && b.GeneralClasses == k.generalClasses
+}
+
 // startReplay readies b to build s: what the last frame built becomes
 // what it may replay, if the Differ compared s with that frame.
 func (b *Builder) startReplay(s *scene.Scene) {
@@ -172,13 +205,12 @@ func (b *Builder) startReplay(s *scene.Scene) {
 		b.Instances = b.Instances[:0]
 		return
 	}
-	key := b.frameKey(s)
 	diffs, remembers := b.Differ.Counts()
 	// The Differ compares s with the scene remembered once this builder
 	// built it last: remembered once since, and compared since.
-	rp.valid = rp.builtWithDiffer && remembers == rp.remembers+1 && diffs > rp.diffs && key == rp.key &&
+	rp.valid = rp.builtWithDiffer && remembers == rp.remembers+1 && diffs > rp.diffs && b.sameFrameKey(s, &rp.key) &&
 		(!b.Wide || b.Differ.Wide)
-	rp.key, rp.diffs, rp.remembers, rp.builtWithDiffer = key, diffs, remembers, true
+	rp.key, rp.diffs, rp.remembers, rp.builtWithDiffer = b.frameKey(s), diffs, remembers, true
 	rp.last, b.Instances = b.Instances, rp.last[:0]
 	rp.lastRuns, rp.runs = rp.runs, rp.lastRuns[:0]
 	rp.lastOpRun, rp.opRun = rp.opRun, rp.lastOpRun[:0]
@@ -190,6 +222,8 @@ func (b *Builder) startReplay(s *scene.Scene) {
 	rp.lastPlan, rp.plan = rp.plan, rp.lastPlan[:0]
 	rp.lastPlanClips, rp.planClips = rp.planClips, rp.lastPlanClips[:0]
 	rp.lastReshaped, rp.reshaped = rp.reshaped, rp.lastReshaped[:0]
+	rp.hasNonReplayable, rp.hasClips, rp.replayableCount = false, false, 0
+	rp.haveOccluder = false
 }
 
 // noteSteady updates steadySpans when a freshBatch run opens at runIdx/instStart.
@@ -227,6 +261,7 @@ func (b *Builder) recordOp(i int, op *scene.Op, cur *clip) bool {
 		return false
 	}
 	rp.ops[i].ok, rp.ops[i].clipID = true, cur.clipID
+	rp.replayableCount++
 	if !rp.valid {
 		return false
 	}
@@ -443,5 +478,464 @@ func (b *Builder) replayRun(s *scene.Scene, j int) int {
 	b.opaque, b.chroma = false, 0
 	b.OpaqueCores += int(rp.lastOps[first+k].cores - cores)
 	b.Replayed += k
+	rp.replayableCount += k
 	return k
+}
+
+// canSkipFold reports whether s is guaranteed to fold to itself without
+// scanning all ops: the previous frame had no folded translations and none of
+// the small set of changed ops has a transform.
+func (b *Builder) canSkipFold(s *scene.Scene) bool {
+	rp := &b.rp
+	if b.Differ == nil || b.NoReplay || !rp.builtWithDiffer || rp.lastFolded || rp.hasNonReplayable || !rp.key.foldOn {
+		return false
+	}
+	diffs, remembers := b.Differ.Counts()
+	if remembers != rp.remembers+1 || diffs <= rp.diffs {
+		return false
+	}
+	changed, ok := b.Differ.SameOrderChanged()
+	if !ok || len(s.Ops)+1 != len(b.OpStart) {
+		return false
+	}
+	for _, idx := range changed {
+		if idx < 0 || int(idx) >= len(s.Ops) || s.Ops[idx].Transform.Set {
+			return false
+		}
+	}
+	return true
+}
+
+//go:noinline
+func (b *Builder) finishPatch(diffs, remembers uint64, folded bool, replayed int) bool {
+	b.rp.diffs, b.rp.remembers, b.rp.lastFolded = diffs, remembers, folded
+	b.Replayed = replayed
+	b.batchBounds = b.batchBounds[:0]
+	if !b.sharedMasks {
+		b.dropIdleMasks(idleMaskBytes)
+	}
+	return true
+}
+
+//go:noinline
+func setPatchClip(c *clip, ctx clipCtx) {
+	*c = clip{rect: ctx.rect, radii: ctx.radii, scissor: ctx.scissor}
+}
+
+// tryPatch updates b.Instances and b.Batches in place when the Differ found
+// that s matches the previously built scene in order with 0 or at most 32
+// replayable ops changed, avoiding markEnclosing, planCull, and full instance
+// buffer copies.
+//go:noinline
+func (b *Builder) tryPatch(s *scene.Scene, folded bool) bool {
+	rp := &b.rp
+	if b.Differ == nil || b.NoReplay || !rp.builtWithDiffer || rp.hasNonReplayable {
+		return false
+	}
+	diffs, remembers := b.Differ.Counts()
+	if remembers != rp.remembers+1 || diffs <= rp.diffs {
+		return false
+	}
+	if !b.sameFrameKey(s, &rp.key) || (b.Wide && !b.Differ.Wide) {
+		return false
+	}
+	changed, ok := b.Differ.SameOrderChanged()
+	if !ok || len(changed) > 32 {
+		return false
+	}
+	n := len(s.Ops)
+	if len(b.OpStart) != n+1 || len(rp.ops) != n+1 || len(rp.opRun) != n+1 || len(b.culled) != n {
+		return false
+	}
+	if len(changed) == 0 {
+		return b.finishPatch(diffs, remembers, folded, rp.replayableCount)
+	}
+	cullingActive := !b.NoCull && n >= 2
+	if cullingActive && b.havePlan && (len(b.plan) != n || len(rp.plan) != n || (rp.haveOccluder && len(rp.afterOcc) != n)) {
+		return false
+	}
+
+	// Pre-validate every changed op before mutating any Builder state.
+	var newInfos [32]cullInfo
+	var curClip clip
+	for ci, idx := range changed {
+		if idx < 0 || int(idx) >= n || b.culled[idx] {
+			return false
+		}
+		op := &s.Ops[idx]
+		if !replayable(op) || !rp.ops[idx].ok {
+			return false
+		}
+		clipID := rp.ops[idx].clipID
+		if clipID < 0 || int(clipID) >= len(rp.clips) {
+			return false
+		}
+		if clipID != 0 {
+			if int(idx) >= len(rp.reshaped) || rp.reshaped[idx] != 1 || scene.Reshaped(s, op) {
+				return false
+			}
+		}
+		if cullingActive {
+			if !b.havePlan {
+				if op.Kind == scene.OpFill && op.Paint == scene.PaintSolid && op.Color.A == 255 &&
+					!op.Transform.Set && (op.Opacity == 0 || op.Opacity == 1) {
+					return false
+				}
+			} else {
+				setPatchClip(&curClip, rp.clips[clipID])
+				var info cullInfo
+				b.planOp(s, op, &curClip, &info)
+				if info.occ != b.plan[idx].occ {
+					return false
+				}
+				if rp.haveOccluder {
+					after := rp.afterOcc[idx]
+					if !after.Empty() {
+						vis := info.vis
+						if op.Kind == scene.OpGlyphs {
+							vis = glyphsVisible(s, op, info.vis)
+						}
+						if !vis.Empty() && after.contains(vis) {
+							return false
+						}
+					}
+				}
+				newInfos[ci] = info
+			}
+		}
+	}
+
+	// Emit each changed op into scratch slices while keeping b's previous frame
+	// buffers intact until we know whether Path 2A (exact in-place) applies.
+	savedInst := b.Instances
+	savedBatches := b.Batches
+	savedRuns := rp.runs
+	savedSteady := rp.steadySpans
+	savedLastFresh := rp.lastFreshRun
+	savedCurOpRunBase := rp.curOpRunBase
+	savedRecording := rp.recording
+	savedOpaqueCores := b.OpaqueCores
+	savedJoinSmall, savedJoinPlain := b.joinSmall, b.joinPlain
+	savedArea, savedExact, savedValid := b.batchArea, b.batchAreaExact, b.batchAreaValid
+	savedOpaque, savedChroma, savedMask := b.opaque, b.chroma, b.preparedMask
+	savedSplit, savedSplitSc := b.split, b.splitScissor
+
+	b.Instances = rp.patchInst[:0]
+	b.Batches = rp.patchBatches[:0]
+	rp.runs = rp.patchRuns[:0]
+	rp.steadySpans = rp.patchSteady[:0]
+	rp.recording = true
+	b.opaque, b.chroma, b.preparedMask = false, 0, 0
+	b.split, b.splitScissor = false, Scissor{}
+
+	if cap(b.stack) < 2 {
+		b.stack = make([]clip, 2)
+	}
+	b.stack = b.stack[:2]
+	setPatchClip(&b.stack[0], rp.clips[0])
+	var instOff [33]int32
+	var runOff [33]int32
+	var newCores [32]int32
+	for ci, idx := range changed {
+		b.Batches = b.Batches[:0]
+		b.joinSmall, b.joinPlain = false, false
+		b.batchArea, b.batchAreaExact, b.batchAreaValid = 0, true, true
+		b.OpaqueCores = 0
+		rp.lastFreshRun = -1
+
+		clipID := rp.ops[idx].clipID
+		if clipID == 0 {
+			b.stack = b.stack[:1]
+		} else {
+			b.stack = b.stack[:2]
+			setPatchClip(&b.stack[1], rp.clips[clipID])
+		}
+		instOff[ci] = int32(len(b.Instances))
+		runOff[ci] = int32(len(rp.runs))
+		rp.curOpRunBase = runOff[ci]
+		b.emitDrawOp(s, int(idx), &s.Ops[idx])
+		newCores[ci] = int32(b.OpaqueCores)
+	}
+	instOff[len(changed)] = int32(len(b.Instances))
+	runOff[len(changed)] = int32(len(rp.runs))
+
+	rp.patchInst = b.Instances
+	rp.patchBatches = b.Batches
+	rp.patchRuns = rp.runs
+	rp.patchSteady = rp.steadySpans
+
+	b.Instances = savedInst
+	b.Batches = savedBatches
+	rp.runs = savedRuns
+	rp.steadySpans = savedSteady
+	rp.lastFreshRun = savedLastFresh
+	rp.curOpRunBase = savedCurOpRunBase
+	rp.recording = savedRecording
+	b.OpaqueCores = savedOpaqueCores
+	b.joinSmall, b.joinPlain = savedJoinSmall, savedJoinPlain
+	b.batchArea, b.batchAreaExact, b.batchAreaValid = savedArea, savedExact, savedValid
+	b.opaque, b.chroma, b.preparedMask = savedOpaque, savedChroma, savedMask
+	b.split, b.splitScissor = savedSplit, savedSplitSc
+
+	// Update cull cache entries for changed ops.
+	if cullingActive && b.havePlan {
+		for ci, idx := range changed {
+			b.plan[idx] = newInfos[ci]
+			rp.plan[idx].info = newInfos[ci]
+			rp.plan[idx].glyphsState = 0
+			rp.plan[idx].glyphs = Scissor{}
+		}
+	}
+
+	// Path 2A: exact in-place instance overwrite when every changed op kept the
+	// same instance count, opaque-core count, and batch-metadata runs.
+	inPlace := true
+	for ci, idx := range changed {
+		oldInstLen := b.OpStart[idx+1] - b.OpStart[idx]
+		newInstLen := instOff[ci+1] - instOff[ci]
+		oldRunLo, oldRunHi := rp.opRun[idx], rp.opRun[idx+1]
+		newRunLo, newRunHi := runOff[ci], runOff[ci+1]
+		oldCores := rp.ops[idx+1].cores - rp.ops[idx].cores
+		if newInstLen != oldInstLen || newRunHi-newRunLo != oldRunHi-oldRunLo || newCores[ci] != oldCores {
+			inPlace = false
+			break
+		}
+		for k := int32(0); k < oldRunHi-oldRunLo; k++ {
+			om := &rp.runs[oldRunLo+k]
+			nm := &rp.patchRuns[newRunLo+k]
+			if om.meta != nm.meta || om.count != nm.count || om.area != nm.area || om.exact != nm.exact {
+				inPlace = false
+				break
+			}
+			if om.count > 1 && om.area >= joinArea*0.98 && om.area <= joinGlyphArea*1.02 {
+				inPlace = false
+				break
+			}
+		}
+		if !inPlace {
+			break
+		}
+	}
+	if inPlace {
+		for ci, idx := range changed {
+			copy(b.Instances[b.OpStart[idx]:b.OpStart[idx+1]], rp.patchInst[instOff[ci]:instOff[ci+1]])
+		}
+		return b.finishPatch(diffs, remembers, folded, rp.replayableCount-len(changed))
+	}
+
+	// Path 2B: splice changed instances and metaRuns, shift OpStart/opRun/cores,
+	// and rebuild Batches + steadySpans using untouched prefix/suffix spans.
+	b.tryPatchSplice(n, changed, &instOff, &runOff, &newCores)
+	return b.finishPatch(diffs, remembers, folded, rp.replayableCount-len(changed))
+}
+
+//go:noinline
+func (b *Builder) tryPatchSplice(n int, changed []int32, instOff, runOff *[33]int32, newCores *[32]int32) {
+	rp := &b.rp
+	var deltaInst [32]int32
+	var deltaRun [32]int32
+	var deltaCores [32]int32
+	var totalInstDelta, totalRunDelta, totalCoresDelta int32
+	for ci, idx := range changed {
+		deltaInst[ci] = (instOff[ci+1] - instOff[ci]) - (b.OpStart[idx+1] - b.OpStart[idx])
+		deltaRun[ci] = (runOff[ci+1] - runOff[ci]) - (rp.opRun[idx+1] - rp.opRun[idx])
+		deltaCores[ci] = newCores[ci] - (rp.ops[idx+1].cores - rp.ops[idx].cores)
+		totalInstDelta += deltaInst[ci]
+		totalRunDelta += deltaRun[ci]
+		totalCoresDelta += deltaCores[ci]
+	}
+
+	firstChangedInst := b.OpStart[changed[0]]
+	firstChangedRun := rp.opRun[changed[0]]
+	oldSuffixRun := rp.opRun[changed[len(changed)-1]+1]
+
+	// Both Instance and metaRun are pointer-free, so a single raw-byte splicer
+	// handles both without duplicating generic slice code.
+	oldInstN := len(b.Instances)
+	newInstN := oldInstN + int(totalInstDelta)
+	b.Instances = growSlice(b.Instances, max(oldInstN, newInstN))
+	if len(changed) > 1 {
+		rp.last = scratchSlice(rp.last, int(b.OpStart[changed[len(changed)-1]+1]-firstChangedInst))
+	}
+	spliceRaw(
+		unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(b.Instances))), len(b.Instances)*InstanceSize),
+		unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(rp.patchInst))), len(rp.patchInst)*InstanceSize),
+		unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(rp.last))), len(rp.last)*InstanceSize),
+		InstanceSize, oldInstN, newInstN, b.OpStart, changed, instOff, totalInstDelta,
+	)
+	b.Instances = b.Instances[:newInstN]
+
+	const metaRunSize = int(unsafe.Sizeof(metaRun{}))
+	oldRunN := len(rp.runs)
+	newRunN := oldRunN + int(totalRunDelta)
+	rp.runs = growSlice(rp.runs, max(oldRunN, newRunN))
+	if len(changed) > 1 {
+		rp.lastRuns = scratchSlice(rp.lastRuns, int(oldSuffixRun-firstChangedRun))
+	}
+	spliceRaw(
+		unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(rp.runs))), len(rp.runs)*metaRunSize),
+		unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(rp.patchRuns))), len(rp.patchRuns)*metaRunSize),
+		unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(rp.lastRuns))), len(rp.lastRuns)*metaRunSize),
+		metaRunSize, oldRunN, newRunN, rp.opRun, changed, runOff, totalRunDelta,
+	)
+	rp.runs = rp.runs[:newRunN]
+
+	// Shift OpStart, opRun, and opRecord.cores from changed[0]+1..n.
+	var dInst, dRun, dCores int32
+	for ci, idx := range changed {
+		dInst += deltaInst[ci]
+		dRun += deltaRun[ci]
+		dCores += deltaCores[ci]
+		end := n
+		if ci+1 < len(changed) {
+			end = int(changed[ci+1])
+		}
+		for i := int(idx) + 1; i <= end; i++ {
+			b.OpStart[i] += dInst
+			rp.opRun[i] += dRun
+			rp.ops[i].cores += dCores
+		}
+	}
+	b.OpaqueCores += int(totalCoresDelta)
+
+	b.rebuildPatchBatches(firstChangedRun, oldSuffixRun, firstChangedInst, totalRunDelta, totalInstDelta)
+}
+
+func growSlice[T any](s []T, n int) []T {
+	if cap(s) < n {
+		grown := make([]T, n, max(n, cap(s)*2))
+		copy(grown, s)
+		return grown
+	}
+	return s[:n]
+}
+
+func scratchSlice[T any](s []T, n int) []T {
+	if cap(s) < n {
+		return make([]T, n)
+	}
+	return s[:n]
+}
+
+//go:noinline
+func spliceRaw(dst, patch, mid []byte, elem, oldN, newN int, starts, changed []int32, off *[33]int32, totalDelta int32) {
+	firstLo := int(starts[changed[0]]) * elem
+	oldSuffix := int(starts[changed[len(changed)-1]+1]) * elem
+	if len(changed) > 1 {
+		copy(mid, dst[firstLo:oldSuffix])
+	}
+	if totalDelta != 0 && oldSuffix < oldN*elem {
+		copy(dst[oldSuffix+int(totalDelta)*elem:newN*elem], dst[oldSuffix:oldN*elem])
+	}
+	pos, src := firstLo, firstLo
+	for ci, idx := range changed {
+		lo, hi := int(starts[idx])*elem, int(starts[idx+1])*elem
+		if lo > src {
+			n := lo - src
+			copy(dst[pos:pos+n], mid[src-firstLo:lo-firstLo])
+			pos += n
+		}
+		pLo, pHi := int(off[ci])*elem, int(off[ci+1])*elem
+		n := pHi - pLo
+		copy(dst[pos:pos+n], patch[pLo:pHi])
+		pos += n
+		src = hi
+	}
+}
+
+//go:noinline
+func (b *Builder) rebuildPatchBatches(firstChangedRun, oldSuffixRun, firstChangedInst, totalRunDelta, totalInstDelta int32) {
+	rp := &b.rp
+	rp.lastSteadySpans, rp.steadySpans = rp.steadySpans, rp.lastSteadySpans[:0]
+	rp.lastFreshRun = -1
+	rp.recording = true
+	b.Batches = b.Batches[:0]
+	b.joinSmall, b.joinPlain = false, false
+	b.batchArea, b.batchAreaExact, b.batchAreaValid = 0, true, true
+	b.opaque, b.chroma, b.preparedMask = false, 0, 0
+
+	spans := rp.lastSteadySpans
+	spanIdx := 0
+	newSuffixRun := oldSuffixRun + totalRunDelta
+	at := 0
+	for x := 0; x < len(rp.runs); x++ {
+		mr := &rp.runs[x]
+		wasFresh := mr.freshBatch
+		b.preparedMask, b.opaque, b.chroma = mr.meta.mask, mr.meta.opaque, mr.meta.chroma
+		fresh, steady, key := b.batchRunArea(at, int(mr.count), mr.meta.image, mr.meta.sc, mr.meta.class, mr.meta.continuous, mr.area, mr.exact)
+		mr.freshBatch = fresh
+		if fresh {
+			b.noteSteady(int32(x), int32(at), steady, key)
+		}
+		at += int(mr.count)
+		if !fresh || !wasFresh || len(spans) == 0 {
+			continue
+		}
+		var runShift, instShift, limitRun, limitInst int32
+		if int32(x) < firstChangedRun {
+			limitRun, limitInst = firstChangedRun, firstChangedInst
+		} else if int32(x) >= newSuffixRun {
+			runShift, instShift = totalRunDelta, totalInstDelta
+			limitRun, limitInst = int32(len(rp.runs)), int32(len(b.Instances))
+		} else {
+			continue
+		}
+		origX := int32(x) - runShift
+		for spanIdx < len(spans) && spans[spanIdx].endRun <= origX {
+			spanIdx++
+		}
+		if spanIdx >= len(spans) {
+			continue
+		}
+		sp := &spans[spanIdx]
+		if origX < sp.startRun || origX >= sp.endRun {
+			continue
+		}
+		nb := len(b.Batches)
+		if nb < 2 || b.Batches[nb-2].Effect != nil || b.Batches[nb-2].Hole ||
+			steadyKeyOf(&b.Batches[nb-2], b.joinSmall, b.joinPlain) != sp.key {
+			continue
+		}
+		var end, endStart int
+		spEndNew := sp.endRun + runShift
+		if spEndNew < limitRun {
+			end = int(spEndNew)
+			endStart = int(sp.endInstOff + instShift)
+		} else {
+			end = int(limitRun) - 1
+			tailCount := int(rp.runs[end].count)
+			steps := 0
+			for end > x && !rp.runs[end].freshBatch && steps < 8 {
+				end--
+				tailCount += int(rp.runs[end].count)
+				steps++
+			}
+			if !rp.runs[end].freshBatch {
+				continue
+			}
+			endStart = int(limitInst) - tailCount
+		}
+		if end <= x {
+			continue
+		}
+		endMR := &rp.runs[end]
+		b.Batches[nb-2].Count = endStart - b.Batches[nb-2].Start
+		b.Batches[nb-1] = Batch{
+			Start: endStart, Count: int(endMR.count), Scissor: endMR.meta.sc,
+			Image: endMR.meta.image, Chroma: endMR.meta.chroma, ClipMask: endMR.meta.mask,
+			Opaque: endMR.meta.opaque, Class: endMR.meta.class, Continuous: endMR.meta.continuous,
+		}
+		b.batchArea, b.batchAreaExact, b.batchAreaValid = endMR.area, endMR.exact, true
+		if sn := len(rp.steadySpans); sn > 0 && rp.steadySpans[sn-1].endRun == int32(x) && rp.steadySpans[sn-1].key == sp.key {
+			rp.steadySpans[sn-1].endRun = int32(end)
+			rp.steadySpans[sn-1].endInstOff = int32(endStart)
+		} else {
+			rp.steadySpans = append(rp.steadySpans, steadySpan{startRun: int32(x), endRun: int32(end), endInstOff: int32(endStart), key: sp.key})
+		}
+		rp.lastFreshRun = int32(end)
+		x = end
+		at = endStart + int(endMR.count)
+	}
+	b.opaque, b.chroma, b.preparedMask = false, 0, 0
+	b.joinLast()
 }

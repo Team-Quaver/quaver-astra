@@ -69,9 +69,10 @@ func MaskedClipScene() *scene.Scene {
 	for i := 0; i < len(img); i += 4 {
 		img[i], img[i+1], img[i+2], img[i+3] = byte(i*4), 120, byte(255-i*4), 255
 	}
-	add(scene.Op{Kind: scene.OpPushClip, Rect: scene.Rect{X: 120, Y: 108, W: d, H: d}, Image: disc, Src: scene.Rect{W: d, H: d}})
+	discIdx := s.AddImage(disc)
+	add(scene.Op{Kind: scene.OpPushClip, Rect: scene.Rect{X: 120, Y: 108, W: d, H: d}, ImageIdx: discIdx, Src: scene.Rect{W: d, H: d}})
 	content(110, 100, scene.Affine{})
-	add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 160, Y: 140, W: 40, H: 40}, Image: scene.NewImageRGBA(8, 8, img), Src: scene.Rect{W: 8, H: 8}})
+	add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 160, Y: 140, W: 40, H: 40}, ImageIdx: s.AddImage(scene.NewImageRGBA(8, 8, img)), Src: scene.Rect{W: 8, H: 8}})
 	add(scene.Op{Kind: scene.OpPopClip})
 	// Turned.
 	turn := scene.Translation(255, 140).Mul(scene.Rotation(12)).Mul(scene.Translation(-255, -140))
@@ -88,7 +89,7 @@ func MaskedClipScene() *scene.Scene {
 		content(x, 200, m)
 		add(scene.Op{Kind: scene.OpPopClip, Transform: m})
 	}
-	add(scene.Op{Kind: scene.OpPushClip, Rect: scene.Rect{X: 230, Y: 208, W: d, H: d}, Image: disc, Src: scene.Rect{W: d, H: d}, Transform: scene.Translation(2.5, -1.25)})
+	add(scene.Op{Kind: scene.OpPushClip, Rect: scene.Rect{X: 230, Y: 208, W: d, H: d}, ImageIdx: discIdx, Src: scene.Rect{W: d, H: d}, Transform: scene.Translation(2.5, -1.25)})
 	content(220, 200, scene.Translation(2.5, -1.25))
 	add(scene.Op{Kind: scene.OpPopClip, Transform: scene.Translation(2.5, -1.25)})
 	// Scaled, the masks with the clips.
@@ -100,7 +101,7 @@ func MaskedClipScene() *scene.Scene {
 	// Part of an image's alpha over a rounded clip, as an element's
 	// layers of masks under its ClipInset (ui's Masks): the disc's middle,
 	// stretched.
-	add(scene.Op{Kind: scene.OpPushClip, Rect: scene.Rect{X: 10, Y: 696, W: 90, H: 40}, Radii: r4(8), Image: disc, Src: scene.Rect{X: 8, Y: 16, W: 48, H: 32}})
+	add(scene.Op{Kind: scene.OpPushClip, Rect: scene.Rect{X: 10, Y: 696, W: 90, H: 40}, Radii: r4(8), ImageIdx: discIdx, Src: scene.Rect{X: 8, Y: 16, W: 48, H: 32}})
 	add(scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: 0, Y: 690, W: 110, H: 50}, Color: red})
 	add(scene.Op{Kind: scene.OpPopClip})
 	return s

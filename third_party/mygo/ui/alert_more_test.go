@@ -96,7 +96,7 @@ func TestAlertDialogDestructive(t *testing.T) {
 	if tt.accessTree().Focus != panel.ID {
 		t.Fatal("the focus is not on the alert")
 	}
-	if x := tt.e.x(tt.e.focused); tt.e.focusVisible && (x.ring == nil || !x.ring.hide) {
+	if x := tt.e.x(tt.e.focused); tt.e.focusVisible && (x.more.ring == nil || !x.more.ring.hide) {
 		t.Error("the alert holding the focus shows a focus ring")
 	}
 	tt.Key(0, KeyEnter)

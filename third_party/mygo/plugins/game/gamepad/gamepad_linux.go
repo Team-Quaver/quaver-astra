@@ -14,10 +14,16 @@ import (
 // Linux reads pads from evdev, /dev/input/event*, which systemd-logind
 // lets the user at the seat read. The kernel's drivers report gamepads in
 // one layout (Documentation/input/gamepad.rst): BTN_SOUTH and the rest by
-// place, sticks on ABS_X/Y and ABS_RX/RY, triggers on ABS_Z/RZ, the
-// d-pad on a hat or buttons. Xbox controllers (xpad, and Steam's virtual
-// pad) are the exception that predates it: they report X as BTN_X, the
-// code of BTN_NORTH, and Y as BTN_Y, that of BTN_WEST.
+// place, sticks on ABS_X/Y and ABS_RX/RY, triggers on ABS_Z/RZ or
+// ABS_HAT2Y/X, the d-pad on a hat or buttons. Xbox controllers (xpad, and
+// Steam's virtual pad) are the exception that predates it: they report X as
+// BTN_X, the code of BTN_NORTH, and Y as BTN_Y, that of BTN_WEST.
+//
+// A pad without a driver of its own, as most over Bluetooth, comes as its
+// HID report has it, which is Android's layout (its CDD, 7.2.6.1): X and Y
+// as on an Xbox controller, the right stick on ABS_Z/RZ, and the triggers
+// on ABS_BRAKE and ABS_GAS. Its buttons are numbered through, BTN_C too,
+// which the drivers' pads have not.
 
 // Event types and codes.
 const (
@@ -26,6 +32,7 @@ const (
 
 	btnSouth  = 0x130
 	btnEast   = 0x131
+	btnC      = 0x132
 	btnNorth  = 0x133 // also BTN_X
 	btnWest   = 0x134 // also BTN_Y
 	btnTL     = 0x136
@@ -48,8 +55,12 @@ const (
 	absRX    = 0x03
 	absRY    = 0x04
 	absRZ    = 0x05
+	absGas   = 0x09
+	absBrake = 0x0a
 	absHat0X = 0x10
 	absHat0Y = 0x11
+	absHat2X = 0x14
+	absHat2Y = 0x15
 	absMax   = 0x3f
 	keyMax   = 0x2ff
 )
@@ -78,8 +89,7 @@ type evdevPad struct {
 	fd    int
 	title string
 	xbox  bool // BTN_X and BTN_Y are X and Y, west and north
-	// rightOnZ: a pad of no ABS_RX has its right stick on ABS_Z/RZ, and
-	// triggers only as buttons.
+	// rightOnZ: a pad of no ABS_RX has its right stick on ABS_Z/RZ.
 	rightOnZ bool
 	abs      [absMax + 1]absInfo
 	hasAbs   [absMax + 1]bool
@@ -123,7 +133,7 @@ func openEvdev(path string) *evdevPad {
 	}
 	var id inputID
 	ioctl(fd, eviocgid(), unsafe.Pointer(&id))
-	d.xbox = id.vendor == 0x045e || id.vendor == 0x28de || driver(path) == "xpad"
+	d.xbox = isXboxLayout(id.vendor, d.title, driver(path), keys)
 	abs := make([]byte, absMax/8+1)
 	ioctl(fd, eviocgbit(evAbs, uintptr(len(abs))), unsafe.Pointer(&abs[0]))
 	for a := range absMax + 1 {
@@ -140,6 +150,14 @@ func openEvdev(path string) *evdevPad {
 		}
 	}
 	return d
+}
+
+// isXboxLayout reports whether the pad reports X and Y under BTN_NORTH and
+// BTN_WEST. 8BitDo's pads have Nintendo's letters, X on top, and the older
+// ones other makers' IDs.
+func isXboxLayout(vendor uint16, title, drv string, keys []byte) bool {
+	nintendo := vendor == 0x2dc8 || strings.HasPrefix(strings.ToLower(title), "8bitdo")
+	return vendor == 0x045e || vendor == 0x28de || drv == "xpad" || bit(keys, btnC) && !nintendo
 }
 
 // driver returns the name of the kernel driver of an evdev device.
@@ -249,6 +267,15 @@ func (d *evdevPad) read(s *State) bool {
 		s.Buttons[LeftTrigger] = d.norm(absZ, true)
 		s.Buttons[RightTrigger] = d.norm(absRZ, true)
 	}
+	trigger := func(b Button, a int) {
+		if d.abs[a].minimum >= 0 { // a trigger goes from 0 up
+			s.Buttons[b] = max(s.Buttons[b], d.norm(a, true))
+		}
+	}
+	trigger(LeftTrigger, absBrake)
+	trigger(RightTrigger, absGas)
+	trigger(LeftTrigger, absHat2Y)
+	trigger(RightTrigger, absHat2X)
 	press(LeftTrigger, btnTL2)
 	press(RightTrigger, btnTR2)
 	return true

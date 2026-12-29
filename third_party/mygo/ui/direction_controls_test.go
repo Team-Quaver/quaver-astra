@@ -457,4 +457,8 @@ func TestRTLColorPicker(t *testing.T) {
 	if now := accessNode(t, accessOn(tt), RoleSlider, "Saturation and brightness").Now; now != sq.Now+1 {
 		t.Errorf("right to left, incrementing read %v then %v", sq.Now, now)
 	}
+	tt.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: sq.ID, Action: platform.AccessSetValue, Text: "80"})
+	if h := toHSVA(color.Peek()); math.Abs(h.s-0.8) > 0.005 || math.Abs(h.v-was.v) > 0.005 {
+		t.Errorf("setting saturation: saturation %.3f and brightness %.3f", h.s, h.v)
+	}
 }

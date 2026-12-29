@@ -55,6 +55,12 @@ func (s scrollbar) Thumb() (start, length float32) {
 	return start, length
 }
 
+// onThumb reports whether pos, along the bar, is on the thumb.
+func (s scrollbar) onThumb(pos float32) bool {
+	start, length := s.Thumb()
+	return pos >= start && pos <= start+length
+}
+
 // OffsetAt returns the offset that brings the thumb's start to start.
 func (s scrollbar) OffsetAt(start float32) float32 {
 	pos, track := s.along()

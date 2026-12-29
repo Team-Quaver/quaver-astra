@@ -312,7 +312,8 @@ func (in *buildInputs) equal(o *buildInputs) bool {
 }
 
 // snapshot stamps each input with what tells that it changed: "-" when it
-// is missing.
+// is missing. It stats the files listed in a directory, as on Windows the
+// listing itself says what a file was when it was last closed.
 func snapshot(in *buildInputs) map[string]string {
 	s := map[string]string{}
 	add := func(path string, info os.FileInfo) {
@@ -327,8 +328,9 @@ func snapshot(in *buildInputs) map[string]string {
 			if e.IsDir() || !keep(e.Name()) {
 				continue
 			}
-			if info, err := e.Info(); err == nil {
-				add(filepath.Join(dir, e.Name()), info)
+			path := filepath.Join(dir, e.Name())
+			if info, err := os.Lstat(path); err == nil {
+				add(path, info)
 			}
 		}
 	}
@@ -342,20 +344,29 @@ func snapshot(in *buildInputs) map[string]string {
 		// which may embed files too.
 		list(dir, func(name string) bool { return !mygoSyso(name) })
 	}
+	// Stamps path or, when it is a directory, what is below it, but for
+	// what skip names. filepath.WalkDir would open directories as os.Open
+	// does: see openDir.
+	var walk func(path string, skip func(name string) bool)
+	walk = func(path string, skip func(name string) bool) {
+		if info, err := os.Lstat(path); err == nil && !info.IsDir() {
+			add(path, info)
+			return
+		}
+		entries, err := readDir(path)
+		if err != nil {
+			s[path] = "-"
+		}
+		for _, e := range entries {
+			if !skip(e.Name()) {
+				walk(filepath.Join(path, e.Name()), skip)
+			}
+		}
+	}
 	for _, dir := range in.embedTrees {
 		// A file in a new subdirectory is embedded too, and inputs only
 		// refresh after a build, so the trees are watched whole.
-		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-			switch {
-			case err != nil:
-				s[path] = "-"
-			case !d.IsDir() && !mygoSyso(d.Name()):
-				if info, err := d.Info(); err == nil {
-					add(path, info)
-				}
-			}
-			return nil
-		})
+		walk(dir, mygoSyso)
 	}
 	for _, f := range in.files {
 		if info, err := os.Stat(f); err == nil {
@@ -406,21 +417,7 @@ func snapshot(in *buildInputs) map[string]string {
 		tree(t)
 	}
 	for _, dir := range in.natives {
-		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-			switch {
-			case err != nil:
-				s[path] = "-"
-			case path != dir && nativelib.Skipped(d.Name()):
-				if d.IsDir() {
-					return filepath.SkipDir
-				}
-			case !d.IsDir():
-				if info, err := d.Info(); err == nil {
-					add(path, info)
-				}
-			}
-			return nil
-		})
+		walk(dir, nativelib.Skipped)
 	}
 	return s
 }

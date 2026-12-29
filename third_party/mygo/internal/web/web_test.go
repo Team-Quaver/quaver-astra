@@ -14,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall/js"
 	"testing"
 
@@ -22,10 +23,88 @@ import (
 	"github.com/egoist/mygo/transfer"
 )
 
-type fullscreenTestHandler struct{ platform.WindowHandler }
+type fullscreenTestHandler struct {
+	platform.WindowHandler
+	entered, left int
+}
 
-func (fullscreenTestHandler) EnteredFullScreen() {}
-func (fullscreenTestHandler) LeftFullScreen()    {}
+func (h *fullscreenTestHandler) EnteredFullScreen() { h.entered++ }
+func (h *fullscreenTestHandler) LeftFullScreen()    { h.left++ }
+
+// TestFullScreenAsTheBrowserSays: a window is in full screen while the
+// browser shows it there, which may refuse what the app asks, and which
+// the user leaves without asking the app.
+func TestFullScreenAsTheBrowserSays(t *testing.T) {
+	g := js.Global()
+	if !g.Get("document").IsUndefined() {
+		t.Skip("the page has a document")
+	}
+	asked, exited := 0, 0
+	promise := func(n *int) js.Func {
+		return js.FuncOf(func(js.Value, []js.Value) any {
+			*n++
+			return g.Get("Promise").Call("resolve")
+		})
+	}
+	request, exit := promise(&asked), promise(&exited)
+	defer request.Release()
+	defer exit.Release()
+	el := js.ValueOf(map[string]any{"requestFullscreen": request})
+	doc := js.ValueOf(map[string]any{"fullscreenElement": nil, "exitFullscreen": exit})
+	g.Set("document", doc)
+	defer g.Delete("document")
+	h := &fullscreenTestHandler{}
+	w := window{h: h, el: el}
+	check := func(when string, full bool, a, x, entered, left int) {
+		t.Helper()
+		if w.IsFullScreen() != full || asked != a || exited != x || h.entered != entered || h.left != left {
+			t.Errorf("%s: full screen %v, asked %d, exited %d, entered %d, left %d; want %v, %d, %d, %d, %d",
+				when, w.IsFullScreen(), asked, exited, h.entered, h.left, full, a, x, entered, left)
+		}
+	}
+	browser := func(full js.Value) {
+		doc.Set("fullscreenElement", full)
+		w.fullScreenChanged()
+	}
+
+	w.SetFullScreen(true)
+	check("asked", false, 1, 0, 0, 0)
+	w.SetFullScreen(true)
+	check("refused, asked again", false, 2, 0, 0, 0)
+	browser(el)
+	check("entered", true, 2, 0, 1, 0)
+	browser(js.Null())
+	check("left by the user", false, 2, 0, 1, 1)
+	w.SetFullScreen(true)
+	browser(el)
+	check("entered again", true, 3, 0, 2, 1)
+	w.SetFullScreen(false)
+	check("asked to leave", true, 3, 1, 2, 1)
+	browser(js.Null())
+	check("left", false, 3, 1, 2, 2)
+	browser(js.ValueOf(map[string]any{}))
+	check("another element of the page entered", false, 3, 1, 2, 2)
+}
+
+// TestFullScreenOnIPhones: a browser without full screen, as Safari there,
+// which has none of its functions but says that no element is in it, or one
+// without that property too.
+func TestFullScreenOnIPhones(t *testing.T) {
+	g := js.Global()
+	if !g.Get("document").IsUndefined() {
+		t.Skip("the page has a document")
+	}
+	defer g.Delete("document")
+	for _, doc := range []map[string]any{{"fullscreenElement": nil}, {}} {
+		g.Set("document", doc)
+		w := window{h: &fullscreenTestHandler{}, el: js.ValueOf(map[string]any{})}
+		w.SetFullScreen(true)
+		if w.IsFullScreen() {
+			t.Errorf("in full screen where there is none, document %v", doc)
+		}
+		w.SetFullScreen(false)
+	}
+}
 
 func TestFullscreenWithoutEval(t *testing.T) {
 	// A page's content security policy can forbid new Function even for
@@ -67,13 +146,14 @@ func TestFullscreenWithoutEval(t *testing.T) {
 	}
 
 	el := js.ValueOf(map[string]any{"requestFullscreen": promise})
-	w := window{h: fullscreenTestHandler{}, el: el}
+	w := window{h: &fullscreenTestHandler{}, el: el}
 	w.SetFullScreen(true)
 	checkHandler("requestFullscreen")
 
 	if g.Get("document").IsUndefined() {
 		g.Set("document", map[string]any{"fullscreenElement": el, "exitFullscreen": promise})
 		defer g.Delete("document")
+		w.full = true
 		w.SetFullScreen(false)
 		checkHandler("exitFullscreen")
 	}
@@ -280,18 +360,20 @@ func TestDevice(t *testing.T) {
 		props    map[string]any
 		want     platform.PointerKind
 		pressure float64
+		known    bool
 	}{
-		{map[string]any{"pointerType": "mouse", "pressure": 0.5}, platform.PointerMouse, 0.5},
-		{map[string]any{"pointerType": "pen", "pressure": 0.75}, platform.PointerPen, 0.75},
-		{map[string]any{"pointerType": "touch", "pressure": 0}, platform.PointerTouch, 0},
-		{map[string]any{}, platform.PointerMouse, 0},
+		{map[string]any{"pointerType": "mouse", "pressure": 0.5}, platform.PointerMouse, 0.5, false},
+		{map[string]any{"pointerType": "pen", "pressure": 0.75}, platform.PointerPen, 0.75, true},
+		{map[string]any{"pointerType": "pen", "pressure": 0}, platform.PointerPen, 0, true},
+		{map[string]any{"pointerType": "touch", "pressure": 0}, platform.PointerTouch, 0, false},
+		{map[string]any{}, platform.PointerMouse, 0, false},
 	} {
 		e := js.Global().Get("Object").New()
 		for k, v := range tc.props {
 			e.Set(k, v)
 		}
-		if k, p := device(e); k != tc.want || p != tc.pressure {
-			t.Errorf("device(%v) = %d, %v; want %d, %v", tc.props, k, p, tc.want, tc.pressure)
+		if k, p, known := device(e); k != tc.want || p != tc.pressure || known != tc.known {
+			t.Errorf("device(%v) = %d, %v, %v; want %d, %v, %v", tc.props, k, p, known, tc.want, tc.pressure, tc.known)
 		}
 	}
 }
@@ -329,7 +411,9 @@ func TestPointerSample(t *testing.T) {
 		want  platform.SurfaceEvent
 	}{
 		{map[string]any{"pointerType": "pen", "pressure": 0.75, "timeStamp": 10.25, "tiltX": -20, "tiltY": 15, "twist": 90},
-			platform.SurfaceEvent{Kind: platform.PointerMove, Pointer: platform.PointerPen, Pressure: 0.75, Time: 10.25, TiltX: -20, TiltY: 15, Twist: 90}},
+			platform.SurfaceEvent{Kind: platform.PointerMove, Pointer: platform.PointerPen, Pressure: 0.75, PressureKnown: true, Time: 10.25, TiltX: -20, TiltY: 15, Twist: 90}},
+		{map[string]any{"pointerType": "pen", "pressure": 0, "timeStamp": 10.5},
+			platform.SurfaceEvent{Kind: platform.PointerMove, Pointer: platform.PointerPen, Pressure: 0, PressureKnown: true, Time: 10.5}},
 		{map[string]any{"pointerType": "mouse", "pressure": 0.5, "timeStamp": 11.5},
 			platform.SurfaceEvent{Kind: platform.PointerMove, Pointer: platform.PointerMouse, Pressure: 0.5, Time: 11.5}},
 		{map[string]any{}, platform.SurfaceEvent{Kind: platform.PointerMove}},
@@ -340,6 +424,7 @@ func TestPointerSample(t *testing.T) {
 		}
 		got := pointerSample(platform.PointerMove, e)
 		if got.Kind != tc.want.Kind || got.Pointer != tc.want.Pointer || got.Pressure != tc.want.Pressure ||
+			got.PressureKnown != tc.want.PressureKnown ||
 			got.Time != tc.want.Time || got.TiltX != tc.want.TiltX || got.TiltY != tc.want.TiltY || got.Twist != tc.want.Twist {
 			t.Errorf("pointer sample = %+v, want %+v", got, tc.want)
 		}
@@ -571,6 +656,78 @@ func TestCUAClipboardKeys(t *testing.T) {
 	}
 }
 
+// recordingTestHandler takes the first key pressed and stops capturing keys
+// at it, as a shortcut recorder does with the shortcut it records.
+type recordingTestHandler struct {
+	platform.WindowHandler
+	s        *surface
+	recorded platform.Key
+}
+
+func (h *recordingTestHandler) SurfaceEvent(ev platform.SurfaceEvent) bool {
+	if ev.Kind != platform.KeyPressed || !h.s.capture {
+		return false
+	}
+	h.recorded = ev.Key
+	h.s.CaptureKeys(false)
+	return true
+}
+
+// The browser does nothing with the key that ends the capture until it is
+// up, as reloading at F5. The next press is the browser's again.
+func TestCapturedKeyStaysFromBrowser(t *testing.T) {
+	for _, tc := range []struct {
+		name, key, code string
+		alt             bool
+		want            platform.Key
+	}{
+		{name: "F5", key: "F5", code: "F5", want: platform.KeyF5},
+		{name: "F11", key: "F11", code: "F11", want: platform.KeyF11},
+		{name: "Alt+D", key: "d", code: "KeyD", alt: true, want: platform.KeyD},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &recordingTestHandler{}
+			s := &surface{w: &window{b: &Backend{}, h: h}}
+			h.s = s
+			s.CaptureKeys(true)
+			prevented := false
+			preventFn := js.FuncOf(func(js.Value, []js.Value) any {
+				prevented = true
+				return nil
+			})
+			defer preventFn.Release()
+			press := func(repeat bool) bool {
+				e := js.Global().Get("Object").New()
+				e.Set("key", tc.key)
+				e.Set("code", tc.code)
+				e.Set("shiftKey", false)
+				e.Set("ctrlKey", false)
+				e.Set("altKey", tc.alt)
+				e.Set("metaKey", false)
+				e.Set("isComposing", false)
+				e.Set("keyCode", 0)
+				e.Set("repeat", repeat)
+				e.Set("preventDefault", preventFn)
+				prevented = false
+				s.key(e, true)
+				return prevented
+			}
+			if !press(false) {
+				t.Error("the browser got the press")
+			}
+			if h.recorded != tc.want || s.capture {
+				t.Fatalf("recorded key %v, capturing %v; want %v and no longer", h.recorded, s.capture, tc.want)
+			}
+			if !press(true) {
+				t.Error("the browser got the repeat")
+			}
+			if press(false) {
+				t.Error("the browser did not get the next press")
+			}
+		})
+	}
+}
+
 // The backend of a browser says so, and answers the check an app makes with
 // errors.Is to find out whether a call it can live without is worth making.
 func TestErrorsAreUnsupported(t *testing.T) {
@@ -662,12 +819,60 @@ func TestToStraightRGBA(t *testing.T) {
 	}
 }
 
+// TestStorageDenied: a page may not use its storage in a sandboxed frame, or
+// where the user blocks cookies: reading window.localStorage throws there.
+// The app starts all the same, in the page's language.
+func TestStorageDenied(t *testing.T) {
+	global, object := js.Global(), js.Global().Get("Object")
+	before := object.Call("getOwnPropertyDescriptor", global, "localStorage")
+	t.Cleanup(func() {
+		if before.IsUndefined() {
+			global.Delete("localStorage")
+		} else {
+			object.Call("defineProperty", global, "localStorage", before)
+		}
+	})
+	object.Call("defineProperty", global, "localStorage", map[string]any{
+		"configurable": true,
+		"get":          global.Get("Function").New(`throw new DOMException("denied", "SecurityError")`),
+	})
+	if tag, kept := (app{}).SavedLocale(); tag != "" || kept {
+		t.Errorf("SavedLocale is %q, %v without storage", tag, kept)
+	}
+	if (app{}).SaveLocale("fr") {
+		t.Error("SaveLocale kept a language without storage")
+	}
+}
+
 // TestMainBeforeInit checks that before Init only the goroutine main runs
 // on, which initializes packages, passes for the main thread: a test runs
 // on another (#3678).
 func TestMainBeforeInit(t *testing.T) {
 	if New().IsMainThread() {
 		t.Error("a goroutine other than main passes for the main thread before Init")
+	}
+}
+
+// TestOpenExternal: what window.open throws, for a URL the browser can't
+// parse, is the error, not the end of the app.
+func TestOpenExternal(t *testing.T) {
+	g := js.Global()
+	before := g.Get("open")
+	defer g.Set("open", before)
+	// Browsers parse the URL first, against the page's.
+	g.Set("open", g.Get("Function").New("url", "target", "features", "globalThis.opened = [new URL(url, 'https://app.example/').href, target, features].join(' ')"))
+	defer g.Delete("opened")
+
+	if err := (shell{}).OpenExternal("https://example.com/a"); err != nil {
+		t.Error(err)
+	}
+	if got := g.Get("opened").String(); got != "https://example.com/a _blank noopener" {
+		t.Errorf("opened %q", got)
+	}
+	for _, url := range []string{"http://localhost:80800/", "http://[::1/", "http://"} {
+		if err := (shell{}).OpenExternal(url); err == nil {
+			t.Errorf("%s: no error", url)
+		}
 	}
 }
 
@@ -909,6 +1114,99 @@ func TestPasteTextAndHTML(t *testing.T) {
 	}
 	if got := b.Clipboard().ReadImage(); got != nil {
 		t.Errorf("ReadImage() = %d bytes, want nil", len(got))
+	}
+}
+
+// Files chosen that the browser could not read are told, and not taken for
+// a cancel: with the paths of those it could read, if any.
+func TestShowOpenDialogUnreadable(t *testing.T) {
+	installFiles()
+	b := testBackend(t)
+	origDoc := js.Global().Get("document")
+	defer js.Global().Set("document", origDoc)
+
+	good, release := makeMockJSFile("good.txt", "text/plain", []byte("hello"))
+	defer release()
+	rejectWith := func(name string, reason any) js.Value {
+		fn := js.FuncOf(func(js.Value, []js.Value) any {
+			return js.Global().Get("Promise").Call("reject", reason)
+		})
+		t.Cleanup(fn.Release)
+		f := js.Global().Get("Object").New()
+		f.Set("name", name)
+		f.Set("type", "text/plain")
+		f.Set("arrayBuffer", fn)
+		return f
+	}
+	locked := func(name string) js.Value {
+		return rejectWith(name, js.Global().Get("Error").New("permission problems"))
+	}
+
+	for _, tc := range []struct {
+		name   string
+		files  []any
+		read   int
+		failed []string
+	}{
+		{"none read", []any{locked("a.txt"), locked("b.txt")}, 0, []string{"could not read a.txt: Error: permission problems", "could not read b.txt: Error: permission problems"}},
+		{"one read", []any{locked("a.txt"), good}, 1, []string{"could not read a.txt: Error: permission problems"}},
+		{"non-object reasons", []any{
+			rejectWith("str.txt", "denied"),
+			rejectWith("empty.txt", js.Undefined()),
+			rejectWith("nullproto.txt", js.Global().Get("Object").Call("create", js.Null())),
+		}, 0, []string{"mygo: could not read str.txt: denied", "mygo: could not read empty.txt", "mygo: could not read nullproto.txt"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			listeners := map[string]js.Value{}
+			listen := js.FuncOf(func(_ js.Value, args []js.Value) any {
+				listeners[args[0].String()] = args[1]
+				return nil
+			})
+			defer listen.Release()
+			input := js.Global().Get("Object").New()
+			input.Set("addEventListener", listen)
+			click := js.FuncOf(func(js.Value, []js.Value) any {
+				input.Set("files", js.ValueOf(tc.files))
+				listeners["change"].Invoke()
+				return nil
+			})
+			defer click.Release()
+			input.Set("click", click)
+			create := js.FuncOf(func(js.Value, []js.Value) any { return input })
+			defer create.Release()
+			doc := js.Global().Get("Object").New()
+			doc.Set("createElement", create)
+			js.Global().Set("document", doc)
+
+			type result struct {
+				paths []string
+				err   error
+			}
+			done := make(chan result, 1)
+			b.Dialogs().ShowOpenDialog(nil, &platform.OpenDialogOptions{OpenFiles: true, Multiple: true}, func(paths []string, err error) {
+				done <- result{paths, err}
+			})
+			res := wait.For(t, "the open dialog's callback", done)
+			if len(res.paths) != tc.read {
+				t.Errorf("paths = %v, want %d", res.paths, tc.read)
+			}
+			if res.err == nil {
+				t.Fatal("no error for files that could not be read")
+			}
+			for _, want := range tc.failed {
+				if !strings.Contains(res.err.Error(), want) {
+					t.Errorf("err = %q, want it to say %q", res.err, want)
+				}
+			}
+			if strings.Contains(res.err.Error(), "empty.txt:") || strings.Contains(res.err.Error(), "nullproto.txt:") {
+				t.Errorf("err = %q, want no trailing colon for empty reasons", res.err)
+			}
+			for _, p := range res.paths {
+				if got, err := os.ReadFile(p); err != nil || string(got) != "hello" {
+					t.Errorf("ReadFile(%s) = %q, %v", p, got, err)
+				}
+			}
+		})
 	}
 }
 

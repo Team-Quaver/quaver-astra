@@ -150,11 +150,12 @@ field := ui.Box().Draw(ed.draw).Focusable().TextInputClient(ed).
 `ui.AccessText` 包含：
 
 - `Value`（文本）和 `SelStart`/`SelEnd`（选区，以 `Value` 的 rune 计，相等时是光标）。`fn` 拿到的 `t` 已经填好 `Value` 和 `Placeholder` 方法给出的内容；超出文本的位置会被截到文本之内。
+- `Start`，`Value` 只是客户端文本的一部分时，它从客户端文本的哪里开始，以 UTF-16 码元计，与客户端的范围一致。辅助技术在 `Value` 里选中或替换的内容，就会在那里选中或替换，周围的文本不变。
 - `Placeholder`，字段为空时读出。
 - `Runs`，屏幕阅读器播报的格式（`ui.AccessTextRun`：字体族、字号、`Weight`、斜体、下划线、删除线、`style.Color` 类型的 `Color` 和 `Background`、`Link`、`Heading` 级别）。零值字段表示沿用字段本身的格式。
 - `Lines`，`Value` 每一行显示的位置（`ui.AccessTextLine`：`Line`、折叠行的 `Count`、相对于元素的 `Bounds`），辅助技术据此找到一段文本在哪里。
 
-带 `TextInputClient` 的元素会自己报告客户端的文本和选区（从 UTF-16 换算成 rune）以及是否只读；`AccessText` 会取代文本和选区，`ui/editor` 就这样对非常大的文件只报告光标附近的行。
+带 `TextInputClient` 的元素会自己报告客户端的文本和选区（从 UTF-16 换算成 rune）以及是否只读；`AccessText` 会取代文本和选区，`ui/editor` 就这样对非常大的文件只报告可见位置起的行，并给出它们的 `Start`。
 
 `ui.AccessChild` 由 `Key`（帧与帧之间不变、在该元素的子节点中唯一）、`Role`、`Label`、`Value`、`Description` 以及相对于元素盒子的 `Bounds` 组成。子节点在元素自己的子元素之后读出。任一钩子描述的内容变化时，用 `el.Repaint()` 标记元素；每个钩子以最后一次调用为准。
 

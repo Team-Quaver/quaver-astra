@@ -136,7 +136,8 @@ type surface struct {
 	w        *window
 	view     id
 	tracking id
-	link     id // CADisplayLink (macOS 14), nil before
+	link     id             // CADisplayLink (macOS 14), nil before
+	bgLink   *bgDisplayLink // non-nil when link runs on bgLinks' background RunLoop
 	// The display link runs while frames follow each other (linkRunning),
 	// and due is whether its next tick draws one. Without a display link,
 	// a timer paces frames at the display's rate: timing is true while
@@ -310,14 +311,108 @@ func (s *surface) CaptureKeys(on bool) {
 // newLink makes the surface's display link, paused, at the rate the
 // content asked for (SetFrameRate).
 func (s *surface) newLink() {
-	s.link = retain(send(s.view, "displayLinkWithTarget:selector:", uintptr(s.view), uintptr(sel("mygoTick:"))))
-	send(s.link, "setPaused:", 1)
-	send(s.link, "addToRunLoop:forMode:", uintptr(send(class("NSRunLoop"), "mainRunLoop")), kCFRunLoopCommonModes)
+	if screen := s.secondaryHighRefreshScreen(); screen != 0 {
+		bgLinks.start()
+		target := alloc("MyGoBgLinkTarget")
+		if link := retain(send(screen, "displayLinkWithTarget:selector:", uintptr(target), uintptr(sel("mygoBgTick:")))); link != 0 {
+			send(link, "setPaused:", 1)
+			bl := &bgDisplayLink{
+				s:      s,
+				link:   link,
+				target: target,
+				post:   s.w.b.post,
+			}
+			bl.deliverFn = bl.deliver
+			bgLinks.mu.Lock()
+			bgLinks.byTarget[target] = bl
+			bgLinks.mu.Unlock()
+			bgLinks.do(func() {
+				if !bl.dead {
+					send(bl.link, "addToRunLoop:forMode:", uintptr(bgLinks.nsRL), kCFRunLoopCommonModes)
+				}
+			})
+			s.link = link
+			s.bgLink = bl
+		} else {
+			release(target)
+		}
+	}
+	if s.link == 0 {
+		s.link = retain(send(s.view, "displayLinkWithTarget:selector:", uintptr(s.view), uintptr(sel("mygoTick:"))))
+		send(s.link, "setPaused:", 1)
+		send(s.link, "addToRunLoop:forMode:", uintptr(send(class("NSRunLoop"), "mainRunLoop")), kCFRunLoopCommonModes)
+	}
 	s.linkRunning = false
 	s.links++
 	if s.fps > 0 {
 		s.SetFrameRate(s.fps)
 	}
+}
+
+// releaseLink invalidates and releases the surface's current display link.
+func (s *surface) releaseLink() {
+	if s.bgLink != nil {
+		bl := s.bgLink
+		s.bgLink = nil
+		s.link = 0
+		s.linkRunning = false
+		bgLinks.do(bl.invalidate)
+		return
+	}
+	if s.link != 0 {
+		send(s.link, "invalidate")
+		release(s.link)
+		s.link = 0
+		s.linkRunning = false
+	}
+}
+
+// setLinkPaused pauses or unpauses the surface's current display link.
+func (s *surface) setLinkPaused(paused bool) {
+	if s.bgLink != nil {
+		bl := s.bgLink
+		if bl.link == 0 {
+			return
+		}
+		p := boolArg(paused)
+		bgLinks.do(func() {
+			if !bl.dead {
+				send(bl.link, "setPaused:", p)
+			}
+		})
+		return
+	}
+	if s.link != 0 {
+		send(s.link, "setPaused:", boolArg(paused))
+	}
+}
+
+// tick handles a display link tick on the main thread.
+func (s *surface) tick() {
+	if !s.due && !s.deferred {
+		// No frame was asked for since the last refresh, nor
+		// does the content wait to draw the last one.
+		s.linkRunning = false
+		s.setLinkPaused(true)
+		return
+	}
+	s.due = false
+	if s.view != 0 && sendBool(send(s.view, "layer"), "needsDisplay") {
+		// AppKit displays the view in this pass, as after a
+		// resize (the view's needsDisplay tells nothing): the
+		// frame shows with the window's changes then.
+		return
+	}
+	if s.view != 0 && s.presentsWithTransaction() {
+		// The last frame, as a resize's, keeps its drawable
+		// until the transaction commits, which this thread
+		// does once it is done here: a frame waiting for a
+		// drawable now could wait until nextDrawable gives up,
+		// a second later. A tick comes right behind such a
+		// frame most often on displays of high refresh rates.
+		flushTransaction()
+	}
+	s.frameNow(true)
 }
 
 // relink makes the surface's display link anew, as the window shows
@@ -335,8 +430,7 @@ func (s *surface) relink() {
 		return
 	}
 	running := s.linkRunning
-	send(s.link, "invalidate")
-	release(s.link)
+	s.releaseLink()
 	withPool(s.newLink)
 	if running {
 		s.RequestFrame()
@@ -346,11 +440,7 @@ func (s *surface) relink() {
 func (s *surface) destroy() {
 	s.setASCIIInput(false)
 	s.CancelDataDrag()
-	if s.link != 0 {
-		send(s.link, "invalidate")
-		release(s.link)
-		s.link = 0
-	}
+	s.releaseLink()
 	s.destroyAccess()
 	for _, v := range s.glass {
 		send(v, "removeFromSuperview")
@@ -523,7 +613,7 @@ func (s *surface) RequestFrame() {
 			// than pausing after each, which costs a call to the window
 			// server.
 			s.due, s.linkRunning = true, true
-			send(s.link, "setPaused:", 0)
+			s.setLinkPaused(false)
 		}
 		return
 	}
@@ -627,6 +717,15 @@ func (s *surface) SetFrameRate(fps float64) {
 		f := float32(fps)
 		r = caFrameRateRange{Minimum: f, Maximum: f, Preferred: f}
 	}
+	if s.bgLink != nil {
+		bl := s.bgLink
+		bgLinks.do(func() {
+			if !bl.dead {
+				msgSetRateRange(bl.link, sel("setPreferredFrameRateRange:"), r)
+			}
+		})
+		return
+	}
 	msgSetRateRange(s.link, sel("setPreferredFrameRateRange:"), r)
 }
 
@@ -656,6 +755,10 @@ func (s *surface) frameNow(paced bool) {
 	s.lastFrame = time.Now()
 	s.deferred = s.send(platform.SurfaceEvent{Kind: platform.SurfaceFrame, Paced: paced}) && paced
 }
+
+// flushTransaction commits Core Animation's transaction now, rather than at
+// the end of the run loop's pass; tests replace it.
+var flushTransaction = func() { send(class("CATransaction"), "flush") }
 
 // presentsWithTransaction reports whether the GPU renderer's CAMetalLayer
 // presents with Core Animation's transaction (internal/gpu/metal), as it
@@ -1059,13 +1162,13 @@ func swipeBack(deltaX float64) (back, ok bool) {
 
 func (s *surface) mouse(kind platform.SurfaceEventKind, ev id, button int) {
 	x, y := s.location(ev)
-	pointer, pressure := mouseDevice(ev)
+	pointer, pressure, pressureKnown := mouseDevice(ev)
 	var tiltX, tiltY, twist int
 	if pointer == platform.PointerPen && int16(sendInt(ev, "subtype")) == 1 {
 		tiltX, tiltY, twist = tabletAngles(ev)
 	}
 	s.send(platform.SurfaceEvent{Kind: kind, X: x, Y: y, Button: button, Clicks: sendInt(ev, "clickCount"), Mods: eventMods(ev),
-		Pointer: pointer, Pressure: pressure, Time: msgFloat(ev, sel("timestamp")) * 1000, TiltX: tiltX, TiltY: tiltY, Twist: twist})
+		Pointer: pointer, Pressure: pressure, PressureKnown: pressureKnown, Time: msgFloat(ev, sel("timestamp")) * 1000, TiltX: tiltX, TiltY: tiltY, Twist: twist})
 }
 
 // tabletAngles returns the pen's angles of an event with a tablet's
@@ -1098,17 +1201,17 @@ func normalizeTwist(degrees float64) int {
 // A mouse's pressure, 1 while a button is down, and a Force Touch
 // trackpad's, are left out: the content gives
 // devices without pressure Pointer Events' 0.5.
-func mouseDevice(ev id) (platform.PointerKind, float64) {
+func mouseDevice(ev id) (platform.PointerKind, float64, bool) {
 	switch int16(sendInt(ev, "subtype")) {
 	case 1: // NSEventSubtypeTabletPoint
-		return platform.PointerPen, float64(msgFloat32(ev, sel("pressure")))
+		return platform.PointerPen, float64(msgFloat32(ev, sel("pressure"))), true
 	case 2: // NSEventSubtypeTabletProximity
-		return platform.PointerPen, 0
+		return platform.PointerPen, 0, false
 	}
 	// NSEventSubtypeTouch also marks indirect trackpad mouse events. They
 	// must retain mouse semantics: touch input waits for a long press and
 	// turns ordinary dragging into scrolling instead of text selection.
-	return platform.PointerMouse, 0
+	return platform.PointerMouse, 0, false
 }
 
 // tabletPoint sends a tablet's pen pressing harder or softer between its
@@ -1121,7 +1224,7 @@ func (s *surface) tabletPoint(ev id) {
 	pressure := float64(msgFloat32(ev, sel("pressure")))
 	tiltX, tiltY, twist := tabletAngles(ev)
 	s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: local.X, Y: local.Y, Mods: eventMods(ev), Pointer: platform.PointerPen,
-		Pressure: pressure, Time: msgFloat(ev, sel("timestamp")) * 1000, TiltX: tiltX, TiltY: tiltY, Twist: twist})
+		Pressure: pressure, PressureKnown: true, Time: msgFloat(ev, sel("timestamp")) * 1000, TiltX: tiltX, TiltY: tiltY, Twist: twist})
 }
 
 // macKeys maps virtual key codes that do not type a character.
@@ -1503,23 +1606,11 @@ func registerSurfaceClass() {
 		}),
 		method("mygoTick:", func(self id, _ objc.SEL, link id) {
 			s := b().surfaceOf(self)
-			if s == nil || !s.due && !s.deferred {
-				// No frame was asked for since the last refresh, nor
-				// does the content wait to draw the last one.
+			if s == nil || s.link != link {
 				send(link, "setPaused:", 1)
-				if s != nil {
-					s.linkRunning = false
-				}
 				return
 			}
-			s.due = false
-			if sendBool(send(self, "layer"), "needsDisplay") {
-				// AppKit displays the view in this pass, as after a
-				// resize (the view's needsDisplay tells nothing): the
-				// frame shows with the window's changes then.
-				return
-			}
-			s.frameNow(true)
+			s.tick()
 		}),
 		method("mygoTimer:", func(self id, _ objc.SEL, timer id) {
 			// A closed window's view lives until its timer fires.

@@ -214,23 +214,30 @@ func lineKey(deleted bool, line int) uint64 {
 	return k
 }
 
+// accessFullBytes is the length of the texts told whole to assistive
+// technology; of a longer one it gets the lines from the first in view.
+const accessFullBytes = 4 << 20
+
 // accessText describes the text of the editor to assistive technology,
 // while it reads the window: its text, the newest selection in runes, and
 // where its lines in view are.
 func (ed *editor) accessText(t *ui.AccessText) {
 	r := &ed.view.text
-	if r.Len() > 4<<20 {
+	from := 0
+	if r.Len() > accessFullBytes {
 		// Assistive technology gets the lines in view of a very large text.
 		last := min(r.LineCount()-1, ed.anchorLine+200)
-		t.Value = ed.slice(r.LineStart(ed.anchorLine), r.LineEnd(last))
+		from = r.LineStart(ed.anchorLine)
+		t.Value, t.Start = ed.slice(from, r.LineEnd(last)), r.UTF16(from)
 		t.Lines = ed.lineBoxes(ed.anchorLine, last)
-		return
+	} else {
+		t.Value = r.String()
+		t.Lines = ed.lineBoxes(0, r.LineCount()-1)
 	}
-	t.Value = r.String()
-	t.Lines = ed.lineBoxes(0, r.LineCount()-1)
 	p := ed.primary()
-	t.SelStart = utf8.RuneCountInString(t.Value[:min(p.start(), len(t.Value))])
-	t.SelEnd = t.SelStart + utf8.RuneCountInString(t.Value[min(p.start(), len(t.Value)):min(p.end(), len(t.Value))])
+	a, z := min(max(p.start()-from, 0), len(t.Value)), min(max(p.end()-from, 0), len(t.Value))
+	t.SelStart = utf8.RuneCountInString(t.Value[:a])
+	t.SelEnd = t.SelStart + utf8.RuneCountInString(t.Value[a:z])
 	if t.Placeholder == "" {
 		t.Placeholder = ed.o.placeholder
 	}

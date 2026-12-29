@@ -3,15 +3,20 @@ import Foundation
 
 final class LocationPlugin: NSObject, MyGoPlugin, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
+    // Finds the device once, for current: a manager's updates, as they start
+    // and stop, cancel its request for one place.
+    private let once = CLLocationManager()
     private var waitingFix: [PluginReply] = []
-    private var waitingAuth: [PluginReply] = []
+    private var waitingAuth: [(Bool) -> Void] = []
     // The calls of Watch that go on, which share the updates.
     private var watches: Set<Int> = []
 
     override init() {
         super.init()
-        manager.delegate = self
-        manager.desiredAccuracy = kCLLocationAccuracyBest
+        for m in [manager, once] {
+            m.delegate = self
+            m.desiredAccuracy = kCLLocationAccuracyBest
+        }
     }
 
     private var granted: Bool {
@@ -19,32 +24,41 @@ final class LocationPlugin: NSObject, MyGoPlugin, CLLocationManagerDelegate {
         return s == .authorizedWhenInUse || s == .authorizedAlways
     }
 
+    /// Whether the app may know where the device is, once the user has said.
+    private func ask(_ then: @escaping (Bool) -> Void) {
+        guard manager.authorizationStatus == .notDetermined else { return then(granted) }
+        waitingAuth.append(then)
+        manager.requestWhenInUseAuthorization()
+    }
+
     func call(_ method: String, _ args: [String: Any], _ reply: @escaping PluginReply) {
+        let denied = PluginFailure("Denied", "the app may not know where the device is")
         switch method {
         case "requestPermission":
-            if manager.authorizationStatus == .notDetermined {
-                waitingAuth.append(reply)
-                manager.requestWhenInUseAuthorization()
-            } else {
-                reply(.success(["granted": granted]))
-            }
+            ask { reply(.success(["granted": $0])) }
         case "current":
-            waitingFix.append(reply)
-            if manager.authorizationStatus == .notDetermined {
-                manager.requestWhenInUseAuthorization()
-            } else if !granted {
-                failFixes(PluginFailure("Denied", "the app may not know where the device is"))
-            } else {
-                manager.requestLocation()
+            ask { [self] granted in
+                guard granted else { return reply(.failure(denied)) }
+                waitingFix.append(reply)
+                once.requestLocation()
             }
         case "start":
-            watches.insert(args["watch"] as? Int ?? 0)
-            if manager.authorizationStatus == .notDetermined { manager.requestWhenInUseAuthorization() }
-            // Anew for each watch: updates that go on tell a device that keeps
-            // still where it is only once.
-            manager.stopUpdatingLocation()
-            manager.startUpdatingLocation()
-            reply(.success(nil))
+            let watch = args["watch"] as? Int ?? 0
+            watches.insert(watch)
+            ask { [self] granted in
+                guard granted else {
+                    watches.remove(watch)
+                    return reply(.failure(denied))
+                }
+                // It may have stopped while the user was asked.
+                if watches.contains(watch) {
+                    // Anew for each watch: updates that go on tell a device
+                    // that keeps still where it is only once.
+                    manager.stopUpdatingLocation()
+                    manager.startUpdatingLocation()
+                }
+                reply(.success(nil))
+            }
         case "stop":
             watches.remove(args["watch"] as? Int ?? 0)
             if watches.isEmpty { manager.stopUpdatingLocation() }
@@ -54,24 +68,11 @@ final class LocationPlugin: NSObject, MyGoPlugin, CLLocationManagerDelegate {
         }
     }
 
-    private func failFixes(_ f: PluginFailure) {
-        let list = waitingFix
-        waitingFix = []
-        for r in list { r(.failure(f)) }
-    }
-
     func locationManagerDidChangeAuthorization(_ m: CLLocationManager) {
-        guard m.authorizationStatus != .notDetermined else { return }
+        guard m === manager, m.authorizationStatus != .notDetermined else { return }
         let auth = waitingAuth
         waitingAuth = []
-        for r in auth { r(.success(["granted": granted])) }
-        if !waitingFix.isEmpty {
-            if granted {
-                m.requestLocation()
-            } else {
-                failFixes(PluginFailure("Denied", "the app may not know where the device is"))
-            }
-        }
+        for then in auth { then(granted) }
     }
 
     private func encode(_ l: CLLocation) -> [String: Any] {
@@ -85,10 +86,14 @@ final class LocationPlugin: NSObject, MyGoPlugin, CLLocationManagerDelegate {
         let list = waitingFix
         waitingFix = []
         for r in list { r(.success(fix)) }
-        if !watches.isEmpty { PluginHost.emit("location", "fix", fix) }
+        if m === manager, !watches.isEmpty { PluginHost.emit("location", "fix", fix) }
     }
 
     func locationManager(_ m: CLLocationManager, didFailWithError error: Error) {
-        failFixes(PluginFailure("Failed", error.localizedDescription))
+        // A watch goes on.
+        guard m === once else { return }
+        let list = waitingFix
+        waitingFix = []
+        for r in list { r(.failure(PluginFailure("Failed", error.localizedDescription))) }
     }
 }

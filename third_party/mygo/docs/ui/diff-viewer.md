@@ -134,11 +134,13 @@ Shift+Alt+F5 off macOS) jump between changes, as does `GoToHunk`.
 
 - `HunkActions: true` shows Revert and Keep buttons on the hovered or active
   hunk (`Revert(i)` restores old lines in `New`; `Accept(i)` copies new lines
-  into `Old`).
+  into `Old`). They are at the end of its first line, or of the nearest row
+  that ends before them when that one is too long.
 - `LineSelection: true` lets clicking, Shift-clicking, or dragging line
   numbers select a `DiffLineRange`, reported by `OnLineSelection` and
   readable/settable via `SelectedLines`, `SetSelectedLines`, and
-  `DraggingLines`. Clicking the one line selected clears the selection,
+  `DraggingLines`. A finger drags the numbers too, and scrolls the diff from
+  elsewhere. Clicking the one line selected clears the selection,
   which `OnLineSelection` reports with the zero range (`SelectedLines`
   then returns false); `SetSelectedLines` reports nothing.
 - `SetExtraSelectedLines` paints further line ranges as selected, beside
@@ -165,6 +167,8 @@ Shift+Alt+F5 off macOS) jump between changes, as does `GoToHunk`.
 - `NoCaretFind` opens the find bar without the word at the caret: only a
   selection seeds its query. `BarOpen()` reports whether a find or go-to-line
   bar shows over the view.
+- `editor.DiffView(diff).ContextMenu(build)` replaces the editor's context menu
+  on both sides.
 - `OnGutterButton` shows a `+` button on the hovered line's gutter and calls
   the callback with its `DiffLineRange`.
 - `Annotations` and `RenderAnnotation` reserve room under lines for review
@@ -309,8 +313,8 @@ diff.RenderHunkActions = func(bar ui.Element, a *editor.DiffHunkActions) {
 ## Patches
 
 `editor.ParsePatch` parses unified diffs (`git diff`, `diff -u`), including
-renames, modes, and new/deleted files; `FilePatch.Apply` applies a patch to a
-file's text. `SetPatch` displays a patch's hunks without full files, and
+copies, renames, modes, and new/deleted files. `FilePatch.Apply` applies a
+patch to a file's text. `SetPatch` displays a patch's hunks without full files, and
 `SetPatchFiles(f, old, new)` displays full files aligned to the patch's exact
 hunks (returning an error if binary or mismatched):
 
@@ -337,6 +341,10 @@ if err := os.WriteFile("notes.patch", []byte(p.Format()), 0o644); err != nil {
 	return err
 }
 ```
+
+When the two file names are nonempty and differ, `Format` writes a rename by
+default. Set `p.Copy = true` to keep the source file. `ParsePatch` sets this
+flag automatically for Git copies.
 
 ## Accessibility
 

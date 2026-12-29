@@ -86,12 +86,42 @@ func (ed *textEdit) extentX(w float32) (lo, hi float32) {
 	return lo, hi
 }
 
-// dragStep scrolls a text area a step toward where a press drags past
-// its edges, and the selection with it, a step a frame until it stops
-// there or comes back in.
+// scrollSingleX scrolls a single-line text input sideways by dx, and
+// reports whether it moved.
+func (ed *textEdit) scrollSingleX(dx float32) bool {
+	if dx == 0 || ed.viewW <= 0 || ed.code != nil {
+		return false
+	}
+	ed.relayout()
+	ts := ed.e.textStyleOf(ed.id)
+	tw := ed.layoutOf(0).Width + ts.caretWidth()
+	if tw <= ed.viewW {
+		return false
+	}
+	x := max(0, min(ed.scrollX+dx, tw-ed.viewW))
+	if x == ed.scrollX {
+		return false
+	}
+	ed.scrollX = x
+	ed.e.mark(ed.id, dirtyPaint)
+	return true
+}
+
+// stopDrag stops a pending drag-scroll timer, if any.
+func (ed *textEdit) stopDrag() {
+	if ed.drag != nil {
+		ed.drag()
+		ed.drag = nil
+	}
+}
+
+// dragStep scrolls an input a step toward where a press drags past its
+// edges, and the selection with it, a step a frame until it stops there
+// or comes back in.
 func (ed *textEdit) dragStep() {
 	e := ed.e
-	if ed.drag != nil || !ed.multi || e.pressed != ed.id {
+	if e.pressed != ed.id {
+		ed.stopDrag()
 		return
 	}
 	l, t, _, _ := e.style(ed.id).edges()
@@ -106,16 +136,33 @@ func (ed *textEdit) dragStep() {
 		return 0
 	}
 	var dx, dy float32
-	if ed.noWrap {
+	if !ed.multi {
 		dx = past(x, ed.viewW)
+	} else {
+		if ed.noWrap {
+			dx = past(x, ed.viewW)
+		}
+		dy = past(y, ed.viewH)
 	}
-	dy = past(y, ed.viewH)
-	if (dx == 0 && dy == 0) || !ed.scrollBy(dx, dy) {
+	if dx == 0 && dy == 0 {
+		ed.stopDrag()
+		return
+	}
+	if ed.drag != nil {
+		return
+	}
+	var moved bool
+	if !ed.multi {
+		moved = ed.scrollSingleX(dx)
+	} else {
+		moved = ed.scrollXY(dx, dy)
+	}
+	if !moved {
 		return
 	}
 	ed.drag = e.schedule(16*time.Millisecond, func() {
 		ed.drag = nil
-		if e.n(ed.id).flags&flagRemoved == 0 {
+		if ed.alive() {
 			ed.dragStep()
 		}
 	})
@@ -154,10 +201,12 @@ func (ed *textEdit) place(w, h, cw float32) {
 			}
 		} else {
 			ed.scrollX = max(0, min(ed.scrollX, tw-w))
-			if cx-ed.scrollX > w-cw {
-				ed.scrollX = cx - w + cw
-			} else if cx < ed.scrollX {
-				ed.scrollX = cx
+			if reveal || ed.e.pressed != ed.id {
+				if cx-ed.scrollX > w-cw {
+					ed.scrollX = cx - w + cw
+				} else if cx < ed.scrollX {
+					ed.scrollX = cx
+				}
 			}
 		}
 		// Its line is centered in a taller input, as it was before 1.0:
@@ -389,8 +438,8 @@ func (ed *textEdit) ownBarGeometry(box Rect) scrollGeometry {
 		return g
 	}
 	var hide uint8
-	if xe := ed.e.ext[ed.id]; xe != nil && xe.bars != nil {
-		hide = xe.bars.hide
+	if xe := ed.e.ext[ed.id]; xe != nil && xe.scroll.bars != nil {
+		hide = xe.scroll.bars.hide
 	}
 	if hide&barHideAll != 0 {
 		return g

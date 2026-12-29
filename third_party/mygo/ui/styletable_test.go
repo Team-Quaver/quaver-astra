@@ -297,20 +297,21 @@ func TestComposeOverNothing(t *testing.T) {
 }
 
 // TestTextDiffRange checks that the units textDiff compares lie where
-// styleDiff compares their bytes first, from Font to Hover.
+// styleDiff compares their bytes first, from Font to Direction.
 func TestTextDiffRange(t *testing.T) {
 	typ := reflect.TypeFor[cstyle]()
 	for _, name := range []string{"Font", "FontSize", "FontWeight", "Italic", "LineHeight", "LetterSpacing",
 		"TextAlign", "MaxLines", "NoWrap", "SingleLine", "FixedLineHeight", "FontFeatures", "TabSize",
 		"Balance", "Pretty", "BreakAll", "Ellipsis", "BaselineShift", "TextColor", "Underline", "Strikethrough",
 		"WavyUnderline", "DottedUnderline", "DecorationColor", "DecorationThickness", "UnderlineOffset",
-		"TextBackground", "TextStroke", "TextShadow", "SelectionColor", "CaretColor", "PlaceholderColor", "CaretWidth"} {
+		"TextBackground", "TextStroke", "TextShadow", "SelectionColor", "CaretColor", "PlaceholderColor", "CaretWidth",
+		"TextBoxTrim", "TextBoxEdge"} {
 		f, ok := typ.FieldByName(name)
 		if !ok {
 			t.Fatalf("no field %s", name)
 		}
-		if f.Offset < sa.OffFont || f.Offset+f.Type.Size() > sa.OffHover {
-			t.Errorf("%s at %d..%d, outside %d..%d", name, f.Offset, f.Offset+f.Type.Size(), sa.OffFont, sa.OffHover)
+		if f.Offset < sa.OffFont || f.Offset+f.Type.Size() > sa.OffDirection {
+			t.Errorf("%s at %d..%d, outside %d..%d", name, f.Offset, f.Offset+f.Type.Size(), sa.OffFont, sa.OffDirection)
 		}
 	}
 	a, b := resolved(style.TextColor(style.RGB(1, 2, 3))), resolved(style.TextColor(style.RGB(1, 2, 4)))

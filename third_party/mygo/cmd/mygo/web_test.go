@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -21,7 +22,7 @@ import (
 func TestWebPage(t *testing.T) {
 	c := &Config{Name: `The "Demo" <App>`}
 	page := webPage(c, "demo.0123abcd.wasm", "icon.png", false, "")
-	for _, want := range []string{`<title>The &#34;Demo&#34; &lt;App&gt;</title>`, `fetch("demo.0123abcd.wasm")`, `src="wasm_exec.js"`, `rel="icon" href="icon.png"`, `id="mygo-loading" class="spinner"`} {
+	for _, want := range []string{`<title>The &#34;Demo&#34; &lt;App&gt;</title>`, `fetch("demo.0123abcd.wasm")`, `src="wasm_exec.js"`, `rel="icon" href="icon.png"`, `id="mygo-loading" class="spinner"`, `interactive-widget=resizes-content`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the page lacks %s:\n%s", want, page)
 		}
@@ -327,4 +328,175 @@ func TestBuildWeb(t *testing.T) {
 			t.Errorf("old assets remain in the new build: %v", err)
 		}
 	})
+}
+
+func TestWebLDFlags(t *testing.T) {
+	t.Setenv("MYGO_LDFLAGS", "")
+	c := &Config{
+		Name:       "Bob's Web App",
+		Version:    "2.3.4",
+		Identifier: "com.example.webmeta",
+		URLSchemes: []string{"webmeta"},
+		FileAssociations: []FileAssociation{
+			{Ext: []string{"md"}, Platforms: []string{"darwin"}},
+			{Ext: []string{"txt"}},
+		},
+	}
+	prod := webLDFlags(c, false)
+	wantProd := `-s -w -X "github.com/egoist/mygo.packageName=Bob's Web App"` +
+		` -X github.com/egoist/mygo.packageVersion=2.3.4` +
+		` -X github.com/egoist/mygo.packageIdentifier=com.example.webmeta` +
+		` -X github.com/egoist/mygo.packageURLSchemes=webmeta` +
+		` -X github.com/egoist/mygo.packageFileExtensions=txt` +
+		` -X github.com/egoist/mygo.production=1`
+	if prod != wantProd {
+		t.Errorf("webLDFlags(false) =\n%s\nwant\n%s", prod, wantProd)
+	}
+	dev := webLDFlags(c, true)
+	if strings.Contains(dev, "mygo.production=1") {
+		t.Errorf("webLDFlags(true) sets production=1: %s", dev)
+	}
+	if !strings.Contains(dev, `packageName=Bob's Web App`) || !strings.Contains(dev, "packageVersion=2.3.4") {
+		t.Errorf("webLDFlags(true) lacks package metadata: %s", dev)
+	}
+	t.Setenv("MYGO_LDFLAGS", "-X github.com/egoist/mygo.packageVersion=override")
+	withExtra := webLDFlags(c, false)
+	if !strings.HasSuffix(withExtra, " -X github.com/egoist/mygo.packageVersion=override") {
+		t.Errorf("MYGO_LDFLAGS did not come last: %s", withExtra)
+	}
+}
+
+// TestBuildWebPackageMetadata verifies that both `mygo build -platform web`
+// and `mygo dev -web` link the configured app name, version, and identifier
+// into the compiled WebAssembly binary so App.Name, App.Version, and
+// App.IsPackaged work in browsers (including -version overrides and dev
+// config reloads).
+func TestBuildWebPackageMetadata(t *testing.T) {
+	if testing.Short() {
+		t.Skip("building the app")
+	}
+	dir := t.TempDir()
+	checkout, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum, err := os.ReadFile(filepath.Join(checkout, "go.sum"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, dir, map[string]string{
+		"go.mod": "module web-meta-probe\n\n" + goDirective(t) + "\n\nrequire github.com/egoist/mygo v0.0.0\n\nreplace github.com/egoist/mygo => " + filepath.ToSlash(checkout) + "\n",
+		"go.sum": string(sum),
+		"mygo.json": `{
+			"name": "Bob's Web App",
+			"identifier": "com.example.webmeta",
+			"version": "1.9.0",
+			"out": "build"
+		}`,
+		"main.go": `package main
+
+import (
+	"fmt"
+
+	"github.com/egoist/mygo"
+)
+
+func main() {
+	fmt.Printf("%s|%s|%t|%t\n", mygo.App.Name(), mygo.App.Version(), mygo.App.IsPackaged(), mygo.IsDev())
+}
+`,
+	})
+	t.Setenv("GOFLAGS", "-mod=mod")
+	t.Setenv("GOPROXY", "off")
+	t.Setenv("GOWORK", "off")
+
+	node, _ := exec.LookPath("node")
+	runner := ""
+	if root := goEnv("GOROOT"); root != "" {
+		p := filepath.Join(root, "lib", "wasm", "wasm_exec_node.js")
+		if _, err := os.Stat(p); err == nil {
+			runner = p
+		}
+	}
+	checkWasm := func(t *testing.T, wasmPath, wantName, wantID, wantVer string, wantDev bool, absent ...string) {
+		t.Helper()
+		data, err := os.ReadFile(wasmPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.HasPrefix(data, []byte("\x00asm")) {
+			t.Fatalf("%s is not WebAssembly", wasmPath)
+		}
+		for _, want := range []string{wantName, wantID, wantVer} {
+			if !bytes.Contains(data, []byte(want)) {
+				t.Errorf("%s lacks linked metadata %q", filepath.Base(wasmPath), want)
+			}
+		}
+		for _, unwanted := range absent {
+			if bytes.Contains(data, []byte(unwanted)) {
+				t.Errorf("%s unexpectedly contains %q", filepath.Base(wasmPath), unwanted)
+			}
+		}
+		if node != "" && runner != "" {
+			cmd := exec.Command(node, runner, wasmPath)
+			// Go's wasm_exec.js caps total argv+env at 8 KB, so pass a minimal
+			// environment rather than inheriting the host's full env block.
+			if root := os.Getenv("SystemRoot"); root != "" {
+				cmd.Env = []string{"SystemRoot=" + root}
+			} else {
+				cmd.Env = []string{}
+			}
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("running %s under node failed: %v\n%s", wasmPath, err, out)
+			}
+			want := wantName + "|" + wantVer + "|true|false"
+			if wantDev {
+				want = wantName + "|" + wantVer + "|true|true"
+			}
+			if got := strings.TrimSpace(string(out)); got != want {
+				t.Errorf("runtime App metadata = %q, want %q", got, want)
+			}
+		}
+	}
+
+	// Production build with -version overriding mygo.json.
+	if err := runBuild([]string{"-platform", "web", "-version", "2.3.4", dir}); err != nil {
+		t.Fatal(err)
+	}
+	webDir := filepath.Join(dir, "build", "web")
+	page, err := os.ReadFile(filepath.Join(webDir, "index.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`fetch\("(bob-s-web-app\.[0-9a-f]{12}\.wasm)"\)`).FindSubmatch(page)
+	if m == nil {
+		t.Fatalf("index.html names no WebAssembly:\n%s", page)
+	}
+	checkWasm(t, filepath.Join(webDir, string(m[1])), "Bob's Web App", "com.example.webmeta", "2.3.4", false, "1.9.0")
+
+	// Development build via webDev.build and config reload.
+	c, err := loadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &webDev{c: c, origin: "http://localhost:5174"}
+	devWasm := filepath.Join(t.TempDir(), "app.wasm")
+	if !d.build(context.Background(), devWasm, "") {
+		t.Fatal(d.failure)
+	}
+	checkWasm(t, devWasm, "Bob's Web App", "com.example.webmeta", "1.9.0", true)
+
+	writeFiles(t, dir, map[string]string{
+		"mygo.json": `{
+			"name": "Renamed Web App",
+			"identifier": "com.example.renamed",
+			"version": "3.0.0",
+			"out": "build"
+		}`,
+	})
+	if !d.build(context.Background(), devWasm, "mygo.json changed") {
+		t.Fatal(d.failure)
+	}
+	checkWasm(t, devWasm, "Renamed Web App", "com.example.renamed", "3.0.0", true, "1.9.0")
 }

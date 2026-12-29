@@ -451,7 +451,7 @@ func TestRouterKeepsPages(t *testing.T) {
 			}
 		})
 	}, 400, 300)
-	scrollY := func() float32 { return tt.e.x(scroll.id).scrollY }
+	scrollY := func() float32 { return tt.e.x(scroll.id).scroll.scrollY }
 	tt.Scroll(Point{100, 100}, 0, 300)
 	tt.Click("Clicked 0")
 	if scrollY() != 300 || !tt.HasText("Clicked 1") {

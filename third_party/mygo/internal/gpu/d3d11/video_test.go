@@ -29,8 +29,8 @@ func TestDrawsVideoAsTheCPURenderer(t *testing.T) {
 	}
 	defer r.Release()
 	for range 2 {
-		for _, op := range s.Ops {
-			op.Image.Changed()
+		for i := range s.Ops {
+			s.ImageOf(&s.Ops[i]).Changed()
 		}
 		if err := r.draw(s); err != nil {
 			t.Fatal(err)
@@ -38,8 +38,8 @@ func TestDrawsVideoAsTheCPURenderer(t *testing.T) {
 		pix, stride := r.readBack(t)
 		gputest.Compare(t, "d3d11-video", pix, stride, s)
 	}
-	for _, op := range s.Ops {
-		if tex := r.images[op.Image.ID()]; tex == nil || tex.chroma == nil {
+	for i := range s.Ops {
+		if tex := r.images[s.ImageOf(&s.Ops[i]).ID()]; tex == nil || tex.chroma == nil {
 			t.Fatal("a frame of video drew from RGBA, not its planes")
 		}
 	}
@@ -58,8 +58,8 @@ func TestDrawsVideoAsTheCPURenderer(t *testing.T) {
 		}
 	}()
 	done := map[*scene.Image]bool{}
-	for i, op := range s.Ops {
-		img := op.Image
+	for i := range s.Ops {
+		img := s.ImageOf(&s.Ops[i])
 		if done[img] {
 			continue
 		}
@@ -169,18 +169,19 @@ func TestDrawsNativeTextureDXGI(t *testing.T) {
 		Width:  w,
 		Height: h,
 		Clear:  scene.Color{R: 0, G: 0, B: 0, A: 255},
+		Images: []*scene.Image{videoImg, img},
 		Ops: []scene.Op{
 			{
-				Kind:  scene.OpImage,
-				Rect:  scene.Rect{X: 0, Y: 0, W: halfW, H: h},
-				Image: videoImg,
-				Src:   scene.Rect{W: halfW, H: h},
+				Kind:     scene.OpImage,
+				Rect:     scene.Rect{X: 0, Y: 0, W: halfW, H: h},
+				ImageIdx: 1,
+				Src:      scene.Rect{W: halfW, H: h},
 			},
 			{
-				Kind:  scene.OpImage,
-				Rect:  scene.Rect{X: halfW, Y: 0, W: halfW, H: h},
-				Image: img,
-				Src:   scene.Rect{W: halfW, H: h},
+				Kind:     scene.OpImage,
+				Rect:     scene.Rect{X: halfW, Y: 0, W: halfW, H: h},
+				ImageIdx: 2,
+				Src:      scene.Rect{W: halfW, H: h},
 			},
 		},
 	}

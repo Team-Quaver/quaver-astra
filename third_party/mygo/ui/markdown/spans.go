@@ -742,14 +742,12 @@ func itoa(n int) string {
 // inlineHTML applies the inline HTML tags of formatting language models
 // write, <b>, <i>, <code>, <br> and the like, and reports whether n's tag
 // was one: others show as text. An <img> shows its description, as a
-// Markdown image within text does, in style s.
+// Markdown image within text does, in style s, and an HTML anchor
+// (<a id="…"> or <a name="…">, without href) and its closing </a> show as
+// nothing.
 func (sb *spanBuilder) inlineHTML(n *parser.Inline, s spanStyle) bool {
 	tag := n.Text
-	t := strings.ToLower(strings.Trim(tag, "<>/ \t\n"))
-	if i := strings.IndexAny(t, " \t\n"); i >= 0 {
-		t = t[:i]
-	}
-	closing := strings.HasPrefix(tag, "</")
+	t, closing, selfClosing := htmlTagName(tag)
 	switch t {
 	case "br":
 		sb.addSpan("\n", n.Start, n.End, false, sb.style, 1)
@@ -767,6 +765,23 @@ func (sb *spanBuilder) inlineHTML(n *parser.Inline, s spanStyle) bool {
 		return true
 	case "picture", "source":
 		return true
+	case "a":
+		if closing {
+			for i := len(sb.html) - 1; i >= 0; i-- {
+				if sb.html[i] == "a" {
+					sb.html = append(sb.html[:i], sb.html[i+1:]...)
+					return true
+				}
+			}
+			return false
+		}
+		if _, _, ok := htmlAnchorNames(tag); !ok {
+			return false
+		}
+		if !selfClosing {
+			sb.html = append(sb.html, "a")
+		}
+		return true
 	case "b", "strong", "i", "em", "u", "ins", "s", "del", "strike", "code", "kbd", "samp", "mark", "sub", "sup", "small":
 	default:
 		return false
@@ -778,7 +793,7 @@ func (sb *spanBuilder) inlineHTML(n *parser.Inline, s spanStyle) bool {
 				break
 			}
 		}
-	} else if !strings.HasSuffix(tag, "/>") {
+	} else if !selfClosing {
 		if (t == "code" || t == "kbd" || t == "samp") && !sb.htmlStyle(s).code {
 			sb.codeBox++
 		}
@@ -787,49 +802,228 @@ func (sb *spanBuilder) inlineHTML(n *parser.Inline, s spanStyle) bool {
 	return true
 }
 
+// htmlTagName returns the lower-cased tag name of an HTML tag, whether it
+// is a closing tag, and whether it is self-closing.
+func htmlTagName(tag string) (name string, closing, selfClosing bool) {
+	if len(tag) < 3 || tag[0] != '<' || tag[len(tag)-1] != '>' {
+		return "", false, false
+	}
+	inner := tag[1 : len(tag)-1]
+	if strings.HasPrefix(inner, "/") {
+		closing = true
+		inner = inner[1:]
+	} else if strings.HasSuffix(inner, "/") {
+		selfClosing = true
+		inner = inner[:len(inner)-1]
+	}
+	inner = strings.TrimLeft(inner, " \t\n\r")
+	if i := strings.IndexAny(inner, " \t\n\r/"); i >= 0 {
+		inner = inner[:i]
+	}
+	return strings.ToLower(inner), closing, selfClosing
+}
+
+// htmlAnchorNames reports whether tag is an HTML anchor opening tag
+// (<a id="…"> or <a name="…">, without href) and returns its non-empty id
+// and name attribute values.
+func htmlAnchorNames(tag string) (id, name string, ok bool) {
+	t, closing, _ := htmlTagName(tag)
+	if closing || t != "a" {
+		return "", "", false
+	}
+	if _, hasHref := htmlAttrLookup(tag, "href"); hasHref {
+		return "", "", false
+	}
+	id, _ = htmlAttrLookup(tag, "id")
+	name, _ = htmlAttrLookup(tag, "name")
+	id, name = strings.TrimSpace(id), strings.TrimSpace(name)
+	if id == "" && name == "" {
+		return "", "", false
+	}
+	return id, name, true
+}
+
 // htmlAttr returns the value of attribute name of HTML tag, entities
 // resolved, or "" when it has none.
 func htmlAttr(tag, name string) string {
-	i := strings.IndexAny(tag, " \t\n")
+	val, _ := htmlAttrLookup(tag, name)
+	return val
+}
+
+// htmlAttrLookup returns the value of attribute name of HTML tag,
+// entities resolved, and whether the attribute is present.
+func htmlAttrLookup(tag, name string) (string, bool) {
+	i := strings.IndexAny(tag, " \t\n\r")
 	for i >= 0 && i < len(tag) {
-		i += len(tag[i:]) - len(strings.TrimLeft(tag[i:], " \t\n/"))
+		i += len(tag[i:]) - len(strings.TrimLeft(tag[i:], " \t\n\r/"))
 		a := i
-		for i < len(tag) && !strings.ContainsRune(" \t\n=/>", rune(tag[i])) {
+		for i < len(tag) && !strings.ContainsRune(" \t\n\r=/>", rune(tag[i])) {
 			i++
 		}
 		key := tag[a:i]
 		if key == "" {
-			return ""
+			return "", false
 		}
-		for i < len(tag) && strings.ContainsRune(" \t\n", rune(tag[i])) {
+		for i < len(tag) && strings.ContainsRune(" \t\n\r", rune(tag[i])) {
 			i++
 		}
 		val := ""
 		if i < len(tag) && tag[i] == '=' {
 			i++
-			for i < len(tag) && strings.ContainsRune(" \t\n", rune(tag[i])) {
+			for i < len(tag) && strings.ContainsRune(" \t\n\r", rune(tag[i])) {
 				i++
 			}
 			if i < len(tag) && (tag[i] == '"' || tag[i] == '\'') {
 				q := tag[i]
 				e := strings.IndexByte(tag[i+1:], q)
 				if e < 0 {
-					return ""
+					return "", false
 				}
 				val, i = tag[i+1:i+1+e], i+2+e
 			} else {
 				a := i
-				for i < len(tag) && !strings.ContainsRune(" \t\n>", rune(tag[i])) {
+				for i < len(tag) && !strings.ContainsRune(" \t\n\r>", rune(tag[i])) {
+					if tag[i] == '/' && i+1 < len(tag) && tag[i+1] == '>' {
+						break
+					}
 					i++
 				}
 				val = tag[a:i]
 			}
 		}
 		if strings.EqualFold(key, name) {
-			return html.UnescapeString(val)
+			return html.UnescapeString(val), true
 		}
 	}
-	return ""
+	return "", false
+}
+
+// scanHTMLTagEnd returns the index after the closing '>' of the HTML tag
+// starting at start, respecting quoted attribute values, or -1.
+func scanHTMLTagEnd(s string, start int) int {
+	var quote byte
+	for i := start + 1; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+		} else if c == '>' {
+			return i + 1
+		}
+	}
+	return -1
+}
+
+// isEmptyHTMLAnchorBlock reports whether an HTML block's source consists
+// solely of empty HTML anchor elements (<a id/name="…"></a> or
+// <a id/name="…"/>) and whitespace.
+func isEmptyHTMLAnchorBlock(s string) bool {
+	found := false
+	openAnchor := false
+	i := 0
+	for i < len(s) {
+		for i < len(s) && strings.ContainsRune(" \t\n\r", rune(s[i])) {
+			i++
+		}
+		if i >= len(s) {
+			break
+		}
+		if s[i] != '<' {
+			return false
+		}
+		end := scanHTMLTagEnd(s, i)
+		if end < 0 {
+			return false
+		}
+		tag := s[i:end]
+		i = end
+		if openAnchor {
+			t, closing, _ := htmlTagName(tag)
+			if t != "a" || !closing {
+				return false
+			}
+			openAnchor = false
+			continue
+		}
+		if _, _, ok := htmlAnchorNames(tag); !ok {
+			return false
+		}
+		found = true
+		if _, _, selfClosing := htmlTagName(tag); !selfClosing {
+			openAnchor = true
+		}
+	}
+	return found && !openAnchor
+}
+
+// isEmptyHTMLAnchorPara reports whether a paragraph's inlines consist
+// solely of empty HTML anchor elements and whitespace.
+func isEmptyHTMLAnchorPara(in []parser.Inline) bool {
+	found := false
+	openAnchor := false
+	for k := range in {
+		switch n := &in[k]; n.Kind {
+		case parser.SoftBreak, parser.LineBreak:
+		case parser.Text:
+			if strings.TrimSpace(n.Text) != "" {
+				return false
+			}
+		case parser.HTML:
+			if openAnchor {
+				t, closing, _ := htmlTagName(n.Text)
+				if t != "a" || !closing {
+					return false
+				}
+				openAnchor = false
+				continue
+			}
+			if _, _, ok := htmlAnchorNames(n.Text); !ok {
+				return false
+			}
+			found = true
+			if _, _, selfClosing := htmlTagName(n.Text); !selfClosing {
+				openAnchor = true
+			}
+		default:
+			return false
+		}
+	}
+	return found && !openAnchor
+}
+
+// htmlBlockHasAnchor reports whether an HTML block contains an anchor
+// tag whose id or name matches target, ignoring case and HTML comments.
+func htmlBlockHasAnchor(s, target string) bool {
+	for i := 0; i < len(s); {
+		k := strings.IndexByte(s[i:], '<')
+		if k < 0 {
+			return false
+		}
+		i += k
+		if strings.HasPrefix(s[i:], "<!--") {
+			end := strings.Index(s[i+4:], "-->")
+			if end < 0 {
+				return false
+			}
+			i += 4 + end + 3
+			continue
+		}
+		end := scanHTMLTagEnd(s, i)
+		if end < 0 {
+			return false
+		}
+		if id, aname, ok := htmlAnchorNames(s[i:end]); ok &&
+			(strings.EqualFold(id, target) || strings.EqualFold(aname, target)) {
+			return true
+		}
+		i = end
+	}
+	return false
 }
 
 // htmlStyle returns s with the inline HTML tags open applied.

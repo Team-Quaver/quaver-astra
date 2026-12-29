@@ -225,6 +225,27 @@ func (ed *editor) regionAt(x, y float32) region {
 	return regionText
 }
 
+// fingerDrags reports whether a finger landing at x, y drags what is there,
+// as a mouse does, rather than scroll the editor (ui.Element.DragWhere): the
+// thumb of a scroll bar that stays, or the numbers of a diff's lines, which
+// select them. Over the bars that only a pointer shows it scrolls the text.
+func (ed *editor) fingerDrags(x, y float32) bool {
+	if ed.c == nil {
+		return false // unmounted
+	}
+	ed.followOptions()
+	switch ed.regionAt(x, y) {
+	case regionVScroll:
+		return ed.barsStay(ed.c.Preferences()) && ed.bar(false).onThumb(y)
+	case regionHScroll:
+		return ed.barsStay(ed.c.Preferences()) && ed.bar(true).onThumb(x)
+	case regionGutter:
+		ds, ok := ed.o.decor.(*diffSide)
+		return ok && ds.selectsLineAt(ed, y)
+	}
+	return false
+}
+
 func (ed *editor) pointerDown(ev InputEvent) bool {
 	ed.pointer, ed.pointerIn = ui.Point{X: ev.X, Y: ev.Y}, true
 	ed.region = ed.regionAt(ev.X, ev.Y)
@@ -269,6 +290,9 @@ func (ed *editor) pointerDown(ev InputEvent) bool {
 	}
 	off := ed.offsetAt(cx, cy)
 	mods := ev.Mods
+	if ed.markedActive {
+		ed.UnmarkText()
+	}
 	ed.endGroup()
 	ed.wholeWord = false
 	ed.gesture = gesture{active: true, origin: ed.newSel(off, off)}
@@ -458,6 +482,7 @@ func (ed *editor) pointerMove(ev InputEvent) bool {
 		return true
 	}
 	if ed.gesture.active && ev.Button == 0 {
+		ed.settleWraps()
 		ed.dragTo(ed.toContent(ev.X, ev.Y))
 		return true
 	}
@@ -524,6 +549,7 @@ func (ed *editor) wheel(ev InputEvent) bool {
 	}
 	moved := false
 	if ev.DY != 0 && !ed.o.fitContent {
+		ed.settleWraps()
 		before := ed.scrollY
 		ed.setScrollShared(ed.scrollY + float64(ev.DY))
 		moved = ed.scrollY != before
@@ -601,13 +627,14 @@ func (ed *editor) laidScrollX() float32 {
 
 // scrollbarPress grabs a thumb, or jumps to where the track was pressed.
 func (ed *editor) scrollbarPress(ev InputEvent, horizontal bool) bool {
-	t0, n := ed.bar(horizontal).Thumb()
+	bar := ed.bar(horizontal)
+	t0, n := bar.Thumb()
 	pos := ev.Y
 	if horizontal {
 		pos = ev.X
 	}
 	ed.scrollbar = scrollbarDrag{active: true, horizontal: horizontal}
-	if pos >= t0 && pos <= t0+n {
+	if bar.onThumb(pos) {
 		ed.scrollbar.grab = pos - t0
 	} else {
 		ed.scrollbar.grab = n / 2
@@ -690,6 +717,9 @@ func (ed *editor) gutterPress(ev InputEvent) bool {
 		return true
 	}
 	// Select the line, and drag to select more.
+	if ed.markedActive {
+		ed.UnmarkText()
+	}
 	r := &ed.view.text
 	off := r.LineStart(line)
 	ed.gesture = gesture{active: true, mode: 2, origin: ed.newSel(off, off)}
@@ -838,9 +868,12 @@ func (ed *editor) replaceText(r *ui.TextInputRange, s string) {
 		return
 	}
 	ts := ed.targets(r)
-	ed.markedActive, ed.marked = false, nil
 	s = lf(s)
 	ed.replaceRanges(ts, s, editCompose, -1, -1)
+	if ed.stale {
+		return
+	}
+	ed.markedActive, ed.marked = false, nil
 	if b := ed.buf(); b != nil {
 		b.EndGroup()
 	}
@@ -858,24 +891,29 @@ func (ed *editor) setMarkedText(r *ui.TextInputRange, s string, selected ui.Text
 	if ed.o.readOnly {
 		return
 	}
+	s = lf(s)
 	ts := ed.targets(r)
 	// Selected counts UTF-16 units of s.
 	sa, sz := utf16ByteOffset(s, selected.Start), utf16ByteOffset(s, selected.End)
 	ed.replaceRanges(ts, s, editCompose, sa, sz)
+	if ed.stale {
+		return
+	}
 	if b := ed.buf(); b != nil && s == "" {
 		b.dropCompose(ed)
 	}
 	ed.markedActive = s != ""
 	ed.marked = ed.marked[:0]
+	lo := min(sa, sz)
 	switch {
 	case s == "":
 	case len(ts) == 1 && len(ed.sels) > 1:
 		// The range named alone holds the composition.
 		p := ed.primary()
-		ed.marked = append(ed.marked, ui.TextInputRange{Start: p.start() - sa, End: p.start() - sa + len(s)})
+		ed.marked = append(ed.marked, ui.TextInputRange{Start: p.start() - lo, End: p.start() - lo + len(s)})
 	default:
 		for _, sel := range ed.sels {
-			ed.marked = append(ed.marked, ui.TextInputRange{Start: sel.start() - sa, End: sel.start() - sa + len(s)})
+			ed.marked = append(ed.marked, ui.TextInputRange{Start: sel.start() - lo, End: sel.start() - lo + len(s)})
 		}
 	}
 }
@@ -954,6 +992,7 @@ func (ed *editor) SetTextSelection(r ui.TextInputRange) {
 	ed.UnmarkText()
 	t := &ed.view.text
 	ed.setSels([]sel{ed.newSel(t.FromUTF16(r.Start), t.FromUTF16(r.End))}, revealFit)
+	ed.afterInput()
 }
 
 func (ed *editor) BoundsForRange(r ui.TextInputRange) (ui.Rect, ui.TextInputRange, bool) {
@@ -993,6 +1032,7 @@ func (ed *editor) autoscroll() bool {
 	if !ed.gesture.active {
 		return false
 	}
+	ed.settleWraps()
 	dy := past(ed.pointer.Y, 0, ed.viewH)
 	before := ed.scrollX
 	// As far as the time since the last step goes, in frames of 60 Hz:

@@ -114,10 +114,11 @@ WebAssembly, named by its content: a static site, to serve from anywhere.`)
 	if *sign != "" {
 		opts.sign = *sign
 	}
-	if c.MacOS.Notarize != nil && !opts.skipNotarize && opts.sign == "-" {
+	hasDarwin := slices.ContainsFunc(targets, func(p string) bool { return strings.HasPrefix(p, "darwin/") })
+	if hasDarwin && c.MacOS.Notarize != nil && !opts.skipNotarize && opts.sign == "-" {
 		return fmt.Errorf("notarization needs a Developer ID signing identity: set macos.signingIdentity or pass -sign")
 	}
-	if c.MacOS.ProvisioningProfile != "" && c.MacOS.SignCommand == "" && opts.sign == "-" && slices.ContainsFunc(targets, func(p string) bool { return strings.HasPrefix(p, "darwin/") }) {
+	if hasDarwin && c.MacOS.ProvisioningProfile != "" && c.MacOS.SignCommand == "" && opts.sign == "-" {
 		// Before building anything, as codesign would.
 		return errProfileAdHoc
 	}
@@ -364,34 +365,17 @@ func buildPlatform(c *Config, goos, goarch string, opts buildOptions) ([]string,
 		if slices.ContainsFunc(res, inProject) {
 			logf("Made universal binaries of the code in %s and %s", filepath.Join(resourcesDir, "darwin-arm64"), filepath.Join(resourcesDir, "darwin-amd64"))
 		}
-		// Before the disk image and the update files, which take the
-		// bundle as signed.
+		// Before the disk image, installer package and update files, which
+		// take the bundle as signed and notarized.
 		if err := signApp(c, app, opts.sign); err != nil {
 			return nil, err
 		}
 		artifacts = append(artifacts, app)
-		switch {
-		case opts.skipDMG || !c.MacOS.builds("dmg"):
-		case runtime.GOOS != "darwin":
-			warnf("Skipping the disk image: it needs macOS")
-		default:
-			dmg, err := buildDMG(c, app, stage, goarch, opts)
-			if err != nil {
-				return nil, err
-			}
-			artifacts = append(artifacts, dmg)
+		packaged, err := packageMacOS(c, app, stage, goarch, opts)
+		if err != nil {
+			return nil, err
 		}
-		switch {
-		case !c.MacOS.builds("pkg"):
-		case runtime.GOOS != "darwin":
-			warnf("Skipping the installer package: it needs macOS")
-		default:
-			pkg, err := buildPkg(c, app, stage, goarch, opts)
-			if err != nil {
-				return nil, err
-			}
-			artifacts = append(artifacts, pkg)
-		}
+		artifacts = append(artifacts, packaged...)
 	case "windows":
 		exe := filepath.Join(stage, name+".exe")
 		if err := compile(goarch, exe); err != nil {
@@ -472,7 +456,15 @@ func buildPlatform(c *Config, goos, goarch string, opts buildOptions) ([]string,
 	// runs the Windows installer of the latest version, so a build without
 	// one has none.
 	if goos == "linux" || goos == "darwin" && c.Updates != nil {
-		script, err := writeInstallScript(c, stage)
+		manifestArch := goarch
+		if goos == "darwin" {
+			manifestArch = "amd64"
+		}
+		manifests, err := c.linuxManifests(manifestArch)
+		if err != nil {
+			return nil, err
+		}
+		script, err := writeInstallScript(c, stage, manifests...)
 		if err != nil {
 			return nil, err
 		}
@@ -506,6 +498,56 @@ func buildPlatform(c *Config, goos, goarch string, opts buildOptions) ([]string,
 		if top > 0 {
 			logf("Copied %d resources next to the executable", top)
 		}
+	}
+	return artifacts, nil
+}
+
+// packageMacOS notarizes and staples the signed app bundle when macos.notarize
+// is set, then builds the configured macOS installer artifacts (disk image
+// and/or installer package). Doing app notarization here rather than inside
+// buildDMG ensures the stapled app ships in .pkg installers and update
+// archives even when -skip-dmg or macos.formats leaves out "dmg".
+func packageMacOS(c *Config, app, stage, goarch string, opts buildOptions) ([]string, error) {
+	return packageMacOSWith(c, app, stage, goarch, opts, notarizeApp, buildDMG, buildPkg)
+}
+
+func packageMacOSWith(
+	c *Config, app, stage, goarch string, opts buildOptions,
+	notarizeBundle func(*Notarize, string) error,
+	makeDMG func(*Config, string, string, string, buildOptions) (string, error),
+	makePkg func(*Config, string, string, string, buildOptions) (string, error),
+) ([]string, error) {
+	switch {
+	case c.MacOS.Notarize == nil || opts.skipNotarize:
+	case buildHost != "darwin":
+		warnf("Skipping notarization: it needs macOS")
+	default:
+		if err := notarizeBundle(c.MacOS.Notarize, app); err != nil {
+			return nil, err
+		}
+	}
+	var artifacts []string
+	switch {
+	case opts.skipDMG || !c.MacOS.builds("dmg"):
+	case buildHost != "darwin":
+		warnf("Skipping the disk image: it needs macOS")
+	default:
+		dmg, err := makeDMG(c, app, stage, goarch, opts)
+		if err != nil {
+			return nil, err
+		}
+		artifacts = append(artifacts, dmg)
+	}
+	switch {
+	case !c.MacOS.builds("pkg"):
+	case buildHost != "darwin":
+		warnf("Skipping the installer package: it needs macOS")
+	default:
+		pkg, err := makePkg(c, app, stage, goarch, opts)
+		if err != nil {
+			return nil, err
+		}
+		artifacts = append(artifacts, pkg)
 	}
 	return artifacts, nil
 }
@@ -616,13 +658,19 @@ func extraLDFlags() string {
 
 // packageFlags are the -ldflags that link what mygo.json says about the app
 // into it: Linux executables carry no metadata of their own, and the URL
-// schemes tell every platform which launch arguments are deep links.
+// schemes tell every platform which launch arguments are deep links. Linux
+// also learns the slug, which names the desktop entry.
 func packageFlags(c *Config, platform string) string {
+	var slug string
+	if platform == "linux" {
+		slug = c.slug()
+	}
 	var b strings.Builder
 	for _, v := range [][2]string{
 		{"packageName", c.Name},
 		{"packageVersion", c.Version},
 		{"packageIdentifier", c.Identifier},
+		{"packageSlug", slug},
 		{"packageURLSchemes", strings.Join(c.URLSchemes, ",")},
 		{"packageFileExtensions", strings.Join(c.fileExtensions(platform), ",")},
 	} {

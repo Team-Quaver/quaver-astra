@@ -35,6 +35,14 @@ type Backend struct {
 	// window procedure while they are destroyed.
 	exiting bool
 
+	// postMu synchronizes background posts to appHwnd (Signal, Wake, post,
+	// network and compositor notifications) with Exiting closing posting and
+	// destroying appHwnd. Readers hold RLock across PostMessageW; Exiting
+	// acquires Lock to set postClosed before tearing down trays and windows,
+	// and again to clear appHwnd.
+	postMu     sync.RWMutex
+	postClosed bool
+
 	signaled atomic.Bool
 	// posted are the functions post runs on the main thread.
 	postedMu sync.Mutex
@@ -176,10 +184,14 @@ func (b *Backend) Init(h platform.AppHandler, opts platform.AppOptions) error {
 	if err := registerClasses(); err != nil {
 		return err
 	}
-	b.appHwnd = createWindow(0, appClass, "", wsOverlapped, 0, 0, 0, 0, 0)
-	if b.appHwnd == 0 {
+	hwnd := createWindow(0, appClass, "", wsOverlapped, 0, 0, 0, 0, 0)
+	if hwnd == 0 {
 		return fmt.Errorf("mygo: cannot create the application window")
 	}
+	b.postMu.Lock()
+	b.appHwnd = hwnd
+	b.postClosed = false
+	b.postMu.Unlock()
 	b.taskbarCreated = registerWindowMessage("TaskbarCreated")
 	b.taskbarButtonCreated = registerWindowMessage("TaskbarButtonCreated")
 	b.applyMenuTheme() // for the menus of trays too, before any window
@@ -227,21 +239,44 @@ var proxyQuitHook func(*Backend, bool) bool
 
 const timerProxyQuit = 0x5058
 
+// postAppMessage posts a message to the hidden application window; replaced
+// in tests.
+var postAppMessage = postMessage
+
+// postApp posts a message to the hidden application window if it is still
+// accepting posts (before Exiting closes posting). Safe from any goroutine.
+func (b *Backend) postApp(m uint32, w, l uintptr) bool {
+	b.postMu.RLock()
+	defer b.postMu.RUnlock()
+	if b.postClosed || b.appHwnd == 0 {
+		return false
+	}
+	postAppMessage(b.appHwnd, m, w, l)
+	return true
+}
+
 func (b *Backend) Signal() {
-	if b.appHwnd == 0 || !b.signaled.CompareAndSwap(false, true) {
+	b.postMu.RLock()
+	defer b.postMu.RUnlock()
+	if b.postClosed || b.appHwnd == 0 || !b.signaled.CompareAndSwap(false, true) {
 		return
 	}
-	postMessage(b.appHwnd, wmAppDispatch, 0, 0)
+	postAppMessage(b.appHwnd, wmAppDispatch, 0, 0)
 }
 
 // post runs fn on the main thread, for the backend's own goroutines.
 func (b *Backend) post(fn func()) {
+	b.postMu.RLock()
+	defer b.postMu.RUnlock()
+	if b.postClosed {
+		return
+	}
 	b.postedMu.Lock()
 	b.posted = append(b.posted, fn)
 	first := len(b.posted) == 1
 	b.postedMu.Unlock()
-	if first {
-		postMessage(b.appHwnd, wmAppRun, 0, 0)
+	if first && b.appHwnd != 0 {
+		postAppMessage(b.appHwnd, wmAppRun, 0, 0)
 	}
 }
 
@@ -279,9 +314,7 @@ func step(timeout uintptr) bool {
 }
 
 func (b *Backend) Wake() {
-	if b.appHwnd != 0 {
-		postMessage(b.appHwnd, wmAppWake, 0, 0)
-	}
+	b.postApp(wmAppWake, 0, 0)
 }
 
 func (b *Backend) App() platform.AppController   { return appController{b} }
@@ -372,36 +405,55 @@ func wndProc(hwnd, m, wp, lp uintptr) uintptr {
 	return r
 }
 
-// Exiting destroys the windows of MyGo's classes still there, the hidden
-// application window last, before the process exits (#1896). A window
-// left alive takes its Go window procedure into ExitProcess: a DLL that
-// destroys a child of it while it unloads (an input method's helper
-// window, a child of the application window) has Windows call that
-// procedure on the thread already inside the runtime's exit, and the
-// runtime deadlocks there, leaving the process behind. Destroyed now, the
-// children go with them while the runtime still runs. Nothing of the app
-// handles their messages anymore: the app has finished.
+// Exiting stops background posts to the hidden application window, removes
+// active tray icons, and destroys the windows of MyGo's classes still there,
+// the hidden application window last, before the process exits (#1896). A
+// window left alive takes its Go window procedure into ExitProcess: a DLL that
+// destroys a child of it while it unloads (an input method's helper window, a
+// child of the application window) has Windows call that procedure on the
+// thread already inside the runtime's exit, and the runtime deadlocks there,
+// leaving the process behind. Destroyed now, the children go with them while
+// the runtime still runs. Nothing of the app handles their messages anymore:
+// the app has finished.
 func (b *Backend) Exiting() {
-	if b.exiting || b.appHwnd == 0 {
+	b.postMu.RLock()
+	hwnd := b.appHwnd
+	closed := b.postClosed
+	b.postMu.RUnlock()
+	if closed || hwnd == 0 {
 		return
 	}
-	thread, _, _ := procGetWindowThreadProcessId.Call(b.appHwnd, 0)
+	thread, _, _ := procGetWindowThreadProcessId.Call(hwnd, 0)
 	if uint32(thread) != currentThreadID() {
 		return // a window can be destroyed only on its own thread
 	}
+	if b.exiting {
+		return
+	}
 	b.exiting = true
+	b.postMu.Lock()
+	b.postClosed = true
+	b.postMu.Unlock()
+	b.postedMu.Lock()
+	b.posted = nil
+	b.postedMu.Unlock()
+	for _, t := range b.trays {
+		t.Destroy()
+	}
 	var hwnds []uintptr
-	enum := syscall.NewCallback(func(hwnd, _ uintptr) uintptr {
-		if hwnd != b.appHwnd && ownClass(hwnd) {
-			hwnds = append(hwnds, hwnd)
+	enum := syscall.NewCallback(func(w, _ uintptr) uintptr {
+		if w != hwnd && ownClass(w) {
+			hwnds = append(hwnds, w)
 		}
 		return 1
 	})
 	procEnumThreadWindows.Call(thread, enum, 0)
-	for _, hwnd := range append(hwnds, b.appHwnd) {
-		procDestroyWindow.Call(hwnd)
+	for _, w := range append(hwnds, hwnd) {
+		procDestroyWindow.Call(w)
 	}
+	b.postMu.Lock()
 	b.appHwnd = 0
+	b.postMu.Unlock()
 }
 
 // ownClass reports whether hwnd is of one of the window classes that
@@ -495,20 +547,17 @@ func (b *Backend) appMessage(m uint32, wp, lp uintptr) (uintptr, bool) {
 	case wmEndSession:
 		if wp != 0 {
 			b.h.Terminating()
+			if lp&endSessionCloseApp != 0 {
+				// Restart Manager waits for the process to exit. Terminating
+				// already destroyed the hidden window that Quit can use to
+				// drain proxies, so stop the message loop directly.
+				procPostQuitMessage.Call(0)
+			}
 		}
 		return 0, true
 	}
 	if m == b.taskbarCreated && m != 0 {
-		// Explorer started, or restarted: the notification area forgot our
-		// icons, or refused them while it was away. A temporary icon, which
-		// only carries a notification's balloon, has lost that balloon with
-		// the rest of explorer, so it is not added again: what is left of it
-		// is reclaimed on its own timer.
-		for _, t := range b.trays {
-			if !t.temporary && !t.hidden {
-				t.add()
-			}
-		}
+		b.taskbarReset()
 		return 0, true
 	}
 	return 0, false

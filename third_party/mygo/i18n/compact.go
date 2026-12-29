@@ -328,20 +328,18 @@ func formatCompact(f *NumberFormatter, n *Notation, neg bool, intPart, frac stri
 	neg, plus := f.sign(neg, zero)
 	var outerPrefix, outerSuffix, prefix, suffix string
 	switch {
-	case form != nil && neg:
-		prefix, suffix = form.negPrefix, form.negSuffix
 	case form != nil:
-		prefix, suffix = form.prefix, form.suffix
-	case f.o.Percent && neg:
-		prefix = f.sys.minus
-	case neg:
-		prefix, suffix = base.negPrefix, base.negSuffix
+		prefix, suffix = f.affixes(&numberPattern{
+			prefix: form.prefix, suffix: form.suffix,
+			negPrefix: form.negPrefix, negSuffix: form.negSuffix,
+		}, neg, plus)
 	case !f.o.Percent:
-		prefix, suffix = base.prefix, base.suffix
-	}
-	if plus {
+		prefix, suffix = f.affixes(base, neg, plus)
+	case neg:
+		prefix = f.sys.minus
+	case plus:
 		// Where a minus goes, as "%+50" of a percent in Turkish.
-		prefix = f.sys.plus + prefix
+		prefix = f.sys.plus
 	}
 	if f.o.Percent {
 		outerPrefix, outerSuffix = f.pat.prefix, f.pat.suffix

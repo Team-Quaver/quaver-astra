@@ -153,6 +153,66 @@ func TestMenuItemMutedOnHighlight(t *testing.T) {
 	}
 }
 
+// rowFill is the color of the row behind the text s shows as.
+func rowFill(t *testing.T, tt *Tester, s string) style.Color {
+	t.Helper()
+	r := shownText(t, tt, s)
+	img := tt.Image()
+	sc := float32(img.Bounds().Dx()) / tt.e.n(tt.e.root).w
+	p := img.RGBAAt(int((r.X-3)*sc), int((r.Y+r.H/2)*sc))
+	return style.RGB(p.R, p.G, p.B)
+}
+
+// TestMenuHighlightOfTheTheme: a theme's MenuHighlight and
+// MenuHighlightText highlight the items of its drawn menus in place of
+// its accent, colors of the Palette among them, and the Danger color
+// and the muted text of the item highlighted are kept by whether they
+// are legible on them; left zero, the highlight is the accent.
+func TestMenuHighlightOfTheTheme(t *testing.T) {
+	build := func(m *Menu) {
+		m.Item("Back Up Now").Subtitle("Last run: 3 minutes ago")
+		m.Item("Delete…").Danger()
+	}
+	open := func(theme *Theme) *Tester {
+		tt := NewTester(itemsMenu(&theme, build), 400, 300)
+		tt.RightClickAt(Point{20, 20})
+		tt.Advance(time.Second)
+		return tt
+	}
+	for _, base := range []*Theme{LightTheme(), DarkTheme()} {
+		tt := open(base)
+		res := tt.e.theme.Resolve
+		tt.Hover("Back Up Now")
+		if c := rowFill(t, tt, "Back Up Now"); !sameRGB(c, res(style.Palette.Accent)) {
+			t.Errorf("dark %v: the highlight left zero is %v, not Accent %v", base.Dark, c, res(style.Palette.Accent))
+		}
+		th := *base
+		th.MenuHighlight, th.MenuHighlightText = style.Palette.SurfaceHover, style.Palette.Text
+		tt = open(&th)
+		res = tt.e.theme.Resolve
+		tt.Hover("Back Up Now")
+		if c := rowFill(t, tt, "Back Up Now"); !sameRGB(c, res(style.Palette.SurfaceHover)) {
+			t.Errorf("dark %v: the highlight is %v, not SurfaceHover %v", base.Dark, c, res(style.Palette.SurfaceHover))
+		}
+		if c := ink(t, tt, "Back Up Now"); !sameRGB(c, res(style.Palette.Text)) {
+			t.Errorf("dark %v: the label on the highlight in %v, not Text %v", base.Dark, c, res(style.Palette.Text))
+		}
+	}
+	// Red and muted text legible on a pale highlight keep their colors,
+	// though they would not be on the theme's blue accent.
+	pale := *LightTheme()
+	pale.MenuHighlight, pale.MenuHighlightText, pale.Danger = style.Hex("#e4e4e7"), style.Hex("#18181b"), style.Hex("#991b1b")
+	tt := open(&pale)
+	tt.Hover("Back Up Now")
+	if c := ink(t, tt, "Last run: 3 minutes ago"); !sameRGB(c, pale.TextMuted) {
+		t.Errorf("the subtitle on a pale highlight in %v, not TextMuted %v", c, pale.TextMuted)
+	}
+	tt.Hover("Delete…")
+	if c := ink(t, tt, "Delete…"); !sameRGB(c, pale.Danger) {
+		t.Errorf("Delete… on a pale highlight in %v, not Danger %v", c, pale.Danger)
+	}
+}
+
 // TestMenuItemDisabledInk: a disabled item, its label and its shortcut,
 // is drawn in TextMuted, not faded further, in both themes.
 func TestMenuItemDisabledInk(t *testing.T) {

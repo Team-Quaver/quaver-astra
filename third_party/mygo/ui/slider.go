@@ -56,6 +56,7 @@ func slider(c *Context, value *Signal[float64], lo, hi, step float64) Element {
 		pageStep = max(step, math.Round(pageStep/step)*step)
 	}
 	set := func(v float64) { setByUser(e, id, value, snap(max(lo, min(v, hi)), lo, hi, step)) }
+	e.x(id).accOf().setRange = set
 	el.OnPointer(func(ev PointerEvent) {
 		if ev.Button != 0 && (ev.Kind == PointerPress || ev.Kind == PointerMove) {
 			// The primary button's alone, as the system's sliders.
@@ -125,7 +126,7 @@ func slider(c *Context, value *Signal[float64], lo, hi, step float64) Element {
 	Effect(func() {
 		v := value.Get()
 		x := e.x(id)
-		x.min, x.max, x.now = lo, hi, v
+		x.accOf().min, x.accOf().max, x.accOf().now = lo, hi, v
 		el.Repaint()
 		e.mark(id, dirtyAccess)
 	})
@@ -374,6 +375,7 @@ func RangeSlider(low, high *Signal[float64], lo, hi, step float64) Element {
 				kid := knob.id
 				e.touchOf(kid).drags = panX
 				e.x(kid).widget = rangeKnob{e: e, group: id, step: keyStep}
+				e.x(kid).accOf().setRange = func(v float64) { set(k, v) }
 				knob.OnPointer(func(ev PointerEvent) {
 					if ev.Button != 0 && (ev.Kind == PointerPress || ev.Kind == PointerMove) {
 						return
@@ -403,15 +405,18 @@ func RangeSlider(low, high *Signal[float64], lo, hi, step float64) Element {
 					}
 					return true
 				})
-				Effect(func() {
-					now := v.Get()
-					x := e.x(kid)
-					x.min, x.max, x.now = lo, hi, now
-					e.mark(kid, dirtyAccess)
-					el.Repaint()
-				})
 				knobs[k] = knob
 			}
+			// Moving either knob changes the other's accessible range.
+			Effect(func() {
+				for k, knob := range knobs {
+					from, to := bounds(k)
+					a := e.x(knob.id).accOf()
+					a.min, a.max, a.now = from, to, vals[k].Get()
+					e.mark(knob.id, dirtyAccess)
+				}
+				el.Repaint()
+			})
 		})
 	})
 	el.Draw(func(p *Painter, r Rect) {

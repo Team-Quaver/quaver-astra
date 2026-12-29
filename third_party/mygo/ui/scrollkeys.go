@@ -161,7 +161,7 @@ func (e *engine) scrollKeyIn(id nodeID, dx, dy, page float32, end int) bool {
 	if !can {
 		return false
 	}
-	if e.snap != nil && x.snap != nil && e.snap.notch(id, dx, dy) {
+	if e.snap != nil && x.scroll.snap != nil && e.snap.notch(id, dx, dy) {
 		// To the next place it rests at.
 		return true
 	}
@@ -169,9 +169,9 @@ func (e *engine) scrollKeyIn(id nodeID, dx, dy, page float32, end int) bool {
 		// Its wheel, which Shift would turn sideways.
 		took, mods := false, e.mods
 		e.mods = 0
-		e.handle(func() { took = x.onScroll(dx, dy) })
+		e.handle(func() { took = x.scroll.onScroll(dx, dy) })
 		e.mods = mods
-		if took && x.snap != nil && e.snap != nil {
+		if took && x.scroll.snap != nil && e.snap != nil {
 			e.snap.scrolled(id)
 		}
 		return took
@@ -183,6 +183,37 @@ func (e *engine) scrollKeyIn(id nodeID, dx, dy, page float32, end int) bool {
 	}
 	e.rehover()
 	return true
+}
+
+// accessScroll scrolls by a page what is around the element assistive
+// technology names, as ev asks (platform.AccessScrollUp), and reports
+// whether anything moved.
+func (e *engine) accessScroll(ev platform.SurfaceEvent) bool {
+	id := nodeID(ev.ID) // of a link, the text it is in
+	if int(id) >= len(e.nodes) || id == 0 || e.n(id).flags&flagRemoved != 0 {
+		return false
+	}
+	if hidden, _ := e.unread(id); hidden {
+		return false
+	}
+	for ; id != 0; id = e.n(id).parent {
+		var dx, page float32
+		w := e.n(id).w
+		switch across := max(w-keyLine, w/2); ev.Action {
+		case platform.AccessScrollUp:
+			page = -1
+		case platform.AccessScrollDown:
+			page = 1
+		case platform.AccessScrollLeft:
+			dx = -across
+		case platform.AccessScrollRight:
+			dx = across
+		}
+		if e.scrollKeyIn(id, dx, 0, page, 0) {
+			return true
+		}
+	}
+	return false
 }
 
 // stopWheel stops the notches of a wheel on their way through id: the

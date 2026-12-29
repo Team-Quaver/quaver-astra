@@ -474,6 +474,13 @@ func TestPackageFlags(t *testing.T) {
 	if got != want {
 		t.Errorf("packageFlags =\n%s\nwant\n%s", got, want)
 	}
+	// Linux builds know the name of their desktop entry, the development
+	// app its own.
+	for want, c := range map[string]*Config{"bob-s-app": c, "bob-s-app-dev": devConfig(c), "bob": {Name: "Bob's App", Slug: "bob"}} {
+		if got := packageFlags(c, "linux"); !strings.Contains(got+" ", "mygo.packageSlug="+want+" ") {
+			t.Errorf("packageFlags on Linux =\n%s\nwant the slug %s", got, want)
+		}
+	}
 	if q := ldflagsQuote(`say "hi"`); q != `'say "hi"'` {
 		t.Errorf("ldflagsQuote = %s", q)
 	}

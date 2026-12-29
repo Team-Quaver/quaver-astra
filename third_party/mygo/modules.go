@@ -60,7 +60,20 @@ func fileManager() platform.FileManager {
 // Use [ShellModule.RevealItem] to learn of errors.
 func (ShellModule) ShowItemInFolder(path string) {
 	needsApp("Shell.ShowItemInFolder")
+	if _, err := itemPath("show", path); err != nil {
+		return
+	}
 	onMain(func() { fileManager().ShowItemInFolder(path) })
+}
+
+// itemPath returns the absolute path of the item to op. An empty path names
+// none, though filepath.Abs makes the working directory of it, and a C
+// string ends at a NUL, where the path would name another item.
+func itemPath(op, path string) (string, error) {
+	if path == "" || strings.IndexByte(path, 0) >= 0 {
+		return "", &os.PathError{Op: op, Path: path, Err: os.ErrInvalid}
+	}
+	return filepath.Abs(path)
 }
 
 // RevealItem asks the file manager to select the file or directory at path
@@ -72,10 +85,7 @@ func (ShellModule) ShowItemInFolder(path string) {
 // still be opening its window when RevealItem returns.
 func (ShellModule) RevealItem(path string) error {
 	needsApp("Shell.RevealItem")
-	if path == "" || strings.IndexByte(path, 0) >= 0 {
-		return &os.PathError{Op: "reveal", Path: path, Err: os.ErrInvalid}
-	}
-	abs, err := filepath.Abs(path)
+	abs, err := itemPath("reveal", path)
 	if err != nil {
 		return err
 	}
@@ -106,15 +116,15 @@ func (ShellModule) RevealItem(path string) error {
 }
 
 // TrashItem moves a file or directory to the trash, the recycle bin on
-// Windows. A relative path is relative to the working directory. It fails,
-// and leaves the item where it is, when the item cannot go to the trash
-// and would be deleted permanently instead: on Windows one too big for the
-// recycle bin, or on a drive without one, as network shares are.
-// In the rare case Windows deletes it for good all the same, TrashItem
-// fails and says it was deleted.
+// Windows. A relative path is relative to the working directory, and an
+// empty one is an error. It fails, and leaves the item where it is, when
+// the item cannot go to the trash and would be deleted permanently instead:
+// on Windows one too big for the recycle bin, or on a drive without one, as
+// network shares are. In the rare case Windows deletes it for good all the
+// same, TrashItem fails and says it was deleted.
 func (ShellModule) TrashItem(path string) error {
 	needsApp("Shell.TrashItem")
-	abs, err := filepath.Abs(path)
+	abs, err := itemPath("trash", path)
 	if err != nil {
 		return err
 	}
@@ -123,7 +133,8 @@ func (ShellModule) TrashItem(path string) error {
 
 // TrashItemResult moves a file or directory to the trash and returns the
 // path where it landed inside the trash directory, so an app can put it
-// back exactly. A relative path is relative to the working directory.
+// back exactly. A relative path is relative to the working directory, and
+// an empty one is an error.
 //
 // It is supported on macOS, Windows and Linux; in browsers it returns
 // ("", ErrUnsupported).
@@ -135,7 +146,7 @@ func (ShellModule) TrashItem(path string) error {
 // files directory).
 func (ShellModule) TrashItemResult(path string) (string, error) {
 	needsApp("Shell.TrashItemResult")
-	abs, err := filepath.Abs(path)
+	abs, err := itemPath("trash", path)
 	if err != nil {
 		return "", err
 	}
@@ -154,7 +165,7 @@ func (ShellModule) TrashItemResult(path string) (string, error) {
 // It is supported on macOS only; all other platforms return ErrUnsupported.
 func (ShellModule) PreviewItem(path string) error {
 	needsApp("Shell.PreviewItem")
-	abs, err := filepath.Abs(path)
+	abs, err := itemPath("preview", path)
 	if err != nil {
 		return err
 	}

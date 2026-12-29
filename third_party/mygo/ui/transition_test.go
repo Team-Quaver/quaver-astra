@@ -594,7 +594,7 @@ func TestContentTransitionRollsWithoutReshaping(t *testing.T) {
 			t.Fatal("the text changed at once")
 		}
 		id := tt.find("10")
-		cm := tt.e.ext[id].content.(*contentMotion)
+		cm := tt.e.ext[id].more.content.(*contentMotion)
 		if numeric && (cm.down || len(cm.changedNew) != 2 || !cm.changedNew[0] || !cm.changedNew[1] || !cm.changedOld[0]) {
 			t.Fatalf("9 to 10 rolls %v and %v, down %v", cm.changedOld, cm.changedNew, cm.down)
 		}

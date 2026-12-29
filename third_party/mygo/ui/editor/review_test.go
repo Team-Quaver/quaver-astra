@@ -146,15 +146,15 @@ func TestReviewFindScopeMoves(t *testing.T) {
 	}
 }
 
-// The scope filter keeps matches inside one selection, without changing
-// which non-overlapping matches the search finds.
+// The scope filter keeps matches inside one selection, without letting a
+// boundary-crossing candidate swallow a valid match inside a selection.
 func TestReviewFindScopeBoundaries(t *testing.T) {
 	for _, tc := range []struct {
 		name, text, query string
 		want              []diffRange
 	}{
 		{"adjacent", "[a][b]--[ab]", "ab", []diffRange{{4, 6}}},
-		{"overlapping candidate", "a[aa]--[zz]", "aa", nil},
+		{"overlapping candidate", "a[aa]--[zz]", "aa", []diffRange{{1, 3}}},
 		{"sparse", strings.Repeat("[abc] ", 32) + "[needle] needle", "needle", []diffRange{{128, 134}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

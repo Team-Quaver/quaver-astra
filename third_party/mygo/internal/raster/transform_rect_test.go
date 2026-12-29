@@ -96,10 +96,11 @@ func TestAxisRectCoverageWithClip(t *testing.T) {
 	const w, h = 96, 70
 	m := scene.Matrix(-1.31, 0, 0, .81, 80.375, 9.125)
 	a := &scene.Scene{Width: w, Height: h, Clear: scene.Color{R: 43, A: 255}}
+	imgIdx := a.AddImage(imagePixelsFixture(23, 17))
 	a.Ops = []scene.Op{
 		{Kind: scene.OpPushClip, Rect: scene.Rect{X: 3.125, Y: 12.5, W: 74, H: 40}, Radii: scene.Uniform(5)},
 		{Kind: scene.OpFill, Rect: scene.Rect{X: 6.25, Y: 2.5, W: 45.5, H: 55.25}, Color: scene.Color{G: 71, A: 128}, Transform: m},
-		{Kind: scene.OpImage, Rect: scene.Rect{X: 11, Y: 13, W: 17, H: 18}, Src: scene.Rect{W: 23, H: 17}, Image: imagePixelsFixture(23, 17), Pixelated: true, Transform: m},
+		{Kind: scene.OpImage, Rect: scene.Rect{X: 11, Y: 13, W: 17, H: 18}, Src: scene.Rect{W: 23, H: 17}, ImageIdx: imgIdx, Pixelated: true, Transform: m},
 		{Kind: scene.OpPopClip},
 	}
 	before := generalTransforms

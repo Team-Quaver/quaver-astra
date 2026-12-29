@@ -51,10 +51,10 @@ func (el Element) PreserveSpaces() Element {
 func (el Element) setTextCut(f uint8) {
 	id, e := el.node(), el.c.e
 	x := e.x(id)
-	if x.textCut&f != 0 {
+	if x.more.textCut&f != 0 {
 		return
 	}
-	x.textCut |= f
+	x.moreOf().textCut |= f
 	e.tcache[id].ok = false
 	delete(e.widest, id)
 	e.mark(id, dirtyText|dirtyLayout|dirtyPaint)

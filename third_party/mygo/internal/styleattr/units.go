@@ -11,152 +11,152 @@ const (
 
 // The units of a resolved style, by their names.
 const (
-	UDirection           = 0
-	UReverse             = 1
-	UWidth               = 2
-	UHeight              = 3
-	UMinWidth            = 4
-	UMinHeight           = 5
-	UMaxWidth            = 6
-	UMaxHeight           = 7
-	UPaddingTop          = 8
-	UPaddingRight        = 9
-	UPaddingBottom       = 10
-	UPaddingLeft         = 11
-	UPaddingFlags        = 12
-	UMarginTop           = 13
-	UMarginRight         = 14
-	UMarginBottom        = 15
-	UMarginLeft          = 16
-	UMarginFlags         = 17
-	UGap                 = 18
-	UGapX                = 19
-	UGapY                = 20
-	UWrap                = 21
-	UWrapReverse         = 22
-	UGrow                = 23
-	UNoShrink            = 24
-	UBasis               = 25
-	UShrink              = 26
-	UYieldGrow           = 27
-	UNatural             = 28
-	UThemeRadius         = 29
-	UAspectRatio         = 30
-	UAlign               = 31
-	UJustify             = 32
-	UAlignSelf           = 33
-	UAlignContent        = 34
-	UColumns             = 35
-	URows                = 36
-	UJustifyItems        = 37
-	UJustifySelf         = 38
-	UColumnStart         = 39
-	URowStart            = 40
-	UColumnSpan          = 41
-	URowSpan             = 42
-	UPosition            = 43
-	UTop                 = 44
-	URight               = 45
-	UBottom              = 46
-	ULeft                = 47
-	UStart               = 48
-	UEnd                 = 49
-	UAttach              = 50
-	UZIndex              = 51
-	UOverflow            = 52
-	USnapAlign           = 53
-	USnapAlignX          = 54
-	USnapAlignY          = 55
-	UInvisible           = 56
-	UBackground          = 57
-	UBorderWidth         = 58
-	UBordersTop          = 59
-	UBordersRight        = 60
-	UBordersBottom       = 61
-	UBordersLeft         = 62
-	UBordersFlags        = 63
-	UBorderStyle         = 64
-	UBorderColor         = 65
-	URadius              = 66
-	UCorners             = 67
-	UGradient            = 68
-	UBorderGradient      = 69
-	UShadow              = 70
-	UShadows             = 71
-	UClipInset           = 72
-	UOpacity             = 73
-	UPoseX               = 74
-	UPoseY               = 75
-	UPoseXPercent        = 76
-	UPoseYPercent        = 77
-	UPoseScale           = 78
-	UPoseRotate          = 79
-	UPoseOriginX         = 80
-	UPoseOriginY         = 81
-	UPoseScaleX          = 82
-	UPoseScaleY          = 83
-	UPoseSkewX           = 84
-	UPoseSkewY           = 85
-	UPoseRotateX         = 86
-	UPoseRotateY         = 87
-	UPoseZ               = 88
-	UPosePerspective     = 89
-	UTransforms          = 90
-	UBackfaceHidden      = 91
-	UCollapse            = 92
-	UCursor              = 93
-	UBlur                = 94
-	UFont                = 95
-	UFontSize            = 96
-	UFontWeight          = 97
-	UItalic              = 98
-	UTextAlign           = 99
-	UTextColor           = 100
-	ULineHeight          = 101
-	ULetterSpacing       = 102
-	UMaxLines            = 103
-	UNoWrap              = 104
-	USingleLine          = 105
-	UUnderline           = 106
-	UStrikethrough       = 107
-	UFixedLineHeight     = 108
-	UWavyUnderline       = 109
-	UDottedUnderline     = 110
-	UDecorationColor     = 111
-	UDecorationThickness = 112
-	UUnderlineOffset     = 113
-	UBaselineShift       = 114
-	UTextBackground      = 115
-	UTextStroke          = 116
-	UTextShadow          = 117
-	UFontFeatures        = 118
-	UTabSize             = 119
-	UBalance             = 120
-	UPretty              = 121
-	UBreakAll            = 122
-	UEllipsis            = 123
-	USelectionColor      = 124
-	UCaretColor          = 125
-	UPlaceholderColor    = 126
-	UCaretWidth          = 127
-	UTextBoxTrim         = 128
-	UTextBoxEdge         = 129
-	UHover               = 130
-	UPressed             = 131
-	UFocused             = 132
-	UFocusVisible        = 133
-	UDisabled            = 134
-	UChecked             = 135
-	UInvalid             = 136
-	UFocusWithin         = 137
-	UGroupHover          = 138
-	UGroupPressed        = 139
-	UGroupFocusWithin    = 140
-	UTransition          = 141
-	UEnter               = 142
-	UExit                = 143
-	UAutoRows            = 144
-	UAutoColumns         = 145
+	UHover               = 0
+	UPressed             = 1
+	UFocused             = 2
+	UFocusVisible        = 3
+	UDisabled            = 4
+	UChecked             = 5
+	UInvalid             = 6
+	UFocusWithin         = 7
+	UGroupHover          = 8
+	UGroupPressed        = 9
+	UGroupFocusWithin    = 10
+	UEnter               = 11
+	UExit                = 12
+	UShadows             = 13
+	UTransforms          = 14
+	UColumns             = 15
+	URows                = 16
+	UAutoRows            = 17
+	UAutoColumns         = 18
+	UGradient            = 19
+	UBorderGradient      = 20
+	UTransition          = 21
+	UFont                = 22
+	UFontFeatures        = 23
+	UEllipsis            = 24
+	UMaxLines            = 25
+	UFontSize            = 26
+	ULineHeight          = 27
+	ULetterSpacing       = 28
+	UFixedLineHeight     = 29
+	UDecorationThickness = 30
+	UUnderlineOffset     = 31
+	UBaselineShift       = 32
+	UTabSize             = 33
+	UCaretWidth          = 34
+	UTextColor           = 35
+	UDecorationColor     = 36
+	UTextBackground      = 37
+	UTextStroke          = 38
+	UTextShadow          = 39
+	USelectionColor      = 40
+	UCaretColor          = 41
+	UPlaceholderColor    = 42
+	UFontWeight          = 43
+	UTextBoxEdge         = 44
+	UItalic              = 45
+	UTextAlign           = 46
+	UNoWrap              = 47
+	USingleLine          = 48
+	UUnderline           = 49
+	UStrikethrough       = 50
+	UWavyUnderline       = 51
+	UDottedUnderline     = 52
+	UBalance             = 53
+	UPretty              = 54
+	UBreakAll            = 55
+	UTextBoxTrim         = 56
+	UDirection           = 57
+	UReverse             = 58
+	UWidth               = 59
+	UHeight              = 60
+	UMinWidth            = 61
+	UMinHeight           = 62
+	UMaxWidth            = 63
+	UMaxHeight           = 64
+	UPaddingTop          = 65
+	UPaddingRight        = 66
+	UPaddingBottom       = 67
+	UPaddingLeft         = 68
+	UPaddingFlags        = 69
+	UMarginTop           = 70
+	UMarginRight         = 71
+	UMarginBottom        = 72
+	UMarginLeft          = 73
+	UMarginFlags         = 74
+	UGap                 = 75
+	UGapX                = 76
+	UGapY                = 77
+	UWrap                = 78
+	UWrapReverse         = 79
+	UGrow                = 80
+	UNoShrink            = 81
+	UBasis               = 82
+	UShrink              = 83
+	UYieldGrow           = 84
+	UNatural             = 85
+	UThemeRadius         = 86
+	UAspectRatio         = 87
+	UAlign               = 88
+	UJustify             = 89
+	UAlignSelf           = 90
+	UAlignContent        = 91
+	UJustifyItems        = 92
+	UJustifySelf         = 93
+	UColumnStart         = 94
+	URowStart            = 95
+	UColumnSpan          = 96
+	URowSpan             = 97
+	UPosition            = 98
+	UTop                 = 99
+	URight               = 100
+	UBottom              = 101
+	ULeft                = 102
+	UStart               = 103
+	UEnd                 = 104
+	UAttach              = 105
+	UZIndex              = 106
+	UOverflow            = 107
+	USnapAlign           = 108
+	USnapAlignX          = 109
+	USnapAlignY          = 110
+	UInvisible           = 111
+	UBackground          = 112
+	UBorderWidth         = 113
+	UBordersTop          = 114
+	UBordersRight        = 115
+	UBordersBottom       = 116
+	UBordersLeft         = 117
+	UBordersFlags        = 118
+	UBorderStyle         = 119
+	UBorderColor         = 120
+	URadius              = 121
+	UCorners             = 122
+	UShadow              = 123
+	UClipInset           = 124
+	UOpacity             = 125
+	UPoseX               = 126
+	UPoseY               = 127
+	UPoseXPercent        = 128
+	UPoseYPercent        = 129
+	UPoseScale           = 130
+	UPoseRotate          = 131
+	UPoseOriginX         = 132
+	UPoseOriginY         = 133
+	UPoseScaleX          = 134
+	UPoseScaleY          = 135
+	UPoseSkewX           = 136
+	UPoseSkewY           = 137
+	UPoseRotateX         = 138
+	UPoseRotateY         = 139
+	UPoseZ               = 140
+	UPosePerspective     = 141
+	UBackfaceHidden      = 142
+	UCollapse            = 143
+	UCursor              = 144
+	UBlur                = 145
 	UAutoFlow            = 146
 	UOrder               = 147
 	UHitSlopTop          = 148
@@ -168,6 +168,63 @@ const (
 
 // UnitNames are the names of the units, which the inspector reads.
 var UnitNames = [NUnits]string{
+	"Hover",
+	"Pressed",
+	"Focused",
+	"FocusVisible",
+	"Disabled",
+	"Checked",
+	"Invalid",
+	"FocusWithin",
+	"GroupHover",
+	"GroupPressed",
+	"GroupFocusWithin",
+	"Enter",
+	"Exit",
+	"Shadows",
+	"Transforms",
+	"Columns",
+	"Rows",
+	"AutoRows",
+	"AutoColumns",
+	"Gradient",
+	"BorderGradient",
+	"Transition",
+	"Font",
+	"FontFeatures",
+	"Ellipsis",
+	"MaxLines",
+	"FontSize",
+	"LineHeight",
+	"LetterSpacing",
+	"FixedLineHeight",
+	"DecorationThickness",
+	"UnderlineOffset",
+	"BaselineShift",
+	"TabSize",
+	"CaretWidth",
+	"TextColor",
+	"DecorationColor",
+	"TextBackground",
+	"TextStroke",
+	"TextShadow",
+	"SelectionColor",
+	"CaretColor",
+	"PlaceholderColor",
+	"FontWeight",
+	"TextBoxEdge",
+	"Italic",
+	"TextAlign",
+	"NoWrap",
+	"SingleLine",
+	"Underline",
+	"Strikethrough",
+	"WavyUnderline",
+	"DottedUnderline",
+	"Balance",
+	"Pretty",
+	"BreakAll",
+	"TextBoxTrim",
 	"Direction",
 	"Reverse",
 	"Width",
@@ -203,8 +260,6 @@ var UnitNames = [NUnits]string{
 	"Justify",
 	"AlignSelf",
 	"AlignContent",
-	"Columns",
-	"Rows",
 	"JustifyItems",
 	"JustifySelf",
 	"ColumnStart",
@@ -236,10 +291,7 @@ var UnitNames = [NUnits]string{
 	"BorderColor",
 	"Radius",
 	"Corners",
-	"Gradient",
-	"BorderGradient",
 	"Shadow",
-	"Shadows",
 	"ClipInset",
 	"Opacity",
 	"PoseX",
@@ -258,62 +310,10 @@ var UnitNames = [NUnits]string{
 	"PoseRotateY",
 	"PoseZ",
 	"PosePerspective",
-	"Transforms",
 	"BackfaceHidden",
 	"Collapse",
 	"Cursor",
 	"Blur",
-	"Font",
-	"FontSize",
-	"FontWeight",
-	"Italic",
-	"TextAlign",
-	"TextColor",
-	"LineHeight",
-	"LetterSpacing",
-	"MaxLines",
-	"NoWrap",
-	"SingleLine",
-	"Underline",
-	"Strikethrough",
-	"FixedLineHeight",
-	"WavyUnderline",
-	"DottedUnderline",
-	"DecorationColor",
-	"DecorationThickness",
-	"UnderlineOffset",
-	"BaselineShift",
-	"TextBackground",
-	"TextStroke",
-	"TextShadow",
-	"FontFeatures",
-	"TabSize",
-	"Balance",
-	"Pretty",
-	"BreakAll",
-	"Ellipsis",
-	"SelectionColor",
-	"CaretColor",
-	"PlaceholderColor",
-	"CaretWidth",
-	"TextBoxTrim",
-	"TextBoxEdge",
-	"Hover",
-	"Pressed",
-	"Focused",
-	"FocusVisible",
-	"Disabled",
-	"Checked",
-	"Invalid",
-	"FocusWithin",
-	"GroupHover",
-	"GroupPressed",
-	"GroupFocusWithin",
-	"Transition",
-	"Enter",
-	"Exit",
-	"AutoRows",
-	"AutoColumns",
 	"AutoFlow",
 	"Order",
 	"HitSlopTop",
@@ -324,4 +324,4 @@ var UnitNames = [NUnits]string{
 }
 
 // stateUnits are the bits of the units that are states.
-var stateUnits = [MaskWords]uint64{0x0, 0x0, 0xdffc}
+var stateUnits = [MaskWords]uint64{0x1fff, 0x0, 0x0}

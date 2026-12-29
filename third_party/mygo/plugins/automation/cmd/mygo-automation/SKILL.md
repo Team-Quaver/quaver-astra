@@ -191,7 +191,7 @@ Rows keyed by pointers show no key: use a ref.
 | --- | --- |
 | `press <sel>` | presses, as assistive technology does: clicks a button, toggles a check box, opens a menu button |
 | `focus <sel>` | gives the element the keyboard focus |
-| `fill <sel> <text>` | replaces a text field's text (`""` empties it) |
+| `fill <sel> <text>` | replaces a text field's text (`""` empties it), or the part that is read of a document too long to be read whole |
 | `act <sel> <action> [args]` | any action: `press`, `focus`, `increment`, `decrement`, `setValue <text>`, `insertText <text>` (at the caret), `selectText <from> <to>` (characters), `scrollIntoView`, `expand`, `collapse` |
 | `click <sel>` or `click <x> <y>` | a pointer click at the element's center, or at a point; `--button left\|right\|middle`, `--clicks 2` for a double click, `--mods shift,ctrl,alt,super,cmdOrCtrl` |
 | `pointer move\|down\|up <sel>\|<x> <y>` | one pointer event, with the same flags, for drags and hovers |

@@ -6,7 +6,7 @@ import (
 )
 
 // subscribers counts the readers of n.
-func subscribers(n *node) int {
+func subscribers(n *sourceNode) int {
 	c := 0
 	for l := n.subs; l != nil; l = l.nextSub {
 		c++

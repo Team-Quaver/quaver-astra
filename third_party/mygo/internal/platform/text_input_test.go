@@ -171,6 +171,59 @@ func TestInputComposition(t *testing.T) {
 	}
 }
 
+// truncatingTextDoc simulates a client whose UnmarkText truncates or drops
+// marked text (for example MaxLength or a character filter) and leaves the
+// selection collapsed at the end of what fit.
+type truncatingTextDoc struct {
+	*textDoc
+	fit string
+}
+
+func (d *truncatingTextDoc) UnmarkText() {
+	if d.marked {
+		r := NormalizeTextRange(d.mark)
+		start, end := min(r.Start, len(d.u16)), min(r.End, len(d.u16))
+		fit := utf16.Encode([]rune(d.fit))
+		next := make([]uint16, 0, len(d.u16)-(end-start)+len(fit))
+		next = append(next, d.u16[:start]...)
+		next = append(next, fit...)
+		next = append(next, d.u16[end:]...)
+		d.u16 = next
+		caret := start + len(fit)
+		d.sel = TextSelection{Range: TextRange{Start: caret, End: caret}}
+	}
+	d.textDoc.UnmarkText()
+}
+
+// TestInputCompositionEndTruncated checks that End shrinks the pending
+// replacement range when UnmarkText truncates or drops the marked text,
+// so the following Replace does not overwrite committed suffix text.
+func TestInputCompositionEndTruncated(t *testing.T) {
+	t.Run("partial truncation", func(t *testing.T) {
+		d := &truncatingTextDoc{textDoc: newTextDoc("anihaobc"), fit: "n"}
+		d.mark, d.marked = TextRange{Start: 1, End: 6}, true
+		d.sel = TextSelection{Range: TextRange{Start: 6, End: 6}}
+		var c InputComposition
+		c.End(d)
+		c.Replace(d, nil, "你")
+		if len(d.replaced) != 1 || d.replaced[0] != "[1,2) 你" {
+			t.Fatalf("Replace after truncated End = %q, want [\"[1,2) 你\"]", d.replaced)
+		}
+	})
+
+	t.Run("dropped completely", func(t *testing.T) {
+		d := &truncatingTextDoc{textDoc: newTextDoc("nihaoabc"), fit: ""}
+		d.mark, d.marked = TextRange{Start: 0, End: 5}, true
+		d.sel = TextSelection{Range: TextRange{Start: 5, End: 5}}
+		var c InputComposition
+		c.End(d)
+		c.Replace(d, nil, "你")
+		if len(d.replaced) != 1 || d.replaced[0] != "[0,0) 你" {
+			t.Fatalf("Replace after dropped End = %q, want [\"[0,0) 你\"]", d.replaced)
+		}
+	})
+}
+
 // TestClientTextContext checks the window of a client document an input
 // method sees: whole when it is small, around the caret when the document
 // is huge, and with the marked text taken out.

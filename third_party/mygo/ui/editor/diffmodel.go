@@ -1029,13 +1029,32 @@ func (d *diffModel) accept(i int) {
 
 // hunksTouching returns the hunks whose new lines meet from to to.
 func (d *diffModel) hunksTouching(from, to int) []int {
-	var out []int
-	for i, h := range d.hunks {
-		if h.B0 <= to && (h.B1 > from || h.B0 == h.B1 && h.B0 >= from) {
-			out = append(out, i)
+	return d.appendHunksTouching(nil, from, to)
+}
+
+// appendHunksTouching adds the hunks met by the next ordered selection
+// span, skipping any already collected. Seek only if the next hunk ends
+// before the span; nearby hunks need no binary search.
+func (d *diffModel) appendHunksTouching(out []int, from, to int) []int {
+	start := 0
+	if n := len(out); n > 0 {
+		start = out[n-1] + 1
+	}
+	hunks := d.hunks
+	if start < len(hunks) && hunks[start].B1 <= from && hunks[start].B0 < from {
+		start++
+		if start < len(hunks) && hunks[start].B1 <= from && hunks[start].B0 < from {
+			start += sort.Search(len(hunks)-start, func(i int) bool {
+				h := hunks[start+i]
+				return h.B1 > from || h.B0 >= from
+			})
 		}
 	}
-	if k := d.pastEnd(); k >= 0 && to >= d.newText.LineCount()-1 && !slices.Contains(out, k) {
+	for i := start; i < len(hunks) && hunks[i].B0 <= to; i++ {
+		out = append(out, i)
+	}
+	// A deletion past EOF belongs to the final visible line.
+	if k := d.pastEnd(); k >= 0 && to >= d.newText.LineCount()-1 && (len(out) == 0 || out[len(out)-1] != k) {
 		out = append(out, k)
 	}
 	return out

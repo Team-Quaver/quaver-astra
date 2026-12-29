@@ -119,7 +119,7 @@ func TestTreeKeepsRowsAcrossAReorder(t *testing.T) {
 		if id == 0 {
 			t.Fatalf("item %d has no row", i)
 		}
-		return tt.e.x(id).posInSet
+		return tt.e.x(id).acc.posInSet
 	}
 	if a, b := posOf(3), posOf(0); a != 1 || b != 5 {
 		t.Errorf("after the reorder, items 3 and 0 are %d and %d among the roots, want 1 and 5", a, b)

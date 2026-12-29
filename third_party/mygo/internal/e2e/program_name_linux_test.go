@@ -12,17 +12,28 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/internal/linux"
+	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/wait"
 )
 
-// programName is the helper process of TestProgramNameByALink: it prints
-// the name GLib has for the program once the app runs.
+// programName is the helper process of the tests below: it prints the name
+// GLib has for the program once the app runs, or, for an app of a slug,
+// which only the CLI's builds have, once its backend started, with its
+// desktop entry.
 func programName() {
 	if name := os.Getenv("MYGO_E2E_PROGRAM_NAME_SET"); name != "" {
 		if err := linux.TestSetProgramName(name); err != nil {
 			fmt.Println(err)
 			os.Exit(1)
 		}
+	}
+	if slug := os.Getenv("MYGO_E2E_PROGRAM_NAME_SLUG"); slug != "" {
+		if err := linux.New().Init(nil, platform.AppOptions{Slug: slug}); err != nil {
+			fmt.Println(err)
+			os.Exit(1)
+		}
+		fmt.Println("program:", linux.TestProgramName(), "entry:", linux.TestDesktopEntryID())
+		return
 	}
 	mygo.App.WhenReady(func() {
 		fmt.Println("program:", linux.TestProgramName())
@@ -82,6 +93,27 @@ func TestProgramNameTheAppSet(t *testing.T) {
 		out, err := cmd.Output()
 		if want := "program: " + id; err != nil || strings.TrimSpace(string(out)) != want {
 			t.Errorf("started as %s: output %q, %v, want %q", name, out, err, want)
+		}
+	}
+}
+
+// TestProgramNameOfABuild starts an app the CLI built, whose executable a
+// package renamed, as Nix's wrappers do to .my-app-wrapped, or runs through
+// the dynamic loader: it is the program its desktop entry names, unless it
+// named itself. It was the program of the file that ran, and no desktop
+// entry named its windows.
+func TestProgramNameOfABuild(t *testing.T) {
+	ctx := wait.Context(t)
+	for _, tt := range []struct{ set, want string }{
+		{"", "program: my-app entry: my-app.desktop"},
+		{"org.example.MyApp", "program: org.example.MyApp entry: org.example.MyApp.desktop"},
+	} {
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^$")
+		cmd.Env = append(os.Environ(), "MYGO_E2E_PROGRAM_NAME=1", "MYGO_E2E_PROGRAM_NAME_SLUG=my-app",
+			"MYGO_E2E_PROGRAM_NAME_SET="+tt.set, "GIO_LAUNCHED_DESKTOP_FILE=", "BAMF_DESKTOP_FILE_HINT=")
+		out, err := cmd.Output()
+		if err != nil || strings.TrimSpace(string(out)) != tt.want {
+			t.Errorf("named %q: output %q, %v, want %q", tt.set, out, err, tt.want)
 		}
 	}
 }

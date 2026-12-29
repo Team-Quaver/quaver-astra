@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"unsafe"
+
+	"github.com/egoist/mygo/internal/platform"
 )
 
 // The renderers of a process share one Vulkan instance, physical device,
@@ -112,6 +114,13 @@ var devices struct {
 // do, where there is none on a GPU (plugins/render, when asked for the
 // GPU whatever it is).
 func acquireDevice(software bool) (*device, error) {
+	return acquireDeviceFor(software, "", nil)
+}
+
+// acquireDeviceFor is acquireDevice with the window's display backend
+// ("wayland", "x11", or "") and the toolkit's offered DMA-BUF formats,
+// used when creating the shared instance and choosing among multiple GPUs.
+func acquireDeviceFor(software bool, backend string, formats []platform.DMABUFFormat) (*device, error) {
 	devices.Lock()
 	defer devices.Unlock()
 	software = software || os.Getenv("MYGO_GPU") == "1"
@@ -130,7 +139,7 @@ func acquireDevice(software bool) (*device, error) {
 	if !software && !hasGPU() {
 		return nil, ErrNoGPU
 	}
-	d, err := newDevice(software)
+	d, err := makeDevice(software, backend, formats)
 	if err != nil {
 		return nil, err
 	}
@@ -213,28 +222,32 @@ func gpuDeviceIn(root, gallium string) bool {
 
 // candidate is a physical device a renderer could draw with.
 type candidate struct {
-	phys       uintptr
-	index      int
-	name       string
-	kind       uint32
-	api        uint32
-	family     uint32
-	exts       map[string]bool
-	dual       bool
-	dynamic    bool // dynamic rendering, in Vulkan 1.3 or by extension
-	demote     bool // demoting to helper invocations
-	props      physicalDeviceProperties
-	usable     string // why not, when not empty
-	core13     bool
-	dmabufExts []string
+	phys           uintptr
+	index          int
+	name           string
+	kind           uint32
+	api            uint32
+	family         uint32
+	exts           map[string]bool
+	dual           bool
+	dynamic        bool // dynamic rendering, in Vulkan 1.3 or by extension
+	demote         bool // demoting to helper invocations
+	matchesToolkit bool // shares a non-linear DMA-BUF modifier with the toolkit
+	props          physicalDeviceProperties
+	usable         string // why not, when not empty
+	core13         bool
+	dmabufExts     []string
 }
 
-func newDevice(software bool) (*device, error) {
+// makeDevice makes a shared device for acquireDevice; tests replace it.
+var makeDevice = newDevice
+
+func newDevice(software bool, backend string, formats []platform.DMABUFFormat) (*device, error) {
 	if err := load(); err != nil {
 		return nil, err
 	}
 	d := &device{pipelines: map[pipeKey]uintptr{}, passPipes: map[passKey]uintptr{}}
-	if err := d.init(software); err != nil {
+	if err := d.init(software, backend, formats); err != nil {
 		d.destroy()
 		return nil, err
 	}
@@ -261,20 +274,108 @@ var instance struct {
 }
 
 // makeInstance makes the process's Vulkan instance, the first time, on the
-// calling thread, and reports why it could not.
-func makeInstance() error {
+// calling thread, and reports why it could not. backend names the display
+// backend GTK opened ("wayland", "x11", or ""); when empty it is inferred
+// from the environment.
+func makeInstance(backend string) error {
 	instance.once.Do(func() {
 		if instance.err = load(); instance.err != nil {
 			return
 		}
-		instance.handle, instance.api, instance.err = createInstance(&instance.funcs)
+		if backend == "" {
+			backend = surfaceBackend(nil, os.Getenv)
+		}
+		instance.handle, instance.api, instance.err = createInstance(&instance.funcs, backend)
 	})
 	return instance.err
 }
 
+// surfaceBackend returns the windowing system GTK uses ("wayland" or
+// "x11"), or "" when headless. Where p reports GTK's actual display
+// backend it wins; otherwise GDK_BACKEND and the display environment
+// variables are read in GDK's order.
+func surfaceBackend(p platform.DMABUFPresenter, getenv func(string) string) string {
+	if db, ok := p.(interface{ DisplayBackend() string }); ok {
+		if b := db.DisplayBackend(); b != "" {
+			return b
+		}
+	}
+	hasWayland := getenv("WAYLAND_DISPLAY") != "" || getenv("WAYLAND_SOCKET") != ""
+	hasX11 := getenv("DISPLAY") != ""
+	backends := getenv("GDK_BACKEND")
+	if backends == "" {
+		backends = "wayland,x11"
+	}
+	for b := range strings.SplitSeq(backends, ",") {
+		switch strings.TrimSpace(b) {
+		case "wayland":
+			if hasWayland {
+				return "wayland"
+			}
+		case "x11":
+			if hasX11 {
+				return "x11"
+			}
+		case "*":
+			if hasWayland {
+				return "wayland"
+			}
+			if hasX11 {
+				return "x11"
+			}
+		}
+	}
+	return ""
+}
+
+// availableInstanceExtensions returns the instance extensions the Vulkan
+// loader and its implicit layers advertise.
+func availableInstanceExtensions() map[string]bool {
+	var n uint32
+	if int32(call(loader.enumerateInstanceExts, 0, uintptr(unsafe.Pointer(&n)), 0)) < 0 || n == 0 {
+		return nil
+	}
+	exts := make([]extensionProperties, n)
+	if int32(call(loader.enumerateInstanceExts, 0, uintptr(unsafe.Pointer(&n)), uintptr(unsafe.Pointer(&exts[0])))) < 0 {
+		return nil
+	}
+	avail := make(map[string]bool, n)
+	for _, e := range exts[:n] {
+		avail[gostr(e.name[:])] = true
+	}
+	return avail
+}
+
+// instanceExtensions returns the window-system instance extensions to
+// enable so Mesa's device-select layer orders GPUs the same way as GTK's
+// Vulkan instance (gdk_display_create_vulkan_instance enables
+// VK_KHR_surface plus VK_KHR_wayland_surface on Wayland or
+// VK_KHR_xlib_surface on X11). Without VK_KHR_wayland_surface, Mesa skips
+// querying the Wayland compositor's main device and falls back to
+// boot_vga, which picks the wrong GPU on hybrid laptops whose compositor
+// runs on the discrete GPU (#4773).
+func instanceExtensions(available map[string]bool, backend string) []string {
+	if !available["VK_KHR_surface"] {
+		return nil
+	}
+	var wsi string
+	switch backend {
+	case "wayland":
+		wsi = "VK_KHR_wayland_surface"
+	case "x11":
+		wsi = "VK_KHR_xlib_surface"
+	default:
+		return nil
+	}
+	if !available[wsi] {
+		return nil
+	}
+	return []string{"VK_KHR_surface", wsi}
+}
+
 // createInstance makes a Vulkan instance, loading its functions into f,
 // and returns it with the API version devices are made for.
-func createInstance(f *instanceFuncs) (uintptr, uint32, error) {
+func createInstance(f *instanceFuncs, backend string) (uintptr, uint32, error) {
 	if loader.enumerateInstanceVer == 0 {
 		return 0, 0, errors.New("vulkan: the loader has Vulkan 1.0 alone")
 	}
@@ -286,6 +387,15 @@ func createInstance(f *instanceFuncs) (uintptr, uint32, error) {
 	api := min(v&^0xFFF, apiVersion13)
 	app := applicationInfo{sType: stApplicationInfo, engineName: cstr("MyGo"), apiVersion: api}
 	ci := instanceCreateInfo{sType: stInstanceCreateInfo, app: &app}
+	exts := instanceExtensions(availableInstanceExtensions(), backend)
+	names := make([]unsafe.Pointer, len(exts))
+	for i, e := range exts {
+		names[i] = unsafe.Pointer(cstr(e))
+	}
+	if len(names) > 0 {
+		ci.extCount = uint32(len(names))
+		ci.exts = unsafe.Pointer(&names[0])
+	}
 	var handle uintptr
 	if err := check("vkCreateInstance", call(loader.createInstance, uintptr(unsafe.Pointer(&ci)), 0, uintptr(unsafe.Pointer(&handle)))); err != nil {
 		return 0, 0, err
@@ -298,12 +408,12 @@ func createInstance(f *instanceFuncs) (uintptr, uint32, error) {
 
 // init makes the device of d, on the process's instance, which destroy
 // frees, made or not.
-func (d *device) init(software bool) error {
-	if err := makeInstance(); err != nil {
+func (d *device) init(software bool, backend string, formats []platform.DMABUFFormat) error {
+	if err := makeInstance(backend); err != nil {
 		return err
 	}
 	d.instance, d.inst = instance.handle, instance.funcs
-	c, err := d.choose(software, instance.api)
+	c, err := d.choose(software, instance.api, formats)
 	if err != nil {
 		return err
 	}
@@ -313,8 +423,29 @@ func (d *device) init(software bool) error {
 	return d.setup()
 }
 
+// nonLinearModifiers returns the non-linear, non-invalid DRM format
+// modifiers offered by the toolkit for 8-bit color frames (AR24/XR24).
+// GPUs of different vendors share only linear (0), so a shared non-linear
+// modifier identifies a GPU that shares tiled buffers with the toolkit.
+func nonLinearModifiers(formats []platform.DMABUFFormat) map[uint64]bool {
+	var mods map[uint64]bool
+	for _, f := range formats {
+		if f.Fourcc != fourccARGB8888 && f.Fourcc != fourccXRGB8888 {
+			continue
+		}
+		if f.Modifier == 0 || f.Modifier == modifierInvalid {
+			continue
+		}
+		if mods == nil {
+			mods = map[uint64]bool{}
+		}
+		mods[f.Modifier] = true
+	}
+	return mods
+}
+
 // choose picks the physical device to draw with.
-func (d *device) choose(software bool, api uint32) (*candidate, error) {
+func (d *device) choose(software bool, api uint32, toolkitFormats []platform.DMABUFFormat) (*candidate, error) {
 	var n uint32
 	call(d.inst.enumeratePhysicalDevices, d.instance, uintptr(unsafe.Pointer(&n)), 0)
 	if n == 0 {
@@ -328,22 +459,49 @@ func (d *device) choose(software bool, api uint32) (*candidate, error) {
 	for i, p := range phys[:n] {
 		cands = append(cands, d.examine(i, p, api))
 	}
-	return pickDevice(cands, os.Getenv("MYGO_GPU_DEVICE"), software)
+	pick := os.Getenv("MYGO_GPU_DEVICE")
+	if pick == "" {
+		if toolkitMods := nonLinearModifiers(toolkitFormats); len(toolkitMods) > 0 {
+			usableGPUs := 0
+			for _, c := range cands {
+				if c.usable == "" && c.kind != physicalDeviceTypeCPU {
+					usableGPUs++
+				}
+			}
+			if usableGPUs > 1 && d.inst.getPhysicalDeviceFormatProperties2 != 0 && d.inst.getPhysicalDeviceImageFormatProperties2 != 0 {
+				const usage = imageUsageColor | imageUsageSampled
+				for _, c := range cands {
+					if c.usable != "" || c.kind == physicalDeviceTypeCPU || len(c.dmabufExts) == 0 {
+						continue
+					}
+					for _, m := range physModifiers(&d.inst, c.phys, formatB8G8R8A8Unorm, usage) {
+						if toolkitMods[m.mod] {
+							c.matchesToolkit = true
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+	return pickDevice(cands, pick, software)
 }
 
 // pickDevice picks the device to draw with among cands, in Vulkan's
 // order, with pick the device MYGO_GPU_DEVICE asks for: its index or a
-// part of its name. It takes the first GPU that can draw, as GTK's
-// Vulkan renderer takes the first device with a graphics queue, so that
-// the toolkit composites frames drawn on its own GPU. A frame drawn on
-// another GPU would cross between the two in every frame GTK composites,
-// in the one format GPUs of different vendors share (linear), which
-// NVIDIA's driver fails to import from an Intel GPU, and GTK then
-// crashes (#2981). Both processes' lists are in the same order: Vulkan's
-// loader lists discrete GPUs first, and Mesa's device-select layer moves
-// the compositor's GPU, or the one MESA_VK_DEVICE_SELECT names, to the
-// front. A device drawing on the CPU (lavapipe) is taken only with
-// software, and only where there is no GPU.
+// part of its name. It takes the first GPU that can draw, preferring one
+// that shares a non-linear DMA-BUF modifier with the toolkit when more
+// than one GPU is present, so that the toolkit composites frames drawn on
+// its own GPU. A frame drawn on another GPU would cross between the two
+// in every frame GTK composites, in the one format GPUs of different
+// vendors share (linear), which NVIDIA's driver fails to import from an
+// Intel GPU (#2981) and Hyprland rejects for offload on NVIDIA (#4773).
+// Enabling the display backend's surface instance extension has Mesa's
+// device-select layer put the compositor's GPU first in both GTK's and
+// MyGo's lists; matching non-linear modifiers guards against cases where
+// the layer is disabled or GTK composites on GL instead of Vulkan. A
+// device drawing on the CPU (lavapipe) is taken only with software, and
+// only where there is no GPU.
 func pickDevice(cands []*candidate, pick string, software bool) (*candidate, error) {
 	var best *candidate
 	var why []string
@@ -364,7 +522,9 @@ func pickDevice(cands []*candidate, pick string, software bool) (*candidate, err
 			why = append(why, c.name+": "+c.usable)
 			continue
 		}
-		if best == nil || best.kind == physicalDeviceTypeCPU && c.kind != physicalDeviceTypeCPU {
+		if best == nil ||
+			best.kind == physicalDeviceTypeCPU && c.kind != physicalDeviceTypeCPU ||
+			pick == "" && c.kind != physicalDeviceTypeCPU && c.matchesToolkit && !best.matchesToolkit {
 			best = c
 		}
 	}

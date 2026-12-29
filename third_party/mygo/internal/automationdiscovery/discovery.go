@@ -56,15 +56,7 @@ func Dir(create bool) (string, error) {
 // addresses need room for a trailing NUL even when a rename to the full
 // path succeeds. Keep the record in place so readers can still find it.
 func Socket(base string, create bool) (string, error) {
-	path := base + ".sock"
-	if runtime.GOOS == "darwin" && len(path) >= 104 || runtime.GOOS == "linux" && len(path) >= 108 {
-		dir, err := privateDir(fmt.Sprintf("/tmp/mygo-automation-%d", os.Geteuid()), create)
-		if err != nil {
-			return "", err
-		}
-		path = filepath.Join(dir, filepath.Base(path))
-	}
-	return path, nil
+	return socketPath(base, create)
 }
 
 func privateDir(dir string, create bool) (string, error) {

@@ -4,7 +4,7 @@ go 1.27.3
 
 require (
 	github.com/ebitengine/purego v0.11.1
-	github.com/egoist/mygo v1.0.0-beta.16
+	github.com/egoist/mygo v1.0.0-beta.18
 	github.com/godbus/dbus/v5 v5.2.2
 	github.com/jixunmoe-go/qrc v0.0.0-20230917162828-866e996416b0
 	github.com/team-quaver/liino v0.0.0-00010101000000-000000000000
@@ -50,16 +50,25 @@ replace github.com/bnema/purego => ./third_party/purego-shim
 // MyGo Linux GtkGLArea render callbacks must stay on the native thread that
 // owns the current OpenGL context; see third_party/mygo/internal/linux/surface.go.
 //
-// 固定到 1.0.0-beta.16：commit 0ead0c07101e904f82fa9d5882052007ae6ed87c。
+// 固定到 1.0.0-beta.18：commit 3770faaa06605dc395c95353ce6d518c97f9f6a3。
 // 第三方源码随仓库分发，团队补丁见 mygo-team-patches.diff。
 //
 // beta.6 时代回移的两个上游 PR 现已随 beta.7/beta.9 上线，补丁里不再保留：
 // PR #3077（Linux 滚轮按 GDK 增量滚动）与 PR #3012（Vulkan 改在 GTK 合成所用的
 // 首个 GPU 上绘制）。beta.11 起上游自带懒惰的 compositor 装饰判断
 // （hasServerDecoration / decorationsChecked），补丁不再提前设置
-// b.compositorDecorates。beta.15/beta.16 未收编下面任何一项团队改动；beta.16
+// b.compositorDecorates。beta.15/beta.16/beta.17/beta.18 未收编下面任何一项团队改动；
 // 适配仅跟随上游新代码结构改写合并点：Select 保留上游 #4358 的超长选项虚拟化
-// （selectWith 内走 sel.Items），滚动条滑块按下改调上游 e.stopScroll。
+// （selectWith 内走 sel.Items），滚动条滑块按下改调上游 e.stopScroll。beta.18 的改写：
+//   - Linux 程序身份：上游新增 AppOptions.Slug 并改按 prgname 命名 desktop entry；
+//     团队 Identifier 与 setProgramIdentity 保留，并在上游设完 slug 之后覆盖
+//     prgname，desktopEntryID 仍优先按 identifier 命名；
+//   - 输入法焦点：上游新增 surface.focused 与 focusIn/focusOut（GTK 可能在
+//     gtk_widget_has_focus 变 true 之前就发 enter）；团队 updateIMFocus 的
+//     「area 持有焦点」因此取 focused || gtkWidgetHasFocus，否则上游
+//     TestInputMethodRefocus 会失败，状态去重与抢回焦点逻辑不变；
+//   - Release Notes：上游把可选文本选择移到容器（Column().Selectable()），
+//     团队的 imageBase / images() 原样保留。
 // 仍在补丁里的团队改动：
 //   - Linux 程序身份：AppOptions.Identifier、setProgramIdentity、desktopEntryID
 //     按 identifier 命名 desktop entry（门户按该 id 注册应用）；

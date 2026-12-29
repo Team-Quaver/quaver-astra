@@ -212,7 +212,7 @@ locked while it runs, so another instance never opens them.
 | closing a saved, edited document, with autosave | nothing: it is saved first |
 | closing an edited untitled document, with autosave | "Do you want to keep this new document “Untitled”?" Save…, Delete, Cancel |
 | closing an edited document without autosave, or one that can't be saved in place | "Do you want to save the changes made to the document “Notes.md”?" Save, Don't Save, Cancel |
-| quitting | nothing: the documents are saved in place or kept, and come back edited at the next launch |
+| quitting | nothing: the documents are saved in place or kept, and come back edited at the next launch; one that can be neither, on a full disk say, is asked about |
 | quitting with `AskOnQuit`, several documents | macOS: "You have 3 documents with unsaved changes. Do you want to review these changes before quitting?" Review Changes…, Discard Changes, Cancel, then a sheet for each. Linux and Windows: one dialog naming them, Save All, Don't Save, Cancel |
 
 The questions, their buttons, and the names of untitled documents are

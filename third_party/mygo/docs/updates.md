@@ -357,8 +357,10 @@ func checkForUpdates(ctx context.Context) {
   as one that crashed, puts the previous version back and opens it
   instead, so an update that cannot start is not one the user is stuck
   with. A second copy of the app opened while the first start runs does
-  not count. The version put back is offered no more, only a newer one,
-  and `RolledBack` returns it once, for the app to tell the user. That
+  not count. When the app installs an update and then a newer one before
+  it restarts, the version it ran is the one kept. The version put back is
+  offered no more, only a newer one, and `RolledBack` returns it once, for
+  the app to tell the user. That
   version is remembered in `mygo-rolled-back` in the app's user data,
   written where `PathUserData` is as `App.Run` starts: an app that moves
   it with `App.SetPath` does so before `Run`, or the file is not found

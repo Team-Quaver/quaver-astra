@@ -3,12 +3,18 @@
 package e2e
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/internal/wait"
+	"github.com/egoist/mygo/protocol"
 )
 
 const contextMenuPage = `<!doctype html><body style="margin:0;font:16px sans-serif">
@@ -180,5 +186,83 @@ func TestPageContextMenuCancelled(t *testing.T) {
 	if labels, shown := pageMenu(); shown {
 		dismissPageMenu()
 		t.Errorf("a menu shows %q", labels)
+	}
+}
+
+// The items of the web view's own menu that download save an image and a
+// linked file, from a server and from the app itself, whose URLs WebKit
+// cannot download. On macOS all of them did nothing, as WebKit cancels a
+// download of its menu that no delegate takes.
+func TestPageContextMenuDownload(t *testing.T) {
+	if !pageMenusHooked || !pageMenusDownload {
+		t.Skip("no page's menu that downloads is hooked here")
+	}
+	const picture = `<svg xmlns="http://www.w3.org/2000/svg" width="100" height="80"><rect width="100" height="80" fill="red"/></svg>`
+	mux := http.NewServeMux()
+	for path, f := range map[string]struct{ mime, content string }{
+		"/": {"text/html", `<!doctype html><title>menu downloads</title><body style="margin:0">
+<img src="picture.svg" style="position:absolute;left:0;top:0;width:100px;height:80px">
+<a href="notes.txt" style="position:absolute;left:0;top:100px;width:200px;height:40px;display:block">Notes</a>`},
+		"/picture.svg": {"image/svg+xml", picture},
+		"/notes.txt":   {"text/plain", "linked notes"},
+	} {
+		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", f.mime)
+			io.WriteString(w, f.content)
+		})
+	}
+	const scheme = "menudownloads"
+	if err := protocol.Handle(scheme, mux); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { protocol.Unhandle(scheme) })
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+
+	for _, base := range []string{server.URL, scheme + "://localhost"} {
+		w := newWindow(t, mygo.WindowOptions{Title: "Menu downloads", Width: 300, Height: 200})
+		if err := w.Page().LoadURL(base + "/"); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, w, "document.title === 'menu downloads' && document.readyState === 'complete'")
+		dir := t.TempDir()
+		w.Page().OnWillDownload(func(e *mygo.DownloadEvent) { e.Path = filepath.Join(dir, e.SuggestedName) })
+		done := make(chan *mygo.Download, 1)
+		w.Page().OnDownloadDone(func(d *mygo.Download) { done <- d })
+		var id string // of the item to choose
+		w.Page().OnContextMenu(func(e *mygo.ContextMenuEvent) {
+			if it := e.Menu.ItemByID(id); it != nil {
+				it.SetLabel("Save It") // WebKitGTK tells no label of its items
+			} else {
+				t.Errorf("%s: the menu has %q, not %s", base, menuIDs(e.Menu), id)
+			}
+		})
+		for _, c := range []struct {
+			id            string
+			x, y          float64
+			name, content string
+		}{
+			{mygo.ContextMenuDownloadImage, 50, 40, "picture.svg", picture},
+			{mygo.ContextMenuDownloadLink, 20, 110, "notes.txt", "linked notes"},
+		} {
+			mygo.RunOnMain(func() { id = c.id })
+			if !rightClickPage(w, c.x, c.y) {
+				t.Fatal("right-clicking the page failed")
+			}
+			wait.Until(t, "the menu shown", func() bool { _, shown := pageMenu(); return shown })
+			if !choosePageMenuItem("Save It") {
+				dismissPageMenu()
+				t.Fatalf("%s/%s: no item to choose", base, c.name)
+			}
+			select {
+			case d := <-done:
+				if b, err := os.ReadFile(d.Path); d.Err != nil || filepath.Base(d.Path) != c.name || string(b) != c.content {
+					t.Errorf("%s/%s: saved %q as %s: %v, %v", base, c.name, b, d.Path, d.Err, err)
+				}
+			case <-time.After(wait.Guard):
+				t.Fatalf("%s/%s: %s downloaded nothing", base, c.name, c.id)
+			}
+			wait.Until(t, "the menu closed", func() bool { _, shown := pageMenu(); return !shown })
+		}
 	}
 }

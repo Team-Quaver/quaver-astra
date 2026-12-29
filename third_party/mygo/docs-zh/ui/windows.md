@@ -111,7 +111,7 @@ hud.SetActiveAppearance(true) // stays clear over the app in front (macOS)
 
 ## 活动、隐藏和区域
 
-窗口是接收键盘输入的那个窗口时，`c.WindowActive()` 这个 `ui.Reader[bool]` 信号为 true。原生 UI 像系统那样绘制非活动窗口：主题的强调色、它的悬停和按下色调以及选择都变为灰色的 `Theme.InactiveAccent`，因此位于其他窗口后面的窗口中，选中的行显示为灰色。要使用自己的外观，读取这个信号：
+窗口是接收键盘输入的那个窗口时，`c.WindowActive()` 这个 `ui.Reader[bool]` 信号为 true。原生 UI 像系统那样绘制非活动窗口：主题的强调色、它的悬停和按下色调以及选择都变为灰色的 `Theme.InactiveAccent`，因此位于其他窗口后面的窗口中，选中的行显示为灰色，焦点环和光标也不再显示。要使用自己的外观，读取这个信号：
 
 ```go
 active := c.WindowActive()

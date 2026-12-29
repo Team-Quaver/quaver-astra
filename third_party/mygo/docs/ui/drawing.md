@@ -222,7 +222,7 @@ spans := []ui.Span{
 	{Text: " to search", Style: s.TextColor(s.Palette.TextMuted)},
 }
 ui.Box().Style(s.Height(24)).Draw(func(p *ui.Painter, r ui.Rect) {
-	l := ui.ShapeRichText(spans, s.FontSize(12), 0)
+	l := p.ShapeRichText(spans, s.FontSize(12), 0)
 	p.TextSpans(l, spans, r.X+(r.W-l.Width)/2, r.Y, s.Palette.Text)
 })
 ```

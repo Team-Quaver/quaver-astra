@@ -1407,6 +1407,28 @@ func registerTestFormat(t *testing.T, open func(io.ReadSeeker) (Decoder, error))
 	RegisterFormat("faketone", "FAKE", open)
 }
 
+func TestSharedMagic(t *testing.T) {
+	registerTestFormat(t, func(r io.ReadSeeker) (Decoder, error) {
+		if _, err := r.Seek(1, io.SeekCurrent); err != nil {
+			return nil, err
+		}
+		return nil, ErrFormat
+	})
+	bad := errors.New("bad packet")
+	RegisterFormat("other", "FAKE", func(r io.ReadSeeker) (Decoder, error) {
+		var b [4]byte
+		if _, err := io.ReadFull(r, b[:]); err != nil || string(b[:]) != "FAKE" {
+			t.Fatalf("second decoder read %q, %v", b, err)
+		}
+		return nil, bad
+	})
+	r := bytes.NewReader([]byte("xxFAKEdata"))
+	r.Seek(2, io.SeekStart)
+	if _, name, err := NewDecoder(r); name != "other" || err != bad {
+		t.Fatalf("got %q, %v", name, err)
+	}
+}
+
 // OpenStream opens a player of the format the data starts with, and
 // closing it closes a reader that closes.
 func TestOpenStream(t *testing.T) {

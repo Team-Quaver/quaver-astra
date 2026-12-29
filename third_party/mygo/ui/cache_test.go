@@ -72,7 +72,7 @@ func sameImage(a, b *image.RGBA) string {
 
 // layerOf returns the layer of the element el, nil for none.
 func layerOf(tt *Tester, el Element) *effectState {
-	st, _ := tt.e.x(el.node()).fx.(*effectState)
+	st, _ := tt.e.x(el.node()).more.fx.(*effectState)
 	return st
 }
 

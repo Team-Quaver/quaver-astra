@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -92,20 +93,32 @@ func (d dialogs) ShowMessageBox(_ platform.Window, o *platform.MessageBoxOptions
 // app copies of the files chosen, in its temporary directory: phones give
 // apps no paths of other apps' files.
 func (d dialogs) ShowOpenDialog(_ platform.Window, o *platform.OpenDialogOptions, cb func([]string, error)) {
-	var exts []string
-	for _, f := range o.Filters {
-		for _, e := range f.Extensions {
-			if e != "*" {
-				exts = append(exts, strings.TrimPrefix(e, "."))
-			}
-		}
-	}
+	exts, mimes := filterTypes(o.Filters)
 	req := d.b.request(func(r wire.Reader) {
 		var e wire.FilesResultEvent
 		e.Decode(&r)
 		cb(e.Paths, errorOf(e.Error))
 	})
-	d.b.call(&wire.OpenFiles{Req: req, Multiple: o.Multiple, Directories: o.OpenDirectories && !o.OpenFiles, Extensions: exts}, nil)
+	d.b.call(&wire.OpenFiles{Req: req, Multiple: o.Multiple, Directories: o.OpenDirectories && !o.OpenFiles, Extensions: exts, MIMETypes: mimes}, nil)
+}
+
+// filterTypes gives the extensions and the MIME types of a dialog's
+// filters, for the phones' pickers, which have no choice of filter: they
+// offer the files of all of them, and none given is every file, as one
+// filter that takes them all makes it.
+func filterTypes(filters []platform.FileFilter) (exts, mimes []string) {
+	for _, f := range filters {
+		if slices.Contains(f.Extensions, "*") || slices.Contains(f.MIMETypes, "*") || slices.Contains(f.MIMETypes, "*/*") {
+			return nil, nil
+		}
+		for _, e := range f.Extensions {
+			exts = append(exts, strings.TrimPrefix(e, "."))
+		}
+		for _, m := range f.MIMETypes {
+			mimes = append(mimes, strings.ToLower(m))
+		}
+	}
+	return exts, mimes
 }
 
 // ShowSaveDialog answers with a temporary file for the app to write, as phones
@@ -286,10 +299,28 @@ func (t theme) SetSource(source string) { t.b.call(&wire.SetAppearance{Source: s
 func (t theme) Preferences() platform.Preferences {
 	var r wire.ThemeReply
 	t.b.call(&wire.Theme{}, &r)
-	return platform.Preferences{Accent: colorOf(r.Accent), ReduceMotion: r.ReduceMotion,
+	p := platform.Preferences{Accent: colorOf(r.Accent), ReduceMotion: r.ReduceMotion,
 		ReduceTransparency: r.ReduceTransparency, HighContrast: r.IncreaseContrast, TextScale: r.TextScale,
 		Touch: platform.TouchConfig{Slop: r.TouchSlop, PagingSlop: r.PagingTouchSlop, LongPress: int(r.LongPressTimeout),
 			MinFling: r.MinimumFling, MaxFling: r.MaximumFling}}
+	p.Pointer, p.AnyPointer, p.NoHover, p.NoAnyHover = pointingDevices(r.Touchscreen, r.Mouse)
+	return p
+}
+
+// pointingDevices returns how accurate the primary pointing device is and
+// the most accurate of all, and whether they cannot hover: the touch
+// screen is the primary one where there is one, also with a mouse, a
+// touchpad or a pen, which point finely and hover.
+func pointingDevices(touchscreen, mouse bool) (primary, finest platform.PointerAccuracy, noHover, noneHover bool) {
+	switch {
+	case touchscreen && mouse:
+		return platform.PointerCoarse, platform.PointerFine, true, false
+	case touchscreen:
+		return platform.PointerCoarse, platform.PointerCoarse, true, true
+	case mouse:
+		return platform.PointerFine, platform.PointerFine, false, false
+	}
+	return platform.PointerNone, platform.PointerNone, true, true
 }
 
 type power struct {
@@ -318,10 +349,18 @@ func (p power) KeepRunning(reason string) func() {
 }
 
 // KeepAwake keeps the screen on, as phones keep apps running while their
-// screens show them.
+// screens show them, until the last of the app's holds is released.
 func (p power) KeepAwake(_ bool, _ string) func() {
-	p.b.call(&wire.KeepAwake{On: true}, nil)
-	return func() { p.b.call(&wire.KeepAwake{On: false}, nil) }
+	p.b.keepAwake++
+	if p.b.keepAwake == 1 {
+		p.b.call(&wire.KeepAwake{On: true}, nil)
+	}
+	return func() {
+		p.b.keepAwake--
+		if p.b.keepAwake == 0 {
+			p.b.call(&wire.KeepAwake{On: false}, nil)
+		}
+	}
 }
 
 func (p power) OnBattery() bool {

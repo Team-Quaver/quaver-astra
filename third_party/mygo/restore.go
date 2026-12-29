@@ -11,6 +11,16 @@ import (
 
 // What OnSaveState gives goes in a file of the app's, which the next launch
 // reads and removes unless the host says it was not ended by the system.
+// Backends that implement stateBackend (browsers, in sessionStorage) keep and
+// trigger it themselves.
+
+// stateBackend is a backend that keeps restoration state itself instead of in a
+// file of PathUserData (browsers, in sessionStorage).
+type stateBackend interface {
+	ReadState() []byte
+	WriteState(data []byte)
+	WatchState(save, forget func())
+}
 
 func restorationFile() (string, error) {
 	dir, err := App.Path(PathUserData)
@@ -46,6 +56,48 @@ func (a *Application) keepStateInDevelopment() {
 			}
 		}()
 	})
+}
+
+// watchState connects OnSaveState to a backend that keeps restoration state
+// itself (browsers), on the main thread once the app is ready.
+func (a *Application) watchState() {
+	a.mu.Lock()
+	if a.watchingState || a.saveState == nil {
+		a.mu.Unlock()
+		return
+	}
+	a.watchingState = true
+	ready := a.ready
+	register := func() {
+		sb, ok := backend().(stateBackend)
+		if !ok {
+			return
+		}
+		sb.WatchState(func() {
+			a.mu.Lock()
+			save := a.saveState
+			a.mu.Unlock()
+			if save == nil {
+				return
+			}
+			sb.WriteState(save())
+		}, func() {
+			if !inDevelopment() {
+				sb.WriteState(nil)
+			}
+		})
+	}
+	if !ready {
+		a.whenReady = append(a.whenReady, register)
+		a.mu.Unlock()
+		return
+	}
+	a.mu.Unlock()
+	if isMainThread() {
+		register()
+	} else {
+		postMain(register)
+	}
 }
 
 // writeState keeps what the app gives, on phones and under mygo dev.
@@ -101,6 +153,18 @@ func forgetKeptState() {
 // restoredState reads what was kept, once.
 func restoredState() []byte {
 	needsApp("App.RestoredState")
+	if sb, ok := backend().(stateBackend); ok {
+		return onMainValue(func() []byte {
+			data := sb.ReadState()
+			if len(data) == 0 {
+				return nil
+			}
+			if !inDevelopment() && !startedHidden() {
+				sb.WriteState(nil)
+			}
+			return data
+		})
+	}
 	path, err := restorationFile()
 	if err != nil {
 		return nil
@@ -127,16 +191,23 @@ func restoredState() []byte {
 }
 
 // KeepState has the app come back with v as it was, across the restarts of mygo
-// dev and as the system ends the app in the background: v, a pointer, is written
+// dev, as the system ends the app in the background on phones, and across
+// reloads or background tab discards in browsers: v, a pointer, is written
 // down whole as it goes, unexported fields and all, and read back as the app is
 // ready. Call it before App.WhenReady opens the windows, once:
 //
 //	a := &app{tab: 0}
 //	mygo.KeepState(a)
 //
+// In browsers it keeps v in the tab's sessionStorage, written as the page hides
+// or unloads and cleared when the tab closes; a reload the user asks for
+// restores it too. Any script of the same origin can read sessionStorage, so do
+// not keep secrets in v for browser apps.
+//
 // A view's state of signals (ui.Signal) is kept as the values they hold, read back
 // into the signals v has as it is ready, before the views read them; a nil signal
-// stays nil.
+// stays nil. MyGo's own types that implement json.Marshaler and json.Unmarshaler,
+// such as ui.Router, are kept through them in place; a nil pointer stays nil.
 //
 // It keeps data. Functions, channels, interfaces, the standard library's structs
 // but time.Time, and pointers to other packages' types stay as the program makes

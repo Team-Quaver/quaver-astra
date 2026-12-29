@@ -441,6 +441,22 @@ func (s *diffSide) blockInput(ed *editor, b *block, ev InputEvent, r ui.Rect) bo
 	return false
 }
 
+// selectsLineAt reports whether a press on the gutter of ed at height y
+// selects a line (pressLine): on the rows of a line of the side, or of the
+// deleted lines of a unified view, rather than on what lies between them.
+func (s *diffSide) selectsLineAt(ed *editor, y float32) bool {
+	if !s.d.LineSelection {
+		return false
+	}
+	_, cy := ed.toContent(0, y)
+	h := &ed.view.heights
+	if g := h.geometry(h.lineAt(cy)); cy >= g.rows && cy < g.below {
+		return !s.empty()
+	}
+	b, _, ok := ed.blockAt(cy)
+	return ok && b.kind == blockDeleted
+}
+
 // pressLine selects the line whose number is pressed, or extends the
 // selection to it with Shift, and has the drag that follows select the
 // lines it goes over (dragLine).

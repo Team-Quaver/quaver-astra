@@ -442,6 +442,95 @@ func TestUpdaterRollback(t *testing.T) {
 	}
 }
 
+// An app that installs an update and then a newer one before it restarts,
+// as one with updates of its own that runs for weeks, goes back to the
+// version it ran, not to the one between, which never started.
+func TestUpdaterTwiceBeforeRestart(t *testing.T) {
+	ctx := context.Background()
+	old := startRestored
+	startRestored = func(string) bool { return true }
+	t.Cleanup(func() { startRestored = old })
+	oldFile := rolledBackFile
+	rolledBack := filepath.Join(t.TempDir(), "mygo-rolled-back")
+	rolledBackFile = func() (string, error) { return rolledBack, nil }
+	t.Cleanup(func() { rolledBackFile = oldFile })
+
+	target, main := installedApp(t)
+	prev := previousDir(target)
+	quit := runningApp(t)
+	for i, version := range []string{"1.2.0", "1.3.0"} {
+		srv, key, m, _ := updateServer(t, version, "v"+version, "")
+		if err := installUpdate(ctx, httpGet, m, key, "1.1.9", target, nil); err != nil {
+			t.Fatalf("installing %s: %v", version, err)
+		}
+		srv.Close()
+		if i == 0 && runtime.GOOS == "windows" {
+			// The app runs from a file that the first update moved into
+			// prev, and Windows deletes no file that is open.
+			f, err := os.Open(filepath.Join(prev, "main"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+		}
+	}
+	quit()
+	if b, _ := os.ReadFile(main); string(b) != "v1.3.0" {
+		t.Errorf("after both updates main = %q", b)
+	}
+	if v, from, started, err := readPreviousMark(prev); v != "1.3.0" || started || err != nil || runtime.GOOS != "darwin" && from != "1.1.9" {
+		t.Errorf("the mark is %q from %q, %v, %v", v, from, started, err)
+	}
+
+	if checkUpdatedStart(target, "1.3.0") {
+		t.Fatal("the first start was rolled back")
+	}
+	firstStart.Lock()
+	firstStart.lock.Close() // the first start ends without proving itself
+	firstStart.lock, firstStart.target, firstStart.version = nil, "", ""
+	firstStart.Unlock()
+	if runtime.GOOS == "windows" {
+		return // main is open still, as its version runs
+	}
+	if !checkUpdatedStart(target, "1.3.0") {
+		t.Fatal("a start after a first one that died went on")
+	}
+	if b, _ := os.ReadFile(main); string(b) != "v1" {
+		t.Errorf("after the rollback main = %q, want the version that ran", b)
+	}
+	if _, err := os.Stat(prev); err == nil {
+		t.Error("the previous version is still kept")
+	}
+}
+
+// What a rollback failed to delete, the mark without the version it put
+// back, does not pass for that version: the next update keeps it anew.
+func TestUpdaterKeepsAfterRollbackLeftovers(t *testing.T) {
+	target, _ := installedApp(t)
+	prev := previousDir(target)
+	if err := os.MkdirAll(prev, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePreviousMark(prev, "1.2.0", "1.1.9", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(prev, "started.lock"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	quit := runningApp(t)
+	_, key, m, _ := updateServer(t, "1.3.0", "v1.3.0", "")
+	if err := installUpdate(context.Background(), httpGet, m, key, "1.1.9", target, nil); err != nil {
+		t.Fatal(err)
+	}
+	quit()
+	if v, _, started, err := readPreviousMark(prev); v != "1.3.0" || started || err != nil {
+		t.Errorf("the mark is %q, %v, %v", v, started, err)
+	}
+	if entries, err := keptEntries(prev); len(entries) == 0 {
+		t.Errorf("the version that ran is not kept: %v", err)
+	}
+}
+
 // The first start of an update proves itself when a window of the app
 // shows: not as it is made hidden.
 func TestUpdaterProvesOnShow(t *testing.T) {
@@ -795,7 +884,12 @@ func TestRelaunchArguments(t *testing.T) {
 	if err := exited.Run(); err != nil {
 		t.Fatal(err)
 	}
-	script := strings.Replace(installAfterExit, "exec /usr/bin/open", `printf '%s\0'`, 1)
+	script := strings.NewReplacer(
+		"exec /usr/bin/open", `printf '%s\0'`,
+		"/usr/bin/open", `printf '%s\0'`,
+		// The app runs as soon as it was opened.
+		"/bin/ps -xww -o comm=", `printf '%s\n' "$target/Contents/MacOS/A"`,
+	).Replace(installAfterExit)
 	out, err := exec.Command("/bin/sh", "-c", script, "mygo-update", strconv.Itoa(exited.Process.Pid), target, bundle, work).Output()
 	if err != nil {
 		t.Fatal(err)
@@ -806,6 +900,91 @@ func TestRelaunchArguments(t *testing.T) {
 	}
 	if _, err := os.Stat(work); !os.IsNotExist(err) {
 		t.Error("the update left its work")
+	}
+}
+
+// TestRelaunchedApp is no test: it is the app that the open of
+// TestUpdaterOpensTheAppAgain starts, which runs until it is killed.
+func TestRelaunchedApp(t *testing.T) {
+	if os.Getenv("MYGO_TEST_RELAUNCHED_APP") == "" {
+		t.Skip("run by TestUpdaterOpensTheAppAgain")
+	}
+	time.Sleep(time.Minute)
+}
+
+// Launch Services sometimes reports that it opened an app that has just
+// exited and starts nothing: the helper of a staged update opens the app
+// once more when it does not run, and only then.
+func TestUpdaterOpensTheAppAgain(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("only macOS opens the app through Launch Services")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name   string
+		starts int // the open that starts the app
+		delay  string
+		opens  int
+	}{
+		{"starts at once", 1, "0", 1},
+		{"starts late", 1, "0.5", 1},
+		{"starts nothing", 2, "0", 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			// A name that a pattern, or a locale, would read otherwise.
+			target, bundle, work := filepath.Join(dir, "Ứng dụng [b].app"), filepath.Join(dir, "new", "A.app"), filepath.Join(dir, "work")
+			for _, d := range []string{target, filepath.Join(bundle, "Contents", "MacOS"), work} {
+				if err := os.MkdirAll(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(exe, filepath.Join(bundle, "Contents", "MacOS", "main")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(work, "relaunch"), []byte(setArgs(openArgs(target, nil))), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			// It notes each call, and starts the app in the background
+			// on the one that is to.
+			open, opened, pid := filepath.Join(dir, "open"), filepath.Join(dir, "opened"), filepath.Join(dir, "pid")
+			if err := os.WriteFile(open, []byte(`#!/bin/sh
+echo "$1" >>"$OPENED"
+if [ $(($(wc -l <"$OPENED"))) = "$STARTS" ]; then
+	(sleep "$DELAY"; exec "$1/Contents/MacOS/main" -test.run='^TestRelaunchedApp$') >/dev/null 2>&1 &
+	echo $! >"$PIDFILE"
+fi
+`), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				b, _ := os.ReadFile(pid)
+				if n, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+					if p, err := os.FindProcess(n); err == nil {
+						_ = p.Kill()
+					}
+				}
+			})
+			exited := exec.Command("/bin/sh", "-c", "exit 0")
+			if err := exited.Run(); err != nil {
+				t.Fatal(err)
+			}
+			script := strings.ReplaceAll(installAfterExit, "/usr/bin/open", "'"+open+"'")
+			helper := exec.Command("/bin/sh", "-c", script, "mygo-update", strconv.Itoa(exited.Process.Pid), target, bundle, work, filepath.Join(dir, "previous"), "1.2.0")
+			// As an app that the Dock started: without a locale.
+			helper.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + dir, "MYGO_TEST_RUNTIME_DIR=" + dir, "MYGO_TEST_RELAUNCHED_APP=1", "OPENED=" + opened, "PIDFILE=" + pid, "STARTS=" + strconv.Itoa(tt.starts), "DELAY=" + tt.delay}
+			if out, err := helper.CombinedOutput(); err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+			b, _ := os.ReadFile(opened)
+			if want := strings.Repeat(target+"\n", tt.opens); string(b) != want {
+				t.Errorf("opened %q, want %q", b, want)
+			}
+		})
 	}
 }
 

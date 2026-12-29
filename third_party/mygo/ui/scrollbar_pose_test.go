@@ -13,7 +13,7 @@ import (
 func TestScrollbarUnderPoses(t *testing.T) {
 	const lines = 200
 	offset := func(el Element) func() [2]float32 {
-		return func() [2]float32 { x := el.c.e.ext[el.id]; return [2]float32{x.scrollX, x.scrollY} }
+		return func() [2]float32 { x := el.c.e.ext[el.id]; return [2]float32{x.scroll.scrollX, x.scroll.scrollY} }
 	}
 	// Each makes what scrolls, 200×200, and returns its offsets.
 	views := map[string]func() func() [2]float32{

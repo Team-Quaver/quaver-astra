@@ -120,6 +120,42 @@ func TestFetch(t *testing.T) {
 	}
 }
 
+// TestFetchHeaderBytes checks that a page reads and writes the bytes of
+// headers as a character each: Response refuses others.
+func TestFetchHeaderBytes(t *testing.T) {
+	var sent string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sent = r.Header.Get("X-Name")
+		c, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer c.Close()
+		io.WriteString(c, "HTTP/1.1 404 \u7121\r\nX-UTF-8: \u5831.pdf\r\nX-Latin-1: caf\xe9\r\nContent-Length: 0\r\n\r\n")
+	}))
+	defer srv.Close()
+	s := New(Options{Client: srv.Client()}).Service.(*service)
+
+	parts, err := run(t, s, request{URL: srv.URL, Method: "GET", Headers: [][2]string{{"x-name", "caf\u00e9"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sent != "caf\xe9" {
+		t.Errorf("sent X-Name %q", sent)
+	}
+	head := parts[0]
+	if want := "\u00e7\u0084\u00a1"; head.StatusText != want {
+		t.Errorf("status text %q, want %q", head.StatusText, want)
+	}
+	if got, want := header(head, "x-utf-8"), "\u00e5\u00a0\u00b1.pdf"; got != want {
+		t.Errorf("X-UTF-8 %q, want %q", got, want)
+	}
+	if got, want := header(head, "x-latin-1"), "caf\u00e9"; got != want {
+		t.Errorf("X-Latin-1 %q, want %q", got, want)
+	}
+}
+
 func TestFetchAllowRedirect(t *testing.T) {
 	var deniedHits int
 	mux := http.NewServeMux()

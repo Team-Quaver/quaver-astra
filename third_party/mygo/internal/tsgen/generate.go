@@ -490,9 +490,13 @@ func (g *generator) fieldType(f field) (typ, opt string) {
 			}
 		}
 	}
-	if f.optional {
+	if f.omit {
 		// Omitted rather than null.
 		return strings.TrimSuffix(typ, " | null"), "?"
+	}
+	if f.viaPtr {
+		// A nil parent omits the key. A present parent can still send null.
+		return typ, "?"
 	}
 	return typ, ""
 }

@@ -1,26 +1,18 @@
-diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/app.go ./app.go
---- /tmp/mygo-up/gen/mygo-1.0.0-beta.16/app.go	2026-12-25 08:42:13.000000000 +0800
-+++ ./app.go	2026-12-25 21:32:49.572246778 +0800
-@@ -149,6 +149,7 @@
- 	b := backend()
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.18/app.go ./app.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.18/app.go	2026-12-29 02:59:45.000000000 +0800
++++ ./app.go	2026-12-29 14:15:21.940010684 +0800
+@@ -151,6 +151,7 @@
  	if err := b.Init(appHandler{}, platform.AppOptions{
  		Name:             a.Name(),
+ 		Slug:             packageSlug,
 +		Identifier:       identifier(),
  		ActivationPolicy: string(a.ActivationPolicy()),
  		DMABUFRenderer:   string(a.dmabuf),
  		Background:       devBackground,
-diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/internal/linux/app.go ./internal/linux/app.go
---- /tmp/mygo-up/gen/mygo-1.0.0-beta.16/internal/linux/app.go	2026-12-25 08:42:13.000000000 +0800
-+++ ./internal/linux/app.go	2026-12-25 21:32:49.572246778 +0800
-@@ -6,7 +6,6 @@
- 	"errors"
- 	"fmt"
- 	"os"
--	"path/filepath"
- 	"sync"
- 	"sync/atomic"
- 	"syscall"
-@@ -19,9 +18,10 @@
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.18/internal/linux/app.go ./internal/linux/app.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.18/internal/linux/app.go	2026-12-29 02:59:45.000000000 +0800
++++ ./internal/linux/app.go	2026-12-29 14:15:13.932864395 +0800
+@@ -19,9 +19,10 @@
  // Backend is the Linux (GTK 4 + WebKitGTK 6.0) implementation of
  // platform.Backend.
  type Backend struct {
@@ -34,7 +26,7 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/internal/linux/ap
  	// loop is the main loop Run runs.
  	loop ptr
  
-@@ -128,6 +128,7 @@
+@@ -131,6 +132,7 @@
  func (b *Backend) Init(h platform.AppHandler, opts platform.AppOptions) error {
  	b.h = h
  	b.name = opts.Name
@@ -42,29 +34,20 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/internal/linux/ap
  	theBackend = b
  	if err := load(); err != nil {
  		return err
-@@ -136,17 +137,10 @@
- 		_ = os.Setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
+@@ -157,6 +159,12 @@
+ 			gSetPrgname(cs(filepath.Base(exe)))
+ 		}
  	}
- 	chooseRenderer()
--	// The program is its executable, by whichever name started it, as a
--	// link in /usr/bin of another name (linux.command): GTK names the class
--	// of the windows and the app id after the program, which the desktop
--	// entry names too (StartupWMClass), and WebKitGTK the directories of
--	// the pages' data. An app that named the program itself before Run
--	// (g_set_prgname), as one does to give its windows the reverse-DNS ID
--	// of its desktop entry, keeps its name: GLib leaves the name unset until
--	// gtk_init_check sets it, so a name here is the app's own.
--	if exe, err := os.Executable(); err == nil && gGetPrgname() == 0 {
--		gSetPrgname(cs(filepath.Base(exe)))
--	}
 +	// Before the display opens and again after, so whichever of GTK's
 +	// program name or program class the compositor reads for the app id sees
-+	// the identifier (see setProgramIdentity).
++	// the identifier (see setProgramIdentity). An app with an identifier
++	// overrides the slug's name with it: its desktop entry is named after
++	// the identifier.
 +	b.setProgramIdentity()
  	if !gtkInitCheck() {
  		return errors.New("mygo: cannot open display (is DISPLAY or WAYLAND_DISPLAY set?)")
  	}
-@@ -173,6 +167,7 @@
+@@ -186,6 +194,7 @@
  	} else {
  		b.hasServerDecoration = b.onWayland
  	}
@@ -72,7 +55,7 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/internal/linux/ap
  	initCallbacks()
  	// Something may have posted while GLib was loading: dispatch it.
  	b.signalable.Store(true)
-@@ -180,6 +175,18 @@
+@@ -193,6 +202,18 @@
  	return nil
  }
  
@@ -91,18 +74,100 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/internal/linux/ap
  func (b *Backend) Run() error {
  	b.running = true
  	gIdleAddFull(0, readyCallback, 0, 0)
-diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/internal/linux/system.go ./internal/linux/system.go
---- /tmp/mygo-up/gen/mygo-1.0.0-beta.16/internal/linux/system.go	2026-12-25 08:42:13.000000000 +0800
-+++ ./internal/linux/system.go	2026-12-25 21:32:49.572246778 +0800
-@@ -931,14 +931,18 @@
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.18/internal/linux/surface.go ./internal/linux/surface.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.18/internal/linux/surface.go	2026-12-29 02:59:45.000000000 +0800
++++ ./internal/linux/surface.go	2026-12-29 14:35:59.538621316 +0800
+@@ -276,6 +276,8 @@
+ 
+ 	focused   bool // the focus controller has entered the area
+ 	textInput bool
++	// imFocusIn 记录 GTK IM context 是否已实际收到 FocusIn（区别于 imFocused 的期望态）。
++	imFocusIn bool
+ 	caret     platform.RectF
+ 	input     platform.TextInputState
+ 	// down are the keys held, which tell a press's auto-repeat.
+@@ -856,17 +858,16 @@
+ 	// SurfaceFocus can call SetTextInput to reactivate an editor
+ 	// that lost the input method on blur.
+ 	s.focused = true
+-	if s.imFocused() {
+-		gtkIMContextFocusIn(s.im)
+-	}
++	// 团队改动：IM context 的焦点由 updateIMFocus 对齐实际 GTK 焦点，
++	// 不在这里直接下发 FocusIn（见 updateIMFocus）。
++	s.updateIMFocus()
+ 	s.send(platform.SurfaceEvent{Kind: platform.SurfaceFocus})
+ }
+ 
+ func (s *surface) focusOut() {
+ 	s.focused = false
+-	if s.imFocused() {
+-		gtkIMContextFocusOut(s.im)
+-	}
++	gtkIMContextFocusOut(s.im)
++	s.imFocusIn = false
+ 	s.down.clear()
+ 	s.send(platform.SurfaceEvent{Kind: platform.SurfaceBlur})
+ }
+@@ -885,15 +886,9 @@
+ 	// then takes the keyboard as text input, and delivers a held key's
+ 	// auto-repeat as a release and a press each, where it comes as presses
+ 	// with no release between otherwise (keysDown tells a repeat by that).
+-	if was, want := s.imFocused(), active && !t.NoInputMethod; s.focused && want != was {
+-		if want {
+-			gtkIMContextFocusIn(s.im)
+-		} else {
+-			gtkIMContextFocusOut(s.im)
+-		}
+-	}
+ 	s.input = t
+ 	s.textInput, s.caret = active, caret
++	s.updateIMFocus()
+ 	if active {
+ 		r := gdkRectangle{X: int32(caret.X), Y: int32(caret.Y), Width: max(int32(caret.W), 1), Height: int32(caret.H + 0.5)}
+ 		gtkIMContextSetCursorLoc(s.im, &r)
+@@ -908,6 +903,29 @@
+ // area: while the focused element takes text with input methods.
+ func (s *surface) imFocused() bool { return s.textInput && !s.input.NoInputMethod }
+ 
++// updateIMFocus 对齐 GTK IM context 的实际焦点与「想要输入法 + area 持有焦点」。
++// 原生 GtkPopoverMenu 收起后窗口的 GTK 焦点控件可能变成 NULL 且不再回到 s.area：
++// 此时在窗口活动、无原生菜单浮层且焦点控件为 NULL（不抢别的控件焦点）的前提下把
++// 焦点交还给 s.area。状态先写再下发命令，避免 GrabFocus / FocusIn 回调重入时重复下发。
++//
++// beta.18 起上游加了 s.focused（焦点控制器已 enter），因为 GTK 可能在
++// gtk_widget_has_focus 变 true 之前就发 enter：只看 widget 焦点会让「编辑器先激活、
++// 再首次 enter」的输入法拿不到焦点（TestInputMethodRefocus）。所以「area 持有焦点」
++// 取控制器与 widget 两者之一；没有窗口（测试里的假 surface）时不碰 GTK 的窗口调用。
++func (s *surface) updateIMFocus() {
++	if s.w != nil && s.w.win != 0 && s.imFocused() && !gtkWidgetHasFocus(s.area) && gtkWindowGetFocus(s.w.win) == 0 && gtkWindowIsActive(s.w.win) && len(theBackend.popups) == 0 {
++		gtkWidgetGrabFocus(s.area)
++	}
++	want := s.imFocused() && (s.focused || gtkWidgetHasFocus(s.area))
++	if want && !s.imFocusIn {
++		s.imFocusIn = true
++		gtkIMContextFocusIn(s.im)
++	} else if !want && s.imFocusIn {
++		s.imFocusIn = false
++		gtkIMContextFocusOut(s.im)
++	}
++}
++
+ // typed sends the text a key press types with input methods off: the
+ // character of its keyval, unless a modifier makes it a shortcut, as
+ // GtkIMContextSimple has it.
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.18/internal/linux/system.go ./internal/linux/system.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.18/internal/linux/system.go	2026-12-29 02:59:45.000000000 +0800
++++ ./internal/linux/system.go	2026-12-29 14:15:26.551094927 +0800
+@@ -950,14 +950,18 @@
  }
  
  // desktopEntryID is the file name of the app's desktop entry: the one it
--// was launched from, else the one `mygo build` writes, named after the
--// executable.
+-// was launched from, else the one named after the program (Init), as `mygo
+-// build` names its own.
 +// was launched from, else the one named after the app's identifier (the
 +// reverse-DNS id the portals and launchers key apps by), else the one
-+// named after the executable.
++// named after the program (Init), as `mygo build` names its own.
  func desktopEntryID() string {
  	for _, env := range []string{"GIO_LAUNCHED_DESKTOP_FILE", "BAMF_DESKTOP_FILE_HINT"} {
  		if p := os.Getenv(env); p != "" {
@@ -112,13 +177,13 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/internal/linux/sy
 +	if theBackend != nil && theBackend.identifier != "" {
 +		return desktopName(theBackend.identifier) + ".desktop"
 +	}
- 	exe, _ := os.Executable()
- 	return filepath.Base(exe) + ".desktop"
+ 	return goStr(gGetPrgname()) + ".desktop"
  }
-diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/internal/linux/window.go ./internal/linux/window.go
---- /tmp/mygo-up/gen/mygo-1.0.0-beta.16/internal/linux/window.go	2026-12-25 08:42:13.000000000 +0800
-+++ ./internal/linux/window.go	2026-12-25 21:32:49.572246778 +0800
-@@ -1587,6 +1587,23 @@
+ 
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.18/internal/linux/window.go ./internal/linux/window.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.18/internal/linux/window.go	2026-12-29 02:59:45.000000000 +0800
++++ ./internal/linux/window.go	2026-12-29 14:13:20.531792585 +0800
+@@ -1674,6 +1674,23 @@
  	return edge
  }
  
@@ -142,7 +207,7 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/internal/linux/wi
  // showResizeCursor shows the cursor of a resize edge over the page, or
  // the page's own cursor again for -1.
  func (w *window) showResizeCursor(edge int32) {
-@@ -1864,13 +1881,22 @@
+@@ -1976,13 +1993,22 @@
  		if w.layerMove != nil && w.moveLayer(sx, sy, state) {
  			return true
  		}
@@ -169,13 +234,13 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/internal/linux/wi
  	}
  	w.pressed(event, sx, sy)
  	if edge := w.resizeEdge(px, py); edge >= 0 {
-diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/internal/platform/platform.go ./internal/platform/platform.go
---- /tmp/mygo-up/gen/mygo-1.0.0-beta.16/internal/platform/platform.go	2026-12-25 08:42:13.000000000 +0800
-+++ ./internal/platform/platform.go	2026-12-25 21:32:49.573246798 +0800
-@@ -246,6 +246,10 @@
- // AppOptions configures Backend.Init.
- type AppOptions struct {
- 	Name string
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.18/internal/platform/platform.go ./internal/platform/platform.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.18/internal/platform/platform.go	2026-12-29 02:59:45.000000000 +0800
++++ ./internal/platform/platform.go	2026-12-29 14:15:21.946010794 +0800
+@@ -249,6 +249,10 @@
+ 	// Slug names the app's files, among them its desktop entry, "" for an
+ 	// app the CLI did not build. Only meaningful on Linux.
+ 	Slug string
 +	// Identifier is the app's reverse-DNS id (packageIdentifier), empty
 +	// when the app has none. Linux derives the desktop-entry id from it so
 +	// the portals register the app under the right id.
@@ -183,9 +248,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/internal/platform
  	// ActivationPolicy is "regular" (default), "accessory" or "prohibited".
  	// Only meaningful on macOS.
  	ActivationPolicy string
-diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/login.go ./login.go
---- /tmp/mygo-up/gen/mygo-1.0.0-beta.16/login.go	2026-12-25 08:42:13.000000000 +0800
-+++ ./login.go	2026-12-25 21:32:49.573246798 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.18/login.go ./login.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.18/login.go	2026-12-29 02:59:45.000000000 +0800
++++ ./login.go	2026-12-29 14:13:20.132785295 +0800
 @@ -58,6 +58,16 @@
  	return openedAtLogin || onMainValue(func() bool { return backend().App().OpenedAtLogin() })
  }
@@ -203,9 +268,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/login.go ./login.
  // appID identifies the app to the system: its identifier, else its name.
  func appID() string {
  	if info, ok := packageInfo(); ok && info.Identifier != "" {
-diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/plugins/updater/internal/frontend/frontend.go ./plugins/updater/internal/frontend/frontend.go
---- /tmp/mygo-up/gen/mygo-1.0.0-beta.16/plugins/updater/internal/frontend/frontend.go	2026-12-25 08:42:13.000000000 +0800
-+++ ./plugins/updater/internal/frontend/frontend.go	2026-12-25 21:32:49.573246798 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.18/plugins/updater/internal/frontend/frontend.go ./plugins/updater/internal/frontend/frontend.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.18/plugins/updater/internal/frontend/frontend.go	2026-12-29 02:59:45.000000000 +0800
++++ ./plugins/updater/internal/frontend/frontend.go	2026-12-29 14:13:20.137785386 +0800
 @@ -37,6 +37,9 @@
  	Texts() Texts
  	// Icon returns the PNG image of the window, or nil.
@@ -216,9 +281,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/plugins/updater/i
  	// User reports whether the user asked for the check: the window shows
  	// in front.
  	User() bool
-diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/plugins/updater/internal/markdown/markdown.go ./plugins/updater/internal/markdown/markdown.go
---- /tmp/mygo-up/gen/mygo-1.0.0-beta.16/plugins/updater/internal/markdown/markdown.go	2026-12-25 08:42:13.000000000 +0800
-+++ ./plugins/updater/internal/markdown/markdown.go	2026-12-25 21:32:49.573246798 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.18/plugins/updater/internal/markdown/markdown.go ./plugins/updater/internal/markdown/markdown.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.18/plugins/updater/internal/markdown/markdown.go	2026-12-29 02:59:45.000000000 +0800
++++ ./plugins/updater/internal/markdown/markdown.go	2026-12-29 14:13:20.137785386 +0800
 @@ -1,8 +1,10 @@
  // Package markdown parses the release notes of the update window. It
  // knows what changelogs use: headings, paragraphs, nested lists, block
@@ -409,9 +474,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/plugins/updater/i
  		}
  	}
  }
-diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/plugins/updater/internal/markdown/markdown_test.go ./plugins/updater/internal/markdown/markdown_test.go
---- /tmp/mygo-up/gen/mygo-1.0.0-beta.16/plugins/updater/internal/markdown/markdown_test.go	2026-12-25 08:42:13.000000000 +0800
-+++ ./plugins/updater/internal/markdown/markdown_test.go	2026-12-25 21:32:49.573246798 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.18/plugins/updater/internal/markdown/markdown_test.go ./plugins/updater/internal/markdown/markdown_test.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.18/plugins/updater/internal/markdown/markdown_test.go	2026-12-29 02:59:45.000000000 +0800
++++ ./plugins/updater/internal/markdown/markdown_test.go	2026-12-29 14:13:20.137785386 +0800
 @@ -41,7 +41,7 @@
  		{"[**bold** link](https://example.com)", `<p><a href="https://example.com"><strong>bold</strong> link</a></p>`},
  		{"[bad](javascript:alert(1))", "<p>bad)</p>"},
@@ -489,9 +554,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/plugins/updater/i
  // Links nest the same way quotes do, and nested brackets rescan:
  // 5000-deep link nesting and bracket floods flatten and bail
  // instead of recursing and rescanning per level.
-diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/plugins/updater/nativewindow.go ./plugins/updater/nativewindow.go
---- /tmp/mygo-up/gen/mygo-1.0.0-beta.16/plugins/updater/nativewindow.go	2026-12-25 08:42:13.000000000 +0800
-+++ ./plugins/updater/nativewindow.go	2026-12-25 21:32:49.573246798 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.18/plugins/updater/nativewindow.go ./plugins/updater/nativewindow.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.18/plugins/updater/nativewindow.go	2026-12-29 02:59:45.000000000 +0800
++++ ./plugins/updater/nativewindow.go	2026-12-29 14:13:20.137785386 +0800
 @@ -15,6 +15,8 @@
  	s     frontend.Session
  	texts frontend.Texts
@@ -519,9 +584,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/plugins/updater/n
  			})
  		})
  	}
-diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/plugins/updater/nativewindow_test.go ./plugins/updater/nativewindow_test.go
---- /tmp/mygo-up/gen/mygo-1.0.0-beta.16/plugins/updater/nativewindow_test.go	2026-12-25 08:42:13.000000000 +0800
-+++ ./plugins/updater/nativewindow_test.go	2026-12-25 21:32:49.573246798 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.18/plugins/updater/nativewindow_test.go ./plugins/updater/nativewindow_test.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.18/plugins/updater/nativewindow_test.go	2026-12-29 02:59:45.000000000 +0800
++++ ./plugins/updater/nativewindow_test.go	2026-12-29 14:13:20.553792987 +0800
 @@ -52,6 +52,7 @@
  func (s *fakeSession) Done() <-chan struct{}               { return nil }
  func (s *fakeSession) Texts() frontend.Texts               { return s.texts }
@@ -557,10 +622,10 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/plugins/updater/n
  func TestAvailable(t *testing.T) {
  	s := newFakeSession(available(1, "### Fixed\n\n- [The editor](https://example.com/editor) lost a **bug**\n  - nested\n\n```\ncode\n```"))
  	_, tt := show(s, frontend.ReleaseWidth, frontend.ReleaseHeight)
-diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/plugins/updater/notes.go ./plugins/updater/notes.go
---- /tmp/mygo-up/gen/mygo-1.0.0-beta.16/plugins/updater/notes.go	2026-12-25 08:42:13.000000000 +0800
-+++ ./plugins/updater/notes.go	2026-12-25 21:32:49.573246798 +0800
-@@ -1,18 +1,21 @@
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.18/plugins/updater/notes.go ./plugins/updater/notes.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.18/plugins/updater/notes.go	2026-12-29 02:59:45.000000000 +0800
++++ ./plugins/updater/notes.go	2026-12-29 14:16:00.228710209 +0800
+@@ -1,19 +1,22 @@
  package updater
  
  import (
@@ -576,15 +641,16 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/plugins/updater/n
  )
  
  // notes makes release notes, in the manner of the page of package
- // updater. Their text is selectable, and links open in the browser.
+ // updater. Their text is selectable across blocks, and links open in the
+ // browser.
 -func notes(c *ui.Context, blocks []markdown.Block) {
 -	n := &notesStyle{rtl: notesRightToLeft(blocks), small: rem(c, 12)}
 +func notes(c *ui.Context, blocks []markdown.Block, imageBase string) {
 +	n := &notesStyle{rtl: notesRightToLeft(blocks), small: rem(c, 12), imageBase: imageBase}
- 	ui.Column().Children(func() { n.blocks(c, blocks, false, 0) })
+ 	ui.Column().Selectable().Children(func() { n.blocks(c, blocks, false, 0) })
  }
  
-@@ -20,8 +23,9 @@
+@@ -21,8 +24,9 @@
  // is auto, they are laid out from the right when the language they are
  // written in is written from right to left, whatever the window's.
  type notesStyle struct {
@@ -596,7 +662,7 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/plugins/updater/n
  }
  
  // rightToLeft reports whether the first strongly directional letter of
-@@ -116,10 +120,66 @@
+@@ -117,10 +121,66 @@
  	case markdown.Rule:
  		ui.Divider()
  	default:
@@ -661,10 +727,10 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/plugins/updater/n
 +	return "", false
 +}
 +
- // paragraph makes the text of a paragraph or heading, which the user may
- // select.
+ // paragraph makes the text of a paragraph or heading, which shares the
+ // surrounding notes container's selection.
  func (n *notesStyle) paragraph(inlines []markdown.Inline, st style.Attr) {
-@@ -164,6 +224,12 @@
+@@ -165,6 +225,12 @@
  			n.runs(in.Children, style.Of(st, style.FontWeight(style.Bold)), url)
  		case markdown.Link:
  			n.runs(in.Children, st, in.URL)
@@ -677,9 +743,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/plugins/updater/n
  		}
  	}
  }
-diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/plugins/updater/session.go ./plugins/updater/session.go
---- /tmp/mygo-up/gen/mygo-1.0.0-beta.16/plugins/updater/session.go	2026-12-25 08:42:13.000000000 +0800
-+++ ./plugins/updater/session.go	2026-12-25 21:32:49.573246798 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.18/plugins/updater/session.go ./plugins/updater/session.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.18/plugins/updater/session.go	2026-12-29 02:59:45.000000000 +0800
++++ ./plugins/updater/session.go	2026-12-29 14:13:20.137785386 +0800
 @@ -170,6 +170,10 @@
  // Icon returns the icon of the window, or nil.
  func (s *session) Icon() []byte { return s.u.icon() }
@@ -691,9 +757,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/plugins/updater/s
  // icon returns the PNG image of the update window: Options.Icon, else
  // icon.png among the app's resources, or nil.
  func (u *updater) icon() []byte {
-diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/plugins/updater/updater.go ./plugins/updater/updater.go
---- /tmp/mygo-up/gen/mygo-1.0.0-beta.16/plugins/updater/updater.go	2026-12-25 08:42:13.000000000 +0800
-+++ ./plugins/updater/updater.go	2026-12-25 21:32:49.573246798 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.18/plugins/updater/updater.go ./plugins/updater/updater.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.18/plugins/updater/updater.go	2026-12-29 02:59:45.000000000 +0800
++++ ./plugins/updater/updater.go	2026-12-29 14:13:20.137785386 +0800
 @@ -39,6 +39,7 @@
  	"os"
  	"path/filepath"
@@ -794,10 +860,10 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/plugins/updater/u
  	if s.ctx.Err() != nil {
  		return // canceled
  	}
-diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/ui/engine.go ./ui/engine.go
---- /tmp/mygo-up/gen/mygo-1.0.0-beta.16/ui/engine.go	2026-12-25 08:42:13.000000000 +0800
-+++ ./ui/engine.go	2026-12-25 21:32:49.573246798 +0800
-@@ -58,9 +58,12 @@
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.18/ui/engine.go ./ui/engine.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.18/ui/engine.go	2026-12-29 02:59:45.000000000 +0800
++++ ./ui/engine.go	2026-12-29 14:13:20.564793188 +0800
+@@ -74,9 +74,12 @@
  	// the appearance with, when the app set them (SetThemes).
  	themeSet bool
  	themes   [2]*Theme
@@ -813,7 +879,7 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/ui/engine.go ./ui
  	systemDark    bool
  	systemDarkSet bool
  	// lit is the theme the app set or the appearance chose, which theme
-@@ -1555,6 +1558,10 @@
+@@ -1592,6 +1595,10 @@
  	handle(fn)
  }
  
@@ -824,10 +890,10 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/ui/engine.go ./ui
  // Theme returns the window's theme. A binding, memo or effect reading it
  // runs again when the theme changes; a view's body reads it as it is now.
  func (c *Context) Theme() *Theme {
-diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/ui/layer.go ./ui/layer.go
---- /tmp/mygo-up/gen/mygo-1.0.0-beta.16/ui/layer.go	2026-12-25 08:42:13.000000000 +0800
-+++ ./ui/layer.go	2026-12-25 21:32:49.574246819 +0800
-@@ -875,6 +875,7 @@
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.18/ui/layer.go ./ui/layer.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.18/ui/layer.go	2026-12-29 02:59:45.000000000 +0800
++++ ./ui/layer.go	2026-12-29 14:13:20.567793242 +0800
+@@ -891,6 +891,7 @@
  	if e.closed {
  		return func() {}
  	}
@@ -835,10 +901,10 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/ui/layer.go ./ui/
  	t := &timer{at: e.clock().Add(d), fn: fn}
  	e.timers = append(e.timers, t)
  	t.stop = e.host.wakeAt(t.at)
-diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/ui/node.go ./ui/node.go
---- /tmp/mygo-up/gen/mygo-1.0.0-beta.16/ui/node.go	2026-12-25 08:42:13.000000000 +0800
-+++ ./ui/node.go	2026-12-25 21:32:49.574246819 +0800
-@@ -730,7 +730,7 @@
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.18/ui/node.go ./ui/node.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.18/ui/node.go	2026-12-29 02:59:45.000000000 +0800
++++ ./ui/node.go	2026-12-29 14:13:20.572793334 +0800
+@@ -853,7 +853,7 @@
  		e.barOver, e.barOverAxis = 0, 0
  	}
  	if e.barDrag.id == id {
@@ -846,10 +912,10 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/ui/node.go ./ui/n
 +		e.setBarDrag(barDrag{})
  	}
  	e.retired = append(e.retired, id)
- 	if !e.inFrame && !e.tidyChecked {
-diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/ui/scrollbar.go ./ui/scrollbar.go
---- /tmp/mygo-up/gen/mygo-1.0.0-beta.16/ui/scrollbar.go	2026-12-25 08:42:13.000000000 +0800
-+++ ./ui/scrollbar.go	2026-12-25 21:34:01.701885927 +0800
+ 	e.treeGen++
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.18/ui/scrollbar.go ./ui/scrollbar.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.18/ui/scrollbar.go	2026-12-29 02:59:45.000000000 +0800
++++ ./ui/scrollbar.go	2026-12-29 14:13:20.577793425 +0800
 @@ -488,6 +488,46 @@
  	start, from, travel, reach float32
  }
@@ -926,9 +992,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/ui/scrollbar.go .
  		e.mark(id, dirtyPaint)
  		if e.snap != nil {
  			// Let go, it rests at the nearest place.
-diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/ui/select.go ./ui/select.go
---- /tmp/mygo-up/gen/mygo-1.0.0-beta.16/ui/select.go	2026-12-25 08:42:13.000000000 +0800
-+++ ./ui/select.go	2026-12-25 21:34:01.702017268 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.18/ui/select.go ./ui/select.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.18/ui/select.go	2026-12-29 02:59:45.000000000 +0800
++++ ./ui/select.go	2026-12-29 14:13:20.578793443 +0800
 @@ -47,7 +47,7 @@
  // scroll when there are more than the window has room for, and give the
  // focus back to the select as they close.
@@ -979,9 +1045,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/ui/select.go ./ui
 -		v := shown(selected.Get())
 +		v := shown(sel.selected.Get())
  		if e.n(id).flags&flagRemoved == 0 {
- 			e.x(id).value = v
- 			e.mark(id, dirtyAccess)
-@@ -91,14 +103,14 @@
+ 			if x := e.x(id); v != "" || x.acc != &emptyAcc {
+ 				x.accOf().value = v
+@@ -93,14 +105,14 @@
  	})
  	el.Children(func() {
  		if name == nil {
@@ -999,7 +1065,7 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/ui/select.go ./ui
  		fill := func(o string, item Element) {
  			if name == nil {
  				item.Label(o)
-@@ -107,7 +119,7 @@
+@@ -109,7 +121,7 @@
  			}
  			item.baseStyle(optionStyle()).Children(func() {
  				Text(func() string {
@@ -1008,9 +1074,9 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/ui/select.go ./ui
  						return "✓"
  					}
  					return ""
-diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/ui/timerstats.go ./ui/timerstats.go
---- /tmp/mygo-up/gen/mygo-1.0.0-beta.16/ui/timerstats.go	1970-01-01 08:00:00.000000000 +0800
-+++ ./ui/timerstats.go	2026-12-25 21:32:49.574246819 +0800
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.18/ui/timerstats.go ./ui/timerstats.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.18/ui/timerstats.go	1970-01-01 08:00:00.000000000 +0800
++++ ./ui/timerstats.go	2026-12-29 14:13:20.167785934 +0800
 @@ -0,0 +1,109 @@
 +package ui
 +
@@ -1121,10 +1187,10 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/ui/timerstats.go 
 +	}
 +	return fn
 +}
-diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/ui/window.go ./ui/window.go
---- /tmp/mygo-up/gen/mygo-1.0.0-beta.16/ui/window.go	2026-12-25 08:42:13.000000000 +0800
-+++ ./ui/window.go	2026-12-25 21:32:49.574246819 +0800
-@@ -197,10 +197,14 @@
+diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.18/ui/window.go ./ui/window.go
+--- /tmp/mygo-up/gen/mygo-1.0.0-beta.18/ui/window.go	2026-12-29 02:59:45.000000000 +0800
++++ ./ui/window.go	2026-12-29 14:13:20.586793590 +0800
+@@ -205,10 +205,14 @@
  // elsewhere, as in a Tester, it is what SetDark recorded, or the current
  // theme's while nothing was recorded.
  func (e *engine) systemTheme() {
@@ -1140,78 +1206,3 @@ diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/ui/window.go ./ui
  		e.applySystemTheme(h.conn.IsDark())
  		return
  	}
-diff -ruN '--exclude=.git' /tmp/mygo-up/gen/mygo-1.0.0-beta.16/internal/linux/surface.go ./internal/linux/surface.go
---- /tmp/mygo-up/gen/mygo-1.0.0-beta.16/internal/linux/surface.go	2026-12-25 08:42:13.000000000 +0800
-+++ ./internal/linux/surface.go	2026-12-25 08:42:13.000000000 +0800
-@@ -275,6 +275,8 @@
- 	points touchPoints
- 
- 	textInput bool
-+	// imFocusIn 记录 GTK IM context 是否已实际收到 FocusIn（区别于 imFocused 的期望态）。
-+	imFocusIn bool
- 	caret     platform.RectF
- 	input     platform.TextInputState
- 	// down are the keys held, which tell a press's auto-repeat.
-@@ -849,15 +851,9 @@
- 	// then takes the keyboard as text input, and delivers a held key's
- 	// auto-repeat as a release and a press each, where it comes as presses
- 	// with no release between otherwise (keysDown tells a repeat by that).
--	if was, want := s.imFocused(), active && !t.NoInputMethod; want != was {
--		if !want {
--			gtkIMContextFocusOut(s.im)
--		} else if gtkWidgetHasFocus(s.area) {
--			gtkIMContextFocusIn(s.im)
--		}
--	}
- 	s.input = t
- 	s.textInput, s.caret = active, caret
-+	s.updateIMFocus()
- 	if active {
- 		r := gdkRectangle{X: int32(caret.X), Y: int32(caret.Y), Width: max(int32(caret.W), 1), Height: int32(caret.H + 0.5)}
- 		gtkIMContextSetCursorLoc(s.im, &r)
-@@ -871,6 +867,24 @@
- // imFocused reports whether the input context takes the focus with the
- // area: while the focused element takes text with input methods.
- func (s *surface) imFocused() bool { return s.textInput && !s.input.NoInputMethod }
-+
-+// updateIMFocus 对齐 GTK IM context 的实际焦点与「想要输入法 + area 持有 GTK 焦点」。
-+// 原生 GtkPopoverMenu 收起后窗口的 GTK 焦点控件可能变成 NULL 且不再回到 s.area：
-+// 此时在窗口活动、无原生菜单浮层且焦点控件为 NULL（不抢别的控件焦点）的前提下把
-+// 焦点交还给 s.area。状态先写再下发命令，避免 GrabFocus / FocusIn 回调重入时重复下发。
-+func (s *surface) updateIMFocus() {
-+	if s.imFocused() && !gtkWidgetHasFocus(s.area) && gtkWindowGetFocus(s.w.win) == 0 && gtkWindowIsActive(s.w.win) && len(theBackend.popups) == 0 {
-+		gtkWidgetGrabFocus(s.area)
-+	}
-+	want := s.imFocused() && gtkWidgetHasFocus(s.area)
-+	if want && !s.imFocusIn {
-+		s.imFocusIn = true
-+		gtkIMContextFocusIn(s.im)
-+	} else if !want && s.imFocusIn {
-+		s.imFocusIn = false
-+		gtkIMContextFocusOut(s.im)
-+	}
-+}
- 
- // typed sends the text a key press types with input methods off: the
- // character of its keyval, unless a modifier makes it a shortcut, as
-@@ -1737,11 +1751,7 @@
- 	cbSurfaceFocusIn = purego.NewCallback(func(controller, data ptr) {
- 		if s := b().surfaceOf(data); s != nil {
- 			s.handleInput(func() {
--				// The input context takes the focus with a text input
--				// only (SetTextInput).
--				if s.imFocused() {
--					gtkIMContextFocusIn(s.im)
--				}
-+				s.updateIMFocus()
- 				s.send(platform.SurfaceEvent{Kind: platform.SurfaceFocus})
- 			})
- 		}
-@@ -1750,6 +1760,7 @@
- 		if s := b().surfaceOf(data); s != nil {
- 			s.handleInput(func() {
- 				gtkIMContextFocusOut(s.im)
-+				s.imFocusIn = false
- 				s.down.clear()
- 				s.send(platform.SurfaceEvent{Kind: platform.SurfaceBlur})
- 			})

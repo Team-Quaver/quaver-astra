@@ -33,7 +33,9 @@ that. A width you give it is the width it takes, wider than 560 included,
 as a large settings dialog's. A width under 280 still gets 280, unless you
 give the panel a `MinWidth` too, and a `MaxWidth` you give it bounds the
 width you give. A width of its content (`MaxContent`, `Fit`) stays within
-560.
+560. The 280 and the 560 are for the default `Spacing` of 4 and scale with
+the [theme's](styling.md#themes-and-preferences), and in a window too
+narrow for the 280 the panel gets less, to stay inside it.
 
 ```go
 ui.Dialog(settings, func(panel ui.Element) {

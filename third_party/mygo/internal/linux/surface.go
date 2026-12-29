@@ -274,6 +274,7 @@ type surface struct {
 	// points numbers the fingers, for the views that follow each.
 	points touchPoints
 
+	focused   bool // the focus controller has entered the area
 	textInput bool
 	// imFocusIn 记录 GTK IM context 是否已实际收到 FocusIn（区别于 imFocused 的期望态）。
 	imFocusIn bool
@@ -629,6 +630,21 @@ func (s *surface) PresentDamage(pix []byte, stride, width, height int, damage []
 	s.show(gdkMemoryBuilderBuild(b), width, height)
 }
 
+// DisplayBackend reports the windowing system GTK opened ("wayland" or
+// "x11"), so the Vulkan renderer enables the same surface instance
+// extension as GTK and Mesa's device-select layer orders the GPUs
+// identically for both.
+func (s *surface) DisplayBackend() string {
+	switch {
+	case s.w.b.onWayland:
+		return "wayland"
+	case s.w.b.onX11:
+		return "x11"
+	default:
+		return ""
+	}
+}
+
 // DMABUFFormats returns the formats and modifiers of DMA-BUFs GTK shows:
 // those its renderer imports, and the linear ones it maps.
 func (s *surface) DMABUFFormats() []platform.DMABUFFormat {
@@ -837,6 +853,25 @@ func (s *surface) SetCursor(c platform.Cursor) {
 	gtkWidgetSetCursor(s.w.contentWidget(), cur)
 }
 
+func (s *surface) focusIn() {
+	// GTK can send enter before gtk_widget_has_focus becomes true.
+	// SurfaceFocus can call SetTextInput to reactivate an editor
+	// that lost the input method on blur.
+	s.focused = true
+	// 团队改动：IM context 的焦点由 updateIMFocus 对齐实际 GTK 焦点，
+	// 不在这里直接下发 FocusIn（见 updateIMFocus）。
+	s.updateIMFocus()
+	s.send(platform.SurfaceEvent{Kind: platform.SurfaceFocus})
+}
+
+func (s *surface) focusOut() {
+	s.focused = false
+	gtkIMContextFocusOut(s.im)
+	s.imFocusIn = false
+	s.down.clear()
+	s.send(platform.SurfaceEvent{Kind: platform.SurfaceBlur})
+}
+
 func (s *surface) SetTextInput(t platform.TextInputState) {
 	active, caret := t.Active, t.Caret
 	if s.textInput && (!active || s.input.Client != t.Client || t.NoInputMethod) {
@@ -868,15 +903,20 @@ func (s *surface) rawInput() bool { return s.textInput && s.input.NoInputMethod 
 // area: while the focused element takes text with input methods.
 func (s *surface) imFocused() bool { return s.textInput && !s.input.NoInputMethod }
 
-// updateIMFocus 对齐 GTK IM context 的实际焦点与「想要输入法 + area 持有 GTK 焦点」。
+// updateIMFocus 对齐 GTK IM context 的实际焦点与「想要输入法 + area 持有焦点」。
 // 原生 GtkPopoverMenu 收起后窗口的 GTK 焦点控件可能变成 NULL 且不再回到 s.area：
 // 此时在窗口活动、无原生菜单浮层且焦点控件为 NULL（不抢别的控件焦点）的前提下把
 // 焦点交还给 s.area。状态先写再下发命令，避免 GrabFocus / FocusIn 回调重入时重复下发。
+//
+// beta.18 起上游加了 s.focused（焦点控制器已 enter），因为 GTK 可能在
+// gtk_widget_has_focus 变 true 之前就发 enter：只看 widget 焦点会让「编辑器先激活、
+// 再首次 enter」的输入法拿不到焦点（TestInputMethodRefocus）。所以「area 持有焦点」
+// 取控制器与 widget 两者之一；没有窗口（测试里的假 surface）时不碰 GTK 的窗口调用。
 func (s *surface) updateIMFocus() {
-	if s.imFocused() && !gtkWidgetHasFocus(s.area) && gtkWindowGetFocus(s.w.win) == 0 && gtkWindowIsActive(s.w.win) && len(theBackend.popups) == 0 {
+	if s.w != nil && s.w.win != 0 && s.imFocused() && !gtkWidgetHasFocus(s.area) && gtkWindowGetFocus(s.w.win) == 0 && gtkWindowIsActive(s.w.win) && len(theBackend.popups) == 0 {
 		gtkWidgetGrabFocus(s.area)
 	}
-	want := s.imFocused() && gtkWidgetHasFocus(s.area)
+	want := s.imFocused() && (s.focused || gtkWidgetHasFocus(s.area))
 	if want && !s.imFocusIn {
 		s.imFocusIn = true
 		gtkIMContextFocusIn(s.im)
@@ -938,8 +978,10 @@ func (s *surface) event(event ptr) bool {
 		if typ == gdkButtonPress {
 			// A press stops the coasting, as it does in GTK's views.
 			s.kinetic.stop()
-		}
-		if typ == gdkButtonPress && s.w.edgeEvent(event, typ) {
+			if s.w.edgeEvent(event, typ) {
+				return true
+			}
+		} else if s.w.edgeRelease(event) {
 			return true
 		}
 		return s.buttonEvent(typ, event)
@@ -968,6 +1010,8 @@ func (s *surface) event(event ptr) bool {
 		s.pinchEvent(event)
 		return true
 	case gdkGrabBroken:
+		s.w.dragPending = false
+		s.w.endLayerMove()
 		s.grabBroken()
 	}
 	return false
@@ -1005,14 +1049,14 @@ func (s *surface) buttonEvent(typ int32, event ptr) bool {
 		s.setLastPointer(event)
 	}
 	x, y := s.point(event)
-	pointer, pressure := eventDevice(event)
+	pointer, pressure, pressureKnown := eventDevice(event)
 	time, tiltX, tiltY, twist := pointerAxes(event, pointer)
 	clicks := 0
 	if kind == platform.PointerDown {
 		clicks = s.clicks.Press(button, x, y, gdkEventGetTime(event), doubleClick())
 	}
 	s.send(platform.SurfaceEvent{Kind: kind, X: x, Y: y, Button: button, Clicks: clicks, Mods: mods, Pointer: pointer, Pressure: pressure,
-		Time: time, TiltX: tiltX, TiltY: tiltY, Twist: twist})
+		PressureKnown: pressureKnown, Time: time, TiltX: tiltX, TiltY: tiltY, Twist: twist})
 	if kind == platform.PointerUp && button == 0 && s.dragRequest == nil {
 		s.setLastPointer(0)
 	}
@@ -1029,10 +1073,10 @@ func (s *surface) motionEvent(event ptr) {
 		s.setLastPointer(event)
 	}
 	x, y := s.point(event)
-	pointer, pressure := eventDevice(event)
+	pointer, pressure, pressureKnown := eventDevice(event)
 	time, tiltX, tiltY, twist := pointerAxes(event, pointer)
 	s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: x, Y: y, Mods: gdkMods(state), Pointer: pointer, Pressure: pressure,
-		Time: time, TiltX: tiltX, TiltY: tiltY, Twist: twist})
+		PressureKnown: pressureKnown, Time: time, TiltX: tiltX, TiltY: tiltY, Twist: twist})
 }
 
 // grabBroken handles the pointer's grab of a press, implicit or not, gone
@@ -1077,7 +1121,8 @@ func (s *surface) touchEvent(typ int32, event ptr) {
 	s.touched = true
 	seq, t := gdkEventGetEventSequence(event), gdkEventGetTime(event)
 	x, y := s.point(event)
-	mods, pressure, time := gdkMods(gdkEventGetModifierState(event)), eventPressure(event), float64(t)
+	mods, time := gdkMods(gdkEventGetModifierState(event)), float64(t)
+	pressure, pressureKnown := eventPressure(event)
 	first := typ == gdkTouchBegin && gdkTouchEventGetEmulating(event)
 	// Each finger, for the views that follow each, besides what the
 	// gesture makes of them. GDK tells no size of their contact: Width
@@ -1090,7 +1135,7 @@ func (s *surface) touchEvent(typ int32, event ptr) {
 	}
 	if kind, id, ok := s.points.event(typ, seq); ok {
 		finger.Kind, finger.ID, finger.X, finger.Y = kind, id, x, y
-		finger.Mods, finger.Pressure, finger.Time = mods, pressure, time
+		finger.Mods, finger.Pressure, finger.PressureKnown, finger.Time = mods, pressure, pressureKnown, time
 		s.send(finger)
 	}
 	var evs []platform.SurfaceEvent
@@ -1109,7 +1154,7 @@ func (s *surface) touchEvent(typ int32, event ptr) {
 	}
 	for _, ev := range evs {
 		ev.Mods = mods
-		ev.Pointer, ev.Pressure, ev.Time = platform.PointerTouch, pressure, time
+		ev.Pointer, ev.Pressure, ev.PressureKnown, ev.Time = platform.PointerTouch, pressure, pressureKnown, time
 		if ev.Kind == platform.PointerDown {
 			if !gtkWidgetHasFocus(s.area) {
 				gtkWidgetGrabFocus(s.area)
@@ -1145,7 +1190,7 @@ const (
 // pressure of its axes: a tablet's pen or eraser, or a touchscreen's
 // finger GDK makes a mouse of, else a mouse or a touchpad, whose pressure
 // the content leaves to Pointer Events' default.
-func eventDevice(event ptr) (platform.PointerKind, float64) {
+func eventDevice(event ptr) (platform.PointerKind, float64, bool) {
 	k := platform.PointerMouse
 	if tool := gdkEventGetDeviceTool(event); tool != 0 {
 		if t := gdkDeviceToolGetToolType(tool); t == gdkToolPen || t == gdkToolEraser {
@@ -1161,9 +1206,10 @@ func eventDevice(event ptr) (platform.PointerKind, float64) {
 		}
 	}
 	if k == platform.PointerMouse {
-		return k, 0
+		return k, 0, false
 	}
-	return k, eventPressure(event)
+	p, ok := eventPressure(event)
+	return k, p, ok
 }
 
 // pointerAxes returns the time of an event in milliseconds and, of a
@@ -1200,13 +1246,13 @@ func axisRotationDegrees(value float64) int {
 }
 
 // eventPressure returns the pressure of an event's axes, which GDK
-// scales from 0 to 1 (GDK_AXIS_PRESSURE), or 0 for none.
-func eventPressure(event ptr) float64 {
+// scales from 0 to 1 (GDK_AXIS_PRESSURE), and whether the event carried it.
+func eventPressure(event ptr) (float64, bool) {
 	var v float64
 	if !gdkEventGetAxis(event, gdkAxisPressure, &v) {
-		return 0
+		return 0, false
 	}
-	return v
+	return v, true
 }
 
 // emulated tells that a button or motion event is the mouse GDK makes of
@@ -1750,20 +1796,12 @@ func initSurfaceCallbacks() {
 	})
 	cbSurfaceFocusIn = purego.NewCallback(func(controller, data ptr) {
 		if s := b().surfaceOf(data); s != nil {
-			s.handleInput(func() {
-				s.updateIMFocus()
-				s.send(platform.SurfaceEvent{Kind: platform.SurfaceFocus})
-			})
+			s.handleInput(s.focusIn)
 		}
 	})
 	cbSurfaceFocusOut = purego.NewCallback(func(controller, data ptr) {
 		if s := b().surfaceOf(data); s != nil {
-			s.handleInput(func() {
-				gtkIMContextFocusOut(s.im)
-				s.imFocusIn = false
-				s.down.clear()
-				s.send(platform.SurfaceEvent{Kind: platform.SurfaceBlur})
-			})
+			s.handleInput(s.focusOut)
 		}
 	})
 	cbIMCommit = purego.NewCallback(func(im, str, data ptr) {

@@ -40,7 +40,13 @@ func initDownloadCallbacks() {
 		if w == nil {
 			return
 		}
-		downloads[d] = &download{w: w, url: goStr(webkitURIRequestGetURI(webkitDownloadGetRequest(d)))}
+		uri := goStr(webkitURIRequestGetURI(webkitDownloadGetRequest(d)))
+		if w.servesURL(uri) { // a link with the download attribute
+			webkitDownloadCancel(d)
+			w.h.SchemeDownload(uri)
+			return
+		}
+		downloads[d] = &download{w: w, url: uri}
 		connect(d, "decide-destination", cbDownloadDestination, 0)
 		connect(d, "finished", cbDownloadFinished, 0)
 		connect(d, "failed", cbDownloadFailed, 0)

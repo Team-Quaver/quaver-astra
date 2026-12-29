@@ -143,7 +143,7 @@ func shareItems(opts ShareOptions) (*platform.ShareItems, error) {
 		}
 	}
 	for _, f := range opts.Files {
-		abs, err := filepath.Abs(f)
+		abs, err := itemPath("share", f)
 		if err != nil {
 			return nil, err
 		}

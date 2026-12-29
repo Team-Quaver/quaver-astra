@@ -509,7 +509,7 @@ func (p *Painter) morph(id nodeID, cm *contentMotion, v float32, l *text.Layout,
 		// it, and it scales around it.
 		ox, oy := (bx+gx+offX)*s+origin-pen, (by+gy+offY)*s+baseline-base
 		if q != 1 || size != 1 || abs32(ox-o) > 1e-3 || abs32(oy-baseline) > 1e-3 {
-			sg.Transform = scene.Translation(ox, oy).Mul(scene.Scaling(size/q, size/q)).Mul(scene.Translation(-o, -baseline))
+			sg.TransformIdx = p.s.AddGlyphTransform(scene.Translation(ox, oy).Mul(scene.Scaling(size/q, size/q)).Mul(scene.Translation(-o, -baseline)))
 		}
 		p.s.Glyphs = append(p.s.Glyphs, sg)
 	}

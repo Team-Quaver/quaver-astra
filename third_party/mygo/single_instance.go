@@ -112,7 +112,9 @@ func (a *Application) RequestSingleInstanceLock() bool {
 	if token == "" {
 		token = os.Getenv("DESKTOP_STARTUP_ID")
 	}
-	msg, _ := json.Marshal(secondInstanceMessage{Args: os.Args[1:], WorkingDir: wd, ActivationToken: token})
+	msg, _ := json.Marshal(secondInstanceMessage{
+		Args: eachName(os.Args[1:], nameToJSON), WorkingDir: nameToJSON(wd), ActivationToken: token,
+	})
 	start, said := time.Now(), false
 	for delay := 5 * time.Millisecond; ; delay = min(2*delay, 100*time.Millisecond) {
 		// An instance that answers takes the command line: one holding
@@ -238,6 +240,7 @@ func readSecondInstance(conn net.Conn) (secondInstanceMessage, error) {
 		return msg, err
 	}
 	_, _ = conn.Write([]byte{1})
+	msg.Args, msg.WorkingDir = eachName(msg.Args, nameFromJSON), nameFromJSON(msg.WorkingDir)
 	return msg, nil
 }
 

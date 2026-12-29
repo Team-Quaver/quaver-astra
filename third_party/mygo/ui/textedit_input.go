@@ -185,13 +185,15 @@ func (ed *textEdit) commit() {
 
 // restore makes the text and the selection those of s.
 func (ed *textEdit) restore(s textSnapshot) {
+	was := ed.text
 	if ed.buf == nil {
 		ed.setText(s.doc.String())
+		// Keep the prior text so commit sees the change and fires OnChange.
+		ed.text = was
 	} else {
 		ed.load(s.doc)
 	}
 	ed.doc = s.doc
-	ed.commit()
 	n := ed.n()
 	ed.caret, ed.anchor = min(s.caret, n), min(s.anchor, n)
 	if v := s.vis; v != nil && ed.caret == v.caret && ed.anchor == v.anchor {
@@ -201,6 +203,7 @@ func (ed *textEdit) restore(s textSnapshot) {
 		ed.vis.root = ed.doc.Root()
 	}
 	ed.goal = false
+	ed.commit()
 	ed.changed()
 }
 
@@ -282,6 +285,7 @@ func (ed *textEdit) compose(s string, caret int, replace bool, from, to int) {
 }
 
 func (ed *textEdit) blur() {
+	ed.stopDrag()
 	// What is composed stays, committed in the composition's step of the
 	// history, as the system's text fields keep it: the value has it
 	// before the element's OnFocus(false), and a button's OnClick that
@@ -774,6 +778,10 @@ func (ed *textEdit) vertical(key Key) int {
 // pointer places the caret, and selects, as the pointer presses and drags
 // on the input: a double press selects words, a triple press paragraphs.
 func (ed *textEdit) pointer(ev PointerEvent) {
+	if ev.Kind == PointerCancel || ev.Kind == PointerRelease && ev.Button == 0 {
+		ed.stopDrag()
+		return
+	}
 	if ev.Kind != PointerPress && ev.Kind != PointerMove || ev.Button != 0 {
 		return
 	}
@@ -791,6 +799,7 @@ func (ed *textEdit) pointer(ev PointerEvent) {
 	ed.goal = false
 	ed.vis = visualSel{}
 	if ev.Kind == PointerPress {
+		ed.stopDrag()
 		ed.unit = max(1, min(ev.Clicks, 3))
 		if ev.Mods&Shift != 0 && ed.unit == 1 {
 			ed.caret = i
@@ -803,12 +812,14 @@ func (ed *textEdit) pointer(ev PointerEvent) {
 		return
 	}
 	a, b := ed.unitAt(i, ed.unit)
+	na, nc := ed.from, max(b, ed.to)
 	if a < ed.from {
-		ed.anchor, ed.caret = ed.to, a
-	} else {
-		ed.anchor, ed.caret = ed.from, max(b, ed.to)
+		na, nc = ed.to, a
 	}
-	ed.moved()
+	if na != ed.anchor || nc != ed.caret {
+		ed.anchor, ed.caret = na, nc
+		ed.moved()
+	}
 	// Past an edge, the text scrolls along, frame after frame.
 	ed.dragAt = Point{ev.X, ev.Y}
 	ed.dragStep()

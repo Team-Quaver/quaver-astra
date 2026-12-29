@@ -39,7 +39,7 @@ func Link[V StringValue](label V, url string) Element {
 		e, id := c.e, el.id
 		if e.n(id).kind == kindRun {
 			// Assistive technology reads where a link of a RichText goes.
-			e.x(id).value = url
+			e.x(id).accOf().value = url
 		}
 		el.OnClick(func() {
 			// A path goes to the page of the router the link is in.

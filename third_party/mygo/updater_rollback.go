@@ -154,6 +154,28 @@ func readPreviousMark(prev string) (version, from string, started bool, err erro
 	return f[0], from, started, nil
 }
 
+// keepsVersion reports whether prev holds version already: that of the app
+// that runs, when an update it installed waits for its restart and another
+// follows. It is the one to go back to, not the one between, and on Windows
+// it cannot be deleted, as the app runs from it.
+func keepsVersion(prev, version string) bool {
+	_, from, _, err := readPreviousMark(prev)
+	if err != nil || from == "" || from != version {
+		return false
+	}
+	// A rollback took the version out of prev, and may have failed to
+	// delete the mark.
+	entries, _ := keptEntries(prev)
+	return len(entries) > 0
+}
+
+// keptEntries returns the entries of the version kept in prev, without the
+// mark and the lock of its first start.
+func keptEntries(prev string) ([]fs.DirEntry, error) {
+	entries, err := os.ReadDir(prev)
+	return slices.DeleteFunc(entries, func(e fs.DirEntry) bool { return e.Name() == "update" || e.Name() == "started.lock" }), err
+}
+
 // checkUpdatedStart judges the start of the app of version at target after
 // an update: at its first start it marks it started and has it prove
 // itself (confirmUpdate); at a start after one that did not, it restores
@@ -367,11 +389,10 @@ func restorePrevious(prev, target string) error {
 		_ = os.RemoveAll(prev)
 		return nil
 	}
-	entries, err := os.ReadDir(prev)
+	entries, err := keptEntries(prev)
 	if err != nil {
 		return err
 	}
-	entries = slices.DeleteFunc(entries, func(e fs.DirEntry) bool { return e.Name() == "update" || e.Name() == "started.lock" })
 	suffix := ".old-" + strconv.Itoa(os.Getpid())
 	var aside, back [][2]string
 	undo := func() {

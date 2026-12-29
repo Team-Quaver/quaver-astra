@@ -113,7 +113,7 @@ func TestPixelatedCenterOpKeepsTintAndGrayscale(t *testing.T) {
 	img := imagePixelsFixture(4, 4)
 	src := scene.Rect{W: 4, H: 4}
 	tint := scene.Color{R: 115, G: 171, B: 244, A: 167}
-	op := scene.Op{Image: img, Src: src, Pixelated: true, Grayscale: true, Color: tint}
+	op := scene.Op{Src: src, Pixelated: true, Grayscale: true, Color: tint}
 	u, v := float32(2.5), float32(1.5)
 	if imageCenterTexel(img, u, v, src) == nil {
 		t.Fatal("color fixture missed center")
@@ -122,7 +122,7 @@ func TestPixelatedCenterOpKeepsTintAndGrayscale(t *testing.T) {
 	l := 0.2126*c[0] + 0.7152*c[1] + 0.0722*c[2]
 	a := float32(tint.A) / 255
 	want := [4]float32{l * (float32(tint.R) / 255 * a), l * (float32(tint.G) / 255 * a), l * (float32(tint.B) / 255 * a), c[3] * a}
-	if got := sampleOp(&op, u, v, 1, 1); got != want {
+	if got := sampleOp(&op, img, u, v, 1, 1); got != want {
 		t.Fatalf("got %v want %v", got, want)
 	}
 }

@@ -189,3 +189,19 @@ func TestTouchesScaled(t *testing.T) {
 		t.Errorf("zoomed by 2: at %v, %v x %v, want at 50, 30 x 40", s.X, s.Width, s.Height)
 	}
 }
+
+// A real in-contact zero-pressure touch sample survives when PressureKnown is
+// set, while an unknown zero while touching still defaults to 0.5.
+func TestTouchesZeroPressure(t *testing.T) {
+	var seen []Touch
+	tt := NewTester(func() {
+		Box().Style(style.Width(200), style.Height(200)).OnTouch(func(f Touch) { seen = append(seen, f) })
+	}, 200, 200)
+	tt.e.event(platform.SurfaceEvent{Kind: platform.TouchDown, ID: 1, X: 50, Y: 50, Pressure: 0, PressureKnown: true})
+	tt.e.event(platform.SurfaceEvent{Kind: platform.TouchMove, ID: 1, X: 60, Y: 50, Pressure: 0, PressureKnown: true})
+	tt.e.event(platform.SurfaceEvent{Kind: platform.TouchMove, ID: 1, X: 70, Y: 50, Pressure: 0})
+	tt.e.event(platform.SurfaceEvent{Kind: platform.TouchUp, ID: 1, X: 70, Y: 50, Pressure: 0})
+	if len(seen) != 4 || seen[0].Pressure != 0 || seen[1].Pressure != 0 || seen[2].Pressure != 0.5 || seen[3].Pressure != 0 {
+		t.Fatalf("touch pressures: %+v; want began=0, known move=0, unknown move=0.5, ended=0", seen)
+	}
+}

@@ -70,7 +70,7 @@ func TestDirectionScrolls(t *testing.T) {
 	}, 200, 100)
 	tt.SetDirection(RightToLeft)
 	strip := tt.find("strip")
-	if sx := tt.e.x(strip).scrollX; sx != 150 {
+	if sx := tt.e.x(strip).scroll.scrollX; sx != 150 {
 		t.Errorf("scrolled to %v, not the right end", sx)
 	}
 	// The strip is at the window's right, its first item at its right.

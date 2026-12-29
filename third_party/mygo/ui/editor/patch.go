@@ -17,6 +17,8 @@ type FilePatch struct {
 	OldName, NewName string
 	// OldMode and NewMode are git's file modes, as "100644", when given.
 	OldMode, NewMode string
+	// Copy marks a copy from OldName to NewName that leaves OldName in place.
+	Copy bool
 	// Binary marks a change git shows no lines of.
 	Binary bool
 	Hunks  []PatchHunk
@@ -37,12 +39,14 @@ type PatchHunk struct {
 }
 
 // ParsePatch reads the files a unified diff changes, in order: those of
-// git diff and git format-patch, with renames, modes and new and deleted
+// git diff and git format-patch, with copies, renames, modes and new and deleted
 // files, and those of diff -u.
 func ParsePatch(text string) ([]FilePatch, error) {
 	// Lines split at \n alone: the lines of a file with \r\n endings keep
 	// their \r, as Apply needs, and only the headers lose it.
-	lines := strings.Split(text, "\n")
+	// A final newline ends the last line without adding a blank context line.
+	lines, _ := patchLines(text)
+	afterHunk := -1
 	var files []FilePatch
 	var cur *FilePatch
 	start := func() *FilePatch {
@@ -70,19 +74,23 @@ func ParsePatch(text string) ([]FilePatch, error) {
 		case cur != nil && strings.HasPrefix(line, "rename to "):
 			cur.NewName = unquoteName(strings.TrimPrefix(line, "rename to "))
 		case cur != nil && strings.HasPrefix(line, "copy from "):
+			cur.Copy = true
 			cur.OldName = unquoteName(strings.TrimPrefix(line, "copy from "))
 		case cur != nil && strings.HasPrefix(line, "copy to "):
+			cur.Copy = true
 			cur.NewName = unquoteName(strings.TrimPrefix(line, "copy to "))
 		case cur != nil && (strings.HasPrefix(line, "Binary files ") || line == "GIT binary patch"):
 			cur.Binary = true
 		case strings.HasPrefix(line, "--- ") && i+1 < len(lines) && strings.HasPrefix(lines[i+1], "+++ "):
-			if cur == nil || len(cur.Hunks) > 0 {
+			// FormatPatch separates a header-only change from a traditional
+			// patch with a blank line, as git apply expects.
+			if cur == nil || len(cur.Hunks) > 0 || (i > 0 && strings.TrimSuffix(lines[i-1], "\r") == "") {
 				cur = start()
 			}
-			if a, ok := patchName(line[4:], "a/"); ok || cur.OldName == "" {
+			if a, ok := patchName(line[4:], "a/", cur.OldName); ok || cur.OldName == "" {
 				cur.OldName = a
 			}
-			if b, ok := patchName(strings.TrimSuffix(lines[i+1], "\r")[4:], "b/"); ok || cur.NewName == "" {
+			if b, ok := patchName(strings.TrimSuffix(lines[i+1], "\r")[4:], "b/", cur.NewName); ok || cur.NewName == "" {
 				cur.NewName = b
 			}
 			i++
@@ -125,6 +133,11 @@ func ParsePatch(text string) ([]FilePatch, error) {
 				return files, fmt.Errorf("line %d: hunk %q ends early", i+1, line)
 			}
 			cur.Hunks = append(cur.Hunks, h)
+			afterHunk = i + 1
+		case i == afterHunk && line != "-- ": // git format-patch signature
+			if strings.HasPrefix(line, "+") || strings.HasPrefix(line, "-") || strings.HasPrefix(line, " ") {
+				return files, fmt.Errorf("line %d: hunk has more lines than it counts", i+1)
+			}
 		}
 	}
 	return files, nil
@@ -132,6 +145,12 @@ func ParsePatch(text string) ([]FilePatch, error) {
 
 // gitNames splits the names of "diff --git a/x b/x".
 func gitNames(s string) (string, string, bool) {
+	// With git diff --no-prefix both paths are identical, even when a/
+	// or b/ is part of the name. Split before unquoting or stripping it.
+	if mid := len(s) / 2; len(s)%2 == 1 && s[mid] == ' ' && s[:mid] == s[mid+1:] {
+		name := unquoteName(s[:mid])
+		return name, name, true
+	}
 	// Names git quotes, as C strings, when they hold spaces, quotes or
 	// characters past ASCII.
 	if strings.HasPrefix(s, "\"") {
@@ -172,11 +191,12 @@ func unquoteName(s string) string {
 
 // patchName reads the name of a --- or +++ line, "" for /dev/null.
 // ok is true when the line gave a name or /dev/null.
-func patchName(s, prefix string) (string, bool) {
+func patchName(s, prefix, known string) (string, bool) {
 	if i := strings.IndexByte(s, '\t'); i >= 0 {
-		s = s[:i]
+		s = s[:i] // Spaces before the tab belong to the name.
+	} else {
+		s = strings.TrimSpace(s)
 	}
-	s = strings.TrimSpace(s)
 	if s == "/dev/null" {
 		return "", true
 	}
@@ -185,6 +205,10 @@ func patchName(s, prefix string) (string, bool) {
 	}
 	if uq, err := strconv.Unquote(s); err == nil {
 		s = uq
+	}
+	// A path already matching the Git, rename or copy header has no prefix.
+	if s == known {
+		return s, true
 	}
 	name := strings.TrimPrefix(s, prefix)
 	return name, name != ""
@@ -223,6 +247,9 @@ func hunkRange(s string) (int, int, error) {
 			return 0, 0, err
 		}
 	}
+	if a < 0 || n < 0 || (a == 0 && n > 0) {
+		return 0, 0, fmt.Errorf("invalid hunk range %q", s)
+	}
 	return a, n, nil
 }
 
@@ -234,6 +261,10 @@ func hunkLine(start, lines int) int {
 		return start
 	}
 	return start - 1
+}
+
+func (h PatchHunk) lineHasNewline(i int) bool {
+	return i+1 >= len(h.Lines) || !strings.HasPrefix(h.Lines[i+1], "\\")
 }
 
 // Apply applies the patch to the old file's text and returns the new
@@ -274,6 +305,9 @@ func (p FilePatch) Apply(old string) (string, error) {
 					return "", fmt.Errorf("ui: hunk at line %d does not match line %d", h.OldStart, at+1)
 				}
 				at++
+				if at == len(lines) && h.lineHasNewline(k) != eol {
+					return "", fmt.Errorf("ui: hunk at line %d does not match the old file's final newline", h.OldStart)
+				}
 			}
 			if l[0] != '-' {
 				out = append(out, l[1:])
@@ -282,10 +316,7 @@ func (p FilePatch) Apply(old string) (string, error) {
 		}
 		if at == len(lines) {
 			touchedEnd = true
-			newEOL = !(lastNew >= 0 && lastNew+1 < len(h.Lines) && strings.HasPrefix(h.Lines[lastNew+1], "\\"))
-			if lastNew < 0 {
-				newEOL = true
-			}
+			newEOL = lastNew < 0 || h.lineHasNewline(lastNew)
 		}
 	}
 	out = append(out, lines[at:]...)
@@ -402,9 +433,17 @@ func (d *DiffState) SetPatchFiles(p FilePatch, old, new string) error {
 	if got != new {
 		return errors.New("ui: the patch does not make the new file from the old")
 	}
+	newLines := strings.Count(new, "\n")
+	if new != "" && !strings.HasSuffix(new, "\n") {
+		newLines++
+	}
 	var hunks []diff.Hunk
 	for _, h := range p.Hunks {
-		hunks = patchRuns(hunks, h, hunkLine(h.OldStart, h.OldLines), hunkLine(h.NewStart, h.NewLines))
+		start := hunkLine(h.NewStart, h.NewLines)
+		if start < 0 || h.NewLines < 0 || start > newLines-h.NewLines {
+			return fmt.Errorf("ui: hunk at new line %d out of place", h.NewStart)
+		}
+		hunks = patchRuns(hunks, h, hunkLine(h.OldStart, h.OldLines), start)
 	}
 	d.showPatch(p, NewBuffer(old), NewBuffer(new), hunks)
 	return nil

@@ -51,11 +51,11 @@ func entry[K comparable](entries map[K]*Signal[bool], k K, v bool) *Signal[bool]
 		// The selector's pre-effect writes it, which runs where a write
 		// of the app's would not belong.
 		e = NewSignal(v).OwnedWrite()
-		e.n.unwatched = func() {
+		e.n.setUnwatched(func() {
 			if entries[k] == e {
 				delete(entries, k)
 			}
-		}
+		})
 		entries[k] = e
 	}
 	return e

@@ -218,7 +218,7 @@ func TestCellSelectLooks(t *testing.T) {
 	// The cursor's cell, r2c2, has the border; without the focus the block
 	// is gray, without the border.
 	cur := tt.e.x(cellNode(tt, "r2c2"))
-	if cur.draw == nil || !s.tb.t.strips[nodeOfRow(s.tb.Rows, 2)].look.border[2].IsSet() {
+	if cur.more.draw == nil || !s.tb.t.strips[nodeOfRow(s.tb.Rows, 2)].look.border[2].IsSet() {
 		t.Error("the cursor's cell has no border")
 	}
 	tt.SetFocused(false)

@@ -179,9 +179,10 @@ func cellMarkdown(runs []Run) string {
 // range holds whole, from its first row's start to its last row's end,
 // goes with its rows' tabs and newlines, as select all and Delete take it
 // away; plain is set when the row at start goes so, for its paragraph to
-// be one no more. The newline of an empty paragraph by a table goes, as
-// does the one before it after a row, so Backspace and Delete take an
-// empty paragraph away and keep the row.
+// be one no more. Leading or trailing empty paragraphs at the ends of the
+// range go beside a kept row, so Backspace and Delete take an empty
+// paragraph away and keep the row, without merging surrounding paragraphs
+// or tables across it.
 func keepCells(t Text, start, end int, s string) (spans [][2]int, ins string, plain, ok bool) {
 	seq := t.seq()
 	n := t.ParagraphCount()
@@ -274,14 +275,32 @@ func keepCells(t Text, start, end int, s string) (spans [][2]int, ins string, pl
 	if start >= end {
 		return nil, s, plain, true
 	}
+	// Leading and trailing empty non-row paragraphs within [pa, pz] can be
+	// removed beside a kept row without bridging across to another paragraph.
+	emptyBefore, emptyAfter := pa-1, pz+1
+	if pa < pz {
+		seqEach(seq, pa, func(i int, q *richPara) bool {
+			if q.style.Row != NoRow || q.n != 0 {
+				return false
+			}
+			emptyBefore = i
+			return i < pz
+		})
+		seqEachBack(seq, pz, func(i int, q *richPara) bool {
+			if q.style.Row != NoRow || q.n != 0 {
+				return false
+			}
+			emptyAfter = i
+			return i > pa
+		})
+	}
 	// stays reports whether the newline after paragraph p stays.
 	stays := func(p int) bool {
-		here, next := seqAt(seq, p), seqAt(seq, min(p+1, n-1))
 		switch {
-		case !isRow(p) && here.n == 0:
-			return false // the empty paragraph goes, its newline with it
-		case kept(p) && !isRow(p+1) && next.n == 0:
-			return false // the row takes the empty paragraph after it
+		case p <= emptyBefore:
+			return false // leading empty paragraphs go, their newlines with them
+		case kept(p) && p+1 >= emptyAfter:
+			return false // the row takes trailing empty paragraphs after it
 		}
 		return kept(p) || kept(p+1)
 	}
@@ -314,6 +333,20 @@ func keepCells(t Text, start, end int, s string) (spans [][2]int, ins string, pl
 	})
 	if end > from {
 		spans = append(spans, [2]int{from, end})
+	}
+	// Deleting from a paragraph's start through the end of a removed table
+	// joins that paragraph onto the table's last row, inheriting its Row
+	// style in Text.Replace; clear it unless that row stayed. Conversely,
+	// deleting leading empty paragraphs onto a kept row lands start in that
+	// row, so s must be sanitized for a cell.
+	if len(spans) > 0 && spans[0][0] == start && start == t.paraStart(pa) {
+		p0 := t.paraAt(spans[0][1])
+		if !plain {
+			plain = isRow(p0) && !kept(p0)
+		}
+		if kept(p0) {
+			s = cellText(s)
+		}
 	}
 	return spans, s, plain, true
 }

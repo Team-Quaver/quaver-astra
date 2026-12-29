@@ -35,6 +35,8 @@ func (p *Page) SetPermissionHandler(fn func(req PermissionRequest) bool) {
 	p.w.mu.Unlock()
 }
 
+func (h *windowHandler) Trusts(origin string) bool { return h.w.isTrusted(origin) }
+
 func (h *windowHandler) PermissionRequested(kinds []string, origin string) bool {
 	h.w.mu.Lock()
 	fn := h.w.permissionHandler

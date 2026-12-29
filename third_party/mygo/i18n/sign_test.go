@@ -88,6 +88,13 @@ func TestNumberSignDisplay(t *testing.T) {
 		{"en", -1234, NumberOptions{SignDisplay: SignAlways, Notation: CompactShort}, "-1.2K"},
 		{"en", 999999, NumberOptions{SignDisplay: SignAlways, Notation: CompactShort}, "+1M"},
 		{"en", 0, NumberOptions{SignDisplay: SignAlways, Notation: CompactShort}, "+0"},
+		// The plus of a compact number takes the minus's place too.
+		{"sw", 1234, NumberOptions{SignDisplay: SignAlways, Notation: CompactShort}, "elfu\u00a0+1.2"},
+		{"nl", 123, NumberOptions{SignDisplay: SignAlways, Notation: CompactShort, Currency: eur}, "€\u00a0+123"},
+		{"nl", 1234, NumberOptions{SignDisplay: SignAlways, Notation: CompactShort, Currency: eur}, "+€\u00a01,2K"},
+		{"de-CH", 123, NumberOptions{SignDisplay: SignExceptZero, Notation: CompactShort, Currency: chf}, "CHF+123"},
+		{"he", 123, NumberOptions{SignDisplay: SignAlways, Notation: CompactShort, Currency: ils}, "\u200f\u200e+123\u00a0\u200f\u20aa"},
+		{"en", 123, NumberOptions{SignDisplay: SignAlways, Notation: CompactShort, Currency: usd, Accounting: true}, "+$123"},
 		{"en", 1.234, NumberOptions{SignDisplay: SignAlways, Notation: CompactShort, Percent: true}, "+123%"},
 		{"tr", 0.5, NumberOptions{SignDisplay: SignAlways, Notation: CompactShort, Percent: true}, "%+50"},
 		{"tr", -0.5, NumberOptions{SignDisplay: SignAlways, Notation: CompactShort, Percent: true}, "%-50"},

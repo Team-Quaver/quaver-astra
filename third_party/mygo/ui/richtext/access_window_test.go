@@ -88,6 +88,27 @@ func TestAccessLongParagraphWindow(t *testing.T) {
 	}
 }
 
+// The window of a large document is where it says it starts in the text,
+// in the units its client counts in, by which what assistive technology
+// selects and sets in it goes where it was read.
+func TestAccessWindowStart(t *testing.T) {
+	doc := NewDocument(NewText(strings.Repeat("a line with 😀 in it\n", 2000) + "end"))
+	tt := benchTester(doc)
+	for _, para := range []int{0, 1000, 2000} {
+		at := doc.Text().paraStart(para)
+		doc.SetSelection(at, at)
+		tt.Frame()
+		got := accessOf(doc)
+		if para == 1000 && got.Start == 0 {
+			t.Fatal("the window around paragraph 1000 starts the text")
+		}
+		r := ui.TextInputRange{Start: got.Start, End: got.Start + ui.UTF16Len(got.Value)}
+		if text, _ := doc.shown.TextForRange(r); text != got.Value {
+			t.Errorf("around paragraph %d, the text at the window's start, unit %d, is not the window's", para, got.Start)
+		}
+	}
+}
+
 func BenchmarkAccessLargeDocument(b *testing.B) {
 	for _, n := range benchParagraphs {
 		b.Run(fmt.Sprintf("paras/%d", n), func(b *testing.B) {

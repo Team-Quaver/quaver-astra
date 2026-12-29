@@ -289,7 +289,7 @@ func TestScrubTouch(t *testing.T) {
 	}
 	tt.FingerUp(Point{16, 20})
 	tt.Advance(5 * time.Second)
-	tt.e.x(sv.id).scrollY = 0
+	tt.e.x(sv.id).scrollOf().scrollY = 0
 	tt.e.mark(sv.id, dirtyPaint)
 	tt.Frame()
 	tt.FingerDown(Point{15, 50})

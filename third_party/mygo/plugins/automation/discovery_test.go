@@ -195,33 +195,63 @@ func TestDiscovery(t *testing.T) {
 }
 
 func TestDiscoveryLongPath(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix socket fallback")
+	check := func(t *testing.T, setEnv func(t *testing.T)) {
+		t.Helper()
+		setEnv(t)
+		pid, quit := startInstance(t, "")
+		run := discoveryCLI(t)
+		var apps []automationdiscovery.Instance
+		out := run(0, "list", "--json")
+		if json.Unmarshal([]byte(out), &apps) != nil || len(apps) != 1 || apps[0].PID != pid {
+			t.Fatalf("list: %s", out)
+		}
+		dir, err := automationdiscovery.Dir(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		socket, err := automationdiscovery.Socket(filepath.Join(dir, apps[0].Base()), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run(0, "open", "--pid", strconv.Itoa(pid))
+		run(0, "windows")
+		quit(false)
+		if _, err := os.Lstat(socket); !os.IsNotExist(err) {
+			t.Fatalf("socket after quit: %v", err)
+		}
 	}
-	root := filepath.Join(t.TempDir(), strings.Repeat("x", 110))
-	t.Setenv("HOME", root)
-	t.Setenv("XDG_RUNTIME_DIR", root)
-	pid, quit := startInstance(t, "")
-	run := discoveryCLI(t)
-	var apps []automationdiscovery.Instance
-	out := run(0, "list", "--json")
-	if json.Unmarshal([]byte(out), &apps) != nil || len(apps) != 1 || apps[0].PID != pid {
-		t.Fatalf("list: %s", out)
+	if runtime.GOOS != "windows" {
+		check(t, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), strings.Repeat("x", 110))
+			t.Setenv("HOME", root)
+			t.Setenv("XDG_RUNTIME_DIR", root)
+		})
+		return
 	}
-	dir, err := automationdiscovery.Dir(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	socket, err := automationdiscovery.Socket(filepath.Join(dir, apps[0].Base()), false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	run(0, "open", "--pid", strconv.Itoa(pid))
-	run(0, "windows")
-	quit(false)
-	if _, err := os.Lstat(socket); !os.IsNotExist(err) {
-		t.Fatalf("socket after quit: %v", err)
-	}
+	root := discoveryRoot(t)
+	t.Run("long-segment", func(t *testing.T) {
+		check(t, func(t *testing.T) {
+			t.Setenv("USERPROFILE", root)
+			t.Setenv("LOCALAPPDATA", filepath.Join(root, strings.Repeat("x", 76)))
+		})
+	})
+	t.Run("deep-short-segments", func(t *testing.T) {
+		check(t, func(t *testing.T) {
+			parts := []string{root}
+			for i := range 12 {
+				parts = append(parts, string(rune('a'+i))+"123456")
+			}
+			tmp, err := os.MkdirTemp("", "ma")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.RemoveAll(tmp) })
+			t.Setenv("USERPROFILE", root)
+			t.Setenv("LOCALAPPDATA", filepath.Join(parts...))
+			t.Setenv("TMP", tmp)
+			t.Setenv("TEMP", tmp)
+		})
+	})
 }
 
 // Even a listener answering for the right PID must match the launch time.

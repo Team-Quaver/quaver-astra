@@ -137,6 +137,9 @@ type ListElement[T any, K comparable] struct {
 	editors    map[nodeID][]*rowEditor
 	rename     func()
 	pickEditor func(row nodeID, eds []*rowEditor) *rowEditor
+	// choiceEffects are the list-level selection/focus watchers owned by
+	// v.owner (replacing per-row bindChosen/Selector allocations).
+	choiceEffects []*reactive.Effect
 }
 
 func (l *ListElement[T, K]) addEditor(row nodeID, ed *rowEditor) func() {
@@ -224,7 +227,7 @@ func (l *ListElement[T, K]) pressEdit(r *vrow[T, K], ev PointerEvent, chosen boo
 	key := r.key
 	l.rename = e.schedule(renameDelay, func() {
 		l.rename = nil
-		if !l.Valid() || !l.ch.chosen(key) {
+		if !l.Valid() || !l.ch.peekChosen(key) {
 			return
 		}
 		if i, ok := l.ch.cursor(); ok && l.ch.key(i) == key {
@@ -295,6 +298,11 @@ func newList[T any, K comparable](c *Context, key func(T) K, style, rowStyle sty
 	}
 	l.ch.step = stepList(l.ch.count, v.page)
 	v.selected, v.focused = l.ch.chosen, l.ch.focused
+	v.peekSelected, v.peekFocused = l.ch.peekChosen, l.ch.peekFocused
+	v.rowPtr = l.handleRowPointer
+	v.takesRowPtr = func() bool {
+		return (l.takesPresses() || len(l.editors) > 0) && l.reorder == nil && l.out == nil && l.across == nil
+	}
 	v.cursor = l.ch.cursor
 	v.choose = func(i int) bool {
 		if v.header != nil && v.header(i) || l.ch.sel == nil && l.ch.set == nil {
@@ -305,8 +313,6 @@ func newList[T any, K comparable](c *Context, key func(T) K, style, rowStyle sty
 		return true
 	}
 	v.placed = func(r *vrow[T, K]) {
-		x := c.e.x(r.node)
-		x.posInSet, x.setSize = r.i+1, v.n
 		if l.label != nil {
 			l.nameRow(r)
 		}
@@ -315,7 +321,7 @@ func newList[T any, K comparable](c *Context, key func(T) K, style, rowStyle sty
 	l.setRowStyle()
 	// Handle right-clicks on rows once at the list instead of allocating a
 	// menuPress closure for every mounted row.
-	c.e.x(el.id).menuPress = func(target nodeID) {
+	c.e.x(el.id).moreOf().menuPress = func(target nodeID) {
 		r := l.v.rowOfNode(target)
 		if r == nil {
 			return
@@ -326,7 +332,7 @@ func newList[T any, K comparable](c *Context, key func(T) K, style, rowStyle sty
 		if e := c.e; !e.x(el.id).keepFocusIn && !e.within(e.focused, el.id) {
 			e.setFocus(el.id, false)
 		}
-		if rx := c.e.ext[r.node]; rx != nil && rx.menuPress != nil {
+		if rx := c.e.ext[r.node]; rx != nil && rx.more.menuPress != nil {
 			return
 		}
 		i, ok := l.v.current(r)
@@ -342,6 +348,11 @@ func newList[T any, K comparable](c *Context, key func(T) K, style, rowStyle sty
 	c.e.followFocusOwned(el.id, func(on bool) {
 		l.ch.focusIn(on)
 		l.focus.Set(on || l.keep)
+		if l.keep && l.ch.sel != nil {
+			if r := l.v.rows[l.ch.sel.Peek()]; r != nil {
+				l.syncRowChoice(r)
+			}
+		}
 	})
 	el.OnKey(func(k KeyEvent) bool {
 		if c.e.focused != el.id && c.e.editor() != nil || c.e.clicksInside(el.id, k) {
@@ -369,7 +380,7 @@ func (l *ListElement[T, K]) menuRow() nodeID {
 		return 0
 	}
 	k := l.ch.key(i)
-	if r := l.v.rows[k]; r != nil && reactive.Untrack(func() bool { return l.ch.chosen(k) }) {
+	if r := l.v.rows[k]; r != nil && l.ch.peekChosen(k) {
 		return r.node
 	}
 	return 0
@@ -399,7 +410,7 @@ func chosenRowMenu(e *engine, focused nodeID) (nodeID, Point) {
 			if e.n(at).flags&(flagDisabled|flagRemoved|flagHidden) != 0 {
 				continue
 			}
-			if x := e.ext[at]; x != nil && x.onMenu != nil {
+			if x := e.ext[at]; x != nil && x.more.onMenu != nil {
 				r := e.absRect(row)
 				p := Point{r.X, r.Y + r.H}
 				if e.rtlAt(row) {
@@ -424,6 +435,212 @@ func (l *ListElement[T, K]) setRowStyle() {
 	dim, focus := selectionStyles(l.selBg, l.selText)
 	l.v.chosen = chosenStyles{t.styleID(s), t.styleID(s, dim), t.styleID(s, focus)}
 	l.v.rowStyle = l.v.chosen[0]
+	if len(l.v.rows) > 0 {
+		for _, r := range l.v.rows {
+			r.chosenState = 255
+			if (l.ch.sel != nil || l.ch.set != nil) && !l.ownLook {
+				l.syncRowChoice(r)
+			} else {
+				l.c.e.setBase(r.node, l.v.rowStyle)
+			}
+		}
+	}
+}
+
+// syncRowChoice updates r's selection/focus signals and visual highlight in
+// place without allocating per-row Selector entries or chosenBind effects.
+func (l *ListElement[T, K]) syncRowChoice(r *vrow[T, K]) {
+	chosen := l.ch.peekChosen(r.key)
+	if r.selSig != nil {
+		r.selSig.Set(chosen)
+	}
+	if r.focSig != nil {
+		r.focSig.Set(l.ch.peekFocused(r.key))
+	}
+	if (l.ch.sel == nil && l.ch.set == nil) || l.ownLook {
+		return
+	}
+	var s uint8
+	if chosen {
+		if l.focus.Peek() {
+			s = 2
+		} else {
+			s = 1
+		}
+	}
+	if s == r.chosenState {
+		return
+	}
+	e, id := l.c.e, r.node
+	if e.n(id).flags&flagRemoved != 0 {
+		return
+	}
+	e.setBase(id, l.v.chosen[s])
+	e.setState(id, stateChecked, s > 0)
+	x := e.x(id)
+	x.states |= accessSelectable
+	if s > 0 {
+		x.states |= accessSelected
+	} else {
+		x.states &^= accessSelected
+	}
+	e.mark(id, dirtyAccess)
+	r.chosenState = s
+}
+
+// watchChoice installs list-level watchers on selection and focus owned by
+// v.owner (lower depth than row owners) so selection changes update only the
+// affected mounted rows with zero per-row Selector churn.
+func (l *ListElement[T, K]) watchChoice() {
+	for _, ef := range l.choiceEffects {
+		ef.Dispose()
+	}
+	l.choiceEffects = l.choiceEffects[:0]
+	if l.ch.sel == nil && l.ch.set == nil {
+		l.ch.onLead = nil
+		return
+	}
+	l.ch.onLead = func() {
+		if r := l.v.rows[l.ch.atKey]; r != nil {
+			l.syncRowChoice(r)
+		}
+	}
+	l.v.owner.Run(func() {
+		if sel := l.ch.sel; sel != nil {
+			var prev K
+			hasPrev := false
+			l.choiceEffects = append(l.choiceEffects, reactive.NewEffect(func() {
+				cur := sel.Get()
+				untracked(func() {
+					if hasPrev && prev != cur {
+						if r := l.v.rows[prev]; r != nil {
+							l.syncRowChoice(r)
+						}
+					}
+					prev, hasPrev = cur, true
+					if r := l.v.rows[cur]; r != nil {
+						l.syncRowChoice(r)
+					}
+				})
+			}))
+		}
+		if set := l.ch.set; set != nil {
+			l.choiceEffects = append(l.choiceEffects, reactive.NewEffect(func() {
+				set.Len()
+				untracked(func() {
+					for _, r := range l.v.rows {
+						l.syncRowChoice(r)
+					}
+				})
+			}))
+		}
+		l.choiceEffects = append(l.choiceEffects, reactive.NewEffect(func() {
+			l.focus.Get()
+			untracked(func() {
+				if l.ch.set != nil {
+					for _, r := range l.v.rows {
+						l.syncRowChoice(r)
+					}
+				} else if l.ch.sel != nil {
+					if r := l.v.rows[l.ch.sel.Peek()]; r != nil {
+						l.syncRowChoice(r)
+					}
+				}
+			})
+		}))
+	})
+	if len(l.v.rows) > 0 {
+		for _, r := range l.v.rows {
+			if !l.ownLook {
+				l.c.e.x(r.node).states |= accessSelectable
+			}
+			r.chosenState = 255
+			l.syncRowChoice(r)
+		}
+	}
+}
+
+// handleRowPointer processes a pointer event on row r.
+func (l *ListElement[T, K]) handleRowPointer(r *vrow[T, K], ev PointerEvent) {
+	e := l.c.e
+	x := e.x(r.node)
+	// The items may have changed since the rows were placed: the row
+	// is its item's, wherever it went.
+	i, ok := l.v.current(r)
+	if ev.Kind == PointerPress && ev.Button == 0 {
+		l.held, l.tapped = false, false
+	}
+	if !ok && ev.Kind == PointerPress {
+		return
+	}
+	finger := e.byFinger && x.fingerPans
+	if !finger && l.drag != nil && l.reorder == nil && l.out == nil && l.ch.set != nil && (ev.Button == 0 || ev.Kind != PointerPress) {
+		// Rows that drag to reorder take a drag from them: a drag
+		// chooses rows only in a list that does not reorder.
+		l.dragPointer(i, ev)
+	}
+	if ev.Button != 0 {
+		return
+	}
+	switch ev.Kind {
+	case PointerRelease:
+		if l.tapped {
+			l.tapped = false
+			if ok && (l.v.header == nil || !l.v.header(i)) {
+				l.choosePress(r, i, ev)
+			}
+			return
+		}
+		if l.held {
+			l.held = false
+			if ok {
+				reactive.Batch(func() {
+					l.ch.click(i, 0)
+					if l.across != nil && l.across.commit != nil {
+						l.across.commit()
+					}
+				})
+			} else if l.across != nil && l.across.clear != nil {
+				l.across.clear()
+			}
+		}
+		return
+	case PointerCancel:
+		l.held, l.tapped = false, false
+		if l.across != nil && l.across.clear != nil {
+			l.across.clear()
+		}
+		return
+	case PointerPress:
+	default:
+		return
+	}
+	if l.v.header != nil && l.v.header(i) {
+		return
+	}
+	if finger {
+		// A finger chooses as it lifts within the slop, not as it goes
+		// down, so a swipe starting on a row pans what scrolls around
+		// it without running selection side effects first.
+		l.tapped = true
+		return
+	}
+	if (l.reorder != nil || l.out != nil || l.drag != nil) && l.clickMods(r.item, ev) == 0 && ev.Clicks < 2 && l.ch.set != nil {
+		hold := l.ch.set.PeekLen() > 1 && l.ch.set.PeekHas(r.key)
+		if l.across != nil && l.across.chosen != nil && l.reorder == nil && l.out == nil {
+			// A drag over the cells chooses them: the press
+			// waits only inside the block. Rows that drag out
+			// or reorder keep all those chosen for the drag.
+			hold = l.across.chosen(l.ch.set.PeekHas(r.key), ev.Window)
+		}
+		if hold {
+			// Dragging the rows chosen keeps them; a click on one of them
+			// chooses it alone as the pointer goes up.
+			l.held = true
+			return
+		}
+	}
+	l.choosePress(r, i, ev)
 }
 
 // takesPresses reports whether the list's rows do something with a press:
@@ -446,88 +663,13 @@ func (l *ListElement[T, K]) mountRow(r *vrow[T, K]) {
 	if l.takesPresses() || l.editors != nil {
 		x := e.x(id)
 		x.fingerPans = true
-		x.onPointer = func(ev PointerEvent) {
-			// The items may have changed since the rows were placed: the row
-			// is its item's, wherever it went.
-			i, ok := l.v.current(r)
-			if ev.Kind == PointerPress && ev.Button == 0 {
-				l.held, l.tapped = false, false
-			}
-			if !ok && ev.Kind == PointerPress {
-				return
-			}
-			finger := e.byFinger && x.fingerPans
-			if !finger && l.drag != nil && l.reorder == nil && l.out == nil && l.ch.set != nil && (ev.Button == 0 || ev.Kind != PointerPress) {
-				// Rows that drag to reorder take a drag from them: a drag
-				// chooses rows only in a list that does not reorder.
-				l.dragPointer(i, ev)
-			}
-			if ev.Button != 0 {
-				return
-			}
-			switch ev.Kind {
-			case PointerRelease:
-				if l.tapped {
-					l.tapped = false
-					if ok && (l.v.header == nil || !l.v.header(i)) {
-						l.choosePress(r, i, ev)
-					}
-					return
-				}
-				if l.held {
-					l.held = false
-					if ok {
-						reactive.Batch(func() {
-							l.ch.click(i, 0)
-							if l.across != nil && l.across.commit != nil {
-								l.across.commit()
-							}
-						})
-					} else if l.across != nil && l.across.clear != nil {
-						l.across.clear()
-					}
-				}
-				return
-			case PointerCancel:
-				l.held, l.tapped = false, false
-				if l.across != nil && l.across.clear != nil {
-					l.across.clear()
-				}
-				return
-			case PointerPress:
-			default:
-				return
-			}
-			if l.v.header != nil && l.v.header(i) {
-				return
-			}
-			if finger {
-				// A finger chooses as it lifts within the slop, not as it goes
-				// down, so a swipe starting on a row pans what scrolls around
-				// it without running selection side effects first.
-				l.tapped = true
-				return
-			}
-			if (l.reorder != nil || l.out != nil || l.drag != nil) && l.clickMods(r.item, ev) == 0 && ev.Clicks < 2 && l.ch.set != nil {
-				hold := l.ch.set.PeekLen() > 1 && l.ch.set.PeekHas(r.key)
-				if l.across != nil && l.across.chosen != nil && l.reorder == nil && l.out == nil {
-					// A drag over the cells chooses them: the press
-					// waits only inside the block. Rows that drag out
-					// or reorder keep all those chosen for the drag.
-					hold = l.across.chosen(l.ch.set.PeekHas(r.key), ev.Window)
-				}
-				if hold {
-					// Dragging the rows chosen keeps them; a click on one of them
-					// chooses it alone as the pointer goes up.
-					l.held = true
-					return
-				}
-			}
-			l.choosePress(r, i, ev)
+		if l.reorder != nil || l.out != nil || l.across != nil {
+			x.moreOf().onPointer = func(ev PointerEvent) { l.handleRowPointer(r, ev) }
 		}
 	}
 	if (l.ch.sel != nil || l.ch.set != nil) && !l.ownLook {
-		bindChosen(e, id, r.key, l.ch.chosen, l.focus, &l.v.chosen)
+		e.x(id).states |= accessSelectable
+		l.syncRowChoice(r)
 	}
 	switch {
 	case l.reorder != nil:
@@ -541,7 +683,7 @@ func (l *ListElement[T, K]) mountRow(r *vrow[T, K]) {
 // arming inline rename when already chosen and activating on a double click.
 func (l *ListElement[T, K]) choosePress(r *vrow[T, K], i int, ev PointerEvent) {
 	if l.editors != nil {
-		l.pressEdit(r, ev, reactive.Untrack(func() bool { return l.ch.chosen(r.key) }))
+		l.pressEdit(r, ev, l.ch.peekChosen(r.key))
 	}
 	l.ch.click(i, l.clickMods(r.item, ev))
 	if ev.Clicks == 2 && l.ch.activate != nil {
@@ -554,7 +696,7 @@ func (l *ListElement[T, K]) setItems(list []T) {
 	l.items = list
 	l.v.setItems(len(list))
 	x := l.c.e.x(l.id)
-	x.setSize = len(list)
+	x.accOf().setSize = len(list)
 }
 
 // itemsHaveRevision reports whether the collection's items are supplied
@@ -737,8 +879,9 @@ func (l *ListElement[T, K]) setRowName(el Element, s string) {
 func (l *ListElement[T, K]) Select(sel *Signal[K]) *ListElement[T, K] {
 	l.ch.sel, l.ch.appSel, l.ch.keyRow = sel, true, nil
 	if l.ch.set == nil {
-		l.ch.selector = NewSelector[K](sel)
+		l.ch.selector = nil
 	}
+	l.watchChoice()
 	// Choosing rows, it takes the focus, for the keys, unless another
 	// control keeps it (KeepFocus); and assistive technology sees a list
 	// choosing its rows.
@@ -761,6 +904,7 @@ func (l *ListElement[T, K]) SelectMany(set *Set[K]) *ListElement[T, K] {
 		var zero K
 		l.ch.sel = reactive.NewSignal(zero)
 	}
+	l.watchChoice()
 	x := l.c.e.x(l.id)
 	if !x.keepFocusIn {
 		l.Focusable()
