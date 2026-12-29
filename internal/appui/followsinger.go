@@ -31,6 +31,7 @@ func (a *App) followSingersView() {
 	st := &a.followSingers
 	if a.PL.LoggedIn() {
 		a.ensureFollowSingers(st)
+		a.ensureFollowCache()
 	}
 
 	a.pageEnter(ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 28, 24), style.Gap(18))).Children(func() {
@@ -45,6 +46,9 @@ func (a *App) followSingersView() {
 				st.hasMore = false
 				st.singers = nil
 				st.err = ""
+				// 手动刷新同时放开全量关注态缓存的重试（自动失败退避见 failed 字段注释）。
+				a.followCache.loaded = false
+				a.followCache.failed = false
 				a.invalidate()
 			})
 		})
@@ -113,6 +117,7 @@ func (a *App) ensureFollowSingers(st *followSingersState) {
 			st.err = ""
 			st.singers = res.Singers
 			st.hasMore = res.Hasmore
+			a.mergeFollowedMids(res.Singers)
 		})
 	}()
 }
@@ -148,6 +153,7 @@ func (a *App) loadMoreFollowSingers(st *followSingersState) {
 				st.singers = append(st.singers, g)
 			}
 			st.hasMore = res.Hasmore
+			a.mergeFollowedMids(res.Singers)
 		})
 	}()
 }
@@ -160,12 +166,34 @@ func (a *App) followSingerGrid(singers []backend.FollowedSinger) {
 	})
 }
 
+// mergeFollowedMids 列表接口返回的条目本来就来自「我关注的歌手」，可以顺手并进
+// 关注态缓存，让卡片在全量缓存拉完前就先显示 −；本机刚操作过的 mid（touched）
+// 不被这次分页快照覆盖，防止在途的旧页响应把刚取消的歌手重新点亮。
+func (a *App) mergeFollowedMids(list []backend.FollowedSinger) {
+	if len(list) == 0 {
+		return
+	}
+	c := &a.followCache
+	if c.mids == nil {
+		c.mids = map[string]bool{}
+	}
+	for _, sg := range list {
+		if sg.Mid == "" {
+			continue
+		}
+		if c.touched != nil && c.touched[sg.Mid] {
+			continue
+		}
+		c.mids[sg.Mid] = true
+	}
+}
+
 // followSingerCard 歌手卡：卡宽/列距/行距与 playlistCard 同一套网格轨道，
 // 封面换成 1:1 正圆头像，不加歌单卡那种悬停播放按钮（歌手不是歌单）。
 func (a *App) followSingerCard(sg backend.FollowedSinger) {
-	card := ui.Column().Style(style.NoShrink(true), style.Gap(5)).Label(sg.Name)
+	card := ui.Column().Style(style.NoShrink(true), style.Gap(5)).Label(sg.Name).Group()
 	card.Children(func() {
-		// 外层 1:1 方盒不裁剪，圆头像在里层裁；关注按钮后面挂在 rim 上不被圆角切掉。
+		// 外层 1:1 方盒不裁剪，圆头像在里层裁；关注按钮挂在外层右下角，不被圆形 Overflow 切掉。
 		wrap := ui.Box().Style(style.Width(style.Fill), style.AspectRatio(1))
 		wrap.Children(func() {
 			// 卡宽由 auto-fill 轨道在布局期决定，写死数值半径会随轨道变宽变成椭圆；
@@ -179,6 +207,10 @@ func (a *App) followSingerCard(sg backend.FollowedSinger) {
 					a.coverImage(u)
 				}
 			})
+			if a.PL.LoggedIn() {
+				btn := a.singerFollowButton(sg, singerFollowBtnSize)
+				btn = btn.Style(style.Position(style.Absolute), style.Bottom(6), style.Right(6))
+			}
 		})
 		// 名字区固定高度 + 单行省略：长名字不会把同排后续行或卡片撑歪。
 		ui.Box().Style(style.Width(style.Fill), style.Height(fz(18))).Children(func() {

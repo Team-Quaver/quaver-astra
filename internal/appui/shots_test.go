@@ -355,6 +355,70 @@ func TestUIShots(t *testing.T) {
 	cov.favLists = favListsState{loaded: true}
 	shot(ui.NewTester(cov.View, testWinW, testWinH), "playlists.png")
 
+	// 关注的歌手页：正圆头像卡片网格 + 悬停卡片露出右下角 − 按钮。
+	favSingers := []backend.FollowedSinger{
+		{Mid: "s1", Name: "周杰伦", Pic: "cover://fs1"},
+		{Mid: "s2", Name: "林俊杰", Pic: "cover://fs2"},
+		{Mid: "s3", Name: "陈奕迅", Pic: "cover://fs3"},
+		{Mid: "s4", Name: "邓紫棋", Pic: "cover://fs4"},
+		{Mid: "s5", Name: "五月天", Pic: "cover://fs5"},
+		{Mid: "s6", Name: "孙燕姿"},
+	}
+	favMids := map[string]bool{"s1": true, "s2": true, "s3": true, "s4": true, "s5": true, "s6": true}
+	favCols := []color.RGBA{
+		{R: 210, G: 90, B: 70, A: 255}, {R: 70, G: 130, B: 215, A: 255}, {R: 90, G: 170, B: 110, A: 255},
+		{R: 175, G: 95, B: 190, A: 255}, {R: 225, G: 165, B: 60, A: 255},
+	}
+	newFollowShotApp := func(windowed bool) (*App, *ui.Tester) {
+		fa := coverApp(t)
+		fa.singers = map[string]*singerState{}
+		seedSinger(fa)
+		fa.singers["s1"].info.Avatar = ""
+		fa.singers["s1"].profile.Pic = ""
+		fa.Covers.PutRaw(singerPicURL("s1", ""), solidCoverPNG(t, favCols[0]))
+		for i, c := range favCols {
+			fa.Covers.PutRaw(favSingers[i].Pic, solidCoverPNG(t, c))
+		}
+		fa.followSingers = followSingersState{loaded: true, page: 1, singers: favSingers}
+		fa.followCache = singerFollowCache{loaded: true, mids: favMids}
+		if windowed {
+			windowMode(fa)
+		}
+		fa.Router = ui.NewRouter("/singers")
+		ft := ui.NewTester(fa.View, testWinW, testWinH)
+		ft.Frame()
+		ft.Advance(500 * time.Millisecond)
+		ft.Frame()
+		return fa, ft
+	}
+	_, fsTester := newFollowShotApp(false)
+	shot(fsTester, "followsingers.png")
+	_, fsHoverAppTester := newFollowShotApp(true)
+	if err := fsHoverAppTester.Hover("取消关注歌手"); err != nil {
+		t.Fatal(err)
+	}
+	fsHoverAppTester.Advance(200 * time.Millisecond)
+	shot(fsHoverAppTester, "followsingers-hover.png")
+
+	// 歌手页头像下方关注按钮：悬停显现（−）与取消关注二次确认框。
+	sfa, sft := newFollowShotApp(true)
+	sfa.Router.Push("/singer/s1?name=周杰伦")
+	sft.Frame()
+	sft.Advance(500 * time.Millisecond)
+	sft.Frame()
+	btnR, ok := sft.Find("取消关注歌手")
+	if !ok {
+		t.Fatal("歌手页定妆照缺少关注按钮")
+	}
+	sft.MoveTo(btnR.Center())
+	sft.Advance(200 * time.Millisecond)
+	shot(sft, "singer-follow-hover.png")
+	unfollowSt := sfa.unfollowDialogState()
+	unfollowSt.target = backend.FollowedSinger{Mid: "s1", Name: "周杰伦"}
+	unfollowSt.open.Set(true)
+	sft.Frame()
+	shot(sft, "singer-unfollow-dialog.png")
+
 	// 设置 - 快捷键：一格处于录制态，绑定态与录制态同框
 	hk, _, _ := hotkeyApp(t)
 	hk.settings.tabSig().Set(hotkeysTab)

@@ -33,6 +33,9 @@ const (
 type singerFollowCache struct {
 	loaded  bool
 	loading bool
+	// failed 标记上一次全量拉取失败：失败后不随每次视图重建立刻重试，避免接口报错
+	// 时每帧再发一轮 20 页请求形成重试风暴。手动点「刷新」或登录态变化时再放开。
+	failed  bool
 	mids    map[string]bool
 	// touched 记录本次登录内本机点过关注/取关的 mid。后台全量拉取用的是请求
 	// 发出时刻的旧快照，若直接整表覆盖会把用户在拉取途中刚点的关注冲掉；
@@ -61,7 +64,7 @@ func (a *App) isSingerFollowed(mid string) bool {
 // ensureFollowCache 后台拉全量已关注歌手 mid 集合（只拉一次，登录态变化时重置）。
 func (a *App) ensureFollowCache() {
 	c := &a.followCache
-	if c.loaded || c.loading || !a.PL.LoggedIn() || a.API == nil {
+	if c.loaded || c.loading || c.failed || !a.PL.LoggedIn() || a.API == nil {
 		return
 	}
 	c.loading = true
@@ -97,6 +100,7 @@ func (a *App) ensureFollowCache() {
 		a.update(func() {
 			c.loading = false
 			if fetchErr != nil {
+				c.failed = true
 				fmt.Fprintf(os.Stderr, "appui: 拉取已关注歌手集合失败（%v）\n", fetchErr)
 				return
 			}

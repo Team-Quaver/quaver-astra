@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -345,6 +346,28 @@ func TestFollowCachePagesCapAndTouched(t *testing.T) {
 		mu.Unlock()
 		if n != singerFollowCacheMaxPages {
 			t.Fatalf("hasmore 恒 true 时应只请求 %d 页，实际 %d 次", singerFollowCacheMaxPages, n)
+		}
+	})
+
+	t.Run("失败退避不随视图重建重试风暴", func(t *testing.T) {
+		var count atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			count.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"code":-1,"msg":"bad gateway"}`))
+		}))
+		defer srv.Close()
+		app := coverApp(t)
+		app.API = backend.NewClient(srv.URL)
+		app.ensureFollowCache()
+		waitFollowCond(t, app, "首次失败落 failed 标记", func() bool { return app.followCache.failed && !app.followCache.loading })
+		// 模拟多次视图重建再次触发 ensure：不应再发请求。
+		for i := 0; i < 5; i++ {
+			app.ensureFollowCache()
+		}
+		if got := count.Load(); got != 1 {
+			t.Fatalf("缓存拉取失败后自动重试了 %d 次，期望只保留首次 1 次（手动刷新再放开）", got)
 		}
 	})
 }

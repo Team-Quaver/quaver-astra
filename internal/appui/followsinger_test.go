@@ -40,6 +40,8 @@ func followPageFixture(t *testing.T, handler http.HandlerFunc) (*App, *httptest.
 	app := coverApp(t)
 	app.API = backend.NewClient(srv.URL)
 	app.Router = ui.NewRouter("/singers")
+	// 分页/列表用例只关心 num=20 的列表分页：预置全量缓存已就绪，隔离后台 num=100 拉取。
+	app.followCache = singerFollowCache{loaded: true}
 	return app, srv
 }
 
