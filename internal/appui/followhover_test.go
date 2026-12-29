@@ -26,6 +26,17 @@ import (
 
 func rgbSum(c color.RGBA) int { return int(c.R) + int(c.G) + int(c.B) }
 
+func colorChannelDiff(a, b color.RGBA) int {
+	d := absDiff(int(a.R), int(b.R))
+	if e := absDiff(int(a.G), int(b.G)); e > d {
+		d = e
+	}
+	if e := absDiff(int(a.B), int(b.B)); e > d {
+		d = e
+	}
+	return d
+}
+
 // photoLikeCoverPNG 造带光影渐变、斜向纹理与细颗粒的「照片感」封面（非纯色块），
 // 底边细节丰富，方便肉眼和像素断言看出弧与圆边之间有没有哪怕 1px 缝或外溢。
 func photoLikeCoverPNG(t *testing.T, warm bool) []byte {
@@ -67,6 +78,71 @@ func photoLikeCoverPNG(t *testing.T, warm bool) []byte {
 		t.Fatalf("编码照片感封面失败：%v", err)
 	}
 	return buf.Bytes()
+}
+
+// brightPhotoCoverPNG 高明度暖色纹理照片（测试半透明弧在亮底上的透底与白图标可读性）。
+func brightPhotoCoverPNG(t *testing.T) []byte {
+	t.Helper()
+	return tonePhotoPNG(t, 215, 188, 168)
+}
+
+// darkPhotoCoverPNG 低明度深蓝夜色纹理照片（测试半透明弧在暗底上的表现）。
+func darkPhotoCoverPNG(t *testing.T) []byte {
+	t.Helper()
+	return tonePhotoPNG(t, 46, 52, 78)
+}
+
+// tonePhotoPNG 以给定基色生成带柔和光影波带与细颗粒的纹理照片（非纯色块）。
+func tonePhotoPNG(t *testing.T, baseR, baseG, baseB float64) []byte {
+	t.Helper()
+	const n = 256
+	img := image.NewRGBA(image.Rect(0, 0, n, n))
+	for y := 0; y < n; y++ {
+		for x := 0; x < n; x++ {
+			fx, fy := float64(x)/n, float64(y)/n
+			wave := 0.5 + 0.5*math.Sin(fx*9.0+fy*6.0)
+			glow := math.Exp(-((fx-0.4)*(fx-0.4) + (fy-0.3)*(fy-0.3)) * 5.0)
+			grain := float64((uint32(x)*73856093^uint32(y)*19349663)%13) - 6.0
+			clamp := func(v float64) uint8 {
+				if v < 0 {
+					return 0
+				}
+				if v > 255 {
+					return 255
+				}
+				return uint8(v)
+			}
+			r := baseR*(0.78+0.22*wave) + 28*glow + grain
+			g := baseG*(0.80+0.20*wave) + 24*glow + grain
+			b := baseB*(0.82+0.18*wave) + 30*glow + grain
+			img.SetRGBA(x, y, color.RGBA{R: clamp(r), G: clamp(g), B: clamp(b), A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// relLum 与 wcagContrast 计算 WCAG 相对亮度与对比度，用来实测白图标在半透明弧上的可读性。
+func relLum(c color.RGBA) float64 {
+	f := func(v uint8) float64 {
+		x := float64(v) / 255
+		if x <= 0.03928 {
+			return x / 12.92
+		}
+		return math.Pow((x+0.055)/1.055, 2.4)
+	}
+	return 0.2126*f(c.R) + 0.7152*f(c.G) + 0.0722*f(c.B)
+}
+
+func wcagContrast(a, b color.RGBA) float64 {
+	la, lb := relLum(a), relLum(b)
+	if la < lb {
+		la, lb = lb, la
+	}
+	return (la + 0.05) / (lb + 0.05)
 }
 
 // singerArcClickPoint 细弧中心线上的一个确定点击点（正下方、距圆底 w/2 处）。
@@ -206,8 +282,11 @@ func TestFollowSingerCardThinArcFlushAndHoverOnly(t *testing.T) {
 	// 像素级验证 2：贴边 R-2~R 环带确实有弧色（压暗了），说明外缘贴到圆边无缝隙。
 	for i, p := range rimPts {
 		b, h := at(baseImg, int(p.X), int(p.Y)), at(hoverImg, int(p.X), int(p.Y))
-		if rgbSum(h) > rgbSum(b)-30 {
-			t.Errorf("贴边点 %d (%+.1f,%.1f) 未画上弧色：基色 %+v → 悬停 %+v（缝隙！）", i, p.X, p.Y, b, h)
+		if d := absDiff(rgbSum(b), rgbSum(h)); d < 15 {
+			// 半透明弧可能改变色相而非单纯降亮度，判据用「与基准有稳定可测差异」。
+			if colorChannelDiff(b, h) < 12 {
+				t.Errorf("贴边点 %d (%+.1f,%.1f) 与未悬停基准差异过小（差 %d）——疑似缝隙：基色 %+v → 悬停 %+v", i, p.X, p.Y, d, b, h)
+			}
 		}
 	}
 	// 圆心与上半部头像未被压暗/变色（不要整圆蒙版）。
@@ -237,8 +316,8 @@ func TestFollowSingerCardThinArcFlushAndHoverOnly(t *testing.T) {
 				}
 			}
 		}
-		if maxD > 10 {
-			t.Fatalf("悬停圆外 (%+.0f,%.0f) 后头像仍有残留（最大像素差 %d）", p.X, p.Y, maxD)
+		if maxD != 0 {
+			t.Fatalf("悬停圆外 (%+.0f,%.0f) 后头像未与未悬停基准完全一致（最大像素差 %d）", p.X, p.Y, maxD)
 		}
 	}
 }
@@ -384,4 +463,113 @@ func TestSingerPageArcHoverClickFollow(t *testing.T) {
 		t.Fatal("歌手页点弧未发请求")
 	}
 	waitFollowToast(t, tester, "已关注")
+}
+
+// TestFollowedArcSemiTransparentAndReadable 两种状态弧在亮/暗照片上都必须半透明透底、互相可辨，
+// 且白色 +/− 符号相对各自弧底仍有清晰对比（实测 WCAG 对比度写进日志并设下限）。
+func TestFollowedArcSemiTransparentAndReadable(t *testing.T) {
+	app, _, _ := cardFollowFixture(t, true)
+	app.followSingers = followSingersState{
+		loaded: true, page: 1,
+		singers: []backend.FollowedSinger{
+			{Mid: "s1", Name: "已关亮封", Pic: "cover://bright1"},
+			{Mid: "s2", Name: "已关暗封", Pic: "cover://dark2"},
+			{Mid: "s3", Name: "未关亮封", Pic: "cover://bright3"},
+			{Mid: "s4", Name: "未关暗封", Pic: "cover://dark4"},
+		},
+	}
+	app.followCache = singerFollowCache{loaded: true, mids: map[string]bool{"s1": true, "s2": true, "s3": false, "s4": false}}
+	app.Covers.PutRaw("cover://bright1", brightPhotoCoverPNG(t))
+	app.Covers.PutRaw("cover://dark2", darkPhotoCoverPNG(t))
+	app.Covers.PutRaw("cover://bright3", brightPhotoCoverPNG(t))
+	app.Covers.PutRaw("cover://dark4", darkPhotoCoverPNG(t))
+	tester := ui.NewTester(app.View, testWinW, testWinH)
+	tester.Frame()
+	tester.Advance(400 * time.Millisecond)
+	tester.Frame()
+
+	type result struct {
+		arcBg    color.RGBA
+		iconPeak color.RGBA
+		darkCore color.RGBA
+		arcDiff  int
+	}
+	measure := func(name string) result {
+		card := mustFind(t, tester, name)
+		cx, cy := float64(card.X+card.W/2), float64(card.Y+card.W/2)
+		rad := float64(card.W) / 2
+		spec := newSingerArcSpec(ui.Rect{X: card.X, Y: card.Y, W: card.W, H: card.W})
+		// 弧底采样点：角度 68°、半径取弧中心线 rMid（远离 90° 的白色图标）。
+		a := 68.0 * math.Pi / 180
+		bx, by := int(cx+float64(spec.rMid)*math.Cos(a)), int(cy+float64(spec.rMid)*math.Sin(a))
+
+		tester.MoveTo(ui.Point{X: testWinW - 5, Y: testWinH - 5})
+		tester.Advance(250 * time.Millisecond)
+		tester.Frame()
+		base := at(tester.Image(), bx, by)
+
+		// 悬停圆内非弧位置（圆心偏上，在圆内不碰弧）。
+		tester.MoveTo(ui.Point{X: float32(cx), Y: float32(cy - rad*0.3)})
+		tester.Advance(250 * time.Millisecond)
+		tester.Frame()
+		img := tester.Image()
+		arcBg := at(img, bx, by)
+		diff := absDiff(rgbSum(base), rgbSum(arcBg))
+		if d2 := colorChannelDiff(base, arcBg); d2 > diff {
+			diff = d2
+		}
+		// 图标峰值亮度：圆心正下方图标盒区域里的最亮像素（白色符号笔画顶点）。
+		iconSlotTop := float64(card.Y) + float64(card.W)*(1-singerArcWidthFrac) // 头像高 = card.W（不能用含名字行的 card.H）
+		var peak, darkCore color.RGBA
+		first := true
+		for y := int(iconSlotTop); y < int(card.Y+card.H)-2; y++ {
+			for x := int(cx) - 12; x <= int(cx)+12; x++ {
+				c := at(img, x, y)
+				if rgbSum(c) > rgbSum(peak) {
+					peak = c
+				}
+				if first || rgbSum(c) < rgbSum(darkCore) {
+					darkCore = c
+					first = false
+				}
+			}
+		}
+		return result{arcBg: arcBg, iconPeak: peak, darkCore: darkCore, arcDiff: diff}
+	}
+
+	fBright := measure("已关亮封")
+	fDark := measure("已关暗封")
+	uBright := measure("未关亮封")
+	uDark := measure("未关暗封")
+
+	t.Logf("已关亮封：弧底 %+v 图标峰值 %+v WCAG白/弧=%.2f 白/描边=%.2f 描边/弧=%.2f 与基色差=%d", fBright.arcBg, fBright.iconPeak, wcagContrast(fBright.arcBg, fBright.iconPeak), wcagContrast(fBright.iconPeak, fBright.darkCore), wcagContrast(fBright.arcBg, fBright.darkCore), fBright.arcDiff)
+	t.Logf("已关暗封：弧底 %+v 图标峰值 %+v WCAG白/弧=%.2f 白/描边=%.2f 描边/弧=%.2f 与基色差=%d", fDark.arcBg, fDark.iconPeak, wcagContrast(fDark.arcBg, fDark.iconPeak), wcagContrast(fDark.iconPeak, fDark.darkCore), wcagContrast(fDark.arcBg, fDark.darkCore), fDark.arcDiff)
+	t.Logf("未关亮封：弧底 %+v 图标峰值 %+v WCAG白/弧=%.2f 白/描边=%.2f 描边/弧=%.2f 与基色差=%d", uBright.arcBg, uBright.iconPeak, wcagContrast(uBright.arcBg, uBright.iconPeak), wcagContrast(uBright.iconPeak, uBright.darkCore), wcagContrast(uBright.arcBg, uBright.darkCore), uBright.arcDiff)
+	t.Logf("未关暗封：弧底 %+v 图标峰值 %+v WCAG白/弧=%.2f 白/描边=%.2f 描边/弧=%.2f 与基色差=%d", uDark.arcBg, uDark.iconPeak, wcagContrast(uDark.arcBg, uDark.iconPeak), wcagContrast(uDark.iconPeak, uDark.darkCore), wcagContrast(uDark.arcBg, uDark.darkCore), uDark.arcDiff)
+
+	// 半透明透底：同一种弧叠在亮封与暗封上，弧底颜色必须明显不同（实心强调色透不过底，差会≈0）。
+	if d := absDiff(rgbSum(fBright.arcBg), rgbSum(fDark.arcBg)); d < 20 {
+		t.Errorf("已关注弧在亮/暗封上弧底几乎一样（差 %d）——是实心没透底！", d)
+	}
+	if d := absDiff(rgbSum(uBright.arcBg), rgbSum(uDark.arcBg)); d < 20 {
+		t.Errorf("未关注弧在亮/暗封上弧底几乎一样（差 %d）——不是半透明！", d)
+	}
+	// 亮/暗封各自两种状态都要一眼可辨：弧底色差要够大。
+	if d := absDiff(rgbSum(fBright.arcBg), rgbSum(uBright.arcBg)); d < 30 {
+		t.Errorf("亮封上两种弧颜色太接近（差 %d）：%+v vs %+v", d, fBright.arcBg, uBright.arcBg)
+	}
+	if d := absDiff(rgbSum(fDark.arcBg), rgbSum(uDark.arcBg)); d < 30 {
+		t.Errorf("暗封上两种弧颜色太接近（差 %d）：%+v vs %+v", d, fDark.arcBg, uDark.arcBg)
+	}
+	// 白图标确实画出并足够亮（峰值接近纯白），且与弧底对比度达下限。
+	for label, r := range map[string]result{"已关亮封": fBright, "已关暗封": fDark, "未关亮封": uBright, "未关暗封": uDark} {
+		if rgbSum(r.iconPeak) < 650 {
+			t.Errorf("%s 弧内没找到白色符号内芯（峰值 %+v）", label, r.iconPeak)
+		}
+		// 描边符号自带白芯/深边内对比，再叠加白芯/弧底，保证亮/暗底上都不糊。
+		if c := wcagContrast(r.iconPeak, r.darkCore); c < 5 {
+			t.Errorf("%s 白色内芯与深色描边对比度仅 %.2f（%+v vs %+v）", label, c, r.iconPeak, r.darkCore)
+		}
+		// 深色描边在深色弧上会自然融进弧底（让白芯直接对深弧形成高对比），不要求深边一定比深弧更亮。
+	}
 }

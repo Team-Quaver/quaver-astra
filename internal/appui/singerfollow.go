@@ -273,10 +273,13 @@ type singerArcSpec struct {
 const (
 	// singerArcWidthFrac 弧厚占头像直径的比例（11%，在 8%~12% 内）。
 	singerArcWidthFrac = 0.11
+	// singerFollowedArcAlpha 已关注强调色弧的不透明度：0.55 与未关注弧一致，半透明透底。
+	singerFollowedArcAlpha = 0.55
 	// 弧角：总角 110°（100°~120° 内）。
-	singerArcHalfAngle = 55.0 * math.Pi / 180
-	// 图标字形大小随弧厚走：24px 字形笔画内高约 13px，放进约 18.5px 细弧里留白匀称。
-	singerArcIconFontSize = 24
+	singerArcHalfAngle    = 55.0 * math.Pi / 180
+	singerArcGlyphBoxSize = 20
+	singerArcGlyphWhiteW  = 2.6
+	singerArcGlyphHaloW   = 4.4
 )
 
 func newSingerArcSpec(r ui.Rect) singerArcSpec {
@@ -337,11 +340,13 @@ func (s singerArcSpec) centerline() *ui.Path {
 // 只有弧可点：canClick 必须同时检查「当前已悬停（未悬停时弧透明，绝不能吃点击）」。
 func (a *App) singerAvatarArc(sg backend.FollowedSinger, canClick func() bool) {
 	followed := a.isSingerFollowed(sg.Mid)
-	icon, label := "plus", "关注歌手"
-	arcCol := style.RGBA(0, 0, 0, 0.55) // 未关注：半透明深色弧
+	label := "关注歌手"
+	// 两种弧统一 alpha 0.55 半透明：头像照片能透过弧看出来；已关注用主题强调色 + alpha，
+	// 不再用实心 Accent 盖住照片。与未关注弧同一透明度，一亮一暗叠在照片上仍能一眼区分。
+	arcCol := style.RGBA(0, 0, 0, 0.55) // 未关注：半透明深色弧（保持原 rgba(0,0,0,0.55) 不变）
 	if followed {
-		arcCol = style.Palette.Accent // 已关注：主题强调色实心弧
-		icon, label = "minus", "取消关注歌手"
+		arcCol = style.Palette.Accent.Alpha(singerFollowedArcAlpha)
+		label = "取消关注歌手"
 	}
 	arc := ui.ButtonBase().Style(
 		style.Position(style.Absolute), style.Left(0), style.Top(0),
@@ -362,13 +367,36 @@ func (a *App) singerAvatarArc(sg backend.FollowedSinger, canClick func() bool) {
 		ui.Animate(&ui.Transition{Opacity: true, Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}}))
 	arc.Label(label)
 	arc.Tooltip(label)
-	// 底部弧带高度正好是底部 (11% * 直径) 高的一带：Top = 89%、Bottom = 0 内居中放图标。
+	// 图标放在细弧正中（底部 11% 高度带中心 = 圆心线 rMid 处）。半透明白图标在亮青/亮封上
+	// 单靠调 alpha 提不高对比（Accent 本身亮度高），所以画「极轻深色外描边 + 白内芯」两层笔画。
 	iconTopPct := float32((1 - singerArcWidthFrac) * 100)
+	glyphBoxSize := fz(singerArcGlyphBoxSize)
 	arc.Children(func() {
 		ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(style.Percent(iconTopPct)), style.Bottom(0), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-			ui.Icon(Icons[icon]).Style(style.FontSize(fz(singerArcIconFontSize)), style.TextColor(style.Hex("#ffffff")), style.AlignSelf(style.Center))
+			ui.Box().Style(style.Width(glyphBoxSize), style.Height(glyphBoxSize)).Draw(func(p *ui.Painter, r ui.Rect) {
+				g := singerArcGlyphPath(r, followed)
+				p.StrokePath(g, singerArcGlyphHaloW, style.RGBA(0, 0, 0, 0.65))
+				p.StrokePath(g, singerArcGlyphWhiteW, style.Hex("#ffffff"))
+			})
 		})
 	})
 	arc.OnClick(func() { a.requestToggleSingerFollow(sg) })
 	a.keepPress(arc)
+}
+
+// singerArcGlyphPath 画细弧里的 + / − 笔画中心线（圆头线帽，1 或 2 个子路径一次描边避免重叠加深）。
+func singerArcGlyphPath(r ui.Rect, followed bool) *ui.Path {
+	cx, cy := r.X+r.W/2, r.Y+r.H/2
+	arm := r.W * 0.28 // 半臂长：全宽 ≈ 0.56 盒宽，加外描边后也稳在 11% 弧厚内
+	p := new(ui.Path).Cap(ui.RoundCap)
+	if followed {
+		p.MoveTo(cx-arm, cy)
+		p.LineTo(cx+arm, cy)
+	} else {
+		p.MoveTo(cx-arm, cy)
+		p.LineTo(cx+arm, cy)
+		p.MoveTo(cx, cy-arm)
+		p.LineTo(cx, cy+arm)
+	}
+	return p
 }

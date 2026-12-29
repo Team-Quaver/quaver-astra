@@ -374,7 +374,11 @@ func TestUIShots(t *testing.T) {
 		fa.singers["s1"].profile.Pic = ""
 		fa.Covers.PutRaw(singerPicURL("s1", ""), photoLikeCoverPNG(t, true))
 		for i := range favSingers {
-			fa.Covers.PutRaw(favSingers[i].Pic, photoLikeCoverPNG(t, i%2 == 0))
+			if i%2 == 0 {
+				fa.Covers.PutRaw(favSingers[i].Pic, brightPhotoCoverPNG(t))
+			} else {
+				fa.Covers.PutRaw(favSingers[i].Pic, darkPhotoCoverPNG(t))
+			}
 		}
 		fa.followSingers = followSingersState{loaded: true, page: 1, singers: favSingers}
 		fa.followCache = singerFollowCache{loaded: true, mids: favMids}
@@ -425,6 +429,55 @@ func TestUIShots(t *testing.T) {
 	fsHoverTester.MoveTo(ui.Point{X: fsCard.X + 6, Y: fsCard.Y + 6})
 	fsHoverTester.Advance(250 * time.Millisecond)
 	shot(fsHoverTester, "followsingers-hover-outside.png")
+
+	// 亮/暗纹理照片封面 × 已关注/未关注 四种组合全图 + 4x/8x 底部放大图（半透明强调色 vs 深色）。
+	comboSingers := []backend.FollowedSinger{
+		{Mid: "cb1", Name: "亮封已关注", Pic: "cover://cb1"},
+		{Mid: "cb2", Name: "亮封未关注", Pic: "cover://cb2"},
+		{Mid: "cd3", Name: "暗封已关注", Pic: "cover://cd3"},
+		{Mid: "cd4", Name: "暗封未关注", Pic: "cover://cd4"},
+	}
+	comboCovers := map[string][]byte{}
+	for _, g := range comboSingers {
+		switch g.Mid {
+		case "cb1", "cb2":
+			comboCovers[g.Pic] = brightPhotoCoverPNG(t)
+		default:
+			comboCovers[g.Pic] = darkPhotoCoverPNG(t)
+		}
+	}
+	newComboTester := func() *ui.Tester {
+		ca := coverApp(t)
+		ca.followSingers = followSingersState{loaded: true, page: 1, singers: comboSingers}
+		ca.followCache = singerFollowCache{loaded: true, mids: map[string]bool{"cb1": true, "cb2": false, "cd3": true, "cd4": false}}
+		for u, raw := range comboCovers {
+			ca.Covers.PutRaw(u, raw)
+		}
+		windowMode(ca)
+		ca.Router = ui.NewRouter("/singers")
+		ct := ui.NewTester(ca.View, testWinW, testWinH)
+		ct.Frame()
+		ct.Advance(500 * time.Millisecond)
+		ct.Frame()
+		return ct
+	}
+	for _, c := range []struct {
+		key, label string
+	}{
+		{"bright-followed", "亮封已关注"},
+		{"bright-unfollowed", "亮封未关注"},
+		{"dark-followed", "暗封已关注"},
+		{"dark-unfollowed", "暗封未关注"},
+	} {
+		ct := newComboTester()
+		cardR := mustFind(t, ct, c.label)
+		ct.MoveTo(ui.Point{X: cardR.X + cardR.W/2, Y: cardR.Y + cardR.W*0.3})
+		ct.Advance(250 * time.Millisecond)
+		shot(ct, "arc-"+c.key+".png")
+		crop := ui.Rect{X: float32(int(cardR.X)) - 6, Y: float32(int(cardR.Y + cardR.W*0.74)), W: float32(int(cardR.W)) + 12, H: float32(int(cardR.W*0.26)) + 12}
+		zoomSave("arc-zoom-"+c.key+"-4x.png", ct.Image(), crop, 4)
+		zoomSave("arc-zoom-"+c.key+"-8x.png", ct.Image(), crop, 8)
+	}
 
 	// 4) 歌手页悬停：覆盖层 168 头像底部细弧贴边出现（已关注强调色弧白 −）；另出未悬停干净对照。
 	sfa2, sft2 := newFollowShotApp()
