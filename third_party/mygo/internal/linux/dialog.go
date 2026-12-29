@@ -107,6 +107,16 @@ func parentWindow(pw platform.Window) ptr {
 	return 0
 }
 
+// fileDialogParent returns a GtkWindow that GtkFileDialog can safely pass
+// to the desktop portal's xdg-foreign exporter (exportableWindow), omitting
+// layer-shell surfaces that would trigger a fatal Wayland protocol error.
+func fileDialogParent(pw platform.Window) ptr {
+	if w, ok := pw.(*window); ok {
+		return w.exportableWindow()
+	}
+	return 0
+}
+
 // await runs an asynchronous dialog: start begins it with a cancellable
 // and the async call's data, and finish takes its result. The main loop
 // runs until it is done; Quit cancels it.
@@ -127,16 +137,16 @@ func (b *Backend) awaitDialog(start func(cancellable, data ptr), finish func(res
 func fileDialog(title, accept, defaultPath string, filters []platform.FileFilter, save bool) ptr {
 	loadDialogs()
 	d := gtkFileDialogNew()
-	gtkFileDialogSetTitle(d, cs(title))
+	gtkFileDialogSetTitle(d, textCS(title))
 	if accept != "" {
-		gtkFileDialogSetAcceptLabel(d, cs(accept))
+		gtkFileDialogSetAcceptLabel(d, textCS(accept))
 	}
 	if defaultPath != "" {
 		folder := defaultPath
 		if st, err := os.Stat(defaultPath); err != nil || !st.IsDir() {
 			folder = filepath.Dir(defaultPath)
 			if save {
-				gtkFileDialogSetInitialName(d, cs(filepath.Base(defaultPath)))
+				gtkFileDialogSetInitialName(d, textCS(filepath.Base(defaultPath)))
 			}
 		}
 		f := gFileNewForPath(cs(folder))
@@ -151,7 +161,7 @@ func fileDialog(title, accept, defaultPath string, filters []platform.FileFilter
 			if name == "" {
 				name = strings.Join(append(slices.Clip(f.Extensions), f.MIMETypes...), ", ")
 			}
-			gtkFileFilterSetName(filter, cs(name))
+			gtkFileFilterSetName(filter, textCS(name))
 			for _, e := range f.Extensions {
 				e = strings.TrimPrefix(e, ".")
 				if e == "*" {
@@ -230,7 +240,7 @@ func (d dialogs) ShowOpenDialog(parent platform.Window, o *platform.OpenDialogOp
 	}
 	var paths []string
 	d.b.awaitDialog(func(cancellable, data ptr) {
-		start(dlg, parentWindow(parent), cancellable, cbAsyncReady, data)
+		start(dlg, fileDialogParent(parent), cancellable, cbAsyncReady, data)
 	}, func(res ptr) {
 		var gerr ptr
 		r := finish(dlg, res, &gerr)
@@ -256,7 +266,7 @@ func (d dialogs) ShowSaveDialog(parent platform.Window, o *platform.SaveDialogOp
 	defer gObjectUnref(dlg)
 	path := ""
 	d.b.awaitDialog(func(cancellable, data ptr) {
-		gtkFileDialogSave(dlg, parentWindow(parent), cancellable, cbAsyncReady, data)
+		gtkFileDialogSave(dlg, fileDialogParent(parent), cancellable, cbAsyncReady, data)
 	}, func(res ptr) {
 		var gerr ptr
 		f := gtkFileDialogSaveFinish(dlg, res, &gerr)
@@ -296,15 +306,15 @@ func (d dialogs) messageDialog(parent platform.Window, o *platform.MessageBoxOpt
 	if message == "" {
 		message = o.Title
 	}
-	dlg := gtkMessageDialogNew(parentWindow(parent), 1|2, kind, 0, cs("%s"), cs(message)) // MODAL | DESTROY_WITH_PARENT, BUTTONS_NONE
+	dlg := gtkMessageDialogNew(parentWindow(parent), 1|2, kind, 0, cs("%s"), textCS(message)) // MODAL | DESTROY_WITH_PARENT, BUTTONS_NONE
 	if o.Detail != "" {
-		gtkMessageDialogSecondaryText(dlg, cs("%s"), cs(o.Detail))
+		gtkMessageDialogSecondaryText(dlg, cs("%s"), textCS(o.Detail))
 	}
 	if o.Title != "" && o.Message != "" {
-		gtkWindowSetTitle(dlg, cs(o.Title))
+		gtkWindowSetTitle(dlg, textCS(o.Title))
 	}
 	for i, label := range o.Buttons {
-		btn := gtkDialogAddButton(dlg, cs(label), int32(i))
+		btn := gtkDialogAddButton(dlg, textCS(label), int32(i))
 		if slices.Contains(o.DestructiveIDs, i) {
 			gtkWidgetAddCSSClass(btn, cs("destructive-action"))
 		}
@@ -315,7 +325,7 @@ func (d dialogs) messageDialog(parent platform.Window, o *platform.MessageBoxOpt
 	gtkDialogSetDefaultResponse(dlg, int32(o.DefaultID))
 	var check ptr
 	if o.CheckboxLabel != "" {
-		check = gtkCheckButtonNewWithLabel(cs(o.CheckboxLabel))
+		check = gtkCheckButtonNewWithLabel(textCS(o.CheckboxLabel))
 		gtkCheckButtonSetActive(check, o.CheckboxChecked)
 		gtkBoxAppend(gtkMessageDialogGetMessageArea(dlg), check)
 	}

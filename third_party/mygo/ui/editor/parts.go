@@ -326,9 +326,13 @@ func (ed *editor) syncParts() {
 			p.goStatus.Set(ed.texts.CurrentLine(cur.Line+1, n, cur.Col+1))
 			p.goRange.Set(ed.texts.LineRange(n))
 		}
+		// What the list and the hover were filled with took its colors from
+		// the theme: another fills them anew.
+		themed := *ed.theme != ed.partsTheme
+		ed.partsTheme = *ed.theme
 		cc := &ed.complete
 		open := cc.open() && ed.completing()
-		if open && (!p.compOpen.Peek() || cc.version != ed.partsCompVersion || cc.prefix != ed.partsCompPrefix || len(cc.filtered) != ed.partsCompN) {
+		if open && (themed || !p.compOpen.Peek() || cc.version != ed.partsCompVersion || cc.prefix != ed.partsCompPrefix || len(cc.filtered) != ed.partsCompN) {
 			ed.partsCompVersion, ed.partsCompPrefix, ed.partsCompN = cc.version, cc.prefix, len(cc.filtered)
 			p.compGen.Set(p.compGen.Peek() + 1)
 		}
@@ -336,7 +340,7 @@ func (ed *editor) syncParts() {
 		p.compOpen.Set(open)
 		h := &ed.hover
 		hopen := h.shown && (h.build != nil || h.text != "" || len(h.diags) > 0)
-		if hopen && !p.hoverOpen.Peek() {
+		if hopen && (themed || !p.hoverOpen.Peek()) {
 			p.hoverGen.Set(p.hoverGen.Peek() + 1)
 		}
 		p.hoverOpen.Set(hopen)
@@ -822,7 +826,8 @@ func (m *CompletionMenu) Close() {
 }
 
 // Font is the editor's font, LineHeight the height of its lines, and
-// Theme its colors, to show code as the editor does.
+// Theme its colors, to show code as the editor does: the list is built
+// anew as the theme changes.
 func (m *CompletionMenu) Font() Font          { return m.ed.view.font }
 func (m *CompletionMenu) LineHeight() float32 { return m.ed.view.lineHeight }
 func (m *CompletionMenu) Theme() *Theme       { return m.ed.theme }
@@ -930,7 +935,8 @@ func (h *HoverCard) Content() {
 // Range is the text hovered, from start to end.
 func (h *HoverCard) Range() (start, end int) { return h.ed.hover.start, h.ed.hover.end }
 
-// Font is the editor's font, and Theme its colors.
+// Font is the editor's font, and Theme its colors: the hover is built
+// anew as the theme changes.
 func (h *HoverCard) Font() Font    { return h.ed.view.font }
 func (h *HoverCard) Theme() *Theme { return h.ed.theme }
 

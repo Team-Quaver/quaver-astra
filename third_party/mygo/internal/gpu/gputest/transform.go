@@ -16,7 +16,7 @@ func TransformedScene() *scene.Scene {
 		s.Ops[i].Transform = m
 	}
 	if len(s.Glyphs) > 0 {
-		s.Glyphs[0].Transform = scene.Rotation(15)
+		s.SetGlyphTransform(&s.Glyphs[0], scene.Rotation(15))
 	}
 	return s
 }
@@ -38,7 +38,7 @@ func PerspectiveScene() *scene.Scene {
 		s.Ops[i].Transform = m
 	}
 	if len(s.Glyphs) > 0 {
-		s.Glyphs[0].Transform = scene.Matrix(1, 0, 0.3, 1, 0, 0)
+		s.SetGlyphTransform(&s.Glyphs[0], scene.Matrix(1, 0, 0.3, 1, 0, 0))
 	}
 	return s
 }

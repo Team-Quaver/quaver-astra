@@ -33,13 +33,12 @@ func imageEdge(start, end, center float32) float32 {
 }
 
 // scaledImage hoists sampling coordinates and coverage for square-corner images.
-func (r *renderer) scaledImage(op *scene.Op, opacity, sx, sy float32, x0, y0, x1, y1 int) bool {
+func (r *renderer) scaledImage(op *scene.Op, img *scene.Image, opacity, sx, sy float32, x0, y0, x1, y1 int) bool {
 	n := x1 - x0
 	if n < 32 || n > 8192 || y1-y0 < 8 || op.Pixelated || op.Grayscale || op.Color != (scene.Color{}) ||
 		!(opacity > 0 && opacity <= 1) {
 		return false
 	}
-	img := op.Image
 	if s := img.Surface; s != nil && s.Format == scene.SurfaceNV12 && s.Planes[1].Pix != nil {
 		return false
 	}
@@ -79,7 +78,7 @@ func (r *renderer) scaledImage(op *scene.Op, opacity, sx, sy float32, x0, y0, x1
 	// pass is reusable. Bound the extra scratch and keep short damage
 	// and downscaling on the single-pass path.
 	if sy >= -0.5 && sy <= 0.5 && n <= 4096 && y1-y0 >= 24 {
-		r.scaledImageReuseRows(op, opacity, sy, cols, minY, maxY, x0, y0, y1)
+		r.scaledImageReuseRows(op, img, opacity, sy, cols, minY, maxY, x0, y0, y1)
 		return true
 	}
 	stride := 4 * img.W
@@ -140,7 +139,7 @@ func interpolateHorizontal(out [][4]float32, texels []byte, cols []imageColumn) 
 }
 
 // scaledImageReuseRows caches only the current sample's two horizontal rows.
-func (r *renderer) scaledImageReuseRows(op *scene.Op, opacity, scaleY float32, cols []imageColumn, minY, maxY, x0, y0, y1 int) {
+func (r *renderer) scaledImageReuseRows(op *scene.Op, img *scene.Image, opacity, scaleY float32, cols []imageColumn, minY, maxY, x0, y0, y1 int) {
 	n := len(cols)
 	scratch := r.imageScale
 	for i := range scratch.rows {
@@ -148,8 +147,8 @@ func (r *renderer) scaledImageReuseRows(op *scene.Op, opacity, scaleY float32, c
 			scratch.rows[i] = make([][4]float32, n)
 		}
 	}
-	pix := op.Image.Pix
-	stride := 4 * op.Image.W
+	pix := img.Pix
+	stride := 4 * img.W
 	rows := scratch.rows
 	keys := [2]int{-1, -1}
 	for y := y0; y < y1; y++ {

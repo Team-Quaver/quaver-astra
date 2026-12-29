@@ -39,10 +39,10 @@ type wheeler interface {
 // wheelAt returns where container id is scrolled, as its notches move it.
 func (e *engine) wheelAt(id nodeID) (float32, float32) {
 	x := e.x(id)
-	if w, ok := x.virt.(wheeler); ok {
+	if w, ok := x.scroll.virt.(wheeler); ok {
 		return w.wheelAt()
 	}
-	return x.scrollX, x.scrollY
+	return x.scroll.scrollX, x.scroll.scrollY
 }
 
 // wheelIn returns the offset x, y within where container id scrolls, so
@@ -50,11 +50,11 @@ func (e *engine) wheelAt(id nodeID) (float32, float32) {
 // full speed. A list's rows go sideways as far as they are asked.
 func (e *engine) wheelIn(id nodeID, x, y float32) (float32, float32) {
 	ex := e.x(id)
-	if w, ok := ex.virt.(wheeler); ok {
+	if w, ok := ex.scroll.virt.(wheeler); ok {
 		return x, max(min(y, w.wheelEnd()), 0)
 	}
 	n := e.n(id)
-	return max(min(x, ex.contentW-n.w), 0), max(min(y, ex.contentH-n.h), 0)
+	return max(min(x, ex.scroll.contentW-n.w), 0), max(min(y, ex.scroll.contentH-n.h), 0)
 }
 
 // wheelScroll scrolls container id by a notch of dx, dy smoothly, on top
@@ -165,7 +165,7 @@ func (e *engine) glideWheels(now time.Time) {
 		}
 		ddx, ddy := x-x0, y-y0
 		var moved bool
-		if w, ok := e.x(g.id).virt.(wheeler); ok {
+		if w, ok := e.x(g.id).scroll.virt.(wheeler); ok {
 			// A list moves its rows, which its next layout keeps within
 			// the content as it measures them.
 			moved = (ddx != 0 || ddy != 0) && w.wheelBy(ddx, ddy)

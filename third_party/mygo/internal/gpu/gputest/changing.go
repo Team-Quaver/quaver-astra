@@ -102,7 +102,7 @@ func (m *Changing) op(s *scene.Scene) scene.Op {
 		}
 		op = scene.Op{Kind: scene.OpGlyphs, Start: start, End: int32(len(s.Glyphs))}
 	case 5:
-		op = scene.Op{Kind: scene.OpImage, Rect: m.rect(), Image: m.img, Src: scene.Rect{W: 8, H: 8}}
+		op = scene.Op{Kind: scene.OpImage, Rect: m.rect(), ImageIdx: s.AddImage(m.img), Src: scene.Rect{W: 8, H: 8}}
 	default:
 		r := m.rnd.Float32() * 20
 		fx := scene.EffectOp{Effect: LensEffect, Blur: float32(m.rnd.IntN(4)) * 3}

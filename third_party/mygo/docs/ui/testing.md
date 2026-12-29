@@ -296,6 +296,12 @@ tt := ui.NewTesterWith(view, 400, 300, ui.TesterOptions{
 })
 ```
 
+Fonts are read from the process's environment the first time text draws.
+A test that changes `XDG_CONFIG_HOME`, `FONTCONFIG_FILE` or another font
+setting calls `golden.ResetTextFonts` after the change, before its first
+Tester, so that its images do not depend on the tests before it;
+`apptest.ResetTextFonts` does the same for an app's windows.
+
 ## Closing a tester
 
 A tester the test no longer reaches goes with it. `tt.Close()` closes

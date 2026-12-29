@@ -227,12 +227,12 @@ func (e *engine) scrollLimits(id nodeID) (x, y, maxX, maxY float32, rtl bool) {
 		return 0, float32(off), 0, float32(max(total-view, 0)), false
 	}
 	n := e.n(id)
-	return xe.scrollX, xe.scrollY, max(xe.contentW-n.w, 0), max(xe.contentH-n.h, 0), xe.scrollRTL
+	return xe.scroll.scrollX, xe.scroll.scrollY, max(xe.scroll.contentW-n.w, 0), max(xe.scroll.contentH-n.h, 0), xe.scroll.scrollRTL
 }
 
 // apply scrolls the container as ScrollTo asked.
 func (s *ScrollState) apply(e *engine, id nodeID) {
-	if rp, ok := e.x(id).virt.(rowPlacer); ok && s.wantRow && virtualList(e.x(id)) != nil {
+	if rp, ok := e.x(id).scroll.virt.(rowPlacer); ok && s.wantRow && virtualList(e.x(id)) != nil {
 		// A list shown again: the row it showed at the top, where it was.
 		s.want, s.wantA, s.wantRow = false, nil, false
 		rp.setRowPlace(s.row.i, s.row.off)
@@ -259,13 +259,13 @@ func (s *ScrollState) write(e *engine, id nodeID) {
 	if rtl {
 		x = maxX - x
 	}
-	if rp, ok := e.ext[id].virt.(rowPlacer); ok {
+	if rp, ok := e.ext[id].scroll.virt.(rowPlacer); ok {
 		s.row.i, s.row.off = rp.rowPlace()
 		s.row.ok = true
 	} else {
 		s.row = rowPlace{}
 	}
-	m := e.ext[id].motion
+	m := e.ext[id].more.motion
 	moving := e.n(id).flags&flagMoving != 0 && m != nil && m.tracks[propScroll] != nil
 	reactive.Batch(func() {
 		s.place.Set(scrollPlace{x, y, maxX, maxY})

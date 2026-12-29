@@ -12,7 +12,7 @@ import (
 // too, so a line is as tall as its own text, not as the theme's: a small
 // letter labeling an icon sits where its size puts it.
 //
-//	l := ui.ShapeRichText(label, nil, 0)
+//	l := p.ShapeRichText(label, s.Attr{}, 0)
 //	p.RichText(r.X+(r.W-l.Width)/2, r.Y, 0, label...)
 func (p *Painter) RichText(x, y, width float32, spans ...Span) (w, h float32) {
 	t := p.Theme()
@@ -29,7 +29,7 @@ func (p *Painter) RichText(x, y, width float32, spans ...Span) (w, h float32) {
 	} else if size > 0 {
 		st = style.FontSize(size)
 	}
-	l := ShapeRichText(spans, st, width)
+	l := p.ShapeRichText(spans, st, width)
 	p.TextSpans(l, spans, x, y, style.Palette.Text)
 	return l.Width, l.Height
 }

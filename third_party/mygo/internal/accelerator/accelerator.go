@@ -58,6 +58,7 @@ func (a Accelerator) String() string {
 
 var namedKeys = map[string]string{
 	"plus":               "+",
+	"comma":              ",",
 	"space":              "Space",
 	"tab":                "Tab",
 	"capslock":           "CapsLock",

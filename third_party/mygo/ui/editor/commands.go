@@ -151,6 +151,9 @@ func (ed *editor) run(cmd Command) bool {
 		return ed.selectSmaller()
 	case UndoSelection:
 		if n := len(ed.selUndo); n > 0 {
+			if ed.markedActive {
+				ed.UnmarkText()
+			}
 			ed.selRedo = append(ed.selRedo, slices.Clone(ed.sels))
 			ed.sels = mergeSels(ed.clampSels(ed.selUndo[n-1]))
 			ed.selUndo = ed.selUndo[:n-1]
@@ -160,6 +163,9 @@ func (ed *editor) run(cmd Command) bool {
 		return false
 	case RedoSelection:
 		if n := len(ed.selRedo); n > 0 {
+			if ed.markedActive {
+				ed.UnmarkText()
+			}
 			ed.selUndo = append(ed.selUndo, slices.Clone(ed.sels))
 			ed.sels = mergeSels(ed.clampSels(ed.selRedo[n-1]))
 			ed.selRedo = ed.selRedo[:n-1]

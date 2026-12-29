@@ -419,6 +419,7 @@ func (g *gridState) GridArrangeAll(base int, boxes []gridlayout.Box) {
 					kn.tight = false
 					if noAccessPaint {
 						kn.dirty |= dirtyPaint
+						e.paintDirty = paintDirtyMany
 					} else {
 						e.mark(c, dirtyPaint)
 					}

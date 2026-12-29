@@ -97,3 +97,20 @@ func TestHandshakeMultiLineHeaders(t *testing.T) {
 		})
 	}
 }
+
+// TestHandshakeHeaderBytes checks that the characters of a header a page
+// gives are sent as a byte each.
+func TestHandshakeHeaderBytes(t *testing.T) {
+	var sent string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sent = r.Header.Get("X-Name")
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srv.Close()
+	if _, _, err := dial(t.Context(), srv.Client(), srv.URL, nil, [][2]string{{"x-name", "caf\u00e9"}}, nil, 1<<20); err == nil {
+		t.Fatal("a refused handshake opened a connection")
+	}
+	if sent != "caf\xe9" {
+		t.Errorf("sent X-Name %q", sent)
+	}
+}

@@ -31,12 +31,31 @@ type Watch[T any] struct {
 // read changes. It belongs to the current owner.
 func NewWatch[T any](compute func() T, apply func(v, prev T), equal func(a, b T) bool) *Watch[T] {
 	w := &Watch[T]{compute: compute, apply: apply, equal: equal}
-	w.n = node{kind: kindEffect}
+	w.n.sourceNode = sourceNode{kind: kindEffect}
 	w.n.self = watchComputer[T]{w}
 	if adopt(&w.n) {
 		w.computeNode()
 	}
 	return w
+}
+
+// NewWatchComparable is NewWatch comparing values with == without an equal closure.
+func NewWatchComparable[T comparable](compute func() T, apply func(v, prev T)) *Watch[T] {
+	eq, f := comparableEq[T]()
+	w := &Watch[T]{compute: compute, apply: apply, equal: eq}
+	w.n.sourceNode = sourceNode{kind: kindEffect, flags: f}
+	w.n.self = watchComputer[T]{w}
+	if adopt(&w.n) {
+		w.computeNode()
+	}
+	return w
+}
+
+func (w *Watch[T]) same(a, b T) bool {
+	if w.equal != nil {
+		return w.equal(a, b)
+	}
+	return w.n.flags&cmpEqual != 0 && any(a) == any(b)
 }
 
 // computeNode is compute, which computer calls.
@@ -50,7 +69,7 @@ func (w *Watch[T]) computeNode() bool {
 	if w.n.flags&disposed != 0 {
 		return true
 	}
-	if w.applied && w.equal != nil && w.equal(w.last, v) {
+	if w.applied && w.same(w.last, v) {
 		// Nothing to apply; one that waited or failed has its answer.
 		if w.n.status&unsettled != 0 {
 			settled(&w.n)

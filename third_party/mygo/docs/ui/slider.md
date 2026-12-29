@@ -58,6 +58,10 @@ Only the primary button moves a slider. An `OnPointer` or `OnKey` given
 to it runs before its own, which still drags it and takes the keys the
 app's does not (see [Input](input.md#the-pointer)).
 
+By default, a touch drag across the slider's axis can scroll its enclosing
+container. For a dedicated scrubber that should keep dragging even when
+the finger moves across that axis, call `DragAxis()` on the slider.
+
 ## Accessibility
 
 Assistive technology sees a slider (`ui.RoleSlider`) of its range and

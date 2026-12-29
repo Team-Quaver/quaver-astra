@@ -245,3 +245,243 @@ func TestComposingFollowsClientComposition(t *testing.T) {
 		})
 	}
 }
+
+// Explicit marked-range updates and commits under MaxLength (including
+// IMM32/GTK End-before-Replace) must not commit truncated preedit first
+// and then delete committed text after the caret.
+func TestInputCompositionExplicitRangeMaxLength(t *testing.T) {
+	for _, kind := range []string{"TextInput", "TextArea"} {
+		t.Run(kind, func(t *testing.T) {
+			newLimited := func(init string, limit int) (*Signal[string], *Tester, platform.TextInputClient) {
+				sig := NewSignal(init)
+				tt := NewTester(func() {
+					if kind == "TextArea" {
+						TextArea(sig).MaxLength(limit).Label("field").Style(style.Width(380), style.Height(120))
+					} else {
+						TextInput(sig).MaxLength(limit).Label("field").Style(style.Width(380))
+					}
+				}, 400, 140)
+				if err := tt.Focus("field"); err != nil {
+					t.Fatal(err)
+				}
+				return sig, tt, tt.TextInputState().Client
+			}
+
+			// Room for 1 UTF-16 unit: explicit marked-range update + commit
+			// must keep the committed suffix "bc".
+			sig, tt, c := newLimited("abc", 4)
+			c.(platform.TextSelectionSetter).SetTextSelection(TextInputRange{Start: 1, End: 1})
+			c.SetMarkedText(nil, "nihao", TextInputRange{Start: 5, End: 5})
+			marked, ok := c.MarkedRange()
+			if !ok || marked != (TextInputRange{Start: 1, End: 6}) {
+				t.Fatalf("marked = %+v (%v), want [1,6)", marked, ok)
+			}
+			c.SetMarkedText(&marked, "ni'hao", TextInputRange{Start: 6, End: 6})
+			if sig.Peek() != "abc" {
+				t.Fatalf("explicit marked update mutated value to %q, want %q", sig.Peek(), "abc")
+			}
+			marked, _ = c.MarkedRange()
+			c.ReplaceText(&marked, "你")
+			tt.Frame()
+			if sig.Peek() != "a你bc" {
+				t.Fatalf("explicit ReplaceText under MaxLength = %q, want %q", sig.Peek(), "a你bc")
+			}
+			tt.Key(Cmd, KeyZ)
+			if sig.Peek() != "abc" {
+				t.Fatalf("undo after explicit ReplaceText = %q, want %q", sig.Peek(), "abc")
+			}
+
+			// Full input (0 room): composing and committing over MarkedRange
+			// must not delete existing text.
+			sig, tt, c = newLimited("abc", 3)
+			c.(platform.TextSelectionSetter).SetTextSelection(TextInputRange{Start: 0, End: 0})
+			c.SetMarkedText(nil, "nihao", TextInputRange{Start: 5, End: 5})
+			marked, _ = c.MarkedRange()
+			c.ReplaceText(&marked, "你")
+			tt.Frame()
+			if sig.Peek() != "abc" {
+				t.Fatalf("full input ReplaceText = %q, want %q", sig.Peek(), "abc")
+			}
+
+			// IMM32 / GTK End-before-Replace under MaxLength: partial truncation,
+			// surrogate drop, and 0 room must not eat suffix characters.
+			for _, tc := range []struct {
+				name    string
+				limit   int
+				at      int
+				preedit string
+				commit  string
+				want    string
+			}{
+				{"partial", 4, 1, "nihao", "你", "a你bc"},
+				{"surrogate drop", 4, 1, "😀", "你", "a你bc"},
+				{"full", 3, 0, "nihao", "你", "abc"},
+			} {
+				sig, tt, c = newLimited("abc", tc.limit)
+				c.(platform.TextSelectionSetter).SetTextSelection(TextInputRange{Start: tc.at, End: tc.at})
+				n := UTF16Len(tc.preedit)
+				c.SetMarkedText(nil, tc.preedit, TextInputRange{Start: n, End: n})
+				var order platform.InputComposition
+				order.End(c)
+				order.Replace(c, nil, tc.commit)
+				tt.Frame()
+				if sig.Peek() != tc.want {
+					t.Fatalf("InputComposition (%s) = %q, want %q", tc.name, sig.Peek(), tc.want)
+				}
+			}
+
+			// Disjoint explicit range after a composition that truncates under
+			// MaxLength still targets the suffix ("bc"), not past the end.
+			sig, tt, c = newLimited("abc", 4)
+			c.(platform.TextSelectionSetter).SetTextSelection(TextInputRange{Start: 1, End: 1})
+			c.SetMarkedText(nil, "nihao", TextInputRange{Start: 5, End: 5})
+			c.ReplaceText(&TextInputRange{Start: 6, End: 8}, "Z")
+			tt.Frame()
+			if sig.Peek() != "anZ" {
+				t.Fatalf("disjoint ReplaceText after truncated composition = %q, want %q", sig.Peek(), "anZ")
+			}
+
+			// Explicit range spanning both sides of a composition ("a" + "nihao" + "b")
+			// under MaxLength must keep the trailing "c".
+			sig, tt, c = newLimited("abc", 4)
+			c.(platform.TextSelectionSetter).SetTextSelection(TextInputRange{Start: 1, End: 1})
+			c.SetMarkedText(nil, "nihao", TextInputRange{Start: 5, End: 5})
+			c.ReplaceText(&TextInputRange{Start: 0, End: 7}, "XY")
+			tt.Frame()
+			if sig.Peek() != "XYc" {
+				t.Fatalf("spanning ReplaceText under MaxLength = %q, want %q", sig.Peek(), "XYc")
+			}
+		})
+	}
+}
+
+// Explicit marked-range updates/commits in OneTimeCodeInput must not drop
+// existing digits or fire OnComplete on uncommitted preedit.
+func TestInputCompositionExplicitRangeOneTimeCode(t *testing.T) {
+	v := NewSignal("1234")
+	tt, _, _ := codeTester(t, v, nil)
+	c := tt.TextInputState().Client
+	c.(platform.TextSelectionSetter).SetTextSelection(TextInputRange{Start: 1, End: 1})
+	c.SetMarkedText(nil, "nihao", TextInputRange{Start: 5, End: 5})
+	marked, _ := c.MarkedRange()
+	c.ReplaceText(&marked, "5")
+	tt.Frame()
+	if v.Peek() != "1534" {
+		t.Fatalf("explicit ReplaceText in OneTimeCodeInput = %q, want %q", v.Peek(), "1534")
+	}
+
+	// Same via IMM32/GTK InputComposition.End -> Replace.
+	v2 := NewSignal("1234")
+	tt2, _, _ := codeTester(t, v2, nil)
+	c2 := tt2.TextInputState().Client
+	c2.(platform.TextSelectionSetter).SetTextSelection(TextInputRange{Start: 1, End: 1})
+	c2.SetMarkedText(nil, "nihao", TextInputRange{Start: 5, End: 5})
+	var order platform.InputComposition
+	order.End(c2)
+	order.Replace(c2, nil, "5")
+	tt2.Frame()
+	if v2.Peek() != "1534" {
+		t.Fatalf("InputComposition in OneTimeCodeInput = %q, want %q", v2.Peek(), "1534")
+	}
+
+	// Updating or cancelling full-length marked text must not fire OnComplete.
+	v3 := NewSignal("")
+	tt3, _, done := codeTester(t, v3, nil)
+	c3 := tt3.TextInputState().Client
+	c3.SetMarkedText(nil, "123456", TextInputRange{Start: 6, End: 6})
+	marked, _ = c3.MarkedRange()
+	c3.SetMarkedText(&marked, "12345", TextInputRange{Start: 5, End: 5})
+	marked, _ = c3.MarkedRange()
+	c3.SetMarkedText(&marked, "", TextInputRange{})
+	tt3.Frame()
+	if len(*done) != 0 || v3.Peek() != "" {
+		t.Fatalf("uncommitted preedit fired OnComplete %q or left value %q", *done, v3.Peek())
+	}
+}
+
+// Explicit marked-range updates/commits must not emit phantom OnChange
+// events with uncommitted preedit or leave a no-op undo step on cancel,
+// and partial overlaps inside a composition preserve surrounding preedit.
+func TestInputCompositionExplicitRangeNoPhantomChange(t *testing.T) {
+	sig := NewSignal("ab")
+	var seen []string
+	var composingRuns int
+	var composing func() bool
+	tt := NewTester(func() {
+		in := TextInput(sig)
+		in.Label("field").Style(style.Width(380)).OnChange(func() {
+			seen = append(seen, sig.Peek())
+		})
+		composing = in.Composing
+		Effect(func() {
+			composing()
+			composingRuns++
+		})
+	}, 400, 140)
+	if err := tt.Focus("field"); err != nil {
+		t.Fatal(err)
+	}
+	c := tt.TextInputState().Client
+	c.(platform.TextSelectionSetter).SetTextSelection(TextInputRange{Start: 1, End: 1})
+
+	// Explicit marked-range update followed by cancel: no OnChange, no undo,
+	// and Composing does not bounce during the update.
+	runsBefore := composingRuns
+	c.SetMarkedText(nil, "nihao", TextInputRange{Start: 5, End: 5})
+	marked, _ := c.MarkedRange()
+	runsWhile := composingRuns
+	c.SetMarkedText(&marked, "ni'hao", TextInputRange{Start: 6, End: 6})
+	if composingRuns != runsWhile {
+		t.Fatalf("Composing signal bounced during SetMarkedText(&marked): %d -> %d", runsWhile, composingRuns)
+	}
+	marked, _ = c.MarkedRange()
+	c.SetMarkedText(&marked, "", TextInputRange{})
+	tt.Frame()
+	if len(seen) != 0 || sig.Peek() != "ab" {
+		t.Fatalf("cancelled explicit marked update changed value: seen=%q value=%q", seen, sig.Peek())
+	}
+	if composingRuns != runsBefore+2 {
+		t.Fatalf("Composing transitions = %d, want 2 (start + end)", composingRuns-runsBefore)
+	}
+	if tt.e.event(platform.SurfaceEvent{Kind: platform.SurfaceCommandEnabled, Text: "undo"}) {
+		t.Fatal("Undo enabled after cancelled explicit marked update")
+	}
+
+	// Explicit marked-range commit: OnChange sees only the committed value
+	// once, and one Undo restores "ab".
+	c.SetMarkedText(nil, "nihao", TextInputRange{Start: 5, End: 5})
+	marked, _ = c.MarkedRange()
+	c.ReplaceText(&marked, "你好")
+	tt.Frame()
+	if len(seen) != 1 || seen[0] != "a你好b" {
+		t.Fatalf("OnChange saw %q, want [\"a你好b\"]", seen)
+	}
+	tt.Key(Cmd, KeyZ)
+	if sig.Peek() != "ab" {
+		t.Fatalf("one undo left %q, want %q", sig.Peek(), "ab")
+	}
+
+	// Partial overlap inside composition ("anihaob", replace "ha" [3,5)).
+	c.(platform.TextSelectionSetter).SetTextSelection(TextInputRange{Start: 1, End: 1})
+	c.SetMarkedText(nil, "nihao", TextInputRange{Start: 5, End: 5})
+	c.ReplaceText(&TextInputRange{Start: 3, End: 5}, "X")
+	tt.Frame()
+	if sig.Peek() != "aniXob" || c.Selection().Caret() != 4 {
+		t.Fatalf("partial ReplaceText = %q caret %d, want %q caret 4", sig.Peek(), c.Selection().Caret(), "aniXob")
+	}
+	tt.Key(Cmd, KeyZ)
+	if sig.Peek() != "ab" {
+		t.Fatalf("undo partial ReplaceText = %q, want %q", sig.Peek(), "ab")
+	}
+
+	// Partial overlap SetMarkedText inside composition ("anihaob", mark "ha" [3,5) with "Z").
+	c.(platform.TextSelectionSetter).SetTextSelection(TextInputRange{Start: 1, End: 1})
+	c.SetMarkedText(nil, "nihao", TextInputRange{Start: 5, End: 5})
+	c.SetMarkedText(&TextInputRange{Start: 3, End: 5}, "Z", TextInputRange{Start: 1, End: 1})
+	tt.Frame()
+	got, _ := c.TextForRange(TextInputRange{Start: 0, End: 100})
+	marked, ok := c.MarkedRange()
+	if sig.Peek() != "aniob" || got != "aniZob" || !ok || marked != (TextInputRange{Start: 3, End: 4}) {
+		t.Fatalf("partial SetMarkedText: value=%q virtual=%q marked=%+v (%v)", sig.Peek(), got, marked, ok)
+	}
+}

@@ -142,7 +142,8 @@ func (s *SelectParts[T]) Items[V ListValue[T]](options V, row func(value T, item
 	}
 	v.placed = func(r *vrow[indexedOption[T], int]) {
 		x := e.x(r.node)
-		x.posInSet, x.setSize = r.i+1, v.n
+		ac := x.accOf()
+		ac.posInSet, ac.setSize = r.i+1, v.n
 		if vl.label != nil {
 			vl.nameRow(r)
 		}
@@ -252,7 +253,7 @@ func (vl *selectOptionList[T]) mountRow(r *vrow[indexedOption[T], int], row func
 			}
 		})
 	}
-	e.x(id).choose = func() { vl.chooseItem(id, val) }
+	e.x(id).moreOf().choose = func() { vl.chooseItem(id, val) }
 	el.OnHover(func(in bool) {
 		if in && vl.s.p.rest.moved(e.pointer) && e.n(id).flags&flagDisabled == 0 {
 			vl.wantFocus = -1
@@ -593,7 +594,8 @@ func (cb *ComboboxParts) Items[V ListValue[string]](options V, row func(value st
 	}
 	v.placed = func(r *vrow[indexedOption[string], int]) {
 		x := e.x(r.node)
-		x.posInSet, x.setSize = r.i+1, v.n
+		ac := x.accOf()
+		ac.posInSet, ac.setSize = r.i+1, v.n
 		if vl.label != nil {
 			vl.nameRow(r)
 		}
@@ -681,7 +683,7 @@ func (vl *comboOptionList) mountRow(r *vrow[indexedOption[string], int], row fun
 		}
 	})
 	el.OnClick(func() {})
-	e.x(id).choose = func() { vl.cb.chooseValue(val) }
+	e.x(id).moreOf().choose = func() { vl.cb.chooseValue(val) }
 	OnCleanup(func() {
 		if vl.cb.hi.Peek() == id {
 			vl.cb.hi.Set(0)

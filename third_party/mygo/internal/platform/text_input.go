@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"math"
 	"unicode/utf16"
 )
 
@@ -50,10 +51,27 @@ type InputComposition struct{ pending *TextRange }
 
 func (c *InputComposition) Reset() { c.pending = nil }
 func (c *InputComposition) End(client TextInputClient) {
-	if r, ok := client.MarkedRange(); ok {
-		c.pending = &r
+	r, ok := client.MarkedRange()
+	var before int
+	if ok {
+		r = NormalizeTextRange(r)
+		_, end := client.TextForRange(TextRange{Start: math.MaxInt32, End: math.MaxInt32})
+		before = end.End
 	}
 	client.UnmarkText()
+	if !ok {
+		return
+	}
+	_, end := client.TextForRange(TextRange{Start: math.MaxInt32, End: math.MaxInt32})
+	// UnmarkText can truncate or drop marked text (for example under MaxLength
+	// or a character filter); shrink the pending range to what remained so the
+	// following Replace does not overwrite committed text after it.
+	if end.End < before {
+		sel := NormalizeTextRange(client.Selection().Range)
+		r.Start = min(r.Start, end.End)
+		r.End = min(r.End, max(r.Start, min(sel.End, end.End)))
+	}
+	c.pending = &r
 }
 
 // Cancel discards the marked text, for an input method that gives its

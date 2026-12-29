@@ -100,6 +100,12 @@ func bindBusTest(t *testing.T) {
 // privateBus starts a dbus-daemon of the test's own and returns its
 // address.
 func privateBus(t *testing.T) string {
+	return privateBusAllowing(t, "*")
+}
+
+// privateBusAllowing starts a private bus where clients may own only
+// the name given by own, or any name for "*".
+func privateBusAllowing(t *testing.T, own string) string {
 	daemon, err := exec.LookPath("dbus-daemon")
 	if err != nil {
 		t.Skip("no dbus-daemon: ", err)
@@ -115,7 +121,7 @@ func privateBus(t *testing.T) string {
   <policy context="default">
     <allow send_destination="*" eavesdrop="true"/>
     <allow eavesdrop="true"/>
-    <allow own="*"/>
+    <allow own="` + own + `"/>
   </policy>
 </busconfig>`
 	if err := os.WriteFile(conf, []byte(config), 0o600); err != nil {
@@ -266,12 +272,21 @@ func menuLabels(layout ptr) string {
 // image, its menu's layout, takes clicks of its items and activation, and
 // leaves the bus when destroyed.
 func TestTrayOnBus(t *testing.T) {
+	testTrayOnBus(t, "*")
+}
+
+// In Flatpak the app can talk to the watcher but cannot own the item's name.
+func TestTrayWithoutOwnName(t *testing.T) {
+	testTrayOnBus(t, statusNotifierWatcher)
+}
+
+func testTrayOnBus(t *testing.T, own string) {
 	if err := load(); err != nil {
 		t.Skip(err)
 	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	addr := privateBus(t)
+	addr := privateBusAllowing(t, own)
 	if err := bindTrays(); err != nil {
 		t.Fatal(err)
 	}
@@ -304,8 +319,12 @@ func TestTrayOnBus(t *testing.T) {
 	}
 	tr := pt.(*tray)
 	name := tr.busName
-	if want := fmt.Sprintf("org.kde.StatusNotifierItem-%d-%d-%s", os.Getpid(), tr.id,
-		strings.ReplaceAll(strings.TrimPrefix(goStr(gDBusConnectionGetUniqueName(tr.conn)), ":"), ".", "_")); name != want {
+	want := goStr(gDBusConnectionGetUniqueName(tr.conn))
+	if own == "*" {
+		want = fmt.Sprintf("org.kde.StatusNotifierItem-%d-%d-%s", os.Getpid(), tr.id,
+			strings.ReplaceAll(strings.TrimPrefix(want, ":"), ".", "_"))
+	}
+	if name != want {
 		t.Errorf("the bus name is %q, want %q", name, want)
 	}
 	gDBusConnectionSignalSubscribe(client, cs(name), nil, nil, nil, nil, 0, busTest.signal, 0, 0)

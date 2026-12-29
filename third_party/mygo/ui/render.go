@@ -50,7 +50,7 @@ func RenderDraw(width, height int, scale float32, draw func(p *Painter, r Rect))
 	e.text = takeTesterText()
 	defer leaveTesterText(e.text)
 	e.width, e.height, e.scale = float32(width), float32(height), scale
-	e.x(e.root).draw = draw
+	e.x(e.root).moreOf().draw = draw
 	e.layout()
 	e.paint()
 	// The scene's glyphs are in the text system's atlases: it goes back

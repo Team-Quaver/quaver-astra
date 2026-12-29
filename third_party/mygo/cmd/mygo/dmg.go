@@ -35,16 +35,6 @@ func dmgFileName(c *Config, goarch string) string {
 // .DS_Store (see dsstore.go). Only hdiutil, which ships with macOS, is
 // needed.
 func buildDMG(c *Config, app, dir, goarch string, opts buildOptions) (_ string, err error) {
-	notary := c.MacOS.Notarize != nil && !opts.skipNotarize
-	// The app is notarized and stapled before it is copied into the image,
-	// so that the copy users drag to /Applications has its ticket, which
-	// Gatekeeper reads when it cannot ask Apple. Updates install the same
-	// stapled app.
-	if notary {
-		if err := notarizeApp(c.MacOS.Notarize, app); err != nil {
-			return "", err
-		}
-	}
 	file := dmgFileName(c, goarch)
 	t := con.start("Creating " + file)
 	defer func() { t.end(err, "Created "+file) }()
@@ -136,7 +126,7 @@ func buildDMG(c *Config, app, dir, goarch string, opts buildOptions) (_ string, 
 		}
 	}
 	t.done("Created " + file)
-	if notary {
+	if c.MacOS.Notarize != nil && !opts.skipNotarize {
 		if err := notarize(c.MacOS.Notarize, dmg); err != nil {
 			return "", err
 		}

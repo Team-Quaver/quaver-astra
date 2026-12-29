@@ -205,3 +205,150 @@ func TestOnChangeMultiSelect(t *testing.T) {
 		t.Fatalf("the app setting the values ran OnChange: %d", changes)
 	}
 }
+
+// Undoing and redoing in TextInput and TextArea runs OnChange (as their
+// docs promise, matching TextAreaBuffer), after the restored caret is in
+// place; Combobox's filter text and no-op undos do not run OnChange.
+func TestOnChangeTextUndoRedo(t *testing.T) {
+	t.Run("TextInput undo and redo run OnChange with restored caret", func(t *testing.T) {
+		val := NewSignal("")
+		var in *TextInputElement
+		var seen []string
+		var carets []int
+		tt := NewTester(func() {
+			in = TextInput(val)
+			in.Label("Name").AutoFocus().OnChange(func() {
+				seen = append(seen, val.Peek())
+				carets = append(carets, in.ed.caret)
+			})
+		}, 300, 100)
+		defer tt.Close()
+
+		tt.Type("hi")
+		if val.Peek() != "hi" || len(seen) != 1 || seen[0] != "hi" {
+			t.Fatalf("after type: val=%q seen=%q", val.Peek(), seen)
+		}
+		// Undo via keyboard.
+		tt.Key(Cmd, KeyZ)
+		if val.Peek() != "" || len(seen) != 2 || seen[1] != "" {
+			t.Fatalf("after Cmd+Z: val=%q seen=%q, want OnChange with empty string", val.Peek(), seen)
+		}
+		if carets[1] != 0 {
+			t.Fatalf("caret observed inside OnChange on undo = %d, want 0", carets[1])
+		}
+		// Redo via keyboard.
+		tt.Key(Cmd|Shift, KeyZ)
+		if val.Peek() != "hi" || len(seen) != 3 || seen[2] != "hi" {
+			t.Fatalf("after Cmd+Shift+Z: val=%q seen=%q, want OnChange with %q", val.Peek(), seen, "hi")
+		}
+		if carets[2] != 2 {
+			t.Fatalf("caret observed inside OnChange on redo = %d, want 2", carets[2])
+		}
+		// Undo and redo via Edit menu commands.
+		in.ed.Command("undo", true)
+		if val.Peek() != "" || len(seen) != 4 || seen[3] != "" {
+			t.Fatalf("after Command(undo): val=%q seen=%q", val.Peek(), seen)
+		}
+		in.ed.Command("redo", true)
+		if val.Peek() != "hi" || len(seen) != 5 || seen[4] != "hi" {
+			t.Fatalf("after Command(redo): val=%q seen=%q", val.Peek(), seen)
+		}
+	})
+
+	t.Run("TextArea signal and TextAreaBuffer both run OnChange on undo and redo", func(t *testing.T) {
+		sig := NewSignal("")
+		buf := NewTextBuffer("")
+		var sigChanges, bufChanges []string
+		tt := NewTester(func() {
+			Column().Children(func() {
+				TextArea(sig).Label("Sig").OnChange(func() { sigChanges = append(sigChanges, sig.Peek()) })
+				TextAreaBuffer(buf).Label("Buf").OnChange(func() { bufChanges = append(bufChanges, buf.String()) })
+			})
+		}, 300, 240)
+		defer tt.Close()
+
+		if err := tt.Focus("Sig"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Type("hello")
+		tt.Key(Cmd, KeyZ)
+		tt.Key(Cmd|Shift, KeyZ)
+		if len(sigChanges) != 3 || sigChanges[0] != "hello" || sigChanges[1] != "" || sigChanges[2] != "hello" {
+			t.Fatalf("TextArea(sig) OnChange = %q, want [hello \"\" hello]", sigChanges)
+		}
+
+		if err := tt.Focus("Buf"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Type("hello")
+		tt.Key(Cmd, KeyZ)
+		tt.Key(Cmd|Shift, KeyZ)
+		if len(bufChanges) != 3 || bufChanges[0] != "hello" || bufChanges[1] != "" || bufChanges[2] != "hello" {
+			t.Fatalf("TextAreaBuffer OnChange = %q, want [hello \"\" hello]", bufChanges)
+		}
+	})
+
+	t.Run("Combobox filter undo does not fire OnChange", func(t *testing.T) {
+		font := NewSignal("Arial")
+		changes := 0
+		tt := NewTester(func() {
+			Combobox(font, []string{"Arial", "Helvetica"}).Label("Font").OnChange(func() { changes++ })
+		}, 300, 200)
+		defer tt.Close()
+
+		if err := tt.Focus("Font"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Key(Cmd, KeyA)
+		tt.Type("Hel")
+		tt.Key(Cmd, KeyZ)
+		tt.Key(Cmd|Shift, KeyZ)
+		if changes != 0 {
+			t.Fatalf("Combobox filter undo/redo ran OnChange %d times, want 0", changes)
+		}
+	})
+
+	t.Run("no-op undo when app already restored same text does not fire OnChange", func(t *testing.T) {
+		val := NewSignal("")
+		changes := 0
+		tt := NewTester(func() {
+			TextInput(val).Label("Name").AutoFocus().OnChange(func() { changes++ })
+		}, 300, 100)
+		defer tt.Close()
+
+		tt.Type("a")
+		if changes != 1 {
+			t.Fatalf("after type: changes=%d, want 1", changes)
+		}
+		handle(func() { val.Set("") })
+		tt.Frame()
+		tt.Key(Cmd, KeyZ)
+		if val.Peek() != "" || changes != 1 {
+			t.Fatalf("after no-op undo: val=%q changes=%d, want \"\", 1", val.Peek(), changes)
+		}
+	})
+
+	t.Run("selection set inside OnChange on undo is preserved", func(t *testing.T) {
+		val := NewSignal("seed")
+		var in *TextInputElement
+		tt := NewTester(func() {
+			in = TextInput(val)
+			in.Label("Name").AutoFocus().OnChange(func() {
+				if val.Peek() == "seed" {
+					in.ed.Command("selectAll", true)
+				}
+			})
+		}, 300, 100)
+		defer tt.Close()
+
+		in.ed.caret, in.ed.anchor = 4, 4
+		tt.Type("!")
+		tt.Key(Cmd, KeyZ)
+		if val.Peek() != "seed" {
+			t.Fatalf("val = %q, want seed", val.Peek())
+		}
+		if in.ed.anchor != 0 || in.ed.caret != 4 {
+			t.Fatalf("selection set in OnChange was overwritten: anchor=%d caret=%d, want 0..4", in.ed.anchor, in.ed.caret)
+		}
+	})
+}

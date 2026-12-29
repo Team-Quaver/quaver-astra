@@ -251,3 +251,18 @@ func TestPeriodRulesCrossMidnight(t *testing.T) {
 		t.Errorf("rules by hour %v, noon %v", r.byHour, r.noon)
 	}
 }
+
+func TestPluralExactNegativeZero(t *testing.T) {
+	m := MustParseMessage("{delta, plural, =0 {No change} =1 {One} other {Change: #}}")
+	for _, c := range []struct{ delta, want string }{
+		{"0.00", "No change"},
+		{"-0.00", "No change"},
+		{"-0", "No change"},
+		{"-0.01", "Change: -0.01"},
+		{"-1.00", "Change: -1.00"},
+	} {
+		if got := m.Format("en", map[string]any{"delta": c.delta}); got != c.want {
+			t.Errorf("delta=%q: got %q, want %q", c.delta, got, c.want)
+		}
+	}
+}

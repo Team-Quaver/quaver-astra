@@ -1,9 +1,11 @@
 package markdown
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
+	"sync"
 	"testing"
 
 	"github.com/egoist/mygo/internal/wait"
@@ -114,5 +116,128 @@ func checkMarkdownImage(t *testing.T, tt *ui.Tester, want color.RGBA) {
 	}
 	if got := centerOf(tt, a); got != want {
 		t.Errorf("the image's center is %v, want %v", got, want)
+	}
+}
+
+// SetImage updates views already mounted without LoadImage, including
+// streaming views, from any goroutine, and subsequent SetImage calls
+// replace the image in place.
+func TestSetImageUpdatesMountedViewWithoutLoadImage(t *testing.T) {
+	red := color.RGBA{R: 240, G: 15, B: 30, A: 255}
+	green := color.RGBA{R: 20, G: 200, B: 40, A: 255}
+	o := &Options{}
+	streamText := ui.NewSignal("![Diagram](art/dia")
+	view := ui.NewTester(func() { View(imageTestSource, o) }, 200, 120)
+	defer view.Close()
+	stream := ui.NewTester(func() { Stream(streamText, true, o) }, 200, 120)
+	defer stream.Close()
+	view.Frame()
+	stream.Frame()
+	streamText.Set(imageTestSource)
+	stream.Frame()
+	if !view.HasText("Diagram") || !stream.HasText("Diagram") {
+		t.Fatal("mounted views without LoadImage did not show the image's description")
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		o.SetImage(imageTestURL, markdownTestBitmap(red))
+	}()
+	wait.For(t, "SetImage from another goroutine", done)
+	view.Frame()
+	stream.Frame()
+	checkMarkdownImage(t, view, red)
+	checkMarkdownImage(t, stream, red)
+
+	o.SetImage(imageTestURL, markdownTestBitmap(green))
+	view.Frame()
+	stream.Frame()
+	checkMarkdownImage(t, view, green)
+	checkMarkdownImage(t, stream, green)
+}
+
+// Unmounting the last view waiting for SetImage without LoadImage
+// removes the empty placeholder entry from Options, while an entry
+// still watched by another view or already given an image stays.
+func TestSetImageWaitingEntryCleanup(t *testing.T) {
+	red := color.RGBA{R: 240, G: 15, B: 30, A: 255}
+	o := &Options{}
+	showA := ui.NewSignal(true)
+	showB := ui.NewSignal(true)
+	first := ui.NewTester(func() {
+		ui.Show(showA.Get, func() { View(imageTestSource, o) })
+	}, 200, 120)
+	defer first.Close()
+	second := ui.NewTester(func() {
+		ui.Show(showB.Get, func() { View(imageTestSource, o) })
+	}, 200, 120)
+	defer second.Close()
+	first.Frame()
+	second.Frame()
+	if !first.HasText("Diagram") || !second.HasText("Diagram") {
+		t.Fatal("mounted views did not show the image's description")
+	}
+
+	// Unmounting one of two waiting views keeps the entry for the other.
+	showA.Set(false)
+	first.Frame()
+	if _, ok := o.images.Load(imageTestURL); !ok {
+		t.Fatal("waiting image entry was removed while another view was still mounted")
+	}
+
+	// Unmounting the last waiting view removes the empty entry.
+	showB.Set(false)
+	second.Frame()
+	if _, ok := o.images.Load(imageTestURL); ok {
+		t.Fatal("empty waiting image entry remained in Options after unmount")
+	}
+
+	// SetImage after cleanup still applies to views mounted afterward.
+	o.SetImage(imageTestURL, markdownTestBitmap(red))
+	showA.Set(true)
+	first.Frame()
+	checkMarkdownImage(t, first, red)
+
+	// Once given an image, unmounting keeps it cached for views made after.
+	showA.Set(false)
+	first.Frame()
+	later := ui.NewTester(func() { View(imageTestSource, o) }, 200, 120)
+	defer later.Close()
+	later.Frame()
+	checkMarkdownImage(t, later, red)
+}
+
+// Concurrent SetImage and unmount of the last waiting view never drop
+// the image from Options.
+func TestSetImageConcurrentUnmount(t *testing.T) {
+	red := color.RGBA{R: 240, G: 15, B: 30, A: 255}
+	bmp := markdownTestBitmap(red)
+	o := &Options{}
+	for i := range 50 {
+		url := fmt.Sprintf("art/concurrent-%d.png", i)
+		src := "![Diagram](" + url + ")"
+		shown := ui.NewSignal(true)
+		tt := ui.NewTester(func() {
+			ui.Show(shown.Get, func() { View(src, o) })
+		}, 200, 120)
+		tt.Frame()
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			<-start
+			o.SetImage(url, bmp)
+		})
+		close(start)
+		shown.Set(false)
+		tt.Frame()
+		wg.Wait()
+		tt.Close()
+
+		later := ui.NewTester(func() { View(src, o) }, 200, 120)
+		later.Frame()
+		checkMarkdownImage(t, later, red)
+		later.Close()
 	}
 }

@@ -280,6 +280,9 @@ object Navigation {
         val gone = s.pages.subList(i, s.pages.size).toList()
         s.pages.subList(i, s.pages.size).clear()
         val below = s.pages.lastOrNull()
+        // A page still sliding in would go on moving the one below aside, and hide it in the end.
+        for (p in gone) p.view.animate().cancel()
+        below?.view?.animate()?.cancel()
         below?.view?.visibility = View.VISIBLE
         below?.view?.translationX = 0f
         below?.window?.let { tint(it) }
@@ -458,7 +461,13 @@ object Navigation {
             return
         }
         val b = t.bar.getOrCreateBadge(i)
-        badge.toIntOrNull()?.let { b.number = it } ?: run { b.text = badge }
+        val n = badge.toIntOrNull()
+        if (n == null) {
+            b.text = badge
+        } else {
+            b.clearText() // shown before the number
+            b.number = n
+        }
     }
 
     /**
@@ -572,7 +581,6 @@ object Navigation {
         val maxDetent: Double = detents.maxOrNull() ?: 1.0
         var currentIndex: Int = 0
         var dismissed = false
-        var suppressDismiss = false
 
         fun atLargest(): Boolean = (detents.getOrNull(currentIndex) ?: maxDetent) >= maxDetent - 0.005
     }
@@ -790,6 +798,11 @@ object Navigation {
 
         dialog.findViewById<FrameLayout>(com.google.android.material.R.id.design_bottom_sheet)?.let { sheetView ->
             sheetView.layoutParams = sheetView.layoutParams.apply { height = containerHeight }
+            // What covers a page depends on where the sheet stands, which its
+            // parent settles after it laid the pages out.
+            (sheetView.parent as View).addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                for (p in s.stack.pages) p.window.reportSize()
+            }
             if (s.noGrabber && Build.VERSION.SDK_INT >= 33) {
                 sheetView.outlineProvider = ViewOutlineProvider.BACKGROUND
                 sheetView.clipToOutline = true
@@ -838,10 +851,8 @@ object Navigation {
             container.post { for (p in s.stack.pages) p.window.reportSize() }
         }
 
-        dialog.setOnDismissListener {
-            if (s.suppressDismiss || s.dismissed) return@setOnDismissListener
-            finishSheet(s, notify = true)
-        }
+        // Told after the dialog is gone: one closed with its Activity is no longer the sheet's by then.
+        dialog.setOnDismissListener { if (s.dialog === dialog) finishSheet(s, notify = true) }
 
         dialog.show()
     }
@@ -877,7 +888,6 @@ object Navigation {
     }
 
     private fun closeSheetQuietly(s: Sheet) {
-        s.suppressDismiss = true
         val d = s.dialog
         finishSheet(s, notify = false)
         d?.dismiss()
@@ -907,10 +917,8 @@ object Navigation {
     /** Temporarily closes sheet dialogs as the Activity goes away, to avoid WindowLeaked. */
     fun detachActivity() {
         for (s in sheets) {
-            s.suppressDismiss = true
             s.dialog?.dismiss()
             s.dialog = null
-            s.suppressDismiss = false
         }
     }
 

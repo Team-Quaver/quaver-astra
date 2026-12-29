@@ -41,19 +41,33 @@ type touchText struct {
 	// caretAt is when the caret handle started showing: keys typed hide
 	// it.
 	caretAt time.Time
-	// held is the handle a finger holds.
-	held int
+	// held is the handle a finger holds, and scope or alone the
+	// Selectable container or text whose selection it ends, nil for an
+	// input's: Selecting is true of it until the finger lets go.
+	held  int
+	scope *selScope
+	alone *textNode
 	// menu says the system's edit menu shows, which menuFocus had the
 	// focus as it came: it goes as a finger lands, keys type, or the
 	// focus leaves what it was for, as Android's TextView has it.
 	menu      bool
 	menuFocus nodeID
-	// tapFocus had the focus as the finger last went down, with the
-	// selection tapSel and the edit menu showing or not (tapMenu).
-	tapFocus nodeID
-	tapSel   platform.TextRange
-	tapMenu  bool
+	// tap is what had the focus as the finger last went down, with its
+	// generation, selection and whether the edit menu was showing.
+	tap textTap
+	// keyboardShows counts finger taps on an already-focused editable
+	// text input, asking mobile hosts to show the on-screen keyboard again.
+	keyboardShows uint32
 }
+
+type textTap struct {
+	focus    nodeID
+	focusGen uint32
+	sel      platform.TextRange
+	menu     bool
+}
+
+func (f *fingers) keyboardShows() uint32 { return f.tx.keyboardShows }
 
 // touchSurfaceHost is the side of a host whose surface is a touch
 // screen's.
@@ -374,6 +388,23 @@ func (f *fingers) handleAt(x, y float32) int {
 	return handleNone
 }
 
+// holdHandle takes the handle h for the finger that went down on it.
+func (f *fingers) holdHandle(h int) {
+	t := &f.tx
+	t.held = h
+	f.hideEditMenu()
+	if _, _, _, ok := f.inputHandles(); ok {
+		return
+	}
+	if sc := f.scope(); sc != nil {
+		t.scope, sc.handle = sc, true
+		sc.sync()
+	} else if tn := f.selectableText(); tn != nil {
+		t.alone, tn.handle = tn, true
+		tn.selectingChanged()
+	}
+}
+
 // dragHandle moves the selection's end a finger holds to under it, with
 // the system's magnifier over the finger.
 func (f *fingers) dragHandle(x, y float32) {
@@ -515,7 +546,22 @@ func (f *fingers) dragTextNodeEnd(x, y float32) bool {
 // releaseHandle lets go of the handle a finger held: the magnifier goes,
 // and the edit menu shows over the selection.
 func (f *fingers) releaseHandle() {
-	f.tx.held = handleNone
+	t := &f.tx
+	t.held = handleNone
+	if sc := t.scope; sc != nil {
+		t.scope = nil
+		if sc.handle {
+			sc.handle = false
+			sc.sync()
+		}
+	}
+	if tn := t.alone; tn != nil {
+		t.alone = nil
+		if tn.handle {
+			tn.handle = false
+			tn.selectingChanged()
+		}
+	}
 	f.touchSurface(func(s platform.TouchSurface) { s.HideMagnifier() })
 	f.showEditMenu()
 	f.e.mark(f.e.root, dirtyPaint)
@@ -571,13 +617,17 @@ func (f *fingers) hideEditMenu() {
 // textDown notes what has the focus as a finger lands, with its
 // selection, and takes the edit menu away, as a finger landing does.
 func (f *fingers) textDown() {
-	t := &f.tx
-	t.tapFocus, t.tapMenu, t.tapSel = f.e.focused, t.menu, platform.TextRange{}
-	if f.e.focused != 0 && f.e.n(f.e.focused).flags&flagTextInput != 0 {
-		if c, ok := f.textClient(); ok {
-			t.tapSel = c.Selection().Range
+	e, t := f.e, &f.tx
+	tap := textTap{focus: e.focused, menu: t.menu}
+	if tap.focus != 0 {
+		tap.focusGen = e.n(tap.focus).gen
+		if e.n(tap.focus).flags&flagTextInput != 0 {
+			if c, ok := f.textClient(); ok {
+				tap.sel = c.Selection().Range
+			}
 		}
 	}
+	t.tap = tap
 	f.hideEditMenu()
 }
 
@@ -585,20 +635,45 @@ func (f *fingers) textDown() {
 // input, which it placed the caret of, the caret's handle shows, and
 // tapped again on the caret, the menu of what can be done there, unless
 // it showed as the finger landed, as on phones.
-func (f *fingers) textTapped() {
+func (f *fingers) textTapped(tap textTap, pressed, countAt nodeID) {
 	e, t := f.e, &f.tx
 	id := e.focused
 	if id == 0 || e.n(id).flags&flagTextInput == 0 {
 		return
 	}
+	// A decoration lets the press through to the editor. A KeepFocus
+	// button takes it even inside the editor.
+	sameFocus := id == tap.focus && e.alive(id, tap.focusGen)
+	sameField := sameFocus && id == pressed && id == countAt
+	if sameFocus && !sameField {
+		return
+	}
 	c, ok := f.textClient()
+	if sameField && !e.disabledIn(id, 0) {
+		// Password fields and legacy TextClients have no selection handles.
+		editable := ok && !c.isReadOnly()
+		if !ok {
+			switch ed := e.editor().(type) {
+			case *textEdit:
+				editable = !ed.isReadOnly()
+			case textClient:
+				editable = true
+			}
+		}
+		if editable {
+			t.keyboardShows++
+			if !ok {
+				e.wake()
+			}
+		}
+	}
 	if !ok {
 		return
 	}
 	t.id, t.gen = id, e.n(id).gen
 	t.caretAt = f.now()
 	sel := c.Selection().Range
-	if id == t.tapFocus && !t.tapMenu && sel == t.tapSel && sel.Start == sel.End {
+	if sameField && !tap.menu && sel == tap.sel && sel.Start == sel.End {
 		f.showEditMenu()
 	}
 	e.mark(e.root, dirtyPaint)

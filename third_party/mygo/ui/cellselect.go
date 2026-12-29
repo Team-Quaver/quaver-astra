@@ -122,7 +122,7 @@ func (tb *TableElement[T, K]) CellSelect(cells *Signal[ColumnRange]) *TableEleme
 	}
 	// The keys edit the EditableText of the cursor's cell.
 	l.pickEditor = tb.cellEditor
-	keys := e.x(l.id).onKey
+	keys := e.x(l.id).more.onKey
 	l.OnKey(func(k KeyEvent) bool { return tb.cellKeys(k, keys) })
 	// The Cursor names a column shown that is not a RowHeader column, and
 	// the Anchor too.
@@ -167,15 +167,15 @@ func (tb *TableElement[T, K]) cellRow(r *vrow[T, K], s *tableStrip) {
 	// A right-click on a cell out of the block chooses it, alone, for the
 	// menu to act on it; on one in the block, it keeps the block.
 	x := e.x(r.node)
-	press := x.onPointer
+	press := x.more.onPointer
 	x.fingerPans = false
-	x.onPointer = func(ev PointerEvent) {
+	x.moreOf().onPointer = func(ev PointerEvent) {
 		if press != nil {
 			press(ev)
 		}
 		tb.cellPointer(r, ev)
 	}
-	x.menuPress = func(nodeID) {
+	x.moreOf().menuPress = func(nodeID) {
 		// The rows may have changed since this one was placed: it is its
 		// item's, wherever it went, and opens no menu where it went away.
 		i, ok := l.v.current(r)
@@ -287,8 +287,8 @@ func (tb *TableElement[T, K]) styleCell(s *tableStrip, j int) {
 		s.look.border[j] = border
 		e.mark(id, dirtyPaint)
 	}
-	if x := e.x(id); x.draw == nil {
-		x.draw = func(p *Painter, r Rect) {
+	if x := e.x(id); x.more.draw == nil {
+		x.moreOf().draw = func(p *Painter, r Rect) {
 			if c := s.look.border[j]; c.IsSet() {
 				p.Border(r, c, 1, 0)
 			}

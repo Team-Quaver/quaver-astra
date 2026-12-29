@@ -48,7 +48,7 @@ func (tn *textNode) active(k int) bool {
 		return false
 	}
 	x := tn.e.ext[tn.runs[k]]
-	return x != nil && (x.onClick != nil || x.desc != "" || x.run != nil && x.run.menu != nil || tn.e.n(tn.runs[k]).flags&flagTip != 0)
+	return x != nil && (x.onClick != nil || x.acc.desc != "" || x.more.run != nil && x.more.run.menu != nil || tn.e.n(tn.runs[k]).flags&flagTip != 0)
 }
 
 // nextLink returns the link after run k, or before it (back), -1 for
@@ -73,17 +73,17 @@ func (tn *textNode) takeLinks() {
 	e := tn.e
 	e.n(tn.id).flags |= flagFocusable
 	x := e.x(tn.id)
-	if x.onKey == nil {
-		x.onKey = tn.key
+	if x.more.onKey == nil {
+		x.moreOf().onKey = tn.key
 	}
-	x.onTabIn = func(back bool) {
+	x.moreOf().onTabIn = func(back bool) {
 		if back {
 			tn.focusLink(tn.nextLink(len(tn.spans), true))
 		} else {
 			tn.focusLink(tn.nextLink(-1, false))
 		}
 	}
-	x.accessIn = tn.accessLinks
+	x.accOf().accessIn = tn.accessLinks
 	spanLinkAction = linkAction
 	// Beside its links, a text that selects nothing takes no press: it
 	// goes to what holds the text, as a row the text names a link in.
@@ -156,7 +156,7 @@ func (tn *textNode) ownRing() bool { return tn.links }
 // they take, while the keyboard gave it.
 func (tn *textNode) paintRing(p *Painter, x, y float32) {
 	e := tn.e
-	if !tn.links || e.focused != tn.id || !e.focusVisible || tn.fl < 0 || tn.fl >= len(tn.spans) || tn.skips(tn.fl) {
+	if !tn.links || e.focused != tn.id || !e.focusVisible || e.inactive || tn.fl < 0 || tn.fl >= len(tn.spans) || tn.skips(tn.fl) {
 		return
 	}
 	l, _, _ := tn.layout()
@@ -184,7 +184,7 @@ func (tn *textNode) linkRange(k int) (start, end int) {
 	for ; k+1 < len(tn.runs) && tn.runs[k+1] == run; k++ {
 		end = tn.ends[k+1]
 	}
-	if st := tn.e.x(tn.id).inline; st != nil {
+	if st := tn.e.x(tn.id).more.inline; st != nil {
 		for i := slices.Index(st.slots, start-1); i >= 0; i = slices.Index(st.slots, start-1) {
 			// slots are of the composed children, ids of the ones
 			// found this frame; the two can disagree for a frame,
@@ -232,7 +232,7 @@ func (tn *textNode) accessLinks(t *platform.AccessTree, parent int) {
 			if x.label != "" {
 				name = x.label
 			}
-			value = x.value
+			value = x.acc.value
 			if x.role == platform.RoleButton {
 				// An action among the words, told it is a button, reads as
 				// one; a role with states of its own stays a link's.
@@ -246,9 +246,9 @@ func (tn *textNode) accessLinks(t *platform.AccessTree, parent int) {
 			// element's (paintedPart).
 			an.Bounds, an.States = rectF(Rect{b.X, b.Y, 0, 0}), an.States|platform.AccessOffscreen
 		}
-		if x := e.ext[tn.runs[k]]; x != nil && x.desc != "" && x.desc != name {
+		if x := e.ext[tn.runs[k]]; x != nil && x.acc.desc != "" && x.acc.desc != name {
 			// What its tip says describes it, unless that is its name.
-			an.Description = x.desc
+			an.Description = x.acc.desc
 		}
 		t.Nodes = append(t.Nodes, an)
 		if e.focused == tn.id && tn.fl >= 0 && tn.fl < len(tn.runs) && tn.runs[tn.fl] == tn.runs[k] {

@@ -786,8 +786,11 @@ type SurfaceEvent struct {
 	// Pointer Events' pointerType, and Pressure how hard a pen or a finger
 	// presses, from 0 to 1, where the device tells: 0 where it does not,
 	// as a mouse, which the content takes for Pointer Events' default.
-	Pointer  PointerKind
-	Pressure float64
+	// PressureKnown reports that Pressure is a real reading, including 0,
+	// so an in-contact zero is preserved instead of becoming 0.5.
+	Pointer       PointerKind
+	Pressure      float64
+	PressureKnown bool
 	// Time is the pointer sample's timestamp in milliseconds of the
 	// platform's monotonic clock, including fractional milliseconds,
 	// or 0 where unavailable. It is not a wall-clock timestamp.

@@ -71,6 +71,7 @@ func TestComplexClipRetainsCoverageMask(t *testing.T) {
 			outer := scene.Op{Kind: scene.OpPushClip, Rect: scene.Rect{W: 256, H: 256}}
 			card := scene.Op{Kind: scene.OpPushClip, Rect: scene.Rect{X: 10, Y: 10, W: 200, H: 150}, Radii: [4]float32{17, 17, 17, 17}}
 			child := scene.Op{Kind: scene.OpPushClip, Rect: scene.Rect{X: 20, Y: 20, W: 120, H: 100}}
+			var images []*scene.Image
 			switch name {
 			case "continuous-card":
 				card.Continuous = true
@@ -85,7 +86,8 @@ func TestComplexClipRetainsCoverageMask(t *testing.T) {
 			case "gradient-mask":
 				card.Paint, card.Color, card.Color2, card.Gradient = scene.PaintLinear, scene.Color{A: 0}, scene.Color{A: 255}, [4]float32{10, 10, 210, 10}
 			case "image-mask":
-				card.Image = scene.NewImageRGBA(2, 1, []byte{0, 0, 0, 128, 0, 0, 0, 255})
+				images = []*scene.Image{scene.NewImageRGBA(2, 1, []byte{0, 0, 0, 128, 0, 0, 0, 255})}
+				card.ImageIdx = 1
 				card.Src = scene.Rect{W: 2, H: 1}
 			}
 			fill := scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: 20, Y: 20, W: 100, H: 80}, Color: scene.Color{R: 255, A: 255}, Transform: scene.Scaling(0.85, 0.9)}
@@ -93,7 +95,7 @@ func TestComplexClipRetainsCoverageMask(t *testing.T) {
 			b := Builder{NoCull: true, NoFold: true}
 			defer b.Release()
 			uploads := 0
-			b.Build(&scene.Scene{Width: 256, Height: 256, Ops: ops}, func(img *scene.Image) uintptr { uploads++; return uintptr(img.ID()) })
+			b.Build(&scene.Scene{Width: 256, Height: 256, Ops: ops, Images: images}, func(img *scene.Image) uintptr { uploads++; return uintptr(img.ID()) })
 			if uploads == 0 || len(b.maskSlots) == 0 || len(b.Instances) == 0 {
 				t.Fatalf("complex clip lost its mask: uploads %d retained %d instances %d", uploads, len(b.maskSlots), len(b.Instances))
 			}

@@ -264,7 +264,7 @@ func (r *renderer) maskedEffect(op *scene.Op, fx *scene.EffectOp, px scene.Effec
 			boost = scene.ThinBoost
 		}
 		box := scene.Rect{X: float32(math.Round(float64(g.X))), Y: float32(math.Round(float64(g.Y))), W: float32(g.UW), H: float32(g.VH)}
-		m := op.Transform.Mul(g.Transform)
+		m := op.Transform.Mul(r.s.GlyphTransform(&g))
 		if !m.Set {
 			gx, gy := int(box.X), int(box.Y)
 			x0, y0 := max(gx, r.x0), max(gy, r.y0)

@@ -49,9 +49,12 @@ type Backend struct {
 	clipData transfer.Data
 	// source is the appearance the app asked for: "light", "dark" or
 	// "system".
-	source string
-	mac    bool
-	funcs  []js.Func
+	source        string
+	mac           bool
+	startedHidden bool
+	stateHidden   bool
+	watchingState bool
+	funcs         []js.Func
 }
 
 // New returns the browser backend.
@@ -76,11 +79,13 @@ func goroutineID() uint64 {
 func (b *Backend) Name() string { return "js/webgl2" }
 
 func (b *Backend) Init(h platform.AppHandler, _ platform.AppOptions) error {
-	if js.Global().Get("document").IsUndefined() {
+	doc := js.Global().Get("document")
+	if doc.IsUndefined() {
 		return errors.New("mygo: no document to draw in (a worker?)")
 	}
 	b.h = h
 	b.mainID = goroutineID()
+	b.startedHidden = doc.Get("hidden").Truthy()
 	installFiles()
 	nav := js.Global().Get("navigator")
 	platformName := nav.Get("platform")
@@ -230,11 +235,11 @@ func (*Backend) NewTray(string, platform.TrayHandler) (platform.Tray, error) {
 	return nil, errUnsupported
 }
 func (*Backend) RegisterHotkey(int, string, platform.HotkeyOptions) error { return errUnsupported }
-func (*Backend) UnregisterHotkey(int)                     {}
-func (*Backend) NotificationsSupported() bool             { return false }
-func (*Backend) WebViewAvailable() bool                   { return false }
-func (*Backend) RemoveNotification(string)                {}
-func (*Backend) RemoveAllNotifications()                  {}
+func (*Backend) UnregisterHotkey(int)                                     {}
+func (*Backend) NotificationsSupported() bool                             { return false }
+func (*Backend) WebViewAvailable() bool                                   { return false }
+func (*Backend) RemoveNotification(string)                                {}
+func (*Backend) RemoveAllNotifications()                                  {}
 
 func (*Backend) ShowNotification(_ *platform.Notification, done func(error)) {
 	done(errUnsupported)
@@ -331,10 +336,18 @@ func (app) Region() platform.Region {
 // localeKey is the key of localStorage the app's language is kept under.
 const localeKey = "mygo:locale"
 
+// localStorage returns the page's localStorage, and panics where the page
+// may not use it: in a sandboxed frame, or with cookies blocked. Its getter
+// throws there, which Value.Get lets end the program, and a call of
+// Reflect.get makes a panic.
+func localStorage() js.Value {
+	return js.Global().Get("Reflect").Call("get", js.Global(), "localStorage")
+}
+
 // SavedLocale reads the app's language from the page's localStorage.
 func (app) SavedLocale() (tag string, kept bool) {
 	defer func() { recover() }() // storage the page may not use
-	if v := js.Global().Get("localStorage").Call("getItem", localeKey); v.Type() == js.TypeString {
+	if v := localStorage().Call("getItem", localeKey); v.Type() == js.TypeString {
 		tag = v.String()
 	}
 	return tag, true
@@ -343,7 +356,7 @@ func (app) SavedLocale() (tag string, kept bool) {
 // SaveLocale keeps the app's language in the page's localStorage.
 func (app) SaveLocale(tag string) bool {
 	defer func() { recover() }()
-	storage := js.Global().Get("localStorage")
+	storage := localStorage()
 	if tag == "" {
 		storage.Call("removeItem", localeKey)
 	} else {
@@ -412,12 +425,14 @@ func (d dialogs) ShowOpenDialog(_ platform.Window, opts *platform.OpenDialogOpti
 			finish(nil, nil)
 			return nil
 		}
-		readJSFiles(d.b, files, func(names, _ []string, data [][]byte) {
+		readJSFiles(d.b, files, func(names, _ []string, data [][]byte, err error) {
+			// No paths and no error is a cancel: files that could not be
+			// read are told, with the paths of those that could.
 			if len(names) == 0 {
-				finish(nil, nil)
+				finish(nil, err)
 				return
 			}
-			finish(drops.add(names, data), nil)
+			finish(drops.add(names, data), err)
 		})
 		return nil
 	})
@@ -640,7 +655,19 @@ func (c clipboard) AvailableFormats() []string {
 
 type shell struct{}
 
-func (shell) OpenExternal(url string) error {
+// OpenExternal opens url in a new tab. The browser throws for one it can't
+// parse, as http://localhost:80800, which may be a link in text the app
+// did not write.
+func (shell) OpenExternal(url string) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			e, ok := r.(js.Error)
+			if !ok {
+				panic(r)
+			}
+			err = e
+		}
+	}()
 	js.Global().Call("open", url, "_blank", "noopener")
 	return nil
 }

@@ -412,12 +412,16 @@ func installAppImage(ctx context.Context, get update.Getter, m update.Manifest, 
 		return err
 	}
 	prev := previousDir(target)
-	if err := os.RemoveAll(prev); err != nil {
-		return err
+	running := keepsVersion(prev, current)
+	kept := running
+	if !running {
+		if err := os.RemoveAll(prev); err != nil {
+			return err
+		}
+		kept = keepPreviousAppImage(prev, target)
 	}
-	kept := keepPreviousAppImage(prev, target)
 	if err := os.Rename(path, target); err != nil {
-		if kept {
+		if kept && !running {
 			_ = os.RemoveAll(prev)
 		}
 		return err
@@ -450,10 +454,13 @@ func installUpdate(ctx context.Context, get update.Getter, m update.Manifest, ke
 	unpacked := filepath.Join(work, "app")
 	swap := func(dir, target string) error {
 		prev := previousDir(target)
-		if err := os.RemoveAll(prev); err != nil {
+		keep := prev
+		if keepsVersion(prev, current) {
+			keep = "" // for the version installed since, which never started
+		} else if err := os.RemoveAll(prev); err != nil {
 			return err
 		}
-		if err := swapFiles(dir, target, prev); err != nil {
+		if err := swapFiles(dir, target, keep); err != nil {
 			return err
 		}
 		markPrevious(prev, m.Version, current)
@@ -642,7 +649,11 @@ func stageBundle(work, dir, target, version string) error {
 // asked for it (relaunchUpdated), with the arguments of open that
 // work/relaunch sets: Relaunch's arguments are known only then. Through
 // Launch Services, as openBundle, but without -n: the app has exited, and
-// the Dock gives the new version the app's tile.
+// the Dock gives the new version the app's tile. For an app that has just
+// exited, open sometimes reports success and starts nothing (#4637): when
+// no process of the bundle shows within some 3 s, it opens the app once
+// more, which only brings forward an app that started since. Without a
+// locale, as in an app the Dock started, ps escapes what is not ASCII.
 const installAfterExit = `pid=$1 target=$2 new=$3 work=$4 prev=$5 version=$6
 trap '' HUP
 while kill -0 "$pid" 2>/dev/null; do sleep 0.05; done
@@ -659,7 +670,15 @@ fi
 relaunch=
 if [ -e "$work/relaunch" ]; then relaunch=1; . "$work/relaunch"; fi
 rm -rf "$work"
-if [ -n "$relaunch" ]; then exec /usr/bin/open "$@"; fi
+if [ -z "$relaunch" ]; then exit; fi
+/usr/bin/open "$@"
+n=0
+while [ $n -lt 20 ]; do
+	if LC_ALL=en_US.UTF-8 /bin/ps -xww -o comm= | grep -Fq -- "$target/Contents/MacOS/"; then exit; fi
+	sleep 0.1
+	n=$((n+1))
+done
+exec /usr/bin/open "$@"
 `
 
 // relaunchUpdated asks the helper of a staged update to open the app once

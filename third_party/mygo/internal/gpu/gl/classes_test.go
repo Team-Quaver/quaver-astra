@@ -36,7 +36,7 @@ func stretchLayerScene(clipRadii [4]float32, nestedMask bool, borderPx float32, 
 	px, py := float32(x0)-borderPx, float32(y0)-borderPx
 	m := scene.Translation(px, py).Mul(scene.Scaling(1, 1.09)).Mul(scene.Translation(-px, -py))
 
-	s := &scene.Scene{Width: fw, Height: fh, Clear: scene.Color{R: 24, G: 26, B: 30, A: 255}, Canvases: []*scene.Image{canvas}}
+	s := &scene.Scene{Width: fw, Height: fh, Clear: scene.Color{R: 24, G: 26, B: 30, A: 255}, Canvases: []*scene.Image{canvas}, Images: []*scene.Image{canvas}}
 	if nestedMask {
 		s.Ops = append(s.Ops, scene.Op{Kind: scene.OpPushClip, Rect: scene.Rect{X: x0 - 4, Y: y0 - 4, W: vw + 8, H: vh + 8}, Radii: scene.Uniform(22)})
 	}
@@ -45,7 +45,7 @@ func stretchLayerScene(clipRadii [4]float32, nestedMask bool, borderPx float32, 
 		scene.Op{
 			Kind:      scene.OpImage,
 			Rect:      scene.Rect{X: x0, Y: y0, W: vw, H: vh},
-			Image:     canvas,
+			ImageIdx:  1,
 			Src:       scene.Rect{W: vw, H: vh},
 			Color:     tint,
 			Opacity:   opacity,
@@ -84,23 +84,24 @@ func transformedImagesScene() *scene.Scene {
 		Width:  360,
 		Height: 280,
 		Clear:  scene.Color{R: 20, G: 22, B: 26, A: 255},
+		Images: []*scene.Image{img},
 		Ops: []scene.Op{
 			// Subpixel-translated image (like a router slide layer).
-			{Kind: scene.OpImage, Rect: scene.Rect{X: 10, Y: 10, W: 90, H: 70}, Image: img, Src: scene.Rect{W: w, H: h}, Transform: subpix},
+			{Kind: scene.OpImage, Rect: scene.Rect{X: 10, Y: 10, W: 90, H: 70}, ImageIdx: 1, Src: scene.Rect{W: w, H: h}, Transform: subpix},
 			// Rotated, scaled, rounded, tinted, semi-transparent image.
-			{Kind: scene.OpImage, Rect: scene.Rect{W: 96, H: 72}, Radii: scene.Uniform(12), Image: img, Src: scene.Rect{W: w, H: h}, Color: scene.Color{R: 220, G: 240, B: 255, A: 230}, Opacity: 0.85, Transform: rot},
+			{Kind: scene.OpImage, Rect: scene.Rect{W: 96, H: 72}, Radii: scene.Uniform(12), ImageIdx: 1, Src: scene.Rect{W: w, H: h}, Color: scene.Color{R: 220, G: 240, B: 255, A: 230}, Opacity: 0.85, Transform: rot},
 			// Grayscale scaled image inside rounded clip.
 			{Kind: scene.OpPushClip, Rect: scene.Rect{X: 16, Y: 110, W: 110, H: 76}, Radii: scene.Uniform(14)},
-			{Kind: scene.OpImage, Rect: scene.Rect{X: 16, Y: 110, W: 110, H: 76}, Image: img, Src: scene.Rect{W: w, H: h}, Grayscale: true, Transform: scene.Translation(16, 110).Mul(scene.Scaling(1.15, 1.1)).Mul(scene.Translation(-16, -110))},
+			{Kind: scene.OpImage, Rect: scene.Rect{X: 16, Y: 110, W: 110, H: 76}, ImageIdx: 1, Src: scene.Rect{W: w, H: h}, Grayscale: true, Transform: scene.Translation(16, 110).Mul(scene.Scaling(1.15, 1.1)).Mul(scene.Translation(-16, -110))},
 			{Kind: scene.OpPopClip},
 			// Negatively scaled (flipped) image covering its square clip (exercises blit with flip).
 			{Kind: scene.OpPushClip, Rect: scene.Rect{X: 40, Y: 200, W: 60, H: 40}},
-			{Kind: scene.OpImage, Rect: scene.Rect{X: -40, Y: 200, W: 80, H: 40}, Image: img, Src: scene.Rect{W: w, H: h}, Transform: flip},
+			{Kind: scene.OpImage, Rect: scene.Rect{X: -40, Y: 200, W: 80, H: 40}, ImageIdx: 1, Src: scene.Rect{W: w, H: h}, Transform: flip},
 			{Kind: scene.OpPopClip},
 			// Mode-2 clip (local hard clip inside rounded parent mask) on transformed image.
 			{Kind: scene.OpPushClip, Rect: scene.Rect{X: 160, Y: 150, W: 160, H: 100}, Radii: scene.Uniform(20)},
 			{Kind: scene.OpPushClip, Rect: scene.Rect{X: 0, Y: 0, W: 90, H: 60}, Transform: mode2M},
-			{Kind: scene.OpImage, Rect: scene.Rect{X: -10, Y: -10, W: 110, H: 80}, Image: img, Src: scene.Rect{W: w, H: h}, Transform: mode2M},
+			{Kind: scene.OpImage, Rect: scene.Rect{X: -10, Y: -10, W: 110, H: 80}, ImageIdx: 1, Src: scene.Rect{W: w, H: h}, Transform: mode2M},
 			{Kind: scene.OpPopClip},
 			{Kind: scene.OpPopClip},
 		},

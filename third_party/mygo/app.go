@@ -88,9 +88,10 @@ type Application struct {
 	onQuitCanceled    listeners[func()]
 	onQuit            listeners[func()]
 	onMemoryWarning   listeners[func()]
-	// saveState and keepingState are guarded by mu.
+	// saveState, keepingState and watchingState are guarded by mu.
 	saveState         func() []byte
 	keepingState      bool
+	watchingState     bool
 	onActivate        listeners[func(bool)]
 	onDidBecomeActive listeners[func()]
 	onDidResignActive listeners[func()]
@@ -149,6 +150,7 @@ func (a *Application) Run() error {
 	b := backend()
 	if err := b.Init(appHandler{}, platform.AppOptions{
 		Name:             a.Name(),
+		Slug:             packageSlug,
 		Identifier:       identifier(),
 		ActivationPolicy: string(a.ActivationPolicy()),
 		DMABUFRenderer:   string(a.dmabuf),
@@ -634,23 +636,29 @@ func (a *Application) OnQuitCanceled(fn func()) (off func()) {
 func (a *Application) OnQuit(fn func()) (off func()) { return a.onQuit.add(fn, false) }
 
 // OnSaveState has fn give what the app needs to come back as it was, called on
-// the main thread as a phone's app goes to the background, where the system may
-// end it without a word. The next launch finds it in RestoredState. Keep it
-// small: it is written before the app may do no more. Desktops never call it,
-// but under mygo dev, which restarts the app as the code changes: it is called
-// every second there, for the app to come back as it was on every platform.
+// the main thread as a phone's app goes to the background (where the system may
+// end it without a word) or as a browser tab hides or unloads. The next launch
+// finds it in RestoredState. Keep it small: it is written before the app may do
+// no more. In browsers it is kept in the tab's sessionStorage, which any script
+// of the same origin can read: do not put secrets in it. Desktops never call
+// it, but under mygo dev, which restarts the app as the code changes: it is
+// called every second there, for the app to come back as it was on every
+// platform.
 func (a *Application) OnSaveState(fn func() []byte) {
 	a.mu.Lock()
 	a.saveState = fn
 	a.mu.Unlock()
 	a.keepStateInDevelopment()
+	a.watchState()
 }
 
-// RestoredState returns what OnSaveState gave as the app went to the background,
-// if the system ended it there. Android tells when the user meant to leave, which
-// gives nil. iOS doesn't say by the time the app starts: an app the user force-quit
-// from the background gets it too. An end while the app is on screen, as a crash,
-// gives nil.
+// RestoredState returns what OnSaveState gave as the app went to the background
+// or unloaded, if the system ended it there or the browser reloaded the tab.
+// Android tells when the user meant to leave, which gives nil. iOS doesn't say
+// by the time the app starts: an app the user force-quit from the background
+// gets it too. In browsers, closing the tab clears sessionStorage, while a
+// reload the user asks for restores what was kept as well. An end while the app
+// is on screen, as a crash, gives nil.
 func (a *Application) RestoredState() []byte { return restoredState() }
 
 // OnMemoryWarning is called on the main thread when the system is short of

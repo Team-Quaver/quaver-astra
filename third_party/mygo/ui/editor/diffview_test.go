@@ -2205,6 +2205,146 @@ func TestDiffLargeTypingWhileComparing(t *testing.T) {
 	}
 }
 
+// A binding reading Comparing, Hunks and Stats hears that a comparison off
+// the main thread ended, in both layouts, also after Refresh while it ran
+// and whether the binding sits before or after DiffView (#4614).
+func TestDiffComparingBindingEndsAfterRefresh(t *testing.T) {
+	old, nw := largeDiffTexts(diffSyncLines)
+	wantHunks := diffSyncLines / 50
+	for _, layout := range []struct {
+		name   string
+		layout DiffLayout
+	}{{"split", DiffSplit}, {"unified", DiffUnified}} {
+		for _, refresh := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/refresh=%v", layout.name, refresh), func(t *testing.T) {
+				jobs := holdDiffs(t)
+				d := &DiffState{Layout: layout.layout, Old: NewBuffer(old), New: NewBuffer(nw)}
+				said := ""
+				tt := ui.NewTester(func() {
+					ui.Column().Style(fillStyle).Children(func() {
+						DiffView(d).Style(style.Width(style.Fill), style.Grow(1))
+						ui.Text(func() string {
+							a, del := d.Stats()
+							said = fmt.Sprintf("comparing=%v hunks=%d +%d -%d", d.Comparing(), len(d.Hunks()), a, del)
+							return said
+						})
+					})
+				}, 700, 400)
+				tt.Frame()
+				if refresh {
+					d.Refresh()
+					tt.Frame()
+				}
+				if len(*jobs) != 1 {
+					t.Fatalf("started %d comparisons, want 1", len(*jobs))
+				}
+				if want := "comparing=true hunks=0 +0 -0"; said != want || !tt.HasText(want) {
+					t.Fatalf("while comparing: said=%q texts=%q, want %q", said, tt.Texts(), want)
+				}
+				(*jobs)[0]()
+				tt.Frame()
+				want := fmt.Sprintf("comparing=false hunks=%d +%d -%d", wantHunks, wantHunks, wantHunks)
+				if said != want || !tt.HasText(want) {
+					t.Fatalf("after comparison ended: said=%q texts=%q (Comparing=%v), want %q", said, tt.Texts(), d.Comparing(), want)
+				}
+				if w := tt.OwnedWrites(); len(w) > 0 {
+					t.Fatalf("owned writes reported: %v", w)
+				}
+			})
+		}
+		// A status bar placed before DiffView updates in the same frame when a
+		// comparison started after mount ends.
+		t.Run(layout.name+"/before", func(t *testing.T) {
+			jobs := holdDiffs(t)
+			d := &DiffState{Layout: layout.layout, Old: NewBuffer("a\n"), New: NewBuffer("a\n")}
+			said := ""
+			tt := ui.NewTester(func() {
+				ui.Column().Style(fillStyle).Children(func() {
+					ui.Text(func() string {
+						a, del := d.Stats()
+						said = fmt.Sprintf("comparing=%v hunks=%d +%d -%d", d.Comparing(), len(d.Hunks()), a, del)
+						return said
+					})
+					DiffView(d).Style(style.Width(style.Fill), style.Grow(1))
+				})
+			}, 700, 400)
+			tt.Frame()
+			d.Old, d.New = NewBuffer(old), NewBuffer(nw)
+			d.Refresh()
+			tt.Frame()
+			if len(*jobs) != 1 {
+				t.Fatalf("started %d comparisons, want 1", len(*jobs))
+			}
+			if want := "comparing=true hunks=0 +0 -0"; said != want || !tt.HasText(want) {
+				t.Fatalf("while comparing: said=%q texts=%q, want %q", said, tt.Texts(), want)
+			}
+			(*jobs)[0]()
+			tt.Frame()
+			want := fmt.Sprintf("comparing=false hunks=%d +%d -%d", wantHunks, wantHunks, wantHunks)
+			if said != want || !tt.HasText(want) {
+				t.Fatalf("after comparison ended: said=%q texts=%q (Comparing=%v), want %q", said, tt.Texts(), d.Comparing(), want)
+			}
+			if w := tt.OwnedWrites(); len(w) > 0 {
+				t.Fatalf("owned writes reported: %v", w)
+			}
+		})
+	}
+}
+
+// Swapping Old/New to fresh buffers (or the same buffer while a large
+// comparison runs) notifies bindings in both layouts.
+func TestDiffBindingsFollowBufferSwap(t *testing.T) {
+	old, nw := largeDiffTexts(diffSyncLines)
+	for _, layout := range []struct {
+		name   string
+		layout DiffLayout
+	}{{"split", DiffSplit}, {"unified", DiffUnified}} {
+		t.Run(layout.name, func(t *testing.T) {
+			jobs := holdDiffs(t)
+			d := &DiffState{Layout: layout.layout, Old: NewBuffer("a\n"), New: NewBuffer("b\n")}
+			tt := ui.NewTester(func() {
+				ui.Column().Style(fillStyle).Children(func() {
+					DiffView(d).Style(style.Width(style.Fill), style.Grow(1))
+					ui.Text(func() string {
+						a, del := d.Stats()
+						return fmt.Sprintf("comparing=%v +%d -%d", d.Comparing(), a, del)
+					})
+				})
+			}, 700, 400)
+			tt.Frame()
+			d.Refresh()
+			tt.Frame()
+			if !tt.HasText("comparing=false +1 -1") {
+				t.Fatalf("initial texts=%q", tt.Texts())
+			}
+			// Fresh buffers both start at version 0.
+			d.Old, d.New = NewBuffer("1\n2\n3\n"), NewBuffer("1\n")
+			d.Refresh()
+			tt.Frame()
+			if !tt.HasText("comparing=false +0 -2") {
+				t.Fatalf("after buffer swap: texts=%q", tt.Texts())
+			}
+			// Large buffers start a background comparison, then setting New = Old
+			// cancels it without incrementing model.version.
+			d.Old, d.New = NewBuffer(old), NewBuffer(nw)
+			d.Refresh()
+			tt.Frame()
+			if len(*jobs) != 1 || !tt.HasText("comparing=true +0 -0") {
+				t.Fatalf("after large swap: jobs=%d texts=%q", len(*jobs), tt.Texts())
+			}
+			d.New = d.Old
+			d.Refresh()
+			tt.Frame()
+			if !tt.HasText("comparing=false +0 -0") {
+				t.Fatalf("after setting New = Old: texts=%q (Comparing=%v)", tt.Texts(), d.Comparing())
+			}
+			if w := tt.OwnedWrites(); len(w) > 0 {
+				t.Fatalf("owned writes reported: %v", w)
+			}
+		})
+	}
+}
+
 // With ScrollPastEnd, GoToHunk brings the last change to the middle of the
 // view, where without it the view stops at the last line; Focus then gives
 // the side its caret's editor the keyboard.

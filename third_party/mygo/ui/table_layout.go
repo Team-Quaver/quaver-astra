@@ -189,12 +189,12 @@ func (t *tableCore) barRoom() float32 {
 	}
 	e := t.e
 	var own ScrollbarStyle
-	if xe := e.ext[t.list]; xe != nil && xe.bars != nil {
-		if xe.bars.hide&barHideAll != 0 {
+	if xe := e.ext[t.list]; xe != nil && xe.scroll.bars != nil {
+		if xe.scroll.bars.hide&barHideAll != 0 {
 			return 0
 		}
-		if xe.bars.style != nil {
-			own = *xe.bars.style
+		if xe.scroll.bars.style != nil {
+			own = *xe.scroll.bars.style
 		}
 	}
 	return own.Resolve(e.theme).TrackWidth
@@ -350,7 +350,7 @@ func (t *tableCore) cellMade(s *tableStrip, j int, id nodeID) {
 	s.linked = -1
 	// Its place among all the columns, for assistive technology to pair it
 	// with its header as the ones not made leave a gap.
-	t.e.x(id).access = func(a *platform.AccessNode) { a.ColIndex = t.pos[j] + 1 }
+	t.e.x(id).accOf().access = func(a *platform.AccessNode) { a.ColIndex = t.pos[j] + 1 }
 	if t.look != nil && !s.header {
 		t.look(s, j)
 	}

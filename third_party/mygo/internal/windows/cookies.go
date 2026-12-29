@@ -294,12 +294,38 @@ func (b *Backend) cookieView(s *cookieStore, done func(error)) {
 				return
 			}
 			s.controller, s.webview = controller, webview
+			var tok int64
+			withHandler(func(_, args uintptr) {
+				if processFailedKind(args) == browserProcessExited {
+					b.post(func() { b.cookieViewExited(s, webview) })
+				}
+			}, func(h uintptr) uintptr {
+				return comCall(webview, wvAddProcessFailed, h, uintptr(unsafe.Pointer(&tok)))
+			})
 			finish(nil)
 		}, func(h uintptr) uintptr { return b.createController(s.data, b.appHwnd, false, h) })
 		if failed(hr) {
 			finish(hresultError("cookies: CreateCoreWebView2Controller", hr))
 		}
 	})
+}
+
+// cookieViewExited lets go of the hidden web view of s once its browser
+// process ended (browserExited), which closed it: the next call makes
+// another.
+func (b *Backend) cookieViewExited(s *cookieStore, webview uintptr) {
+	if s.webview != webview {
+		return
+	}
+	comCall(s.controller, ctlClose)
+	release(s.webview)
+	release(s.controller)
+	s.controller, s.webview = 0, 0
+	for r := range s.requests {
+		if r.webview == webview {
+			r.finish(nil, errBrowserExited)
+		}
+	}
 }
 
 // closeCookieView closes the hidden web view of s once web views of its

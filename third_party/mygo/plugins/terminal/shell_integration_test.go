@@ -7,7 +7,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/internal/wait"
 )
@@ -269,6 +271,119 @@ func TestShellIntegrationZshResize(t *testing.T) {
 	wait.For(t, "zsh exit", term.Done())
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatalf("temporary shell configuration was not removed: %v", err)
+	}
+}
+
+// A resize clears zsh's prompt, for zsh to draw it anew. It does not when its
+// terminal has the size it knows again by the time it looks.
+func TestShellIntegrationZshResizeThereAndBack(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a Unix zsh PTY")
+	}
+	zsh, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skip("zsh is not installed")
+	}
+	loadLib(t)
+	config := t.TempDir()
+	if err := os.WriteFile(filepath.Join(config, ".zshrc"), []byte("PROMPT='ready> '\nunset HISTFILE\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHELL", zsh)
+	for _, test := range []struct {
+		name       string
+		cols, rows int
+	}{{"width", 100, 24}, {"height", 80, 30}, {"both", 100, 30}} {
+		t.Run(test.name, func(t *testing.T) {
+			term, err := New(Options{ShellIntegration: true, Env: []string{"ZDOTDIR=" + config}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer term.Close()
+			term.Resize(80, 24)
+			shown := func() bool { return strings.Contains(term.Text(), "ready>") }
+			wait.Until(t, "initial zsh prompt", shown)
+			for range 10 {
+				term.Resize(test.cols, test.rows)
+				term.Resize(80, 24)
+				// Not at once: the prompt may go only now.
+				time.Sleep(50 * time.Millisecond)
+				wait.Until(t, "the prompt at the size it had", func() bool {
+					cols, rows := term.Size()
+					return cols == 80 && rows == 24 && shown()
+				})
+			}
+		})
+	}
+}
+
+// A view that bounces back to a size it just had still calls OnResize on the
+// main thread and keeps the prompt.
+func TestShellIntegrationZshViewResizeThereAndBack(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a Unix zsh PTY")
+	}
+	zsh, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skip("zsh is not installed")
+	}
+	loadLib(t)
+	config := t.TempDir()
+	if err := os.WriteFile(filepath.Join(config, ".zshrc"), []byte("PROMPT='ready> '\nunset HISTFILE\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHELL", zsh)
+	var inFrame atomic.Bool
+	var offMain atomic.Bool
+	var sizes [][2]int
+	term, err := New(Options{
+		ShellIntegration: true,
+		Env:              []string{"ZDOTDIR=" + config},
+		OnResize: func(cols, rows int) {
+			if !inFrame.Load() {
+				offMain.Store(true)
+			}
+			sizes = append(sizes, [2]int{cols, rows})
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	inFrame.Store(true)
+	tt := newTester(func() { show(term) }, 600, 400)
+	inFrame.Store(false)
+	frame := func() {
+		inFrame.Store(true)
+		tt.Frame()
+		inFrame.Store(false)
+	}
+	origCols, origRows := term.Size()
+	shown := func() bool { return strings.Contains(term.Text(), "ready>") }
+	wait.Until(t, "initial zsh prompt", func() bool {
+		frame()
+		return shown()
+	})
+	sizes = nil
+	tt.Resize(800, 400)
+	frame()
+	widerCols, _ := term.Size()
+	if widerCols == origCols {
+		t.Fatalf("wider view kept %d columns", origCols)
+	}
+	tt.Resize(600, 400)
+	frame()
+	wait.Until(t, "view returned to original size with prompt", func() bool {
+		frame()
+		cols, rows := term.Size()
+		return cols == origCols && rows == origRows && shown()
+	})
+	if offMain.Load() {
+		t.Fatal("OnResize ran off the main thread for a view")
+	}
+	want := [][2]int{{widerCols, origRows}, {origCols, origRows}}
+	if len(sizes) != len(want) || sizes[0] != want[0] || sizes[1] != want[1] {
+		t.Fatalf("OnResize saw %v, want %v", sizes, want)
 	}
 }
 

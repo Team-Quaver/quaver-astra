@@ -110,6 +110,7 @@ func Stepper(value *Signal[float64], lo, hi, step float64) Element {
 		}
 		setByUser(e, id, value, v)
 	}
+	e.x(id).accOf().setRange = set
 	el.OnKey(func(k KeyEvent) bool {
 		if k.Mods != 0 {
 			return false
@@ -208,7 +209,7 @@ func Stepper(value *Signal[float64], lo, hi, step float64) Element {
 	Effect(func() {
 		v := value.Get()
 		x := e.x(id)
-		x.min, x.max, x.now = lo, hi, v
+		x.accOf().min, x.accOf().max, x.accOf().now = lo, hi, v
 		e.mark(id, dirtyAccess)
 	})
 	return el
@@ -288,7 +289,7 @@ func Meter[V FloatValue](value V, lo, hi float64, levels *MeterLevels) Element {
 		}
 		v = f
 		x := e.x(id)
-		x.min, x.max, x.now = lo, hi, f
+		x.accOf().min, x.accOf().max, x.accOf().now = lo, hi, f
 		el.Repaint()
 		e.mark(id, dirtyAccess)
 	})
@@ -313,6 +314,7 @@ func Rating(value *Signal[int], max int) Element {
 		}
 		setByUser(e, id, value, min(v, max))
 	}
+	e.x(id).accOf().setRange = func(v float64) { set(int(math.Round(v))) }
 	el.OnKey(func(k KeyEvent) bool {
 		if k.Mods != 0 {
 			return false
@@ -380,7 +382,7 @@ func Rating(value *Signal[int], max int) Element {
 	Effect(func() {
 		v := value.Get()
 		x := e.x(id)
-		x.min, x.max, x.now = 0, float64(max), float64(v)
+		x.accOf().min, x.accOf().max, x.accOf().now = 0, float64(max), float64(v)
 		e.mark(id, dirtyAccess)
 	})
 	return el
@@ -477,7 +479,7 @@ func Spinner() Element {
 	}).Role(RoleProgress)
 	id := el.id
 	x := e.x(id)
-	x.min, x.max, x.now = 0, 1, -1
+	x.accOf().min, x.accOf().max, x.accOf().now = 0, 1, -1
 	// next is the frame's time the spinner waits for, zero for none.
 	var next time.Time
 	el.Draw(func(p *Painter, r Rect) {

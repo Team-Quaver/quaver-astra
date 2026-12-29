@@ -293,7 +293,7 @@ func TestRouterFades(t *testing.T) {
 	}
 	page := tt.e.n(tt.find("Settings")).parent // the page, in its frame
 	frame := tt.e.n(page).parent
-	if o, ok := tt.e.ext[frame].motion.style.Opacity.Value(); o >= 1 || !ok {
+	if o, ok := tt.e.ext[frame].more.motion.style.Opacity.Value(); o >= 1 || !ok {
 		t.Errorf("the page does not fade in: %v", o)
 	}
 	tt.Advance(fadeTime)
@@ -698,7 +698,7 @@ func TestRouterPageSlideFade(t *testing.T) {
 			side = -1
 		}
 		opacity := func(s string) float32 {
-			o, ok := tt.e.ext[tt.e.n(tt.e.n(tt.find(s)).parent).parent].motion.style.Opacity.Value()
+			o, ok := tt.e.ext[tt.e.n(tt.e.n(tt.find(s)).parent).parent].more.motion.style.Opacity.Value()
 			if !ok {
 				return 1
 			}

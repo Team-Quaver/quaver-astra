@@ -3,10 +3,11 @@ package scene
 import (
 	"reflect"
 	"testing"
+	"unsafe"
 )
 
-// TestOpPointers checks that an op's one pointer is its Image, which
-// Reset lets go of: a field holding another needs letting go of there.
+// TestOpPointers checks that Op and Glyph hold no pointers at all, so copying
+// them uses fast pointer-free memmove and Reset only clears Scene.Images.
 func TestOpPointers(t *testing.T) {
 	var walk func(ty reflect.Type, path string)
 	walk = func(ty reflect.Type, path string) {
@@ -18,15 +19,23 @@ func TestOpPointers(t *testing.T) {
 		case reflect.Array:
 			walk(ty.Elem(), path+"[]")
 		case reflect.Pointer, reflect.Slice, reflect.Map, reflect.Chan, reflect.Func, reflect.Interface, reflect.String, reflect.UnsafePointer:
-			if path != "Op.Image" {
-				t.Errorf("%s holds a pointer (%s), which Reset keeps", path, ty)
-			}
+			t.Errorf("%s holds a pointer (%s), breaking pointer-free Op/Glyph", path, ty)
 		}
 	}
 	walk(reflect.TypeFor[Op](), "Op")
-	s := &Scene{Ops: []Op{{Image: &Image{}}, {}}}
+	walk(reflect.TypeFor[Glyph](), "Glyph")
+	if sz := unsafe.Sizeof(Op{}); sz > 200 {
+		t.Errorf("sizeof(Op) = %d, want <= 200", sz)
+	}
+	if sz := unsafe.Sizeof(Glyph{}); sz > 40 {
+		t.Errorf("sizeof(Glyph) = %d, want <= 40", sz)
+	}
+	t.Logf("sizeof(Op)=%d sizeof(Glyph)=%d", unsafe.Sizeof(Op{}), unsafe.Sizeof(Glyph{}))
+	s := &Scene{}
+	idx := s.AddImage(&Image{})
+	s.Ops = []Op{{ImageIdx: idx}, {}}
 	s.Reset(1, 1, Color{})
-	if s.Ops[:2][0].Image != nil {
-		t.Error("Reset kept an op's image")
+	if s.Images[:1][0] != nil {
+		t.Error("Reset kept a scene image")
 	}
 }

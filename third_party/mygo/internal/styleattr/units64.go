@@ -9,362 +9,356 @@ import "unsafe"
 // OffSet is the offset of a resolved style's mask of set units, Size
 // the size of a resolved style, on targets of 8-byte words.
 const (
-	OffSet uintptr = 848
-	Size   uintptr = 872
+	OffSet uintptr = 832
+	Size   uintptr = 856
 )
 
 // The offsets of the units.
 const (
-	OffDirection           uintptr = 0
-	OffReverse             uintptr = 1
-	OffWidth               uintptr = 4
-	OffHeight              uintptr = 8
-	OffMinWidth            uintptr = 12
-	OffMinHeight           uintptr = 16
-	OffMaxWidth            uintptr = 20
-	OffMaxHeight           uintptr = 24
-	OffPaddingTop          uintptr = 28
-	OffPaddingRight        uintptr = 32
-	OffPaddingBottom       uintptr = 36
-	OffPaddingLeft         uintptr = 40
-	OffPaddingFlags        uintptr = 44
-	OffMarginTop           uintptr = 48
-	OffMarginRight         uintptr = 52
-	OffMarginBottom        uintptr = 56
-	OffMarginLeft          uintptr = 60
-	OffMarginFlags         uintptr = 64
-	OffGap                 uintptr = 68
-	OffGapX                uintptr = 72
-	OffGapY                uintptr = 76
-	OffWrap                uintptr = 80
-	OffWrapReverse         uintptr = 81
-	OffGrow                uintptr = 84
-	OffNoShrink            uintptr = 88
-	OffBasis               uintptr = 92
-	OffShrink              uintptr = 96
-	OffYieldGrow           uintptr = 100
-	OffNatural             uintptr = 101
-	OffThemeRadius         uintptr = 102
-	OffAspectRatio         uintptr = 104
-	OffAlign               uintptr = 108
-	OffJustify             uintptr = 109
-	OffAlignSelf           uintptr = 110
-	OffAlignContent        uintptr = 111
-	OffColumns             uintptr = 112
-	OffRows                uintptr = 120
-	OffJustifyItems        uintptr = 128
-	OffJustifySelf         uintptr = 129
-	OffColumnStart         uintptr = 130
-	OffRowStart            uintptr = 132
-	OffColumnSpan          uintptr = 134
-	OffRowSpan             uintptr = 136
-	OffPosition            uintptr = 138
-	OffTop                 uintptr = 140
-	OffRight               uintptr = 144
-	OffBottom              uintptr = 148
-	OffLeft                uintptr = 152
-	OffStart               uintptr = 156
-	OffEnd                 uintptr = 160
-	OffAttach              uintptr = 164
-	OffZIndex              uintptr = 166
-	OffOverflow            uintptr = 168
-	OffSnapAlign           uintptr = 169
-	OffSnapAlignX          uintptr = 170
-	OffSnapAlignY          uintptr = 171
-	OffInvisible           uintptr = 172
-	OffBackground          uintptr = 174
-	OffBorderWidth         uintptr = 188
-	OffBordersTop          uintptr = 192
-	OffBordersRight        uintptr = 196
-	OffBordersBottom       uintptr = 200
-	OffBordersLeft         uintptr = 204
-	OffBordersFlags        uintptr = 208
-	OffBorderStyle         uintptr = 212
-	OffBorderColor         uintptr = 214
-	OffRadius              uintptr = 228
-	OffCorners             uintptr = 232
-	OffGradient            uintptr = 256
-	OffBorderGradient      uintptr = 272
-	OffShadow              uintptr = 288
-	OffShadows             uintptr = 320
-	OffClipInset           uintptr = 328
-	OffOpacity             uintptr = 352
-	OffPoseX               uintptr = 360
-	OffPoseY               uintptr = 364
-	OffPoseXPercent        uintptr = 368
-	OffPoseYPercent        uintptr = 372
-	OffPoseScale           uintptr = 376
-	OffPoseRotate          uintptr = 380
-	OffPoseOriginX         uintptr = 384
-	OffPoseOriginY         uintptr = 392
-	OffPoseScaleX          uintptr = 400
-	OffPoseScaleY          uintptr = 404
-	OffPoseSkewX           uintptr = 408
-	OffPoseSkewY           uintptr = 412
-	OffPoseRotateX         uintptr = 416
-	OffPoseRotateY         uintptr = 420
-	OffPoseZ               uintptr = 424
-	OffPosePerspective     uintptr = 428
-	OffTransforms          uintptr = 432
-	OffBackfaceHidden      uintptr = 440
-	OffCollapse            uintptr = 441
-	OffCursor              uintptr = 442
-	OffBlur                uintptr = 444
-	OffFont                uintptr = 448
-	OffFontSize            uintptr = 464
-	OffFontWeight          uintptr = 472
-	OffItalic              uintptr = 480
-	OffTextAlign           uintptr = 481
-	OffTextColor           uintptr = 482
-	OffLineHeight          uintptr = 496
-	OffLetterSpacing       uintptr = 500
-	OffMaxLines            uintptr = 504
-	OffNoWrap              uintptr = 512
-	OffSingleLine          uintptr = 513
-	OffUnderline           uintptr = 514
-	OffStrikethrough       uintptr = 515
-	OffFixedLineHeight     uintptr = 516
-	OffWavyUnderline       uintptr = 520
-	OffDottedUnderline     uintptr = 521
-	OffDecorationColor     uintptr = 522
-	OffDecorationThickness uintptr = 536
-	OffUnderlineOffset     uintptr = 540
-	OffBaselineShift       uintptr = 544
-	OffTextBackground      uintptr = 548
-	OffTextStroke          uintptr = 560
-	OffTextShadow          uintptr = 576
-	OffFontFeatures        uintptr = 600
-	OffTabSize             uintptr = 616
-	OffBalance             uintptr = 620
-	OffPretty              uintptr = 621
-	OffBreakAll            uintptr = 622
-	OffEllipsis            uintptr = 624
-	OffSelectionColor      uintptr = 640
-	OffCaretColor          uintptr = 652
-	OffPlaceholderColor    uintptr = 664
-	OffCaretWidth          uintptr = 676
-	OffTextBoxTrim         uintptr = 680
-	OffTextBoxEdge         uintptr = 681
-	OffHover               uintptr = 688
-	OffPressed             uintptr = 696
-	OffFocused             uintptr = 704
-	OffFocusVisible        uintptr = 712
-	OffDisabled            uintptr = 720
-	OffChecked             uintptr = 728
-	OffInvalid             uintptr = 736
-	OffFocusWithin         uintptr = 744
-	OffGroupHover          uintptr = 752
-	OffGroupPressed        uintptr = 760
-	OffGroupFocusWithin    uintptr = 768
-	OffTransition          uintptr = 776
-	OffEnter               uintptr = 792
-	OffExit                uintptr = 800
-	OffAutoRows            uintptr = 808
-	OffAutoColumns         uintptr = 816
-	OffAutoFlow            uintptr = 824
-	OffOrder               uintptr = 826
-	OffHitSlopTop          uintptr = 828
-	OffHitSlopRight        uintptr = 832
-	OffHitSlopBottom       uintptr = 836
-	OffHitSlopLeft         uintptr = 840
-	OffHitSlopFlags        uintptr = 844
+	OffHover               uintptr = 0
+	OffPressed             uintptr = 8
+	OffFocused             uintptr = 16
+	OffFocusVisible        uintptr = 24
+	OffDisabled            uintptr = 32
+	OffChecked             uintptr = 40
+	OffInvalid             uintptr = 48
+	OffFocusWithin         uintptr = 56
+	OffGroupHover          uintptr = 64
+	OffGroupPressed        uintptr = 72
+	OffGroupFocusWithin    uintptr = 80
+	OffEnter               uintptr = 88
+	OffExit                uintptr = 96
+	OffShadows             uintptr = 104
+	OffTransforms          uintptr = 112
+	OffColumns             uintptr = 120
+	OffRows                uintptr = 128
+	OffAutoRows            uintptr = 136
+	OffAutoColumns         uintptr = 144
+	OffGradient            uintptr = 152
+	OffBorderGradient      uintptr = 168
+	OffTransition          uintptr = 184
+	OffFont                uintptr = 200
+	OffFontFeatures        uintptr = 216
+	OffEllipsis            uintptr = 232
+	OffMaxLines            uintptr = 248
+	OffFontSize            uintptr = 256
+	OffLineHeight          uintptr = 260
+	OffLetterSpacing       uintptr = 264
+	OffFixedLineHeight     uintptr = 268
+	OffDecorationThickness uintptr = 272
+	OffUnderlineOffset     uintptr = 276
+	OffBaselineShift       uintptr = 280
+	OffTabSize             uintptr = 284
+	OffCaretWidth          uintptr = 288
+	OffTextColor           uintptr = 292
+	OffDecorationColor     uintptr = 304
+	OffTextBackground      uintptr = 316
+	OffTextStroke          uintptr = 328
+	OffTextShadow          uintptr = 344
+	OffSelectionColor      uintptr = 368
+	OffCaretColor          uintptr = 380
+	OffPlaceholderColor    uintptr = 392
+	OffFontWeight          uintptr = 408
+	OffTextBoxEdge         uintptr = 416
+	OffItalic              uintptr = 418
+	OffTextAlign           uintptr = 419
+	OffNoWrap              uintptr = 420
+	OffSingleLine          uintptr = 421
+	OffUnderline           uintptr = 422
+	OffStrikethrough       uintptr = 423
+	OffWavyUnderline       uintptr = 424
+	OffDottedUnderline     uintptr = 425
+	OffBalance             uintptr = 426
+	OffPretty              uintptr = 427
+	OffBreakAll            uintptr = 428
+	OffTextBoxTrim         uintptr = 429
+	OffDirection           uintptr = 430
+	OffReverse             uintptr = 431
+	OffWidth               uintptr = 432
+	OffHeight              uintptr = 436
+	OffMinWidth            uintptr = 440
+	OffMinHeight           uintptr = 444
+	OffMaxWidth            uintptr = 448
+	OffMaxHeight           uintptr = 452
+	OffPaddingTop          uintptr = 456
+	OffPaddingRight        uintptr = 460
+	OffPaddingBottom       uintptr = 464
+	OffPaddingLeft         uintptr = 468
+	OffPaddingFlags        uintptr = 472
+	OffMarginTop           uintptr = 476
+	OffMarginRight         uintptr = 480
+	OffMarginBottom        uintptr = 484
+	OffMarginLeft          uintptr = 488
+	OffMarginFlags         uintptr = 492
+	OffGap                 uintptr = 496
+	OffGapX                uintptr = 500
+	OffGapY                uintptr = 504
+	OffWrap                uintptr = 508
+	OffWrapReverse         uintptr = 509
+	OffGrow                uintptr = 512
+	OffNoShrink            uintptr = 516
+	OffBasis               uintptr = 520
+	OffShrink              uintptr = 524
+	OffYieldGrow           uintptr = 528
+	OffNatural             uintptr = 529
+	OffThemeRadius         uintptr = 530
+	OffAspectRatio         uintptr = 532
+	OffAlign               uintptr = 536
+	OffJustify             uintptr = 537
+	OffAlignSelf           uintptr = 538
+	OffAlignContent        uintptr = 539
+	OffJustifyItems        uintptr = 540
+	OffJustifySelf         uintptr = 541
+	OffColumnStart         uintptr = 542
+	OffRowStart            uintptr = 544
+	OffColumnSpan          uintptr = 546
+	OffRowSpan             uintptr = 548
+	OffPosition            uintptr = 550
+	OffTop                 uintptr = 552
+	OffRight               uintptr = 556
+	OffBottom              uintptr = 560
+	OffLeft                uintptr = 564
+	OffStart               uintptr = 568
+	OffEnd                 uintptr = 572
+	OffAttach              uintptr = 576
+	OffZIndex              uintptr = 578
+	OffOverflow            uintptr = 580
+	OffSnapAlign           uintptr = 581
+	OffSnapAlignX          uintptr = 582
+	OffSnapAlignY          uintptr = 583
+	OffInvisible           uintptr = 584
+	OffBackground          uintptr = 586
+	OffBorderWidth         uintptr = 600
+	OffBordersTop          uintptr = 604
+	OffBordersRight        uintptr = 608
+	OffBordersBottom       uintptr = 612
+	OffBordersLeft         uintptr = 616
+	OffBordersFlags        uintptr = 620
+	OffBorderStyle         uintptr = 624
+	OffBorderColor         uintptr = 626
+	OffRadius              uintptr = 640
+	OffCorners             uintptr = 644
+	OffShadow              uintptr = 664
+	OffClipInset           uintptr = 696
+	OffOpacity             uintptr = 720
+	OffPoseX               uintptr = 728
+	OffPoseY               uintptr = 732
+	OffPoseXPercent        uintptr = 736
+	OffPoseYPercent        uintptr = 740
+	OffPoseScale           uintptr = 744
+	OffPoseRotate          uintptr = 748
+	OffPoseOriginX         uintptr = 752
+	OffPoseOriginY         uintptr = 760
+	OffPoseScaleX          uintptr = 768
+	OffPoseScaleY          uintptr = 772
+	OffPoseSkewX           uintptr = 776
+	OffPoseSkewY           uintptr = 780
+	OffPoseRotateX         uintptr = 784
+	OffPoseRotateY         uintptr = 788
+	OffPoseZ               uintptr = 792
+	OffPosePerspective     uintptr = 796
+	OffBackfaceHidden      uintptr = 800
+	OffCollapse            uintptr = 801
+	OffCursor              uintptr = 802
+	OffBlur                uintptr = 804
+	OffAutoFlow            uintptr = 808
+	OffOrder               uintptr = 810
+	OffHitSlopTop          uintptr = 812
+	OffHitSlopRight        uintptr = 816
+	OffHitSlopBottom       uintptr = 820
+	OffHitSlopLeft         uintptr = 824
+	OffHitSlopFlags        uintptr = 828
 )
 
 // Units are the units of a resolved style.
 var Units = [NUnits]Unit{
-	{0, 1, UnitBytes},
-	{1, 1, UnitBytes},
-	{4, 4, UnitBytes},
-	{8, 4, UnitBytes},
-	{12, 4, UnitBytes},
-	{16, 4, UnitBytes},
-	{20, 4, UnitBytes},
-	{24, 4, UnitBytes},
-	{28, 4, UnitBytes},
-	{32, 4, UnitBytes},
-	{36, 4, UnitBytes},
-	{40, 4, UnitBytes},
-	{44, 4, UnitBytes},
-	{48, 4, UnitBytes},
-	{52, 4, UnitBytes},
-	{56, 4, UnitBytes},
-	{60, 4, UnitBytes},
-	{64, 4, UnitBytes},
-	{68, 4, UnitBytes},
-	{72, 4, UnitBytes},
-	{76, 4, UnitBytes},
-	{80, 1, UnitBytes},
-	{81, 1, UnitBytes},
-	{84, 4, UnitBytes},
-	{88, 1, UnitBytes},
-	{92, 4, UnitBytes},
-	{96, 4, UnitBytes},
-	{100, 1, UnitBytes},
-	{101, 1, UnitBytes},
-	{102, 1, UnitBytes},
-	{104, 4, UnitBytes},
-	{108, 1, UnitBytes},
-	{109, 1, UnitBytes},
-	{110, 1, UnitBytes},
-	{111, 1, UnitBytes},
+	{0, 8, UnitState},
+	{8, 8, UnitState},
+	{16, 8, UnitState},
+	{24, 8, UnitState},
+	{32, 8, UnitState},
+	{40, 8, UnitState},
+	{48, 8, UnitState},
+	{56, 8, UnitState},
+	{64, 8, UnitState},
+	{72, 8, UnitState},
+	{80, 8, UnitState},
+	{88, 8, UnitState},
+	{96, 8, UnitState},
+	{104, 8, UnitPointer},
 	{112, 8, UnitPointer},
 	{120, 8, UnitPointer},
-	{128, 1, UnitBytes},
-	{129, 1, UnitBytes},
-	{130, 2, UnitBytes},
-	{132, 2, UnitBytes},
-	{134, 2, UnitBytes},
-	{136, 2, UnitBytes},
-	{138, 1, UnitBytes},
-	{140, 4, UnitBytes},
-	{144, 4, UnitBytes},
-	{148, 4, UnitBytes},
-	{152, 4, UnitBytes},
-	{156, 4, UnitBytes},
-	{160, 4, UnitBytes},
-	{164, 1, UnitBytes},
-	{166, 2, UnitBytes},
-	{168, 1, UnitBytes},
-	{169, 1, UnitBytes},
-	{170, 1, UnitBytes},
-	{171, 1, UnitBytes},
-	{172, 1, UnitBytes},
-	{174, 12, UnitBytes},
-	{188, 4, UnitBytes},
-	{192, 4, UnitBytes},
-	{196, 4, UnitBytes},
-	{200, 4, UnitBytes},
-	{204, 4, UnitBytes},
-	{208, 4, UnitBytes},
-	{212, 1, UnitBytes},
-	{214, 12, UnitBytes},
-	{228, 4, UnitBytes},
-	{232, 20, UnitBytes},
-	{256, 16, UnitInterface},
-	{272, 16, UnitInterface},
-	{288, 32, UnitBytes},
-	{320, 8, UnitPointer},
-	{328, 24, UnitBytes},
-	{352, 8, UnitBytes},
-	{360, 4, UnitBytes},
-	{364, 4, UnitBytes},
-	{368, 4, UnitBytes},
-	{372, 4, UnitBytes},
-	{376, 4, UnitBytes},
-	{380, 4, UnitBytes},
-	{384, 8, UnitBytes},
-	{392, 8, UnitBytes},
-	{400, 4, UnitBytes},
-	{404, 4, UnitBytes},
-	{408, 4, UnitBytes},
-	{412, 4, UnitBytes},
-	{416, 4, UnitBytes},
-	{420, 4, UnitBytes},
-	{424, 4, UnitBytes},
-	{428, 4, UnitBytes},
-	{432, 8, UnitPointer},
-	{440, 1, UnitBytes},
-	{441, 1, UnitBytes},
-	{442, 1, UnitBytes},
+	{128, 8, UnitPointer},
+	{136, 8, UnitPointer},
+	{144, 8, UnitPointer},
+	{152, 16, UnitInterface},
+	{168, 16, UnitInterface},
+	{184, 16, UnitInterface},
+	{200, 16, UnitString},
+	{216, 16, UnitString},
+	{232, 16, UnitString},
+	{248, 8, UnitBytes},
+	{256, 4, UnitBytes},
+	{260, 4, UnitBytes},
+	{264, 4, UnitBytes},
+	{268, 4, UnitBytes},
+	{272, 4, UnitBytes},
+	{276, 4, UnitBytes},
+	{280, 4, UnitBytes},
+	{284, 4, UnitBytes},
+	{288, 4, UnitBytes},
+	{292, 12, UnitBytes},
+	{304, 12, UnitBytes},
+	{316, 12, UnitBytes},
+	{328, 16, UnitBytes},
+	{344, 24, UnitBytes},
+	{368, 12, UnitBytes},
+	{380, 12, UnitBytes},
+	{392, 12, UnitBytes},
+	{408, 8, UnitBytes},
+	{416, 2, UnitBytes},
+	{418, 1, UnitBytes},
+	{419, 1, UnitBytes},
+	{420, 1, UnitBytes},
+	{421, 1, UnitBytes},
+	{422, 1, UnitBytes},
+	{423, 1, UnitBytes},
+	{424, 1, UnitBytes},
+	{425, 1, UnitBytes},
+	{426, 1, UnitBytes},
+	{427, 1, UnitBytes},
+	{428, 1, UnitBytes},
+	{429, 1, UnitBytes},
+	{430, 1, UnitBytes},
+	{431, 1, UnitBytes},
+	{432, 4, UnitBytes},
+	{436, 4, UnitBytes},
+	{440, 4, UnitBytes},
 	{444, 4, UnitBytes},
-	{448, 16, UnitString},
+	{448, 4, UnitBytes},
+	{452, 4, UnitBytes},
+	{456, 4, UnitBytes},
+	{460, 4, UnitBytes},
 	{464, 4, UnitBytes},
-	{472, 8, UnitBytes},
-	{480, 1, UnitBytes},
-	{481, 1, UnitBytes},
-	{482, 12, UnitBytes},
+	{468, 4, UnitBytes},
+	{472, 4, UnitBytes},
+	{476, 4, UnitBytes},
+	{480, 4, UnitBytes},
+	{484, 4, UnitBytes},
+	{488, 4, UnitBytes},
+	{492, 4, UnitBytes},
 	{496, 4, UnitBytes},
 	{500, 4, UnitBytes},
-	{504, 8, UnitBytes},
-	{512, 1, UnitBytes},
-	{513, 1, UnitBytes},
-	{514, 1, UnitBytes},
-	{515, 1, UnitBytes},
-	{516, 4, UnitBytes},
-	{520, 1, UnitBytes},
-	{521, 1, UnitBytes},
-	{522, 12, UnitBytes},
-	{536, 4, UnitBytes},
-	{540, 4, UnitBytes},
-	{544, 4, UnitBytes},
-	{548, 12, UnitBytes},
-	{560, 16, UnitBytes},
-	{576, 24, UnitBytes},
-	{600, 16, UnitString},
+	{504, 4, UnitBytes},
+	{508, 1, UnitBytes},
+	{509, 1, UnitBytes},
+	{512, 4, UnitBytes},
+	{516, 1, UnitBytes},
+	{520, 4, UnitBytes},
+	{524, 4, UnitBytes},
+	{528, 1, UnitBytes},
+	{529, 1, UnitBytes},
+	{530, 1, UnitBytes},
+	{532, 4, UnitBytes},
+	{536, 1, UnitBytes},
+	{537, 1, UnitBytes},
+	{538, 1, UnitBytes},
+	{539, 1, UnitBytes},
+	{540, 1, UnitBytes},
+	{541, 1, UnitBytes},
+	{542, 2, UnitBytes},
+	{544, 2, UnitBytes},
+	{546, 2, UnitBytes},
+	{548, 2, UnitBytes},
+	{550, 1, UnitBytes},
+	{552, 4, UnitBytes},
+	{556, 4, UnitBytes},
+	{560, 4, UnitBytes},
+	{564, 4, UnitBytes},
+	{568, 4, UnitBytes},
+	{572, 4, UnitBytes},
+	{576, 1, UnitBytes},
+	{578, 2, UnitBytes},
+	{580, 1, UnitBytes},
+	{581, 1, UnitBytes},
+	{582, 1, UnitBytes},
+	{583, 1, UnitBytes},
+	{584, 1, UnitBytes},
+	{586, 12, UnitBytes},
+	{600, 4, UnitBytes},
+	{604, 4, UnitBytes},
+	{608, 4, UnitBytes},
+	{612, 4, UnitBytes},
 	{616, 4, UnitBytes},
-	{620, 1, UnitBytes},
-	{621, 1, UnitBytes},
-	{622, 1, UnitBytes},
-	{624, 16, UnitString},
-	{640, 12, UnitBytes},
-	{652, 12, UnitBytes},
-	{664, 12, UnitBytes},
-	{676, 4, UnitBytes},
-	{680, 1, UnitBytes},
-	{681, 2, UnitBytes},
-	{688, 8, UnitState},
-	{696, 8, UnitState},
-	{704, 8, UnitState},
-	{712, 8, UnitState},
-	{720, 8, UnitState},
-	{728, 8, UnitState},
-	{736, 8, UnitState},
-	{744, 8, UnitState},
-	{752, 8, UnitState},
-	{760, 8, UnitState},
-	{768, 8, UnitState},
-	{776, 16, UnitInterface},
-	{792, 8, UnitState},
-	{800, 8, UnitState},
-	{808, 8, UnitPointer},
-	{816, 8, UnitPointer},
-	{824, 1, UnitBytes},
-	{826, 2, UnitBytes},
+	{620, 4, UnitBytes},
+	{624, 1, UnitBytes},
+	{626, 12, UnitBytes},
+	{640, 4, UnitBytes},
+	{644, 20, UnitBytes},
+	{664, 32, UnitBytes},
+	{696, 24, UnitBytes},
+	{720, 8, UnitBytes},
+	{728, 4, UnitBytes},
+	{732, 4, UnitBytes},
+	{736, 4, UnitBytes},
+	{740, 4, UnitBytes},
+	{744, 4, UnitBytes},
+	{748, 4, UnitBytes},
+	{752, 8, UnitBytes},
+	{760, 8, UnitBytes},
+	{768, 4, UnitBytes},
+	{772, 4, UnitBytes},
+	{776, 4, UnitBytes},
+	{780, 4, UnitBytes},
+	{784, 4, UnitBytes},
+	{788, 4, UnitBytes},
+	{792, 4, UnitBytes},
+	{796, 4, UnitBytes},
+	{800, 1, UnitBytes},
+	{801, 1, UnitBytes},
+	{802, 1, UnitBytes},
+	{804, 4, UnitBytes},
+	{808, 1, UnitBytes},
+	{810, 2, UnitBytes},
+	{812, 4, UnitBytes},
+	{816, 4, UnitBytes},
+	{820, 4, UnitBytes},
+	{824, 4, UnitBytes},
 	{828, 4, UnitBytes},
-	{832, 4, UnitBytes},
-	{836, 4, UnitBytes},
-	{840, 4, UnitBytes},
-	{844, 4, UnitBytes},
 }
 
 // Mem is a resolved style's memory: as large, with pointers where it
 // has them, so that a style package ui will read is made with them.
 type Mem struct {
-	_ [14]uintptr
-	_ unsafe.Pointer
-	_ unsafe.Pointer
-	_ [16]uintptr
 	_ unsafe.Pointer
 	_ unsafe.Pointer
 	_ unsafe.Pointer
 	_ unsafe.Pointer
-	_ [4]uintptr
 	_ unsafe.Pointer
-	_ [13]uintptr
+	_ unsafe.Pointer
+	_ unsafe.Pointer
+	_ unsafe.Pointer
+	_ unsafe.Pointer
+	_ unsafe.Pointer
+	_ unsafe.Pointer
+	_ unsafe.Pointer
+	_ unsafe.Pointer
+	_ unsafe.Pointer
+	_ unsafe.Pointer
+	_ unsafe.Pointer
+	_ unsafe.Pointer
+	_ unsafe.Pointer
+	_ unsafe.Pointer
+	_ unsafe.Pointer
+	_ unsafe.Pointer
+	_ unsafe.Pointer
+	_ unsafe.Pointer
+	_ unsafe.Pointer
+	_ unsafe.Pointer
 	_ unsafe.Pointer
 	_ [1]uintptr
 	_ unsafe.Pointer
-	_ [18]uintptr
+	_ [1]uintptr
 	_ unsafe.Pointer
-	_ [2]uintptr
-	_ unsafe.Pointer
-	_ [7]uintptr
-	_ unsafe.Pointer
-	_ unsafe.Pointer
-	_ unsafe.Pointer
-	_ unsafe.Pointer
-	_ unsafe.Pointer
-	_ unsafe.Pointer
-	_ unsafe.Pointer
-	_ unsafe.Pointer
-	_ unsafe.Pointer
-	_ unsafe.Pointer
-	_ unsafe.Pointer
-	_ unsafe.Pointer
-	_ unsafe.Pointer
-	_ unsafe.Pointer
-	_ unsafe.Pointer
-	_ unsafe.Pointer
-	_ unsafe.Pointer
-	_ [6]uintptr
+	_ [77]uintptr
 }

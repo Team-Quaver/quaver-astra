@@ -312,3 +312,9 @@ func TestWindowsClosed(t *testing.T) {
 func TestInstallIdempotent(t *testing.T) {
 	apptest.Install()
 }
+
+func TestResetTextFonts(t *testing.T) {
+	if err := apptest.ResetTextFonts(); err != nil {
+		t.Fatal(err)
+	}
+}

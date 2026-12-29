@@ -37,18 +37,28 @@ type noCopy = [0]sync.Mutex
 // nothing, and its first Update or Field, on the UI's goroutine as every
 // write is, finds how its type compares. Readers and parts link to its
 // address, so it must not be copied once used (go vet reports a copy).
+// ElementSource is a row of ui.ForStore over a store of a slice: it
+// supplies where the row's item is now and hears when the row's own
+// Update changed it, without per-row closure allocations.
+type ElementSource[T any] interface {
+	ElemPtr() *T
+	ElemMoved()
+}
+
 type Store[T any] struct {
 	_ noCopy
-	n node
+	n sourceNode
 	// value is a root's value, or the item of a row of ui.ForStore over a
 	// plain list, or a part that went (detach), frozen.
 	value T
-	// at returns where a part of another store's value is now; nil for
-	// what holds its value.
-	at func() *T
 	// snap is the value last told, for flat types and pointers to them;
 	// buf holds a copy of what a pointer pointed to.
 	snap T
+	// at returns where a part of another store's value is now; nil for
+	// what holds its value. elem is the zero-closure row host used by
+	// InitElement.
+	at   func() *T
+	elem ElementSource[T]
 	buf  unsafe.Pointer
 	// kind is nil only in a zero Store not yet written (ready).
 	kind *StoreKind
@@ -58,10 +68,10 @@ type Store[T any] struct {
 	parent storeParent
 	kids   []storeKid
 	// slot is the node's index in its parent's kids.
-	slot  int
+	slot  int32
 	flags storeFlags
-	// moved, for a row's node, is told after its own Update changed
-	// it, for ui.ForStore to check its key.
+	// moved, for a row's node made with NewElement, is told after its own
+	// Update changed it, for ui.ForStore to check its key.
 	moved func()
 }
 
@@ -114,13 +124,23 @@ func NewStore[T any](v T) *Store[T] {
 	return s
 }
 
+// InitItem initializes a fresh zero embedded Store in place as the read-only
+// item store of a ui.ForStore row over a plain slice, as NewItem does.
+func InitItem[T any](s *Store[T], v T, kind *StoreKind, same func(a, b T) bool) {
+	s.value = v
+	s.kind = kind
+	s.same = same
+	s.flags = storeReadOnly
+	s.n.kind = kindSignal
+	s.remember()
+}
+
 // NewItem returns the store of a row of ui.ForStore over a list that is not a
 // store: read-only, changed by SetItem as the list changes. same tells
 // an item from the last when its type is deep.
 func NewItem[T any](v T, kind *StoreKind, same func(a, b T) bool) *Store[T] {
-	s := &Store[T]{value: v, kind: kind, same: same, flags: storeReadOnly}
-	s.n.kind = kindSignal
-	s.remember()
+	s := &Store[T]{}
+	InitItem(s, v, kind, same)
 	return s
 }
 
@@ -150,11 +170,27 @@ func settle() {
 	}
 }
 
+// InitElement initializes a fresh zero embedded Store in place as a row of
+// ui.ForStore over a store of a slice, reading its address and reporting
+// moves through src without per-row closure allocations.
+func InitElement[T any](s *Store[T], view *View, src ElementSource[T], kind *StoreKind) {
+	s.elem = src
+	s.kind = kind
+	if view != nil {
+		s.parent = view
+	}
+	s.n.kind = kindSignal
+	s.remember()
+}
+
 // NewElement returns the node of a row of ui.ForStore over a store of a slice:
 // at returns where its item is, moved is told when its own Update changed
 // it, and view, which AddView returned, is its parent.
 func NewElement[T any](view *View, at func() *T, kind *StoreKind, moved func()) *Store[T] {
-	s := &Store[T]{at: at, kind: kind, parent: view, moved: moved}
+	s := &Store[T]{at: at, kind: kind, moved: moved}
+	if view != nil {
+		s.parent = view
+	}
 	s.n.kind = kindSignal
 	s.remember()
 	return s
@@ -173,10 +209,24 @@ func DiffAt[T any](s *Store[T], p *T) bool { return s.diffAt(p) }
 func Stale[T any](s *Store[T]) bool { return s.stale() }
 
 // Detach freezes s, a row's node whose row went, with last as its value:
-// reads give it, and Update does nothing.
+// reads give it, and Update does nothing. For NewElement stores, moved is
+// preserved so a later Attach still reports moves.
 func Detach[T any](s *Store[T], last T) {
 	s.value = last
 	s.at = nil
+	s.elem = nil
+	s.flags |= storeGone
+}
+
+// DetachLast freezes s, a row's node made with InitElement whose row went,
+// with its last remembered value (snap for flat/Eq/pointer types, or value for
+// deep types): reads give it, and Update does nothing.
+func DetachLast[T any](s *Store[T]) {
+	if s.flags&storeTold != 0 {
+		s.value = s.snap
+	}
+	s.at = nil
+	s.elem = nil
 	s.flags |= storeGone
 }
 
@@ -184,6 +234,15 @@ func Detach[T any](s *Store[T], last T) {
 // came back: at returns where its item is again.
 func Attach[T any](s *Store[T], at func() *T) {
 	s.at = at
+	s.flags &^= storeGone
+	s.diff()
+	settle()
+}
+
+// AttachSource brings back s, a row's node made with InitElement and
+// detached as its row went, which came back.
+func AttachSource[T any](s *Store[T], src ElementSource[T]) {
+	s.elem = src
 	s.flags &^= storeGone
 	s.diff()
 	settle()
@@ -215,22 +274,39 @@ func (s *Store[T]) Update(fn func(v *T)) {
 	if s.flags&storeReadOnly != 0 {
 		panic("ui: Update of the item of a ForStore over a list that is not a store: change the list")
 	}
+	if s.elem != nil && s.elem.ElemPtr() == nil {
+		return
+	}
 	s.ready()
 	if StoreWrittenOutside != nil && !s.moving() && s.stale() {
 		StoreWrittenOutside()
 	}
-	Batch(func() {
-		fn(s.ptr())
-		if !s.diff() && !s.moving() {
+	enterBatch()
+	defer exitBatch()
+	if s.flags&storeGone != 0 {
+		return
+	}
+	var p *T
+	if s.elem != nil {
+		p = s.elem.ElemPtr()
+		if p == nil {
 			return
 		}
-		if s.moved != nil {
-			s.moved()
-		}
-		if s.parent != nil {
-			s.parent.touched(s)
-		}
-	})
+	} else {
+		p = s.ptr()
+	}
+	fn(p)
+	if !s.diff() && !s.moving() {
+		return
+	}
+	if s.elem != nil {
+		s.elem.ElemMoved()
+	} else if s.moved != nil {
+		s.moved()
+	}
+	if s.parent != nil {
+		s.parent.touched(s)
+	}
 }
 
 // Set replaces the value, as an Update assigning it.
@@ -283,9 +359,26 @@ func (s *Store[T]) ready() {
 	}
 }
 
-// ptr returns where the value is now. A part not there, a nil pointer
-// a Field found, reads as the zero value.
+// ptr returns where the value is now. A part not there (a nil pointer a Field
+// found) reads as the zero value; an ElementSource whose row left the slice
+// before DetachLast still reads a copy of its last remembered value so reads
+// do not see zero (nor can child Field writes corrupt snap).
 func (s *Store[T]) ptr() *T {
+	if s.flags&storeGone != 0 {
+		return &s.value
+	}
+	if s.elem != nil {
+		if p := s.elem.ElemPtr(); p != nil {
+			return p
+		}
+		var v T
+		if s.flags&storeTold != 0 {
+			v = s.snap
+		} else {
+			v = s.value
+		}
+		return &v
+	}
 	if s.at == nil {
 		return &s.value
 	}
@@ -312,6 +405,9 @@ func (s *Store[T]) remember() { s.rememberAt(s.ptr()) }
 func (s *Store[T]) rememberAt(p *T) {
 	switch s.kind.cmp {
 	case cmpDeep:
+		if s.elem != nil {
+			s.value = *p
+		}
 		return
 	case cmpElem:
 		s.copyElem(p)
@@ -363,7 +459,19 @@ func (s *Store[T]) copyElem(p *T) {
 
 // diff tells the node's readers if its value changed, and diffs its kids:
 // those of a flat value only when it changed, as they are parts of it.
-func (s *Store[T]) diff() bool { return s.diffAt(s.ptr()) }
+func (s *Store[T]) diff() bool {
+	if s.flags&storeGone != 0 {
+		return false
+	}
+	if s.elem != nil {
+		p := s.elem.ElemPtr()
+		if p == nil {
+			return false
+		}
+		return s.diffAt(p)
+	}
+	return s.diffAt(s.ptr())
+}
 
 // diffAt is diff with p, where the value is now.
 func (s *Store[T]) diffAt(p *T) bool {
@@ -393,7 +501,7 @@ func (s *Store[T]) diffKids() {
 // stale reports whether a part under the node changed with no Update:
 // what development builds check as an Update starts.
 func (s *Store[T]) stale() bool {
-	if s.flags&storeGone != 0 {
+	if s.flags&storeGone != 0 || (s.elem != nil && s.elem.ElemPtr() == nil) {
 		return false
 	}
 	if s.kind.eq != nil && s.differs() {
@@ -410,8 +518,8 @@ func (s *Store[T]) stale() bool {
 	return false
 }
 
-func (s *Store[T]) slotOf() int   { return s.slot }
-func (s *Store[T]) setSlot(i int) { s.slot = i }
+func (s *Store[T]) slotOf() int   { return int(s.slot) }
+func (s *Store[T]) setSlot(i int) { s.slot = int32(i) }
 func (s *Store[T]) moving() bool  { return s.parent != nil && s.parent.moving() }
 
 // touched is told that from, a kid, changed with an Update of its own:
@@ -420,6 +528,9 @@ func (s *Store[T]) moving() bool  { return s.parent != nil && s.parent.moving() 
 // changed: one may be found through what was written, as the item an
 // index picks, or share memory with it through a pointer.
 func (s *Store[T]) touched(from storeKid) {
+	if s.flags&storeGone == 0 && s.elem != nil && s.elem.ElemPtr() == nil {
+		return
+	}
 	for i := 0; i < len(s.kids); i++ {
 		if k := s.kids[i]; k != from {
 			k.diff()
@@ -430,7 +541,9 @@ func (s *Store[T]) touched(from storeKid) {
 	}
 	s.remember()
 	s.bump()
-	if s.moved != nil {
+	if s.elem != nil {
+		s.elem.ElemMoved()
+	} else if s.moved != nil {
 		s.moved()
 	}
 	if s.parent != nil {
@@ -531,6 +644,11 @@ const (
 // deep says the value holds what may change without == or its Equal
 // seeing it: every Update reaching it may have changed it.
 func (k *StoreKind) deep() bool { return k.cmp == cmpDeep }
+
+// Flat reports whether values of the type are flat (no pointers, slices,
+// maps, interfaces, channels, or funcs) and compared strictly by == with
+// no custom Equal method.
+func (k *StoreKind) Flat() bool { return k.cmp == cmpFlat }
 
 // equaler is a type with an Equal method, as time.Time's.
 type equaler[T any] interface{ Equal(T) bool }

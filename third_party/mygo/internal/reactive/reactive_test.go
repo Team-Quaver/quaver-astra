@@ -253,7 +253,7 @@ func TestRereadMakesNoLink(t *testing.T) {
 	}
 }
 
-func linksOf(n *node) int {
+func linksOf(n *sourceNode) int {
 	c := 0
 	for l := n.subs; l != nil; l = l.nextSub {
 		c++

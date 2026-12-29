@@ -154,6 +154,22 @@ type songListState struct {
 	// listActionsAtTop 是右下角浮钮的「是否在顶部」布尔信号：只在布尔翻转时
 	// 写它，偏移逐帧变化不重挂按钮节点（见 listactions.go: trackListAtTop）。
 	listActionsAtTop *ui.Signal[bool]
+	// pageScroll 非 nil 时表示整页滚动模式：列表放在外层 ScrollView 里，
+	// 不再自己滚（Grow(1) + TrackScroll），页头可以随页面滚走并出现吸顶条。
+	pageScroll *ui.ScrollState
+	// pageTop 是列表首行在滚动内容里的 y 偏移；pageRect 是外层滚动视口
+	// 上一帧的窗口盒（定位偏移与 Visible 口径）。
+	pageTop  float32
+	pageRect ui.Rect
+	// sticky 是整页滚动时页头→吸顶条的连续形变状态（见 stickybar.go）。
+	sticky stickyMorph
+	// view 是列表内搜索/排序的持久状态（信号）；viewRows/viewSongs/
+	// viewRight 是应用过滤后的显示态，默认档 + 空搜索时全部为 nil，
+	// 列表回落到 songs，与旧实现完全一致（见 songview.go）。
+	view      songViewFilter
+	viewRows  []int
+	viewSongs []player.Song
+	viewRight []string
 }
 
 // songList 渲染歌曲列表（虚拟化 + 滚到尾部自动翻页）。
@@ -180,9 +196,21 @@ func songListKey(s player.Song) string {
 }
 
 func (a *App) songList(st *songListState, loadMore func(page int), doubleClick func(i int)) {
+	if st.pageScroll != nil {
+		// 整页滚动模式：listState 的偏移就是外层页面的滚动偏移，浮钮
+		// 的「是否在顶部」与测试里的 Offset/Visible 都读同一份。
+		st.list.scroll = st.pageScroll
+	}
 	a.advanceSongListScroll(st)
-	if len(st.songs) == 0 {
+	// 显示切片：列表内搜索/排序生效时是过滤/排序后的切片，否则就是
+	// st.songs（歌手/发现页/搜索页没有 view，恒等回落，行为不变）。
+	display := st.displaySongs()
+	if len(display) == 0 {
 		msg := "什么都没有"
+		if st.viewRows != nil {
+			// 搜索/排序态下没有命中：明确提示，而不是“什么都没有”。
+			msg = "没有匹配的歌曲"
+		}
 		if st.loading {
 			msg = "加载中…"
 		} else if st.err != "" {
@@ -197,7 +225,7 @@ func (a *App) songList(st *songListState, loadMore func(page int), doubleClick f
 		return
 	}
 	key := songListKey
-	lst := ui.List(st.songs, key, func(s player.Song, r ui.ListRow) {
+	lst := ui.List(display, key, func(s player.Song, r ui.ListRow) {
 		// 行里的状态（当前曲、是否在播、是否收藏）是建行时读一次的普通
 		// 值：外层 ui.Dynamic 每帧会整页重建，这里不需要绑定，Untrack
 		// 说明这一读是故意的，不是漏了 s.Dynamic。
@@ -217,7 +245,12 @@ func (a *App) songList(st *songListState, loadMore func(page int), doubleClick f
 	// 当前视口附近的行（虚拟列表本身仍保留全部高度），避免大列表在保留式
 	// 视图里一次建出上千节点。在自带滚动区的页面里行为不变。
 	lst.MadeWhileShown(func(player.Song) bool { return true })
-	lst.Style(style.Grow(1)).RowHeight(songRowHeight).TrackScroll(st.list.state())
+	if st.pageScroll != nil {
+		// 整页滚动：列表按全部行高撑开，滚动由外层 ScrollView 接管。
+		lst.Style(style.Width(style.Fill), style.Padding(0, 0, 24, 0)).RowHeight(songRowHeight)
+	} else {
+		lst.Style(style.Grow(1)).RowHeight(songRowHeight).TrackScroll(st.list.state())
+	}
 	if doubleClick != nil {
 		lst.OnActivate(func(s player.Song) {
 			if a.rowActivatedRecently() {
@@ -227,8 +260,8 @@ func (a *App) songList(st *songListState, loadMore func(page int), doubleClick f
 			if key == "" {
 				return
 			}
-			for i := range st.songs {
-				if songListKey(st.songs[i]) == key {
+			for i := range display {
+				if songListKey(display[i]) == key {
 					doubleClick(i)
 					return
 				}
@@ -244,13 +277,22 @@ func (a *App) songList(st *songListState, loadMore func(page int), doubleClick f
 		lst.Size().Get()
 		ui.Current().Size().Get()
 		if b := lst.Bounds(); b.H > 0 {
-			st.viewport = b.H
+			if st.pageScroll != nil {
+				if st.pageRect.H > 0 {
+					y := ui.Untrack(func() float32 { return st.pageScroll.Y() })
+					st.pageTop = b.Y - st.pageRect.Y + y
+					st.viewport = st.pageRect.H
+					st.list.viewport = st.pageRect.H
+				}
+			} else {
+				st.viewport = b.H
+			}
 		}
 	})
 
 	// 接近尾部时翻页
-	if st.hasMore && loadMore != nil && !st.loading && !st.fetching && len(st.songs) > 0 {
-		if _, last := st.list.Visible(); last >= len(st.songs)-6 {
+	if st.hasMore && loadMore != nil && !st.loading && !st.fetching && len(display) > 0 {
+		if _, last := st.list.Visible(); last >= len(display)-6 {
 			st.fetching = true
 			st.page++
 			go loadMore(st.page)
@@ -265,7 +307,9 @@ func (a *App) songRow(st *songListState, i int, doubleClick func(i int), extraMe
 	// Every rebuild makes these rows anew, so the theme is read once on
 	// purpose: Untrack keeps it from looking like a missed binding.
 	t := ui.Untrack(func() *ui.Theme { return c.Theme() })
-	s := st.songs[i]
+	// 行号是显示行下标（过滤/排序后），取歌与行右侧文字都要走显示态，
+	// 否则过滤后会按下标取错歌甚至越界。
+	s := st.displaySongs()[i]
 	cur, _ := a.PL.Current()
 	isCur := cur.Mid == s.Mid
 	playing := a.PL.Playing() && isCur
@@ -322,8 +366,8 @@ func (a *App) songRow(st *songListState, i int, doubleClick func(i int), extraMe
 		// 时长（播放历史页在右边显示最近播放时间）
 		right := fmtTime(s.Interval)
 		rightW := float32(44)
-		if i >= 0 && i < len(st.rowRight) && st.rowRight[i] != "" {
-			right = st.rowRight[i]
+		if txt := st.rowRightAt(i); txt != "" {
+			right = txt
 			rightW = 108
 		}
 		ui.Text(right).Style(style.FontSize(fz(12)), style.TextColor(style.Palette.TextMuted), style.Width(rightW), style.TextAlign(style.End))

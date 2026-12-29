@@ -254,6 +254,62 @@ func TestDocumentSaveKeepsTheNewContentsWhenReplacingFails(t *testing.T) {
 	}
 }
 
+// A file with other hard links is written in place. When the app's Write
+// fails, the file keeps what it had, as one that a new file replaces does.
+func TestDocumentSaveInPlaceKeepsTheFile(t *testing.T) {
+	fail := false
+	ds := testDocs(t, DocumentsOptions[string]{
+		Autosave: AutosaveOff,
+		Write: func(w io.Writer, s string) error {
+			_, err := io.WriteString(w, s)
+			if fail {
+				err = errors.New("cannot encode")
+			}
+			return err
+		},
+	})
+	path := writeTemp(t, "a.txt", "one")
+	if err := os.Link(path, path+".link"); err != nil {
+		t.Skip(err)
+	}
+	d, _ := ds.Open(path)
+	d.Set("two")
+	fail = true
+	if err := d.Save(); err == nil {
+		t.Error("the save did not fail")
+	}
+	if got := readString(t, path); got != "one" {
+		t.Errorf("the file has %q after a save that failed", got)
+	}
+	fail = false
+	if err := d.Save(); err != nil {
+		t.Error(err)
+	}
+	if got := readString(t, path); got != "two" {
+		t.Errorf("the file has %q after a save", got)
+	}
+}
+
+// The new file a save writes next to the document has a longer name than
+// the document's, which may be as long as names get.
+func TestDocumentSaveLongName(t *testing.T) {
+	ds := testDocs(t, DocumentsOptions[string]{Autosave: AutosaveOff})
+	for _, name := range []string{strings.Repeat("a", 251) + ".txt", "ab" + strings.Repeat("文", 83) + ".txt"} {
+		path := writeTemp(t, name, "one")
+		d, err := ds.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.Set("two")
+		if err := d.Save(); err != nil {
+			t.Error(err)
+		}
+		if got := readString(t, path); got != "two" {
+			t.Errorf("the file of %d bytes in its name has %q", len(name), got)
+		}
+	}
+}
+
 // A sibling that could not be written goes, even when the file went
 // meanwhile: it holds no new contents to keep.
 func TestDocumentSaveDropsASiblingNotWritten(t *testing.T) {
@@ -529,6 +585,32 @@ func TestDocumentQuit(t *testing.T) {
 	}
 }
 
+// TestDocumentQuitWithoutCopy quits while the recovery copy of a document
+// cannot be written, as on a full disk: quitting without asking would lose
+// its changes.
+func TestDocumentQuitWithoutCopy(t *testing.T) {
+	quits := false
+	quitAgain = func() { docQuit.resolved, quits = false, true }
+	t.Cleanup(func() { quitAgain = func() { App.Quit() } })
+	ds := testDocs(t, DocumentsOptions[string]{Autosave: AutosaveOff})
+	App.SetPath(PathUserData, writeTemp(t, "user-data-is-a-file", "not a directory"))
+	d := ds.New()
+	d.Set("unsaved")
+	for _, tt := range []struct {
+		answer string
+		quits  bool
+	}{{"Cancel", false}, {"Don’t Save", true}} {
+		asked := answer(tt.answer)
+		if onMainValue(fb.QuitRequested) {
+			t.Fatal("quit before the document was taken care of")
+		}
+		waitFor(t, "the quit to go on or stop", func() bool { return onMainValue(func() bool { return !docQuit.running }) })
+		if got := onMainValue(func() bool { return quits }); len(asked.all()) != 1 || got != tt.quits {
+			t.Errorf("%s: asked %q, quits %v, want one question, %v", tt.answer, asked.all(), got, tt.quits)
+		}
+	}
+}
+
 func (b *docBase) backedUpAt() uint64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -559,6 +641,70 @@ func TestDocumentRenameMove(t *testing.T) {
 	dup := d.Duplicate()
 	if dup.Name() != "new copy" || dup.Content() != "x" || !dup.IsEdited() || dup.Path() != "" {
 		t.Errorf("duplicate %q %q %v", dup.Name(), dup.Content(), dup.IsEdited())
+	}
+}
+
+// otherVolume returns a new directory on another volume than t.TempDir's,
+// one a rename from there cannot reach.
+func otherVolume(t *testing.T) string {
+	t.Helper()
+	var root string
+	switch runtime.GOOS {
+	case "linux":
+		root = "/dev/shm"
+	case "windows":
+		// The same disk as a network share, which is another volume.
+		dir := t.TempDir()
+		root = `\\localhost\` + strings.Replace(dir, ":", "$", 1)
+	default:
+		t.Skip("no other volume to move to")
+	}
+	dir, err := os.MkdirTemp(root, "mygo-test-")
+	if err != nil {
+		t.Skip("no other volume to move to: ", err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	probe := writeTemp(t, "probe", "")
+	if err := os.Rename(probe, filepath.Join(dir, "probe")); err == nil {
+		t.Skip("the other directory is on the same volume")
+	}
+	return dir
+}
+
+// TestDocumentMoveAcrossVolumes moves a document to another volume, which
+// no rename reaches: its file is copied there, with its permissions, and
+// the old one removed.
+func TestDocumentMoveAcrossVolumes(t *testing.T) {
+	dir := otherVolume(t)
+	ds := testDocs(t, DocumentsOptions[string]{Autosave: AutosaveOff})
+	path := writeTemp(t, "note.txt", "x")
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := ds.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.MoveTo(dir); err != nil {
+		t.Fatal(err)
+	}
+	moved := filepath.Join(dir, "note.txt")
+	if d.Path() != moved || readString(t, moved) != "x" {
+		t.Errorf("moved to %s", d.Path())
+	}
+	if after, err := os.Stat(moved); err != nil || after.Mode() != before.Mode() {
+		t.Errorf("the moved file: %v, %v, want mode %v", after, err, before.Mode())
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the old file is still there: %v", err)
+	}
+	d.Set("y")
+	if err := d.Save(); err != nil || readString(t, moved) != "y" {
+		t.Errorf("saving the moved document: %v", err)
 	}
 }
 

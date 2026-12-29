@@ -509,7 +509,7 @@ func (mb *menuBuild) buildItem(it *platform.MenuItem, section ptr, pos int) ptr 
 // menuItem returns a GMenuItem showing it as n.
 func (n *nativeItem) menuItem(it *platform.MenuItem) ptr {
 	label := strings.ReplaceAll(it.LabelWithSubtitleAndBadge(), "_", "__")
-	item := gMenuItemNew(cs(label), nil)
+	item := gMenuItemNew(textCS(label), nil)
 	if n.sub != 0 {
 		gMenuItemSetSubmenu(item, n.sub)
 	} else {

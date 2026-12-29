@@ -196,8 +196,8 @@ func (l *ListElement[T, K]) dragScroll() {
 	e := l.c.e
 	b := l.Bounds()
 	top, h := b.Y, b.H
-	if x := e.ext[l.id]; x != nil && x.bars != nil {
-		in := x.bars.inset.Physical(e.rtlAt(l.id))
+	if x := e.ext[l.id]; x != nil && x.scroll.bars != nil {
+		in := x.scroll.bars.inset.Physical(e.rtlAt(l.id))
 		top, h = top+in.Top, h-in.Top-in.Bottom
 	}
 	dy := dragScrollSpeed(d.at.Y-top, h)

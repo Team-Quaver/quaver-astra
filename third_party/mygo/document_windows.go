@@ -37,6 +37,12 @@ func fileWritable(path string) bool {
 	return err == nil && info.Mode().Perm()&0o200 != 0
 }
 
+// acrossVolumes reports whether a rename failed as the two names are on
+// different volumes, as two drives are.
+func acrossVolumes(err error) bool {
+	return errors.Is(err, syscall.Errno(17)) // ERROR_NOT_SAME_DEVICE
+}
+
 var procLockFileEx = syscall.NewLazyDLL("kernel32.dll").NewProc("LockFileEx")
 
 // lockFile takes an exclusive lock on f, which fails while another

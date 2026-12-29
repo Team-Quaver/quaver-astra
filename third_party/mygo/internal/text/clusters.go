@@ -21,6 +21,7 @@ import (
 // text stack's engine embeds it, and gives it its fonts and measures.
 type clusterEngine struct {
 	shapeScratch
+	clusterScratch
 	host clusterHost
 	// emoji are the twins of fonts that draw emoji, unshaded: emoji
 	// keep their colors whatever the text's.
@@ -30,8 +31,15 @@ type clusterEngine struct {
 	glyphs *glyphTexts
 	// words caches the pen positions of the clusters of words.
 	words map[wordKey][]float32
-	seg   segmenter.Segmenter
-	para  bidi.Paragraph
+}
+
+// Unlike shapeScratch, which holds the lines of a whole layout,
+// clusterScratch is free to reuse as soon as shape returns.
+type clusterScratch struct {
+	seg            segmenter.Segmenter
+	para           bidi.Paragraph
+	clusters       []cluster
+	bounds, breaks []int
 }
 
 // clusterHost is the text stack of a clusterEngine.
@@ -108,6 +116,8 @@ func (e *clusterEngine) init(host clusterHost) {
 // forgetGlyphs lets go of the glyphs and the measurements, which Fonts
 // that layouts keep still hold.
 func (e *clusterEngine) forgetGlyphs() {
+	e.dropScratch()
+	e.clusterScratch = clusterScratch{}
 	clear(e.emoji)
 	clear(e.words)
 	e.glyphs = newGlyphTexts()
@@ -242,7 +252,7 @@ func (e *clusterEngine) shape(text []rune, style Style, spans []Span, width floa
 
 	// Where lines may break, and the clusters between.
 	e.seg.Init(text)
-	var breaks []int
+	breaks := e.breaks[:0]
 	for it := e.seg.LineIterator(); it.Next(); {
 		l := it.Line()
 		breaks = append(breaks, l.Offset+len(l.Text))
@@ -262,7 +272,7 @@ func (e *clusterEngine) shape(text []rune, style Style, spans []Span, width floa
 			}
 		}
 	}
-	var bounds []int
+	bounds := e.bounds[:0]
 	for it := e.seg.GraphemeIterator(); it.Next(); {
 		g := it.Grapheme()
 		bounds = append(bounds, g.Offset)
@@ -271,7 +281,7 @@ func (e *clusterEngine) shape(text []rune, style Style, spans []Span, width floa
 
 	// The clusters of each piece of text between breaks, of one style and
 	// direction, measured as a word.
-	var clusters []cluster
+	clusters := e.clusters[:0]
 	b := 0 // the cluster boundary
 	start := 0
 	for _, end := range breaks {
@@ -397,28 +407,46 @@ func (e *clusterEngine) shape(text []rune, style Style, spans []Span, width floa
 		lines = append(lines, [2]int{lineStart, len(clusters)})
 	}
 
-	out := make([]shapedLine, 0, len(lines))
+	mark := len(e.lines)
+	var out []shapedLine
+	glyphs := e.glyphRoom(len(clusters))
 	for _, ln := range lines {
 		cs := clusters[ln[0]:ln[1]]
 		if len(cs) == 0 {
 			continue
 		}
 		sl := shapedLine{start: cs[0].start, end: cs[len(cs)-1].end}
+		runMark := len(e.runs)
 		visual := reorder(cs, rtl)
+		room := glyphs[ln[0]:ln[1]]
 		x := float32(0)
 		for k := 0; k < len(visual); {
 			c := visual[k]
 			r := shapedRun{font: c.font, start: c.start, end: c.end}
+			first := k
 			for k < len(visual) && visual[k].font == c.font && visual[k].level%2 == c.level%2 {
 				v := visual[k]
 				r.start, r.end = min(r.start, v.start), max(r.end, v.end)
-				r.glyphs = append(r.glyphs, Glyph{Font: v.font, ID: e.drawnGlyph(text, v), X: x, Advance: v.advance, Cluster: v.start, RTL: v.level%2 == 1})
+				room[k] = Glyph{Font: v.font, ID: e.drawnGlyph(text, v), X: x, Advance: v.advance, Cluster: v.start, RTL: v.level%2 == 1}
 				x += v.advance
 				k++
 			}
-			sl.runs = append(sl.runs, r)
+			r.glyphs = room[first:k:k]
+			sl.runs = e.addRun(runMark, r)
 		}
-		out = append(out, sl)
+		out = e.addLine(mark, sl)
+	}
+	// Drop oversized scratch buffers after shaping a long paragraph so
+	// clusterEngine's own reusable slices stay bounded by maxScratch; even
+	// a single cluster may have taken many runes to segment.
+	if max(len(text), cap(clusters), cap(bounds), cap(breaks)) > maxScratch {
+		e.clusterScratch = clusterScratch{}
+	} else {
+		clear(clusters) // fonts and strings
+		e.clusters, e.bounds, e.breaks = clusters[:0], bounds[:0], breaks[:0]
+	}
+	if max(cap(e.shapeScratch.glyphs), cap(e.runs), cap(e.lines)) > maxScratch {
+		e.dropScratch()
 	}
 	return out
 }

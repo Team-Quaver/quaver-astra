@@ -16,7 +16,7 @@ func TestDialogRefusesDismissal(t *testing.T) {
 		}},
 		{"DialogBase", func(open *Signal[bool], content func()) {
 			DialogBase(open, func(_, panel Element) {
-				panel.Style(dialogStyle())
+				panel.Style(dialogStyle(dialogLeast))
 				content()
 			})
 		}},

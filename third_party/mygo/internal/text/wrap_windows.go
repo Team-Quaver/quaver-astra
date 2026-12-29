@@ -356,12 +356,17 @@ func (e *dwrite) shapeWhole(text []rune, style Style) *dwWhole {
 	}
 	var singleFont *Font
 	sameMetrics := true
+	checkCircle := slices.ContainsFunc(text, isMark)
 	for rid, r := range runs {
 		sr, _ := e.run(layout, u16, r, 0, index)
 		f := sr.font
 		if f == nil {
 			restoreScratch()
 			return nil
+		}
+		var runCircle uint32
+		if checkCircle && f.native != 0 {
+			runCircle = uint32(e.circleGlyph(f.native))
 		}
 		w.runFonts[rid] = f
 		if rid == 0 {
@@ -412,6 +417,20 @@ func (e *dwrite) shapeWhole(text []rune, style Style) *dwWhole {
 				if g.RTL || g.Cluster != rStart {
 					restoreScratch()
 					return nil
+				}
+				if checkCircle && isMark(text[rStart]) {
+					cid := runCircle
+					if g.Font != f {
+						if g.Font != nil && g.Font.native != 0 {
+							cid = uint32(e.circleGlyph(g.Font.native))
+						} else {
+							cid = 0
+						}
+					}
+					if cid != 0 && g.ID == cid {
+						restoreScratch()
+						return nil
+					}
 				}
 				var ao float32
 				if r.offsets != nil {

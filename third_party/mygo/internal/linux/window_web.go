@@ -494,9 +494,16 @@ func (w *window) useWithAutoplay(decision ptr) bool {
 	return true
 }
 
+// servesURL reports whether the app itself serves uri, through a custom
+// scheme. WebKit cannot download it, so the app serves it again into a
+// download (SchemeDownload).
+func (w *window) servesURL(uri string) bool {
+	scheme, _, _ := strings.Cut(uri, ":")
+	return w.schemesFor()[strings.ToLower(scheme)]
+}
+
 // decideResponse makes attachments, and what WebKit cannot show,
-// downloads. WebKit cannot download what a custom scheme serves, so the app
-// serves it again into a download.
+// downloads.
 func (w *window) decideResponse(decision ptr) bool {
 	resp := webkitResponsePolicyDecisionGetResponse(decision)
 	uri := goStr(webkitURIResponseGetURI(resp))
@@ -508,8 +515,7 @@ func (w *window) decideResponse(decision ptr) bool {
 	if !attachment && webkitResponsePolicyDecisionIsMIMETypeSupported(decision) {
 		return false
 	}
-	scheme, _, _ := strings.Cut(uri, ":")
-	if w.schemesFor()[strings.ToLower(scheme)] {
+	if w.servesURL(uri) {
 		webkitPolicyDecisionIgnore(decision)
 		w.h.SchemeDownload(uri)
 		return true
@@ -592,7 +598,7 @@ func (w *window) PrintToPDF(o platform.PDFOptions, cb func([]byte, error)) {
 
 func (w *window) Print() {
 	op := webkitPrintOperationNew(w.web)
-	webkitPrintOperationRunDialog(op, w.gtkWindow())
+	webkitPrintOperationRunDialog(op, w.exportableWindow())
 	gObjectUnref(op)
 }
 

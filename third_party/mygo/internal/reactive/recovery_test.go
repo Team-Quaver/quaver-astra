@@ -77,7 +77,7 @@ func TestDisposeSurvivesChildCleanupPanic(t *testing.T) {
 		}()
 		parent.Dispose()
 	}()
-	if !parent.disposed {
+	if !parent.isDisposed() {
 		t.Error("the parent is not disposed")
 	}
 	if len(ran) != 2 || ran[0] != "a" || ran[1] != "parent" {
@@ -123,8 +123,8 @@ func TestCleanupPanicKeepsItsStack(t *testing.T) {
 	if want := []string{"beside", "before", "parent"}; !slices.Equal(ran, want) {
 		t.Errorf("cleanups ran %v, want %v", ran, want)
 	}
-	if !parent.disposed || len(parent.owned) != 0 || len(parent.cleanups) != 0 {
-		t.Errorf("the parent is left disposed %v, owning %d, with %d cleanups", parent.disposed, len(parent.owned), len(parent.cleanups))
+	if !parent.isDisposed() || len(parent.owned) != 0 || len(parent.cleanupsSlice()) != 0 {
+		t.Errorf("the parent is left disposed %v, owning %d, with %d cleanups", parent.isDisposed(), len(parent.owned), len(parent.cleanupsSlice()))
 	}
 	if rt.owner != nil || rt.untracked {
 		t.Error("the disposal's scope lasts after it")

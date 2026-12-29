@@ -2,14 +2,13 @@ import PhotosUI
 import UIKit
 import UniformTypeIdentifiers
 
-final class ImagePickerPlugin: NSObject, MyGoPlugin, PHPickerViewControllerDelegate, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
-    private var picking: PluginReply?
-    private var capturing: PluginReply?
+final class ImagePickerPlugin: NSObject, MyGoPlugin, PHPickerViewControllerDelegate, UIImagePickerControllerDelegate, UINavigationControllerDelegate, UIAdaptivePresentationControllerDelegate {
+    /// The calls that wait for the user, by the picker each shows.
+    private var waiting: [UIViewController: PluginReply] = [:]
 
     func call(_ method: String, _ args: [String: Any], _ reply: @escaping PluginReply) {
         switch method {
         case "pick":
-            picking = reply
             var cfg = PHPickerConfiguration()
             switch args["kind"] as? String {
             case "videos": cfg.filter = .videos
@@ -20,26 +19,36 @@ final class ImagePickerPlugin: NSObject, MyGoPlugin, PHPickerViewControllerDeleg
             cfg.selectionLimit = limit < 0 ? 0 : limit
             let vc = PHPickerViewController(configuration: cfg)
             vc.delegate = self
-            PluginHost.present(vc)
+            show(vc, reply)
         case "capture":
             guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
                 reply(.failure(PluginFailure("NoCamera", "the device has no camera")))
                 return
             }
-            capturing = reply
             let vc = UIImagePickerController()
             vc.sourceType = .camera
             vc.delegate = self
-            PluginHost.present(vc)
+            show(vc, reply)
         default:
             reply(.failure(PluginFailure("NoMethod", method)))
         }
     }
 
+    private func show(_ vc: UIViewController, _ reply: @escaping PluginReply) {
+        waiting[vc] = reply
+        vc.presentationController?.delegate = self
+        PluginHost.present(vc)
+    }
+
+    /// The user swiped a picker away, which its own delegate does not hear of.
+    func presentationControllerDidDismiss(_ c: UIPresentationController) {
+        let vc = c.presentedViewController
+        waiting.removeValue(forKey: vc)?(.success(vc is PHPickerViewController ? ["paths": [String]()] : ["path": ""]))
+    }
+
     func picker(_ vc: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
         vc.dismiss(animated: true)
-        guard let reply = picking else { return }
-        picking = nil
+        guard let reply = waiting.removeValue(forKey: vc) else { return }
         let group = DispatchGroup()
         let dir = NSTemporaryDirectory() + UUID().uuidString
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
@@ -65,8 +74,7 @@ final class ImagePickerPlugin: NSObject, MyGoPlugin, PHPickerViewControllerDeleg
 
     func imagePickerController(_ vc: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
         vc.dismiss(animated: true)
-        guard let reply = capturing else { return }
-        capturing = nil
+        guard let reply = waiting.removeValue(forKey: vc) else { return }
         guard let image = info[.originalImage] as? UIImage, let jpeg = image.jpegData(compressionQuality: 0.9) else {
             reply(.failure(PluginFailure("Failed", "no photo")))
             return
@@ -82,7 +90,6 @@ final class ImagePickerPlugin: NSObject, MyGoPlugin, PHPickerViewControllerDeleg
 
     func imagePickerControllerDidCancel(_ vc: UIImagePickerController) {
         vc.dismiss(animated: true)
-        capturing?(.success(["path": ""]))
-        capturing = nil
+        waiting.removeValue(forKey: vc)?(.success(["path": ""]))
     }
 }

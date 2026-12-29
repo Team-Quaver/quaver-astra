@@ -179,7 +179,21 @@ var reportStatic func(what string)
 // compute only reads. Made in a window, both run with the window's
 // context current (Current). The first apply's prev is the zero value.
 func Watch[T comparable](compute func() T, apply func(v, prev T)) {
-	watch(compute, apply, func(a, b T) bool { return a == b })
+	var w *reactive.Watch[T]
+	if c := top; c != &outside {
+		w = reactive.NewWatchComparable(func() T {
+			defer c.enter()()
+			return compute()
+		}, func(v, prev T) {
+			defer c.enter()()
+			apply(v, prev)
+		})
+	} else {
+		w = reactive.NewWatchComparable(compute, apply)
+	}
+	if reportStatic != nil && w.Static() {
+		reportStatic("a Watch")
+	}
 }
 
 // WatchFunc is Watch for values == does not compare: apply runs when

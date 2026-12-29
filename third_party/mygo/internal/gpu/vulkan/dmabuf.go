@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"log"
 	"os"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/egoist/mygo/internal/platform"
@@ -65,11 +67,18 @@ func New(p platform.DMABUFPresenter) (*Renderer, error) {
 	if p == nil {
 		return nil, errors.New("vulkan: no surface to show frames on")
 	}
-	r, err := newRenderer(false)
+	prepared.Lock()
+	prepErr := prepared.err
+	prepared.Unlock()
+	if prepErr != nil {
+		return nil, prepErr
+	}
+	formats := p.DMABUFFormats()
+	r, err := newRendererFor(false, surfaceBackend(p, os.Getenv), formats)
 	if err != nil {
 		return nil, err
 	}
-	if out := newDMABUFOutput(r, p); out != nil {
+	if out := newDMABUFOutput(r, p, formats); out != nil {
 		r.out = out
 		return r, nil
 	}
@@ -190,14 +199,14 @@ type dmabufSlot struct {
 
 // newDMABUFOutput returns the DMA-BUFs of r's frames, nil where the
 // toolkit takes no format and modifier of a DMA-BUF the device makes.
-func newDMABUFOutput(r *Renderer, p platform.DMABUFPresenter) *dmabufOutput {
+func newDMABUFOutput(r *Renderer, p platform.DMABUFPresenter, formats []platform.DMABUFFormat) *dmabufOutput {
 	d := r.d
 	if !d.dmabuf || d.inst.getPhysicalDeviceFormatProperties2 == 0 || d.inst.getPhysicalDeviceImageFormatProperties2 == 0 {
 		return nil
 	}
 	o := &dmabufOutput{r: r, p: p, mods: map[uint32][]modifier{}, usage: imageUsageColor | imageUsageSampled}
 	offered := map[platform.DMABUFFormat]bool{}
-	for _, f := range p.DMABUFFormats() {
+	for _, f := range formats {
 		offered[f] = true
 	}
 	for _, fourcc := range []uint32{fourccARGB8888, fourccXRGB8888, fourccABGR16161616F} {
@@ -224,22 +233,28 @@ func vkFormat(fourcc uint32) uint32 {
 // deviceModifiers returns the modifiers of the device's images of format
 // that it draws into, blending, and exports as DMA-BUFs.
 func (o *dmabufOutput) deviceModifiers(format uint32) []modifier {
-	d := o.r.d
+	return physModifiers(&o.r.d.inst, o.r.d.phys, format, o.usage)
+}
+
+// physModifiers returns the DRM format modifiers that physical device
+// phys supports for drawing into, blending, sampling, and exporting as
+// DMA-BUFs with the given usage.
+func physModifiers(inst *instanceFuncs, phys uintptr, format, usage uint32) []modifier {
 	list := drmFormatModifierPropertiesList{sType: stDrmFormatModifierPropertiesList}
 	fp := formatProperties2{sType: stFormatProperties2, next: unsafe.Pointer(&list)}
-	call(d.inst.getPhysicalDeviceFormatProperties2, d.phys, uintptr(format), uintptr(unsafe.Pointer(&fp)))
+	call(inst.getPhysicalDeviceFormatProperties2, phys, uintptr(format), uintptr(unsafe.Pointer(&fp)))
 	if list.count == 0 {
 		return nil
 	}
 	props := make([]drmFormatModifierProperties, list.count)
 	list.properties = unsafe.Pointer(&props[0])
-	call(d.inst.getPhysicalDeviceFormatProperties2, d.phys, uintptr(format), uintptr(unsafe.Pointer(&fp)))
+	call(inst.getPhysicalDeviceFormatProperties2, phys, uintptr(format), uintptr(unsafe.Pointer(&fp)))
 	props = props[:list.count]
 	var mods []modifier
 	for _, p := range props {
 		// Frames with effects read their backdrops from the target.
 		need := uint32(formatFeatureColor | formatFeatureColorBlend | formatFeatureSampledImage)
-		if o.usage&imageUsageTransferSrc != 0 {
+		if usage&imageUsageTransferSrc != 0 {
 			need |= formatFeatureTransferSrc
 		}
 		if p.features&need != need || p.modifier == modifierInvalid {
@@ -248,10 +263,10 @@ func (o *dmabufOutput) deviceModifiers(format uint32) []modifier {
 		mi := physicalDeviceImageDrmFormatModifierInfo{sType: stImageDrmFormatModifierInfo, modifier: p.modifier}
 		ei := physicalDeviceExternalImageFormatInfo{sType: stPhysicalDeviceExternalImageFormat, next: unsafe.Pointer(&mi), handleType: externalMemoryDmaBuf}
 		fi := physicalDeviceImageFormatInfo2{sType: stPhysicalDeviceImageFormatInfo2, next: unsafe.Pointer(&ei), format: format,
-			imageType: imageType2D, tiling: imageTilingDrmFormat, use: o.usage}
+			imageType: imageType2D, tiling: imageTilingDrmFormat, use: usage}
 		ep := externalImageFormatProperties{sType: stExternalImageFormatProperties}
 		ip := imageFormatProperties2{sType: stImageFormatProperties2, next: unsafe.Pointer(&ep)}
-		res := call(d.inst.getPhysicalDeviceImageFormatProperties2, d.phys, uintptr(unsafe.Pointer(&fi)), uintptr(unsafe.Pointer(&ip)))
+		res := call(inst.getPhysicalDeviceImageFormatProperties2, phys, uintptr(unsafe.Pointer(&fi)), uintptr(unsafe.Pointer(&ip)))
 		if res != 0 || ep.features&externalMemoryExportable == 0 {
 			continue
 		}
@@ -600,56 +615,123 @@ func (o *memoryOutput) release() {
 
 func (o *memoryOutput) name() string { return "copied into memory" }
 
-// prepared is what Prepare made: the device, kept for the first renderer.
+// prepared is what Prepare made: the device and its initial pipeline,
+// kept for the first renderer.
+// Lock order: prepared before devices (devices never locks prepared).
 var prepared struct {
 	sync.Mutex
 	busy, done bool
+	err        error
 	ready      []func()
 }
 
-// Prepare reports whether the device renderers share is made, so that a
-// window's renderer made now draws at once. Where it is not, it makes it
-// on another goroutine, and ready, unless nil, runs there once it is, or
-// failed to be: loading the driver and making the device take tens of
-// milliseconds, which a window's first frame would otherwise wait out on
-// the main thread before the window shows. It is called on the main
-// thread, with the surface p a renderer would show frames on, if any:
-// the toolkit sets up its own Vulkan first, as p's DMABUFFormats has it
-// do, and then the process's instance is made, there, before the device
-// is on the other goroutine (makeInstance says why).
+// slowPipelineWarn is how long Prepare waits before logging that initial
+// Vulkan pipeline creation is still running while the window draws on CPU.
+var slowPipelineWarn = 5 * time.Second
+
+// warnSlowPipeline logs the slow pipeline warning; tests replace it.
+var warnSlowPipeline = func(name string, after time.Duration) {
+	log.Printf("mygo: Vulkan pipeline creation on %s is taking longer than %v; drawing on the CPU until it finishes (set MYGO_GPU=0 to disable Vulkan)", name, after)
+}
+
+// preparePipelines builds the initial graphics pipeline for d on Prepare's
+// background goroutine so a window's first Vulkan frame does not block the
+// main thread compiling shaders; tests replace it.
+var preparePipelines = (*device).preparePipelines
+
+// buildInitialPipeline compiles the initial fallback pipeline for d; tests
+// replace it.
+var buildInitialPipeline = func(d *device) error {
+	if d.dev == 0 {
+		return nil
+	}
+	_, err := d.generalPipe(fallbackKey(formatB8G8R8A8Unorm, plainGeneral, false, blendOver))
+	return err
+}
+
+// preparePipelines builds the initial untransformed BGRA8 fallback
+// pipeline off the main thread, logging if the driver takes unusually
+// long, and saves the pipeline cache once built.
+func (d *device) preparePipelines() error {
+	delay, warnFn := slowPipelineWarn, warnSlowPipeline
+	warn := time.AfterFunc(delay, func() {
+		warnFn(d.name, delay)
+	})
+	defer warn.Stop()
+	if err := buildInitialPipeline(d); err != nil {
+		return err
+	}
+	d.saveCache()
+	trimHeap()
+	return nil
+}
+
+// Prepare reports whether the device renderers share and its initial
+// pipeline are made, so that a window's renderer made now draws at once.
+// Where they are not, it makes them on another goroutine, and ready,
+// unless nil, runs there once they are, or failed to be: loading the
+// driver, making the device and compiling the first graphics pipeline
+// take tens of milliseconds to seconds (or longer on slow drivers), which
+// a window's first frame would otherwise wait out on the main thread
+// before the window shows. It is called on the main thread, with the
+// surface p a renderer would show frames on, if any: the toolkit sets up
+// its own Vulkan first, as p's DMABUFFormats has it do, and then the
+// process's instance is made, there, before the device is on the other
+// goroutine (makeInstance says why).
 func Prepare(p platform.DMABUFPresenter, ready func()) bool {
+	prepared.Lock()
+	defer prepared.Unlock()
+	if prepared.done {
+		return true
+	}
+	if prepared.busy {
+		if ready != nil {
+			prepared.ready = append(prepared.ready, ready)
+		}
+		return false
+	}
+	// Check devices only before Prepare has started: once busy, the
+	// background goroutine holds devices.Lock for the whole newDevice
+	// call, so callers registering ready callbacks must not take it.
 	devices.Lock()
 	made := devices.current != nil
 	devices.Unlock()
-	prepared.Lock()
-	defer prepared.Unlock()
-	if made || prepared.done {
+	if made {
 		return true
 	}
 	if ready != nil {
 		prepared.ready = append(prepared.ready, ready)
 	}
-	if !prepared.busy {
-		prepared.busy = true
-		if os.Getenv("MYGO_GPU") == "1" || hasGPU() {
-			if p != nil {
-				p.DMABUFFormats()
-			}
-			makeInstance() // its error is the device's, below
+	prepared.busy = true
+	var (
+		backend string
+		formats []platform.DMABUFFormat
+	)
+	if os.Getenv("MYGO_GPU") == "1" || hasGPU() {
+		if p != nil {
+			formats = p.DMABUFFormats()
 		}
-		go func() {
-			if d, err := acquireDevice(false); err == nil {
-				d.keep()
-			}
-			prepared.Lock()
-			prepared.done, prepared.busy = true, false
-			ready := prepared.ready
-			prepared.ready = nil
-			prepared.Unlock()
-			for _, f := range ready {
-				f()
-			}
-		}()
+		backend = surfaceBackend(p, os.Getenv)
+		makeInstance(backend) // its error is the device's, below
 	}
+	go func() {
+		var prepErr error
+		if d, err := acquireDeviceFor(false, backend, formats); err == nil {
+			if err := preparePipelines(d); err == nil {
+				d.keep()
+			} else {
+				prepErr = err
+				d.release()
+			}
+		}
+		prepared.Lock()
+		prepared.done, prepared.busy, prepared.err = true, false, prepErr
+		ready := prepared.ready
+		prepared.ready = nil
+		prepared.Unlock()
+		for _, f := range ready {
+			f()
+		}
+	}()
 	return false
 }

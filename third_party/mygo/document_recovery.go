@@ -126,6 +126,7 @@ func (s *recoveryStore) remove(b *docBase) {
 func (s *recoveryStore) writeIndex() error {
 	list := make([]recoveryEntry, 0, len(s.entries))
 	for _, e := range s.entries {
+		e.Path, e.Name = nameToJSON(e.Path), nameToJSON(e.Name)
 		list = append(list, e)
 	}
 	return writeAppFile(filepath.Join(s.dir, "index.json"), func(w io.Writer) error {
@@ -209,6 +210,7 @@ func (s *recoveryStore) claim() (orphans []orphan, done func(restored map[string
 		claimed = append(claimed, c)
 		for _, e := range c.entries {
 			if e.ID != "" && !strings.ContainsAny(e.ID, `/\.`) {
+				e.Path, e.Name = nameFromJSON(e.Path), nameFromJSON(e.Name)
 				orphans = append(orphans, orphan{e, filepath.Join(dir, e.ID)})
 			}
 		}

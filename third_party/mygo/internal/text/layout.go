@@ -16,6 +16,7 @@ import (
 	"unsafe"
 
 	"github.com/egoist/mygo/internal/scene"
+	"golang.org/x/text/unicode/bidi"
 )
 
 // Style selects the font of a text.
@@ -581,6 +582,10 @@ type System struct {
 	familiesGen uint64
 	// lang is the language of texts whose style names none (SetLanguage).
 	lang string
+	// fontGen is the fontConfigGen the engine's fonts were found in:
+	// Reuse reads the platform's fonts again when it changed
+	// (ResetForTest).
+	fontGen uint64
 	// apart is a System New made, which takes the app's fonts
 	// (RegisterAppFont) itself: appFonts of them so far.
 	apart    bool
@@ -765,10 +770,14 @@ func (s *System) putLayout(c *cached, h uint64) {
 	s.layoutCount++
 }
 
-var shared = sync.OnceValue(newSystem)
+var (
+	sharedSystem atomic.Pointer[System]
+	sharedMu     sync.Mutex
+)
 
 func newSystem() *System {
 	s := &System{
+		fontGen:   fontConfigGen.Load(),
 		fonts:     map[Style]*Font{},
 		layouts:   map[uint64]*cached{},
 		marks:     map[markKey]float32{},
@@ -797,7 +806,19 @@ func newAtlases() (mask, color *scene.Atlas) {
 const firstAtlasSize = 256
 
 // Shared returns the process-wide text system.
-func Shared() *System { return shared() }
+func Shared() *System {
+	if s := sharedSystem.Load(); s != nil {
+		return s
+	}
+	sharedMu.Lock()
+	defer sharedMu.Unlock()
+	if s := sharedSystem.Load(); s != nil {
+		return s
+	}
+	s := newSystem()
+	sharedSystem.Store(s)
+	return s
+}
 
 // New returns a text system apart from the shared one, as a Tester's or
 // a Recorder's window uses: its shaping and its glyph atlases are its
@@ -827,6 +848,11 @@ func (s *System) Reuse() {
 	releaseClosedFonts()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.fontGen != fontConfigGen.Load() {
+		if fn := onFontConfigReload.Load(); fn != nil {
+			(*fn)(s)
+		}
+	}
 	if s.lang != "" {
 		s.lang = ""
 		s.gen++
@@ -947,11 +973,12 @@ func (s *System) engine() engine {
 	return s.eng
 }
 
-// start makes e the system's engine. The engine of a System New made
-// closes once the System is unreachable (closer); Shared's lives as long
-// as the process.
+// start makes e the system's engine. The engine closes once the System is
+// unreachable (closer): Shared stays reachable through its package
+// variable, and a reset's old Shared closes once no window holds it.
 func (s *System) start(e engine) {
 	s.eng = e
+	s.fontGen = fontConfigGen.Load()
 	if s.closer != nil {
 		s.closer(s)
 	}
@@ -2126,11 +2153,109 @@ func stableLines(prev *Layout, p Params, runes []rune) int {
 	return 0
 }
 
+// populateLayout lays out p into l. A font whose OpenType features
+// substitute .notdef (glyph 0) for characters it has, as the tnum of some
+// converted fonts does for digits, lays out without those features.
 func (s *System) populateLayout(l *Layout, p Params, runes []rune, glyphBuf *[]Glyph) {
 	s.made++
+	spans := DecodeSpans(p.Spans)
+	s.populateLayoutOnce(l, p, spans, runes, glyphBuf)
+	if p.Style.Features == "" && !spansHaveFeatures(spans) {
+		return
+	}
+	n := missingGlyphs(l)
+	if n == 0 {
+		return
+	}
+	plain, plainSpans, changed := dropBrokenFeatures(l, p, spans)
+	if !changed {
+		return
+	}
+	alt := Layout{Params: plain, Runes: runes}
+	s.populateLayoutOnce(&alt, plain, plainSpans, runes, nil)
+	if missingGlyphs(&alt) < n {
+		l.Lines = append(l.Lines[:0], alt.Lines...)
+		l.Width, l.Height, l.Truncated, l.faces = alt.Width, alt.Height, alt.Truncated, alt.faces
+	}
+}
+
+func spansHaveFeatures(spans []Span) bool {
+	for i := range spans {
+		if spans[i].Features != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// missingGlyphs counts the shaped glyphs of l that are .notdef (glyph 0).
+func missingGlyphs(l *Layout) int {
+	n := 0
+	for i := range l.Lines {
+		for j := range l.Lines[i].Glyphs {
+			if g := &l.Lines[i].Glyphs[j]; !g.Object && g.ID == 0 && g.Font != nil {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// dropBrokenFeatures clears the OpenType features that could have produced
+// l's .notdef glyphs: p.Style.Features and the Features of any span holding
+// a .notdef glyph (or all spans when an ellipsis mark is .notdef).
+func dropBrokenFeatures(l *Layout, p Params, spans []Span) (Params, []Span, bool) {
+	plain, plainSpans := p, spans
+	changed := false
+	clearAllSpans := func() {
+		if !spansHaveFeatures(plainSpans) {
+			return
+		}
+		if len(plainSpans) > 0 && &plainSpans[0] == &spans[0] {
+			plainSpans = slices.Clone(spans)
+		}
+		for i := range plainSpans {
+			if plainSpans[i].Features != "" {
+				plainSpans[i].Features = ""
+				changed = true
+			}
+		}
+	}
+	for i := range l.Lines {
+		for j := range l.Lines[i].Glyphs {
+			g := &l.Lines[i].Glyphs[j]
+			if g.Object || g.ID != 0 || g.Font == nil {
+				continue
+			}
+			if g.Runes == 0 || g.Cluster < 0 {
+				if plain.Style.Features != "" {
+					plain.Style.Features = ""
+					changed = true
+				}
+				clearAllSpans()
+				return plain, plainSpans, changed
+			}
+			if plain.Style.Features != "" {
+				plain.Style.Features = ""
+				changed = true
+			}
+			if len(spans) > 0 {
+				if k := spanIndex(spans, g.Cluster); k < len(spans) && plainSpans[k].Features != "" {
+					if &plainSpans[0] == &spans[0] {
+						plainSpans = slices.Clone(spans)
+					}
+					plainSpans[k].Features = ""
+					changed = true
+				}
+			}
+		}
+	}
+	return plain, plainSpans, changed
+}
+
+func (s *System) populateLayoutOnce(l *Layout, p Params, spans []Span, runes []rune, glyphBuf *[]Glyph) {
 	s.engine().resetScratch()
 	m := metricsOf(s.font(p.Style), p.Style)
-	spans := DecodeSpans(p.Spans)
 	// The layout keeps its parameters as they came; the engine shapes in
 	// the system's language where they name none.
 	if p.Style.Lang == "" {
@@ -3060,26 +3185,33 @@ func advance(l shapedLine) float32 {
 }
 
 // isRTL reports whether a paragraph is right-to-left: whether its first
-// strongly directional rune is, else neutral.
+// strongly directional rune outside directional isolates is R or AL (UAX #9
+// rules P2 and P3), else neutral. Digits and marks have no strong direction
+// of their own, in Arabic as in Latin text.
 func isRTL(para []rune, neutral bool) bool {
+	isolates := 0
 	for _, r := range para {
 		if r < 0x80 {
-			if 'A' <= r && r <= 'Z' || 'a' <= r && r <= 'z' {
+			if isolates == 0 && ('A' <= r && r <= 'Z' || 'a' <= r && r <= 'z') {
 				return false
 			}
 			continue
 		}
-		if r < 0x0590 {
-			if unicode.IsLetter(r) {
+		switch p, _ := bidi.LookupRune(r); p.Class() {
+		case bidi.LRI, bidi.RLI, bidi.FSI:
+			isolates++
+		case bidi.PDI:
+			if isolates > 0 {
+				isolates--
+			}
+		case bidi.L:
+			if isolates == 0 {
 				return false
 			}
-			continue
-		}
-		switch {
-		case unicode.In(r, unicode.Hebrew, unicode.Arabic, unicode.Syriac, unicode.Thaana, unicode.Nko, unicode.Samaritan, unicode.Mandaic, unicode.Adlam):
-			return true
-		case unicode.IsLetter(r):
-			return false
+		case bidi.R, bidi.AL:
+			if isolates == 0 {
+				return true
+			}
 		}
 	}
 	return neutral

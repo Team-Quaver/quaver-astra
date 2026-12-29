@@ -2,6 +2,10 @@
 // Google Play Billing on Android, which their stores require for digital goods.
 // Products are set up in App Store Connect and the Play Console.
 //
+//	purchases.OnUpdate(func(p purchases.Purchase) {
+//		// Give what was bought, then Finish: the app ended before it did, or
+//		// the payment took a while.
+//	})
 //	products, err := purchases.Products(ctx, "pro.monthly", "coins.100")
 //	p, err := purchases.Buy(ctx, products[0].ID)
 //	if err == nil && p != nil {
@@ -79,8 +83,9 @@ func Buy(ctx context.Context, id string) (*Purchase, error) {
 	return &p, nil
 }
 
-// Finish tells the store the app gave what was bought: without it, the store
-// gives the purchase again, and Google Play refunds it in three days.
+// Finish tells the store the app gave what was bought: without it, OnUpdate
+// tells of the purchase again as the app next starts, and Google Play refunds
+// it in three days.
 func Finish(ctx context.Context, p Purchase) error {
 	return mygo.Native(pluginID).Call(ctx, "finish", p, nil)
 }
@@ -95,12 +100,18 @@ func Restore(ctx context.Context) ([]Purchase, error) {
 }
 
 // OnUpdate calls fn on the main thread as a purchase comes outside Buy, as a
-// subscription's renewal or one a parent approved. Finish it as well.
+// subscription's renewal or one a parent approved, and with those the app never
+// finished, as when it ended first. Finish it as well.
 func OnUpdate(fn func(Purchase)) (off func()) {
-	return mygo.Native(pluginID).On("purchase", func(data []byte) {
+	off = mygo.Native(pluginID).On("purchase", func(data []byte) {
 		var p Purchase
 		if json.Unmarshal(data, &p) == nil {
 			fn(p)
 		}
 	})
+	mygo.App.WhenReady(func() {
+		// The native code keeps what it hears until this.
+		go mygo.Native(pluginID).Call(context.Background(), "listen", nil, nil)
+	})
+	return off
 }

@@ -187,6 +187,19 @@ m.ItemStyle(s.Padding(2, 8), s.Radius(6))
 m.SeparatorStyle(s.Margin(4, 8))
 ```
 
+The highlight is the theme's: its `MenuHighlight`, with its
+`MenuHighlightText` on it, which are its `Accent` and `AccentText` left
+zero, as the system's menus highlight in its accent. A theme whose menus
+highlight as its rows hover sets them, and every menu drawn in the window,
+those of text fields and the options of selects and comboboxes among them,
+takes them, while its buttons and checked controls keep the accent:
+
+```go
+theme := ui.LightTheme()
+theme.MenuHighlight, theme.MenuHighlightText = s.Palette.SurfaceHover, s.Palette.Text
+c.SetTheme(theme)
+```
+
 ### Every menu of a window
 
 `Context.SetMenuPresentation(ui.PopoverMenus)` draws every `ContextMenu`

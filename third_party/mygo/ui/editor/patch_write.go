@@ -17,8 +17,8 @@ const noNewline = `\ No newline at end of file`
 const patchContext = 3
 
 // Format returns the patch as the text of a unified diff, as ParsePatch
-// reads it: git's diff --git line, the file's modes and its rename when it
-// has them, and its hunks as @@ headers and lines, each - and + line but
+// reads it: git's diff --git line, the file's modes and any copy or
+// rename, and its hunks as @@ headers and lines, each - and + line but
 // for the context around it. A binary patch is the line git writes for one,
 // its contents not being a patch.
 func (p FilePatch) Format() string {
@@ -49,8 +49,12 @@ func (p FilePatch) Format() string {
 		b.WriteString("old mode " + p.OldMode + "\nnew mode " + p.NewMode + "\n")
 	}
 	if p.OldName != "" && p.NewName != "" && p.OldName != p.NewName {
-		b.WriteString("rename from " + patchNameText("", p.OldName) + "\n")
-		b.WriteString("rename to " + patchNameText("", p.NewName) + "\n")
+		op := "rename"
+		if p.Copy {
+			op = "copy"
+		}
+		b.WriteString(op + " from " + patchNameText("", p.OldName) + "\n")
+		b.WriteString(op + " to " + patchNameText("", p.NewName) + "\n")
 	}
 	if p.Binary {
 		b.WriteString("Binary files " + patchSide(p.OldName, "a/") + " and " + patchSide(p.NewName, "b/") + " differ\n")
@@ -69,8 +73,19 @@ func (p FilePatch) Format() string {
 // ParsePatch reads back as them.
 func FormatPatch(files []FilePatch) string {
 	var b strings.Builder
+	var headerOnly bool
 	for _, p := range files {
-		b.WriteString(p.Format())
+		text := p.Format()
+		if text == "" {
+			continue
+		}
+		// Git would read a traditional ---/+++ pair as part of the
+		// preceding Git header if no hunk or blank line ended it.
+		if headerOnly && strings.HasPrefix(text, "--- ") {
+			b.WriteByte('\n')
+		}
+		b.WriteString(text)
+		headerOnly = len(p.Hunks) == 0
 	}
 	return b.String()
 }
@@ -86,9 +101,20 @@ func (p FilePatch) empty() bool {
 // closer than that as one hunk, and a "\ No newline at end of file" line
 // where a text ends without one. The names are the files' without git's a/
 // and b/, the old's empty for a file added and the new's for one deleted.
-// Texts that are equal are a patch of no hunks.
+// Equal texts produce no hunks. For an empty file added or deleted,
+// DiffPatch assumes mode 100644. Set NewMode or OldMode to override it.
 func DiffPatch(oldName, newName, old, new string) FilePatch {
 	p := FilePatch{OldName: oldName, NewName: newName}
+	if old == "" && new == "" {
+		// With no hunks, git apply needs a mode line to identify the operation.
+		switch {
+		case oldName == "" && newName != "":
+			p.NewMode = "100644"
+		case newName == "" && oldName != "":
+			p.OldMode = "100644"
+		}
+		return p
+	}
 	oldLines, oldEOL := patchLines(old)
 	newLines, newEOL := patchLines(new)
 	hs := diff.Lines(patchKeyed(oldLines, oldEOL), patchKeyed(newLines, newEOL))

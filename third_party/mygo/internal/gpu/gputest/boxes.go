@@ -86,7 +86,7 @@ func PanelsScene(w, h, n int) *scene.Scene {
 				Border: scene.Uniform(1), BorderColor: scene.Color{R: 220, G: 222, B: 228, A: 255}},
 			scene.Op{Kind: scene.OpPushClip, Rect: scene.Rect{X: card.X + 1, Y: card.Y + 1, W: card.W - 2, H: card.H - 2}, Radii: scene.Uniform(7)},
 			scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: card.X + 10, Y: card.Y + 10, W: 20, H: 20}, Radii: scene.Uniform(4),
-				Image: icons[i%len(icons)], Src: scene.Rect{W: 16, H: 16}})
+				ImageIdx: s.AddImage(icons[i%len(icons)]), Src: scene.Rect{W: 16, H: 16}})
 		start := len(s.Glyphs)
 		for _, g := range glyphs[:6+i%6] {
 			g.X, g.Y, g.Color = g.X-40+card.X+40, card.Y+12, scene.Color{R: 30, G: 30, B: 34, A: 255}

@@ -61,9 +61,9 @@ func TestClipMaskedByImage(t *testing.T) {
 		}
 	}
 	img := scene.NewImageRGBA(n, n, pix)
-	s := &scene.Scene{Width: 40, Height: 40, Clear: scene.Color{}}
+	s := &scene.Scene{Width: 40, Height: 40, Clear: scene.Color{}, Images: []*scene.Image{img}}
 	s.Ops = []scene.Op{
-		{Kind: scene.OpPushClip, Rect: scene.Rect{X: 10, Y: 10, W: n, H: n}, Image: img, Src: scene.Rect{W: n, H: n}},
+		{Kind: scene.OpPushClip, Rect: scene.Rect{X: 10, Y: 10, W: n, H: n}, ImageIdx: 1, Src: scene.Rect{W: n, H: n}},
 		{Kind: scene.OpFill, Rect: scene.Rect{W: 40, H: 40}, Color: scene.Color{B: 255, A: 255}},
 		{Kind: scene.OpPopClip},
 	}
@@ -162,7 +162,7 @@ func TestClipMaskMatchesMaskedClips(t *testing.T) {
 		case 2:
 			op.Paint, op.Stops, op.Gradient = scene.PaintConicOklab, [2]int32{0, 3}, [4]float32{f(0, 100), f(0, 80), f(0, 6), 0}
 		case 3:
-			op.Image, op.Src = img, scene.Rect{W: n, H: n}
+			op.ImageIdx, op.Src = 1, scene.Rect{W: n, H: n}
 		}
 		switch rng.IntN(3) {
 		case 0:
@@ -170,11 +170,11 @@ func TestClipMaskMatchesMaskedClips(t *testing.T) {
 		case 1:
 			op.Transform = scene.Translation(f(-5, 5), f(-5, 5))
 		}
-		s := &scene.Scene{Width: 100, Height: 80, Stops: stops, Ops: []scene.Op{op,
+		s := &scene.Scene{Width: 100, Height: 80, Stops: stops, Images: []*scene.Image{img}, Ops: []scene.Op{op,
 			{Kind: scene.OpFill, Rect: scene.Rect{W: 100, H: 80}, Color: scene.Color{A: 255}}, {Kind: scene.OpPopClip}}}
 		dst := NewImage(s.Width, s.Height)
 		Render(dst, s)
-		shape := scene.ClipShapeOf(&op, stops)
+		shape := scene.ClipShapeOf(&op, stops, s.Images)
 		mask := ClipMask(nil, []scene.ClipShape{shape}, image.Rect(0, 0, s.Width, s.Height))
 		for k := 3; k < len(mask.Pix); k += 4 {
 			if d := int(mask.Pix[k]) - int(dst.Pix[k]); d < -1 || d > 1 {

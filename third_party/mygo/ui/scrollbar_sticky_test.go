@@ -47,8 +47,8 @@ func TestHorizontalScrollbarPinsToVisibleBottom(t *testing.T) {
 	}
 	tt.MoveTo(Point{g.h.X + g.h.W/2 + (g.hTrack.W-4-g.h.W)/2, g.h.Y + g.h.H/2})
 	xe := tt.e.ext[id]
-	if xe.scrollX <= 0 || xe.scrollX >= xe.contentW-xe.contentW/2 {
-		t.Errorf("dragging the pinned thumb halfway scrolled x to %v", xe.scrollX)
+	if xe.scroll.scrollX <= 0 || xe.scroll.scrollX >= xe.scroll.contentW-xe.scroll.contentW/2 {
+		t.Errorf("dragging the pinned thumb halfway scrolled x to %v", xe.scroll.scrollX)
 	}
 	tt.Release(Point{g.h.X + g.h.W/2 + (g.hTrack.W-4-g.h.W)/2, g.h.Y + g.h.H/2})
 
@@ -209,7 +209,7 @@ func TestScrollbarClipWithCachedLayerAndPose(t *testing.T) {
 		tt.Press(Point{10, 114}, 0)
 		tt.MoveTo(Point{50, 114})
 		tt.Release(Point{50, 114})
-		if tt.e.ext[sc.node()].scrollX <= 0 {
+		if tt.e.ext[sc.node()].scroll.scrollX <= 0 {
 			t.Error("dragging the posed horizontal bar did not scroll")
 		}
 	})

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/internal/platform"
@@ -92,6 +93,41 @@ func TestDocumentRecoveryKeepsCopyWhenBackupFails(t *testing.T) {
 	}
 	if got := readString(t, filepath.Join(dir, "unsaved")); got != "unsaved changes" {
 		t.Fatalf("recovery copy = %q, want unsaved changes", got)
+	}
+}
+
+// TestDocumentRecoveryNotUTF8 has the unsaved changes of a file whose name is
+// not UTF-8, as names on Linux need not be, and those of another document
+// come back after a crash: one index tells of both.
+func TestDocumentRecoveryNotUTF8(t *testing.T) {
+	ds := recoveryDocs(t)
+	path := filepath.Join(t.TempDir(), "\xb2\xe2\xca\xd4.txt")
+	want := []recoveryEntry{{ID: "a", Path: path}, {ID: "b", Name: "Untitled 3"}}
+	crashed := newRecoveryStore(ds.kind)
+	for _, e := range want {
+		if err := crashed.save(e, func(w io.Writer) error { _, err := io.WriteString(w, "unsaved"); return err }); err != nil {
+			t.Errorf("saving the copy of %q: %v", e.Path+e.Name, err)
+		}
+	}
+	dir := crashed.dir
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	crashed.lock.Close() // as the system does at a crash
+
+	orphans, done := ds.kind.recovery.claim()
+	var got []recoveryEntry
+	for _, o := range orphans {
+		got = append(got, o.entry)
+	}
+	slices.SortFunc(got, func(a, b recoveryEntry) int { return strings.Compare(a.ID, b.ID) })
+	if !slices.Equal(got, want) {
+		t.Errorf("the next launch finds %+v, want %+v", got, want)
+	}
+	// One opened again, the other did not: its copy stays, with its name.
+	done(map[string]bool{filepath.Join(dir, "b"): true})
+	orphans, done = ds.kind.recovery.claim()
+	defer done(nil)
+	if len(orphans) != 1 || orphans[0].entry != want[0] || readString(t, orphans[0].file) != "unsaved" {
+		t.Errorf("the launch after finds %+v, want %+v", orphans, want[0])
 	}
 }
 

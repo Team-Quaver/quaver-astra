@@ -24,7 +24,7 @@ ui.Column().Style(cardStyle).Focusable().OnPointer(func(ev ui.PointerEvent) {
 
 - **`OnClick(func())`** 在元素内松开主按钮时运行，在元素具有焦点时按 Enter 或 Space 时运行（非文本元素），或在被辅助技术激活时运行。
 - **`OnHover(func(in bool))`** 在指针进入元素时以 `true` 运行，离开时以 `false` 运行。如果只是悬停时的外观变化，最好在样式中使用 `s.Hover(…)`，它不需要处理器或绑定。指针按住一个元素时，按下时它所在的那些元素（例如按钮外围的行）只在指针位于其上时保持悬停，与 CSS 一致，其他元素都不会悬停：拖过其他元素不会点亮它们。
-- **`OnPointer(func(ui.PointerEvent))`** 在按下、移动和松开时运行（`PointerPress`、`PointerMove`、`PointerRelease`、`PointerCancel`）。按下元素会捕获指针，直到松开或取消。`PointerEvent` 带有元素盒子中的 `X` 和 `Y`、`Window`（`ui.Point`）、`Button`（0 为主按钮，1 为辅助按钮，2 为中键；按下后的移动带有按下的那个按钮）、`Clicks`（1 为单击，2 为双击，……）和 `Mods`。被取消的按下（`PointerCancel`，例如系统或菜单抢走了指针）不会触发 `OnClick`。`Pointer` 说明是哪种设备（`ui.PointerMouse`、`ui.PointerPen`、`ui.PointerTouch`），`Pressure` 说明按得多重，从 0 到 1：笔自己的压力，无法感知压力的设备为 0.5，松开后为 0，与 Web 的 `PointerEvent.pressure` 相同。传给自己处理指针的控件（滑块、`Draggable`、基础控件）时，它在控件自己的处理器之前运行，控件自己的处理器仍然运行，如同 Base UI 把应用的处理器与组件自己的处理器合并：带有 `OnPointer` 的滑块仍然可以拖动。同一元素上有两个 `OnPointer` 时，后给的先运行。
+- **`OnPointer(func(ui.PointerEvent))`** 在按下、移动和松开时运行（`PointerPress`、`PointerMove`、`PointerRelease`、`PointerCancel`）。按下元素会捕获指针，直到松开或取消。`PointerEvent` 带有元素盒子中的 `X` 和 `Y`、`Window`（`ui.Point`）、`Button`（0 为主按钮，1 为辅助按钮，2 为中键；按下后的移动带有按下的那个按钮）、`Clicks`（1 为单击，2 为双击，……）和 `Mods`。被取消的按下（`PointerCancel`，例如系统或菜单抢走了指针）不会触发 `OnClick`。`Pointer` 说明是哪种设备（`ui.PointerMouse`、`ui.PointerPen`、`ui.PointerTouch`），`Pressure` 说明按得多重，从 0 到 1：笔自己的压力，无法感知压力的设备为 0.5，松开后为 0，与 Web 的 `PointerEvent.pressure` 相同。传给自己处理指针的控件（滑块、`Draggable`、基础控件）时，它在控件自己的处理器之前运行，控件自己的处理器仍然运行，如同 Base UI 把应用的处理器与组件自己的处理器合并：带有 `OnPointer` 的滑块仍然可以拖动。同一元素上有两个 `OnPointer` 时，后给的先运行。在触摸屏上，手指沿元素未认领的轴（见[触摸屏](#触摸屏)）继续滑动时，滚动它周围可以滚动的内容，与元素的宽高无关；周围没有可滚动的内容时，拖动仍归元素，与鼠标一样。
 - **`OnPointerMove(func(x, y float32))`** 在未按下的指针移过元素或其子元素时运行（指针静止时修饰键变化也会再次运行），`(x, y)` 位于元素的盒子中。
 - **`c.Modifiers()`** 返回截至上一个输入事件时按住的修饰键（`ui.Shift`、`ui.Ctrl`、`ui.Alt`、`ui.Super`、`ui.Cmd`）。
 - **`OnPressOutside(func())`** 在指针于元素、其子元素以及附着在它们上的浮层之外按下时运行（对于浮层中的元素，浮层所附着的元素也不算外部）；这次按下会继续交给指针下的东西。**`OnPressInside(func())`** 在内部按下时运行，但不会从被按下的东西那里拿走这次按下。
@@ -89,6 +89,7 @@ ui.Box().Style(s.Grow(1)).OnPointer(func(ev ui.PointerEvent) {
 - `el.AutoFocus()` 在元素显示时把焦点交给它，与 HTML 的 `autofocus` 相同：表单的第一个字段、对话框的按钮。
 - `el.TabStop(false)` 让元素可以通过单击或 `Focus` 获得焦点，而 Tab 会跳过它，与 HTML 的 `tabindex="-1"` 相同。
 - `el.OnFocusLeave(func())` 在焦点离开元素及其内部（包括附着在它们上的浮层），或窗口失去键盘时运行：组合框关闭它的列表，行内编辑器提交。
+- 手指轻点时会在抬起后（touchend 之后、click 之前）把焦点移出文本输入框，而不是在按下时移走，与手机浏览器一致：软键盘在手指抬起时收起，绝不会在手指按住时把按钮顶跑；输入框失焦时的处理（例如提交输入法正在组合的词）仍在点击回调之前运行，与鼠标点击一致。手指拖动滚动或被系统接管时，焦点会留在输入框中。若希望点按按钮（例如聊天发送键）时保持软键盘不收起，给按钮加上 `KeepFocus`。
 - `c.Blur()` 清除键盘焦点并收起软键盘。
 - `c.FocusTakesText()` 报告具有焦点的元素是否接收输入的文本（文本字段、非只读的编辑器）。快捷键已经会把输入文字的键让给它；它用来保护接收字母的 `OnKey`，例如包含筛选字段的列表的按字母跳转。
 - `c.FocusInOverlay()` 报告焦点是否在打开的浮层（菜单、弹出框或对话框）中，`c.FocusSelectsText()` 报告焦点是否在用户可以选择但不能编辑的文本上（可选择的文本、只读的字段或编辑器）。在单击之后移动焦点（例如移到离它最近的控件）的应用，在两者之一为 true 时让焦点留在原处。
@@ -197,7 +198,8 @@ ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).
 
 - `Element.OnTouch(func(ui.Touch))` 接收落在元素或其子元素上的每根手指，带有 `ID`、`X`、`Y`、`StartX`、`StartY`、`Phase`（`TouchBegan`、`TouchMoved`、`TouchEnded`、`TouchCanceled`）、`Pressure` 以及接触面的 `Width`/`Height`（如有报告）。
 - `Element.OnLongPress(func())` 在手指静止按住元素时运行。
-- `Element.DragAxis(s.Horizontal | s.Vertical)` 让带 `OnPointer` 的元素沿一个轴认领触摸拖动，同时不妨碍外围滚动容器沿另一个轴滚动。
+- `Element.DragAxis(axes...)` 让带 `OnPointer` 的元素沿 `s.Horizontal`、`s.Vertical` 或两个轴认领触摸拖动（不传参数或同时传入两轴即认领两轴，如 XY 面板或专用调节条）。未调用 `DragAxis`（或 `DragWhere`）的 `OnPointer` 元素会把两个轴都交给周围可滚动的内容，与元素的宽高无关；从控件外部开始的拖动仍会滚动它。鼠标从其内部可点击的元素上也能拖动它，该元素随后不会收到点击。
+- `Element.DragWhere(func(x, y float32) bool)` 说明手指在带 `OnPointer` 的元素的哪些位置拖动它：手指落在元素框内函数返回 `true` 的点上时（坐标与 `PointerEvent` 的 `X` 和 `Y` 相同），元素立即接管手指，无论它往哪个方向移动。在其他位置，手指滚动那里的内容，即带 `OnScroll` 的元素本身或它外围的内容，`DragAxis` 认领的轴除外。这样，自己绘制全部内容的控件可以让手指滚动内容，同时仍能拖动滚动条的滑块。鼠标可以拖动整个元素。
 - `Element.PullToRefresh(refreshing, fn)` 为滚动容器添加下拉刷新，拉过阈值时调用 `fn`，由 `refreshing`（`*ui.Signal[bool]`）跟踪完成。
 - `Element.KeyboardDismiss()` 在手指于元素内开始拖动时清除焦点并收起软键盘。
 

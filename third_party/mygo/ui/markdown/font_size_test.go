@@ -43,7 +43,9 @@ func sized(size float32) *ui.Theme {
 
 // TestViewFollowsFontSize checks that a view follows the font, the text
 // size and the radius of the theme it shows in, as the texts around it do:
-// it then shows what a view made in that theme shows.
+// it then shows what a view made in that theme shows. That view is made in
+// the same window, which has drawn its glyphs: another window draws them
+// for itself, which DirectWrite now and then does with other pixels.
 func TestViewFollowsFontSize(t *testing.T) {
 	type look struct {
 		window, themed *ui.Theme
@@ -51,8 +53,8 @@ func TestViewFollowsFontSize(t *testing.T) {
 	}
 	font, round := *sized(13), *sized(13)
 	font.Font, round.Radius = "monospace", 20
-	view := func(o *Options, stream bool, looks ...look) []byte {
-		l := looks[0]
+	follows := func(o *Options, stream bool, from, to look) bool {
+		l := from
 		window, themed, shown := ui.NewSignal(l.window), ui.NewSignal(l.themed), ui.NewSignal(false)
 		tt := ui.NewTester(func() {
 			c := ui.Current()
@@ -73,7 +75,7 @@ func TestViewFollowsFontSize(t *testing.T) {
 			})
 		}, 500, 1600)
 		defer tt.Close()
-		for _, l := range looks {
+		for _, l := range []look{from, to} {
 			window.Set(l.window)
 			themed.Set(l.themed)
 			tt.SetPreferences(l.prefs)
@@ -81,13 +83,21 @@ func TestViewFollowsFontSize(t *testing.T) {
 			tt.Frame()
 			tt.Image()
 		}
+		followed := tt.Image().Pix
+		shown.Set(false)
+		tt.Frame()
+		if bytes.Equal(tt.Image().Pix, followed) {
+			t.Fatal("the view did not go")
+		}
+		shown.Set(true)
+		tt.Frame()
 		if u := tt.Untracked(); len(u) != 0 {
 			t.Errorf("untracked reads: %v", u)
 		}
 		if w := tt.OwnedWrites(); len(w) != 0 {
 			t.Errorf("owned writes: %v", w)
 		}
-		return tt.Image().Pix
+		return bytes.Equal(tt.Image().Pix, followed)
 	}
 	atOnce := &Options{Reveal: &Reveal{Unit: AtOnce, Fade: -1}}
 	for _, c := range []struct {
@@ -105,7 +115,7 @@ func TestViewFollowsFontSize(t *testing.T) {
 		{"the window's theme around a Themed", nil, false, look{window: sized(13), themed: sized(20)}, look{window: sized(26), themed: sized(20)}},
 		{"a font size of its own", &Options{Theme: &Theme{FontSize: 16}}, false, look{window: sized(13)}, look{window: sized(26)}},
 	} {
-		if !bytes.Equal(view(c.o, c.stream, c.from, c.to), view(c.o, c.stream, c.to)) {
+		if !follows(c.o, c.stream, c.from, c.to) {
 			t.Errorf("%s: the view does not look as one made in the theme", c.name)
 		}
 	}

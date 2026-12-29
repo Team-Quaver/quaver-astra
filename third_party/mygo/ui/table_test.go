@@ -862,3 +862,89 @@ func TestTableFlexColumnsWithUnequalMinWidths(t *testing.T) {
 		}
 	}
 }
+
+func TestTableHeaderTouch(t *testing.T) {
+	cells := func(row, col int) { Text("cell") }
+
+	t.Run("drag moves the column", func(t *testing.T) {
+		scroll := NewScrollState()
+		cols := []TableColumn{{Title: "A", Width: 100}, {Title: "B", Width: 100}, {Title: "C", Width: 100}}
+		tt := NewTester(func() {
+			Row().TrackScroll(scroll).Style(style.Width(300), style.Height(300), style.Overflow(style.ScrollX)).Children(func() {
+				Table(ints(4), self, cols, cells).Style(style.Width(600), style.Height(style.Fill), style.NoShrink(true))
+			})
+		}, 300, 300)
+		defer tt.Close()
+		a := head(t, tt, "A")
+		from := Point{a.X + a.W/2, a.Y + a.H/2}
+		tt.FingerDown(from)
+		for d := float32(5); d <= 60; d += 5 {
+			tt.FingerMove(Point{from.X + d, from.Y})
+		}
+		tt.FingerUp(Point{from.X + 60, from.Y})
+		if got := head(t, tt, "A").X; got < a.X+40 {
+			t.Errorf("a 60 DIP drag left A at %v, from %v, want past %v", got, a.X, a.X+40)
+		}
+		if scroll.X() != 0 {
+			t.Errorf("dragging the header scrolled %v", scroll.X())
+		}
+	})
+
+	t.Run("fixed column's header scrolls", func(t *testing.T) {
+		scroll := NewScrollState()
+		cols := []TableColumn{{Title: "A", Width: 100, Fixed: true}, {Title: "B", Width: 100}, {Title: "C", Width: 100}}
+		tt := NewTester(func() {
+			Row().TrackScroll(scroll).Style(style.Width(300), style.Height(300), style.Overflow(style.ScrollX)).Children(func() {
+				Table(ints(4), self, cols, cells).Style(style.Width(600), style.Height(style.Fill), style.NoShrink(true))
+			})
+		}, 300, 300)
+		defer tt.Close()
+		a := head(t, tt, "A")
+		from := Point{a.X + a.W/2, a.Y + a.H/2}
+		tt.FingerDown(from)
+		for d := float32(-5); d >= -60; d -= 5 {
+			tt.FingerMove(Point{from.X + d, from.Y})
+		}
+		tt.FingerUp(Point{from.X - 60, from.Y})
+		if scroll.X() <= 0 {
+			t.Errorf("a swipe on a fixed column's header scrolled %v", scroll.X())
+		}
+		if got := head(t, tt, "A").X; got >= a.X {
+			t.Errorf("the swipe left A at %v, from %v: the column moved, not the content", got, a.X)
+		}
+	})
+
+	t.Run("down over a header scrolls", func(t *testing.T) {
+		scroll := NewScrollState()
+		cols := []TableColumn{{Title: "A", Width: 100}, {Title: "B", Width: 100}}
+		tt := NewTester(func() {
+			ScrollView().TrackScroll(scroll).Style(style.Width(300), style.Height(300)).Children(func() {
+				Table(ints(4), self, cols, cells).Style(style.Width(style.Fill), style.Height(600), style.NoShrink(true))
+			})
+		}, 300, 300)
+		defer tt.Close()
+		a := head(t, tt, "A")
+		from := Point{a.X + a.W/2, a.Y + a.H/2}
+		tt.FingerDown(from)
+		for d := float32(-5); d >= -60; d -= 5 {
+			tt.FingerMove(Point{from.X, from.Y + d})
+		}
+		tt.FingerUp(Point{from.X, from.Y - 60})
+		if scroll.Y() <= 0 {
+			t.Errorf("a finger going down over a header scrolled %v", scroll.Y())
+		}
+	})
+
+	t.Run("tap sorts", func(t *testing.T) {
+		first := NewSignal(SortOrder{})
+		cols := []TableColumn{{Title: "Name", Sortable: true}, {Title: "Kind", Width: 100}}
+		tt, _ := tableOf(cols, []string{"a.txt", "b.txt"}, 500, func(tb *TableElement[int, int]) { tb.Sort(first) })
+		defer tt.Close()
+		at := head(t, tt, "Name").Center()
+		tt.FingerDown(at)
+		tt.FingerUp(at)
+		if first.Peek() != (SortOrder{Column: "Name"}) {
+			t.Errorf("a tap on a sortable header sorted by %+v", first.Peek())
+		}
+	})
+}

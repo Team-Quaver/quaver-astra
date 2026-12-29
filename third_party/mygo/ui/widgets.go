@@ -327,9 +327,9 @@ func ProgressBar[V FloatValue](value V) Element {
 		}
 		v = f
 		x := e.x(id)
-		x.min, x.max, x.now = 0, 1, f
+		x.accOf().min, x.accOf().max, x.accOf().now = 0, 1, f
 		if f < 0 {
-			x.now = -1 // of unknown length
+			x.accOf().now = -1 // of unknown length
 		}
 		el.Repaint()
 		e.mark(id, dirtyAccess)

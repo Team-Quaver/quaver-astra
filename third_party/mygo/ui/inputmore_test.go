@@ -422,6 +422,16 @@ func TestPointerDevice(t *testing.T) {
 	if len(got) < 2 || got[0].Pointer != PointerPen || got[0].Pressure != 0.8 || got[len(got)-1].Pressure != 0 {
 		t.Fatalf("a pen press: %+v; want PointerPen at 0.8, then 0 as it lifts", got)
 	}
+	// A real in-contact zero-pressure sample must survive when PressureKnown is set,
+	// while an unknown zero while down still defaults to Pointer Events' 0.5.
+	got = nil
+	tt.e.event(platform.SurfaceEvent{Kind: platform.PointerDown, X: 10, Y: 10, Button: 0, Clicks: 1, Pointer: platform.PointerPen, Pressure: 0, PressureKnown: true})
+	tt.e.event(platform.SurfaceEvent{Kind: platform.PointerMove, X: 12, Y: 10, Pointer: platform.PointerPen, Pressure: 0, PressureKnown: true})
+	tt.e.event(platform.SurfaceEvent{Kind: platform.PointerMove, X: 14, Y: 10, Pointer: platform.PointerPen, Pressure: 0})
+	tt.e.event(platform.SurfaceEvent{Kind: platform.PointerUp, X: 14, Y: 10, Button: 0, Clicks: 1, Pointer: platform.PointerPen, Pressure: 0, PressureKnown: true})
+	if len(got) < 3 || got[0].Pressure != 0 || got[1].Pressure != 0 || got[2].Pressure != 0.5 {
+		t.Fatalf("zero-pressure pen: %+v; want press=0, known move=0, unknown move=0.5", got)
+	}
 }
 
 // TestOpenURLThen checks that what came of opening a URL comes to done.

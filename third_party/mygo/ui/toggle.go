@@ -130,7 +130,7 @@ const (
 // may take it later; it returns those there as it is made.
 func (e *engine) roveIn(id nodeID, how roveKind) []nodeID {
 	e.skipTab = e.skipsTab
-	e.x(id).rove = how
+	e.x(id).moreOf().rove = how
 	var members []nodeID
 	e.eachIn(id, func(n nodeID) {
 		if n != id && e.n(n).flags&(flagFocusable|flagTextInput) != 0 {
@@ -145,7 +145,7 @@ func (e *engine) roveIn(id nodeID, how roveKind) []nodeID {
 func (e *engine) roveOf(id nodeID) nodeID {
 	g := nodeID(0)
 	for p := e.n(id).parent; p != 0; p = e.n(p).parent {
-		if x := e.ext[p]; x != nil && x.rove != roveNone && (x.rove != roveChosen || e.isRadio(id)) {
+		if x := e.ext[p]; x != nil && x.more.rove != roveNone && (x.more.rove != roveChosen || e.isRadio(id)) {
 			g = p
 		}
 	}
@@ -165,7 +165,7 @@ func (e *engine) isRadio(id nodeID) bool {
 }
 
 // rove makes at the member of the group id that Tab stops at.
-func (e *engine) rove(id, at nodeID) { e.x(id).stop = at }
+func (e *engine) rove(id, at nodeID) { e.x(id).moreOf().stop = at }
 
 // groupKey moves the focus among the members of the group id as the
 // arrows ask, round, and Home and End to the ends; choose clicks the
@@ -396,7 +396,7 @@ func CheckboxGroup(label string, fn func()) Element {
 			p.partRing(hid, r, 4)
 		})
 		Effect(func() { head.FocusVisible(); box.Repaint() })
-		e.x(hid).access = func(n *platform.AccessNode) {
+		e.x(hid).accOf().access = func(n *platform.AccessNode) {
 			if state.Peek() == 2 {
 				n.States |= platform.AccessMixed
 			}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/egoist/mygo/internal/diff"
 	"github.com/egoist/mygo/internal/l10n"
 	"github.com/egoist/mygo/internal/reactive"
 	"github.com/egoist/mygo/style"
@@ -264,7 +265,7 @@ func (p *diffPlacer) Place(w, h float32) {
 // (prepare), and the scroll the sides share.
 func (d *DiffState) placing(ed *editor, w, h float32) {
 	scale := ed.scaleOr1()
-	beforeVer := d.model.version
+	beforeVer, beforeComparing := d.model.version, d.model.comparing()
 	d.ensure()
 	d.split.gap = d.bridgeGap()
 	if d.Layout == DiffUnified {
@@ -280,6 +281,9 @@ func (d *DiffState) placing(ed *editor, w, h float32) {
 		ed.layout(w, h, scale)
 		if k := d.takeKept(); k != nil && ed.reveal == revealNone {
 			ed.setScroll(d.LineTop(DiffOld, k.line) - k.at)
+		}
+		if d.model.version != beforeVer || d.model.comparing() != beforeComparing {
+			d.notifyChanges()
 		}
 		return
 	}
@@ -330,7 +334,7 @@ func (d *DiffState) placing(ed *editor, w, h float32) {
 			d.scroll.set(ed.scrollY)
 		}
 	}
-	if d.blocksV != before || d.model.version != beforeVer {
+	if d.blocksV != before || d.model.version != beforeVer || d.model.comparing() != beforeComparing {
 		// The other side's blocks or changes changed with this one's: it
 		// places its lines and updates its scroll bar again.
 		for i := range d.eds {
@@ -828,12 +832,115 @@ func (d *DiffState) placeHunkActions(ed *editor, x float32) {
 	hunk := DiffHunk{hk.A0, hk.A1, hk.B0, hk.B1}
 	key := fmt.Sprint("hunk actions ", active, " ", hunk)
 	n := d.elem(key, func(e ui.Element) {
-		e.Style(style.Direction(style.Horizontal), style.Cursor(style.CursorDefault)).OnPress(func(bool) {})
+		// Span the full row height so moving the pointer from the change
+		// to actions placed on the row above or below crosses no gap.
+		e.Style(style.Direction(style.Horizontal), style.Align(style.Start), style.Padding(2, 0, 0, 0), style.Cursor(style.CursorDefault)).OnPress(func(bool) {})
 		d.hold(e, overPart{key: key, hunk: active, line: -1})
-		render(e, &DiffHunkActions{Index: active, Hunk: hunk, d: d})
+		bar := ui.Box().Style(style.Direction(style.Horizontal))
+		bar.Children(func() { render(bar, &DiffHunkActions{Index: active, Hunk: hunk, d: d}) })
 	})
-	bw, bh := n.el.MeasureWithin(ed.r.W, v.lineHeight)
-	n.place(x+ed.r.W-ed.trackWidth()-6-bw, float32(top-ed.scrollY)+2, bw, bh)
+	bw, bh := n.el.MeasureWithin(ed.r.W, v.lineHeight+2)
+	left := ed.r.W - ed.trackWidth() - 6 - bw
+	top = d.clearOfText(ed, hk, top, left, max(bh-2, 0))
+	n.place(x+left, float32(top-ed.scrollY), bw, max(bh, v.lineHeight))
+}
+
+// maxActionRows is how many rows below a change's first one its actions
+// go at most to keep off its text.
+const maxActionRows = 12
+
+// clearOfText returns the top of the row nearest the change's first one,
+// at top, where its actions, from left of ed's box on and height high,
+// cover no text: in the change, or on the row above or below it, which the
+// pointer reaches without leaving the two. It is top when there is none.
+func (d *DiffState) clearOfText(ed *editor, hk diff.Hunk, top float64, left, height float32) float64 {
+	h := &ed.view.heights
+	lh := float64(ed.view.lineHeight)
+	bottom := top
+	if n := min(hk.B1, ed.view.text.LineCount(), h.n); n > hk.B0 {
+		bottom = h.geometry(n - 1).below
+	} else if d.Layout == DiffUnified && hk.A1 > hk.A0 {
+		_, bottom = d.deletedLineRows(hk.A1-1, d.shownLines(ed.view.text, false))
+	}
+	y0, y1 := ed.viewRange()
+	clear := func(y float64) bool {
+		return y >= 0 && !d.textUnder(ed, y+2, y+2+float64(height), left)
+	}
+	shows := func(y float64) bool {
+		return y >= y0 && y+2+float64(height) <= y1
+	}
+	if clear(top) {
+		return top
+	}
+	for i := 1; i <= maxActionRows && top+float64(i)*lh < bottom-0.5; i++ {
+		if y := top + float64(i)*lh; shows(y) && clear(y) {
+			return y
+		}
+	}
+	for _, y := range [2]float64{top - lh, bottom} {
+		if shows(y) && clear(y) {
+			return y
+		}
+	}
+	return top
+}
+
+// textUnder reports whether text of ed, or a block showing something,
+// reaches past left of its box between y0 and y1 of the content. The room
+// a line has above and below its letters does not count.
+func (d *DiffState) textUnder(ed *editor, y0, y1 float64, left float32) bool {
+	h := &ed.view.heights
+	if h.n == 0 {
+		return false
+	}
+	slack := min(float64(ed.view.lineHeight)/4, max(0, (y1-y0)/4))
+	y0, y1 = y0+slack, y1-slack
+	reaches := func(l *lineLayout, top float64, rowHeight float32) bool {
+		if rowHeight <= 0 {
+			return false
+		}
+		for i := max(0, int((y0-top)/float64(rowHeight))); i < len(l.rows); i++ {
+			if top+float64(i)*float64(rowHeight) >= y1 {
+				break
+			}
+			r := &l.rows[i]
+			if r.to > r.from && ed.textX-ed.scrollX+r.indent+r.width > left {
+				return true
+			}
+		}
+		return false
+	}
+	under := false
+	first, last := h.lineAt(y0), min(h.lineAt(y1), h.n-1)
+	ed.eachBlock(first, last, func(b *block, top float64) {
+		if under || b.kind == blockSpacer || top >= y1 || top+float64(b.height) <= y0 {
+			return
+		}
+		if b.kind != blockDeleted || b.hunk >= len(d.deletedTops) || b.to > d.Old.LineCount() {
+			under = true
+			return
+		}
+		tops := d.deletedTops[b.hunk]
+		for line := d.deletedLineAt(b, y0-top); line < b.to && line-b.from < len(tops) && !under; line++ {
+			at := top + tops[line-b.from]
+			if at >= y1 {
+				break
+			}
+			l := d.oldView.line(line)
+			rowsEnd := at + float64(len(l.rows))*float64(ed.view.lineHeight)
+			if nextIdx := line - b.from + 1; nextIdx < len(tops) && top+tops[nextIdx] > rowsEnd+0.5 && rowsEnd < y1 && top+tops[nextIdx] > y0 {
+				under = true
+				break
+			}
+			under = reaches(l, at, ed.view.lineHeight)
+		}
+	})
+	for line := first; line <= last && !under; line++ {
+		if g := h.geometry(line); !g.hidden && line < ed.view.text.LineCount() && g.rows < y1 && g.below > y0 {
+			under = reaches(ed.view.line(line), g.rows, h.rowHeight(line))
+		}
+	}
+	return under
 }
 
 // placeLineActions places what RenderLineActions makes at the right edge
@@ -990,6 +1097,9 @@ func (d *DiffState) watchTexts(c *ui.Context) {
 // place their lines again, and it what is over them.
 func (d *DiffState) update() {
 	d.followBuffers()
+	if d.c != nil {
+		d.ensure()
+	}
 	for i := range d.eds {
 		d.eds[i].update()
 	}

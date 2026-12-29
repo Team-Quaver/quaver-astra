@@ -16,6 +16,21 @@ private final class PlayerView: UIView {
 
     func update() { player.rate = playing ? rate : 0 }
 
+    /// Readies the app's sound for what plays. A video that is heard stops the
+    /// sound of other apps, and plays whatever the side switch says. A silent
+    /// one leaves the user's music alone, which the category apps start with
+    /// would stop.
+    func updateSession() {
+        guard playing else { return }
+        let session = AVAudioSession.sharedInstance()
+        if !player.isMuted && player.volume > 0 {
+            try? session.setCategory(.playback)
+            try? session.setActive(true)
+        } else if session.category == .soloAmbient {
+            try? session.setCategory(.ambient)
+        }
+    }
+
     func send() {
         let item = player.currentItem
         let dur = item?.duration.seconds ?? 0
@@ -51,9 +66,6 @@ final class VideoPlayerPlugin: NSObject, MyGoPlugin {
         v.loop = args["loop"] as? Bool ?? false
         v.player.isMuted = args["muted"] as? Bool ?? false
         v.player.replaceCurrentItem(with: item)
-        // Plays with the sound on, whatever the side switch says.
-        try? AVAudioSession.sharedInstance().setCategory(.playback)
-        try? AVAudioSession.sharedInstance().setActive(true)
         v.observers = [
             item.observe(\.status) { [weak v] _, _ in v?.send() },
             v.player.observe(\.rate) { [weak v] _, _ in v?.send() },
@@ -71,6 +83,7 @@ final class VideoPlayerPlugin: NSObject, MyGoPlugin {
             }
         }
         v.playing = args["autoPlay"] as? Bool ?? false
+        v.updateSession()
         v.update()
     }
 
@@ -85,6 +98,7 @@ final class VideoPlayerPlugin: NSObject, MyGoPlugin {
             if v.ended { v.player.seek(to: .zero) }
             v.ended = false
             v.playing = true
+            v.updateSession()
             v.update()
         case "pause":
             v.playing = false
@@ -93,7 +107,11 @@ final class VideoPlayerPlugin: NSObject, MyGoPlugin {
             v.ended = false
             let ms = args["ms"] as? Double ?? Double(args["ms"] as? Int ?? 0)
             v.player.seek(to: CMTime(seconds: ms / 1000, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
-        case "volume": v.player.volume = Float(args["volume"] as? Double ?? 1)
+        case "volume":
+            // Heard again if it started muted, as on Android.
+            v.player.isMuted = false
+            v.player.volume = Float(args["volume"] as? Double ?? 1)
+            v.updateSession()
         case "rate":
             v.rate = Float(args["rate"] as? Double ?? 1)
             v.update()

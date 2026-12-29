@@ -411,8 +411,9 @@ type editor struct {
 	// are made under.
 	owner *reactive.Owner
 	// parts are the signals and elements of the parts (parts.go), and
-	// what of the completions they show.
+	// what of the completions they show, and the theme they show it in.
 	parts            parts
+	partsTheme       Theme
 	partsCompVersion uint64
 	partsCompPrefix  string
 	partsCompN       int
@@ -635,7 +636,7 @@ func (ed *editor) sync() {
 			ed.gesture.others[i] = mapSel(ed.gesture.others[i], cs)
 		}
 		for i := range ed.find.scope {
-			ed.find.scope[i] = mapSel(ed.find.scope[i], cs)
+			ed.find.scope[i] = mapScope(ed.find.scope[i], cs)
 		}
 		for i := range ed.folds {
 			f := &ed.folds[i]
@@ -692,6 +693,36 @@ func mapSel(s sel, cs []change) sel {
 	return s
 }
 
+// mapScope moves a FindInSelection scope through changes: like mapSel it
+// excludes pure insertions at its edges and collapses when an edit extends
+// past it, while keeping a non-empty replacement starting at s.start() and
+// staying within [s.start(), s.end()] inside the scope.
+func mapScope(s sel, cs []change) sel {
+	if s.empty() {
+		return mapSel(s, cs)
+	}
+	a, b := s.start(), s.end()
+	start := mapOffset(a, cs, biasRight)
+	i, _ := slices.BinarySearchFunc(cs, a, func(c change, o int) int {
+		if c.oldStart <= o {
+			return -1
+		}
+		return 1
+	})
+	if i > 0 {
+		if c := cs[i-1]; !c.loaded && c.oldStart == a && c.oldEnd > a && c.oldEnd <= b {
+			start = c.newStart
+		}
+	}
+	end := max(start, mapOffset(b, cs, biasLeft))
+	if s.head < s.anchor {
+		s.head, s.anchor = start, end
+	} else {
+		s.anchor, s.head = start, end
+	}
+	return s
+}
+
 // resetForBuffer forgets what the editor knew of the buffer it showed,
 // as it shows another: its carets, folds, marks and what the app gave
 // it of the old text.
@@ -702,6 +733,7 @@ func (ed *editor) resetForBuffer() {
 	ed.nextID++
 	ed.selUndo, ed.selRedo = nil, nil
 	ed.folds, ed.autoclosed, ed.marked, ed.diags = nil, nil, nil, nil
+	ed.markedActive = false
 	ed.view.inlays, ed.suggestion = nil, ""
 	ed.view.repls, ed.view.replCross = nil, nil
 	ed.view.lineStyles, ed.view.stylesDirty = nil, true
@@ -723,6 +755,9 @@ func (ed *editor) resetForBuffer() {
 
 // setSels sets the selections, noting the old ones for Undo Selection.
 func (ed *editor) setSels(sels []sel, reveal reveal) {
+	if ed.markedActive {
+		ed.UnmarkText()
+	}
 	if ed.snippet != nil && !ed.snippet.contains(sels) {
 		ed.snippet = nil
 	}
@@ -1054,6 +1089,21 @@ func (ed *editor) restoreScroll() {
 		top = ed.rowTop(line)
 	}
 	ed.scrollY = max(0, min(top+ed.anchorOff, ed.scrollMax()))
+}
+
+// settleWraps measures the lines around the view whose wraps were forgotten
+// since they were placed, as an app's inlays on the caret's line change, and
+// keeps the view where its line is. Until measured such a line counts as one
+// row: a scroll or a point worked out from that lands rows away.
+func (ed *editor) settleWraps() {
+	w := &ed.view.heights.wraps
+	if !w.on || ed.view.wrapWidth <= 0 || w.known >= ed.view.text.LineCount() {
+		return
+	}
+	ed.view.measureWraps(ed.anchorLine, 0)
+	if ed.o.sharedScroll == nil && !ed.o.fitContent {
+		ed.restoreScroll()
+	}
 }
 
 // clampScrollX brings an explicit scrollX into range before build places

@@ -111,12 +111,40 @@ func numbers(lo, hi int, format string) []string {
 	return out
 }
 
+// TimePickerElement is a TimePicker: the row of wheels choosing a time of
+// day, embedding ui.Element so styles, labels, and picker modifiers chain
+// on it.
+type TimePickerElement struct {
+	ui.Element
+	_ [0]func()
+}
+
+// Style sets the picker's style, as ui.Element.Style does.
+func (p *TimePickerElement) Style(attrs ...style.Attr) *TimePickerElement {
+	p.Element.Style(attrs...)
+	return p
+}
+
+// Label names the picker for assistive technology, as ui.Element.Label
+// does.
+func (p *TimePickerElement) Label[V ui.StringValue](v V) *TimePickerElement {
+	p.Element.Label(v)
+	return p
+}
+
+// Disabled turns the picker off while v is true, as ui.Element.Disabled
+// does.
+func (p *TimePickerElement) Disabled[V ui.BoolValue](v V) *TimePickerElement {
+	p.Element.Disabled(v)
+	return p
+}
+
 // TimePicker shows wheels of hours and minutes choosing value's time of
 // day, which keeps its date, as UIDatePicker's time mode: of 24 hours, or
 // of 12 with a wheel of AM and PM, named in the window's language, as the
 // user's region writes times (Context.Region), following it as it
 // changes.
-func TimePicker(value *ui.Signal[time.Time]) ui.Element {
+func TimePicker(value *ui.Signal[time.Time]) *TimePickerElement {
 	c := ui.Current()
 	hour, minute := ui.NewSignal(value.Peek().Hour()), ui.NewSignal(value.Peek().Minute())
 	ui.Watch(value.Get, func(v, _ time.Time) {
@@ -131,7 +159,7 @@ func TimePicker(value *ui.Signal[time.Time]) ui.Element {
 		}
 	})
 	h12 := ui.NewMemo(func() bool { return twelveHours(c) })
-	return ui.Row().Style(style.Direction(style.Horizontal), style.Gap(4)).Children(func() {
+	el := ui.Row().Style(style.Direction(style.Horizontal), style.Gap(4)).Children(func() {
 		ui.Dynamic(func() {
 			if !h12.Get() {
 				Wheel(hour, numbers(0, 23, "%02d")).Label(l10n.Hour)
@@ -155,6 +183,7 @@ func TimePicker(value *ui.Signal[time.Time]) ui.Element {
 			Wheel(pm, []string{am, pmName}).Label(l10n.DayPeriod)
 		})
 	})
+	return &TimePickerElement{Element: el}
 }
 
 // twelveHours reports whether the user's region writes times of 12 hours,
@@ -178,10 +207,38 @@ func locale(c *ui.Context) string {
 	return c.Region().Get().FormatLocale(lang)
 }
 
+// DatePickerElement is a DatePicker: the row of wheels choosing a date,
+// embedding ui.Element so styles, labels, and picker modifiers chain on
+// it.
+type DatePickerElement struct {
+	ui.Element
+	_ [0]func()
+}
+
+// Style sets the picker's style, as ui.Element.Style does.
+func (p *DatePickerElement) Style(attrs ...style.Attr) *DatePickerElement {
+	p.Element.Style(attrs...)
+	return p
+}
+
+// Label names the picker for assistive technology, as ui.Element.Label
+// does.
+func (p *DatePickerElement) Label[V ui.StringValue](v V) *DatePickerElement {
+	p.Element.Label(v)
+	return p
+}
+
+// Disabled turns the picker off while v is true, as ui.Element.Disabled
+// does.
+func (p *DatePickerElement) Disabled[V ui.BoolValue](v V) *DatePickerElement {
+	p.Element.Disabled(v)
+	return p
+}
+
 // DatePicker shows wheels of month, day and year choosing value's date,
 // which keeps its time of day, as UIDatePicker's wheels, the months named
 // in the window's language.
-func DatePicker(value *ui.Signal[time.Time]) ui.Element {
+func DatePicker(value *ui.Signal[time.Time]) *DatePickerElement {
 	c := ui.Current()
 	v0 := value.Peek()
 	year0 := v0.Year() - 100
@@ -201,7 +258,7 @@ func DatePicker(value *ui.Signal[time.Time]) ui.Element {
 		}
 	})
 	names := i18n.Months(c.Locale(), i18n.Wide, true)
-	return ui.Row().Style(style.Direction(style.Horizontal), style.Gap(4)).Children(func() {
+	el := ui.Row().Style(style.Direction(style.Horizontal), style.Gap(4)).Children(func() {
 		Wheel(month, names[:]).Label(l10n.Month).Style(style.Grow(2))
 		ui.Dynamic(func() {
 			// The days of the month chosen.
@@ -210,4 +267,5 @@ func DatePicker(value *ui.Signal[time.Time]) ui.Element {
 		})
 		Wheel(year, numbers(year0, year0+200, "%d")).Label(l10n.Year)
 	})
+	return &DatePickerElement{Element: el}
 }

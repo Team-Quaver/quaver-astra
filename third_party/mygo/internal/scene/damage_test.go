@@ -97,11 +97,11 @@ func TestDamageOfClipInRoundedCorners(t *testing.T) {
 func TestDamageOfMaskedClip(t *testing.T) {
 	img := NewImageRGBA(4, 4, make([]byte, 64))
 	build := func(alpha uint8) *Scene {
-		return &Scene{Width: 100, Height: 100, Stops: []Stop{{Color: Color{A: alpha}}, {Color: Color{}, At: 1}}, Ops: []Op{
+		return &Scene{Width: 100, Height: 100, Images: []*Image{img}, Stops: []Stop{{Color: Color{A: alpha}}, {Color: Color{}, At: 1}}, Ops: []Op{
 			{Kind: OpPushClip, Rect: Rect{X: 10, Y: 10, W: 40, H: 40}, Paint: PaintLinearStops, Gradient: [4]float32{10, 10, 50, 10}, Stops: [2]int32{0, 2}},
 			{Kind: OpFill, Rect: Rect{X: 10, Y: 10, W: 40, H: 40}, Color: Color{R: 255, A: 255}},
 			{Kind: OpPopClip},
-			{Kind: OpPushClip, Rect: Rect{X: 60, Y: 60, W: 4, H: 4}, Image: img, Src: Rect{W: 4, H: 4}},
+			{Kind: OpPushClip, Rect: Rect{X: 60, Y: 60, W: 4, H: 4}, ImageIdx: 1, Src: Rect{W: 4, H: 4}},
 			{Kind: OpFill, Rect: Rect{X: 60, Y: 60, W: 4, H: 4}, Color: Color{G: 255, A: 255}},
 			{Kind: OpPopClip},
 		}}
@@ -339,8 +339,8 @@ func TestDifferSameOpAndGlyphFields(t *testing.T) {
 		&Scene{Width: 100, Height: 100, Ops: []Op{{Kind: OpShadow, Rect: rect, Cast: rect, Color: Color{A: 128}, Blur: 8}}},
 		true)
 	checkDiff("image pixelated",
-		&Scene{Width: 100, Height: 100, Ops: []Op{{Kind: OpImage, Rect: rect, Image: img, Src: Rect{W: 4, H: 4}}}},
-		&Scene{Width: 100, Height: 100, Ops: []Op{{Kind: OpImage, Rect: rect, Image: img, Src: Rect{W: 4, H: 4}, Pixelated: true}}},
+		&Scene{Width: 100, Height: 100, Images: []*Image{img}, Ops: []Op{{Kind: OpImage, Rect: rect, ImageIdx: 1, Src: Rect{W: 4, H: 4}}}},
+		&Scene{Width: 100, Height: 100, Images: []*Image{img}, Ops: []Op{{Kind: OpImage, Rect: rect, ImageIdx: 1, Src: Rect{W: 4, H: 4}, Pixelated: true}}},
 		true)
 	checkDiff("hole opacity",
 		&Scene{Width: 100, Height: 100, Ops: []Op{{Kind: OpHole, Rect: rect, Opacity: 0.5}}},
@@ -382,7 +382,7 @@ func TestDifferKeptReshapedMovesIntoClip(t *testing.T) {
 	atlas := NewAtlas(1, 32, 32)
 	rot := Rotation(15)
 	glyphOp := Op{Kind: OpGlyphs, Start: 0, End: 1}
-	glyph := Glyph{X: 40, Y: 40, W: 10, H: 10, UW: 10, VH: 10, Color: Color{A: 255}, Transform: rot}
+	glyph := Glyph{X: 40, Y: 40, W: 10, H: 10, UW: 10, VH: 10, Color: Color{A: 255}, TransformIdx: 1}
 	fillOp := Op{Kind: OpFill, Rect: Rect{X: 40, Y: 40, W: 20, H: 20}, Color: Color{R: 255, A: 255}, Transform: rot}
 	clip := Op{Kind: OpPushClip, Rect: Rect{X: 10, Y: 10, W: 150, H: 150}, Radii: Uniform(8)}
 
@@ -391,11 +391,11 @@ func TestDifferKeptReshapedMovesIntoClip(t *testing.T) {
 		op   Op
 	}{{"fill", fillOp}, {"glyphs", glyphOp}} {
 		t.Run(tc.name, func(t *testing.T) {
-			s1 := &Scene{Width: 200, Height: 200, Frame: 1, MaskAtlas: atlas, Glyphs: []Glyph{glyph}, Ops: []Op{tc.op}}
-			s2 := &Scene{Width: 200, Height: 200, Frame: 2, KeptFrom: 1, MaskAtlas: atlas, Glyphs: []Glyph{glyph},
+			s1 := &Scene{Width: 200, Height: 200, Frame: 1, MaskAtlas: atlas, Glyphs: []Glyph{glyph}, GlyphTransforms: []Affine{rot}, Ops: []Op{tc.op}}
+			s2 := &Scene{Width: 200, Height: 200, Frame: 2, KeptFrom: 1, MaskAtlas: atlas, Glyphs: []Glyph{glyph}, GlyphTransforms: []Affine{rot},
 				Ops:  []Op{clip, tc.op, {Kind: OpPopClip}},
 				Kept: []KeptRun{{At: 1, From: 0, N: 1}}}
-			s3 := &Scene{Width: 200, Height: 200, Frame: 3, KeptFrom: 2, MaskAtlas: atlas, Glyphs: []Glyph{glyph},
+			s3 := &Scene{Width: 200, Height: 200, Frame: 3, KeptFrom: 2, MaskAtlas: atlas, Glyphs: []Glyph{glyph}, GlyphTransforms: []Affine{rot},
 				Ops:  []Op{clip, {Kind: OpPopClip}},
 				Kept: []KeptRun{{At: 0, From: 0, N: 1}}}
 

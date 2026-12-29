@@ -2,24 +2,63 @@ import Foundation
 import StoreKit
 
 final class PurchasesPlugin: MyGoPlugin {
-    private var open: [String: Transaction] = [:]
     private var updates: Task<Void, Never>?
+    /// What the store told before Go listens: it tells of the purchases never
+    /// finished only once, as the app launches.
+    private var waiting: [[String: Any]] = []
+    private var listening = false
 
     init() {
-        updates = Task { [weak self] in
+        updates = Task { @MainActor [weak self] in
             for await result in Transaction.updates {
-                if case .verified(let t) = result, let self {
-                    await MainActor.run { self.open[t.productID] = t }
-                    PluginHost.emit("purchases", "purchase", ["productId": t.productID, "token": result.jwsRepresentation, "pending": false, "finished": false])
+                guard let self else { return }
+                guard case .verified(let t) = result else { continue }
+                guard Self.gives(t) else {
+                    await t.finish()
+                    continue
+                }
+                let p = Self.encode(t, result)
+                if self.listening {
+                    PluginHost.emit("purchases", "purchase", p)
+                } else {
+                    self.waiting.append(p)
                 }
             }
         }
+    }
+
+    /// Whether the user has something for a transaction: the store tells of
+    /// refunds, and of subscriptions that ended since or moved to a higher
+    /// level, as it does of purchases.
+    private static func gives(_ t: Transaction) -> Bool {
+        t.revocationDate == nil && !t.isUpgraded && (t.expirationDate ?? .distantFuture) > Date()
+    }
+
+    private static func encode(_ t: Transaction, _ result: VerificationResult<Transaction>) -> [String: Any] {
+        ["productId": t.productID, "token": result.jwsRepresentation, "pending": false, "finished": false]
+    }
+
+    /// The transaction a token is of, as the payload of the JWS names it.
+    private static func transactionID(_ token: String) -> UInt64? {
+        let parts = token.components(separatedBy: ".")
+        guard parts.count == 3 else { return nil }
+        var payload = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        payload += String(repeating: "=", count: (4 - payload.count % 4) % 4)
+        guard let d = Data(base64Encoded: payload),
+              let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let id = o["transactionId"] as? String else { return nil }
+        return UInt64(id)
     }
 
     func call(_ method: String, _ args: [String: Any], _ reply: @escaping PluginReply) {
         Task { @MainActor in
             do {
                 switch method {
+                case "listen":
+                    self.listening = true
+                    for p in self.waiting { PluginHost.emit("purchases", "purchase", p) }
+                    self.waiting = []
+                    reply(.success(nil))
                 case "products":
                     let list = try await Product.products(for: args["ids"] as? [String] ?? [])
                     reply(.success(["products": list.map { p -> [String: Any] in
@@ -36,8 +75,7 @@ final class PurchasesPlugin: MyGoPlugin {
                         guard case .verified(let t) = result else {
                             return reply(.failure(PluginFailure("Unverified", "the store's signature does not verify")))
                         }
-                        self.open[t.productID] = t
-                        reply(.success(["productId": t.productID, "token": result.jwsRepresentation, "pending": false, "finished": false]))
+                        reply(.success(Self.encode(t, result)))
                     case .pending:
                         reply(.success(["productId": p.id, "token": "", "pending": true, "finished": false]))
                     case .userCancelled:
@@ -46,9 +84,12 @@ final class PurchasesPlugin: MyGoPlugin {
                         reply(.failure(PluginFailure("Failed", "the store answered something unknown")))
                     }
                 case "finish":
-                    let id = args["productId"] as? String ?? ""
-                    await self.open[id]?.finish()
-                    self.open[id] = nil
+                    // By its transaction: a subscription may have renewed since.
+                    if let id = Self.transactionID(args["token"] as? String ?? "") {
+                        for await result in Transaction.unfinished where result.unsafePayloadValue.id == id {
+                            await result.unsafePayloadValue.finish()
+                        }
+                    }
                     reply(.success(nil))
                 case "restore":
                     try? await AppStore.sync()

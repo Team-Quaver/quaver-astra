@@ -3,6 +3,7 @@
 package aac
 
 import (
+	"errors"
 	"fmt"
 	"runtime"
 	"sync"
@@ -51,14 +52,6 @@ type audioStreamPacketDescription struct {
 	dataByteSize           uint32
 }
 
-type converterInput struct {
-	packet   unsafe.Pointer
-	size     uint32
-	channels uint32
-	fed      bool
-	desc     audioStreamPacketDescription
-}
-
 var (
 	converterInputs sync.Map
 	nextInputID     atomic.Uint64
@@ -68,24 +61,23 @@ var converterInputCallback = purego.NewCallback(func(_ uintptr, packets *uint32,
 	value, ok := converterInputs.Load(user)
 	if !ok {
 		*packets = 0
-		return 0
+		return noMoreInput
 	}
-	in := value.(*converterInput)
-	if in.fed || in.packet == nil || in.size == 0 {
+	state := value.(*converterInputState)
+	pkt, ok := state.deliverNext()
+	if !ok {
 		*packets = 0
 		return noMoreInput
 	}
-	in.fed = true
 	*packets = 1
 	data.numberBuffers = 1
 	data.buffers[0] = audioBuffer{
-		numberChannels: in.channels,
-		dataByteSize:   in.size,
-		data:           in.packet,
+		numberChannels: pkt.channels,
+		dataByteSize:   pkt.size,
+		data:           pkt.data,
 	}
-	in.desc = audioStreamPacketDescription{dataByteSize: in.size}
 	if descriptions != nil {
-		*descriptions = &in.desc
+		*descriptions = (*audioStreamPacketDescription)(pkt.desc)
 	}
 	return 0
 })
@@ -94,7 +86,7 @@ var (
 	converterOnce                   sync.Once
 	converterErr                    error
 	audioConverterNew               func(*audioStreamBasicDescription, *audioStreamBasicDescription, *uintptr) int32
-	audioConverterSetProperty       func(uintptr, uint32, uint32, uintptr) int32
+	audioConverterSetProperty       func(uintptr, uint32, uint32, unsafe.Pointer) int32
 	audioConverterFillComplexBuffer func(uintptr, uintptr, uintptr, *uint32, *audioBufferList, **audioStreamPacketDescription) int32
 	audioConverterReset             func(uintptr) int32
 	audioConverterDispose           func(uintptr) int32
@@ -126,9 +118,19 @@ func loadAudioConverter() error {
 }
 
 type codec struct {
-	converter uintptr
-	rate      int
-	channels  uint32
+	state    *converterInputState
+	rate     int
+	channels uint32
+}
+
+func initPacketDescription(ptr unsafe.Pointer, size uint32) {
+	*(*audioStreamPacketDescription)(ptr) = audioStreamPacketDescription{dataByteSize: size}
+}
+
+func resetAudioConverter(converter uintptr)   { audioConverterReset(converter) }
+func disposeAudioConverter(converter uintptr) { audioConverterDispose(converter) }
+func cleanupConverterState(state *converterInputState) {
+	state.dispose(disposeAudioConverter)
 }
 
 func aacMagicCookie(asc []byte) []byte {
@@ -180,41 +182,49 @@ func NewCodec(asc []byte) (mp4.Codec, error) {
 	}
 	// The cookie is the AudioSpecificConfig from the MP4 sample entry.
 	cookie := aacMagicCookie(asc)
-	if status := audioConverterSetProperty(converter, kAudioConverterDecompressionMagicCookie, uint32(len(cookie)), uintptr(unsafe.Pointer(&cookie[0]))); status != 0 {
+	status := audioConverterSetProperty(converter, kAudioConverterDecompressionMagicCookie, uint32(len(cookie)), unsafe.Pointer(&cookie[0]))
+	runtime.KeepAlive(cookie)
+	if status != 0 {
 		audioConverterDispose(converter)
 		return nil, fmt.Errorf("aac: AudioConverterSetProperty(kAudioConverterDecompressionMagicCookie) failed (OSStatus %d)", status)
 	}
-	c := &codec{converter: converter, rate: config.rate, channels: uint32(config.channels)}
-	runtime.AddCleanup(c, func(converter uintptr) { audioConverterDispose(converter) }, converter)
-	runtime.KeepAlive(asc)
+	state := newConverterInputState(converter, nativeFree)
+	c := &codec{state: state, rate: config.rate, channels: uint32(config.channels)}
+	runtime.AddCleanup(c, cleanupConverterState, state)
 	return c, nil
 }
 
-func (c *codec) SampleRate() int   { return c.rate }
-func (c *codec) Reset()            { audioConverterReset(c.converter) }
+func (c *codec) SampleRate() int { return c.rate }
+func (c *codec) Reset() {
+	defer runtime.KeepAlive(c)
+	c.state.reset(resetAudioConverter)
+}
 func (c *codec) Preroll() int      { return 1 }
 func (c *codec) PacketFrames() int { return FrameLength }
 
 func (c *codec) Decode(dst []float32, packet []byte) ([]float32, error) {
-	if len(packet) == 0 {
-		return dst, fmt.Errorf("aac: empty packet")
+	defer runtime.KeepAlive(c)
+	pkt, err := allocNativePacket(packet, c.channels, unsafe.Sizeof(audioStreamPacketDescription{}), nativeMalloc, nativeFree, initPacketDescription)
+	if err != nil {
+		return dst, err
 	}
-	inData := nativeMalloc(uintptr(len(packet)))
-	if inData == nil {
-		return dst, fmt.Errorf("aac: out of memory staging packet")
+	converter, ok := c.state.stagePending(pkt)
+	if !ok {
+		return dst, errors.New("aac: codec is disposed")
 	}
-	defer nativeFree(inData)
-	copy(unsafe.Slice((*byte)(inData), len(packet)), packet)
-	in := &converterInput{packet: inData, size: uint32(len(packet)), channels: c.channels}
-	inputID := uintptr(nextInputID.Add(1))
-	converterInputs.Store(inputID, in)
-	defer converterInputs.Delete(inputID)
+	defer c.state.discardPending()
+
 	pcm := make([]float32, FrameLength*2*2)
 	outData := nativeMalloc(uintptr(len(pcm) * 4))
 	if outData == nil {
-		return dst, fmt.Errorf("aac: out of memory for decoded packet")
+		return dst, errors.New("aac: out of memory for decoded packet")
 	}
 	defer nativeFree(outData)
+
+	inputID := uintptr(nextInputID.Add(1))
+	converterInputs.Store(inputID, c.state)
+	defer converterInputs.Delete(inputID)
+
 	output := audioBufferList{numberBuffers: 1}
 	output.buffers[0] = audioBuffer{
 		numberChannels: 2,
@@ -222,17 +232,16 @@ func (c *codec) Decode(dst []float32, packet []byte) ([]float32, error) {
 		data:           outData,
 	}
 	packets := uint32(len(pcm) / 2)
-	if status := audioConverterFillComplexBuffer(c.converter, converterInputCallback, inputID, &packets, &output, nil); status != 0 {
+	if status := audioConverterFillComplexBuffer(converter, converterInputCallback, inputID, &packets, &output, nil); status != 0 {
 		if status != noMoreInput || packets == 0 {
 			return dst, fmt.Errorf("aac: AudioConverterFillComplexBuffer failed (OSStatus %d)", status)
 		}
 	}
-	if packets == 0 {
-		return dst, fmt.Errorf("aac: decoder produced no frames")
+	frames, err := decodedStereoFrames(packets, len(pcm))
+	if err != nil {
+		return dst, err
 	}
-	frames := min(int(packets), len(pcm))
-	copy(unsafe.Slice((*byte)(unsafe.Pointer(&pcm[0])), len(pcm)*4), unsafe.Slice((*byte)(outData), len(pcm)*4))
+	copy(unsafe.Slice((*byte)(unsafe.Pointer(&pcm[0])), frames*2*4), unsafe.Slice((*byte)(outData), frames*2*4))
 	dst = append(dst, pcm[:frames*2]...)
-	runtime.KeepAlive(in)
 	return dst, nil
 }

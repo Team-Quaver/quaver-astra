@@ -28,8 +28,8 @@ func LargeImage(t testing.TB, h int, render func(*scene.Scene) []byte) {
 	}
 	paint(0, 1)
 	img := scene.NewImageRGBA(4, h, pix[:4*4*h])
-	s := &scene.Scene{Width: 8, Height: 8, Scale: 1, Clear: scene.Color{A: 255}}
-	s.Ops = []scene.Op{{Kind: scene.OpImage, Rect: scene.Rect{W: 8, H: 8}, Image: img, Src: scene.Rect{W: 4, H: float32(h)}, Opacity: 1}}
+	s := &scene.Scene{Width: 8, Height: 8, Scale: 1, Clear: scene.Color{A: 255}, Images: []*scene.Image{img}}
+	s.Ops = []scene.Op{{Kind: scene.OpImage, Rect: scene.Rect{W: 8, H: 8}, ImageIdx: 1, Src: scene.Rect{W: 4, H: float32(h)}, Opacity: 1}}
 	check := func(what string, topBlue bool) {
 		t.Helper()
 		out := render(s)

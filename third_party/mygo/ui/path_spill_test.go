@@ -332,7 +332,7 @@ func TestTextAfterSpilledPathsDrawsFromTheAtlas(t *testing.T) {
 		t.Fatal("the text draws no glyphs from the atlas")
 	}
 	for _, l := range tt.e.paths.spill.layers {
-		if l.s == s && len(l.mini.Ops) > 0 {
+		if l.s == s && l.spillSheet != nil {
 			t.Errorf("the layer still holds %d ops", len(l.mini.Ops))
 		}
 	}
@@ -426,4 +426,62 @@ func TestPathsDoNotYieldBeforeAtlasReachesMaxSize(t *testing.T) {
 		t.Errorf("following frame spilled paths to CPU (%d drawn) with atlas %dx%d",
 			tt.e.paths.spill.drawn, tt.e.text.MaskAtlas.W, tt.e.text.MaskAtlas.H)
 	}
+}
+
+// TestSpilledLayersShareOneBitmap draws many runs of large paths, each
+// after a fill, into a canvas and into the window. Each run is a layer of
+// its own, but they draw into one bitmap of the scene's size, one after
+// the other: the canvas keeps what its layers show, not a bitmap of its
+// size for each (some hundred megabytes for a map of a few thousand
+// paths).
+func TestSpilledLayersShareOneBitmap(t *testing.T) {
+	defer func(was bool) { spillEveryPath = was }(spillEveryPath)
+	spillEveryPath = true
+	const n = 12
+	runs := func(p *Painter) {
+		for i := range n {
+			var path Path
+			x := float32(20 + 30*i)
+			path.MoveTo(x, 20).LineTo(x+20, 20).LineTo(x+20, 40).LineTo(x, 40).Close()
+			p.FillPath(&path, style.RGB(20, 60, 230))
+			p.Fill(Rect{X: x, Y: 60, W: 20, H: 20}, style.RGB(230, 40, 20), 0)
+		}
+	}
+	canvas := NewCanvas(800, 600)
+	drawn := false
+	tt, el := drawing(800, 600, func(p *Painter, r Rect) {
+		if !drawn {
+			drawn = true
+			canvas.Draw(p, runs)
+		}
+		p.ImageRegion(canvas.Bitmap(), Rect{W: 800, H: 600}, r, ImageOptions{})
+	})
+	check := func(when string, most int) {
+		t.Helper()
+		sp := &tt.e.paths.spill
+		if len(sp.layers) != n {
+			t.Errorf("%s: %d layers, want %d", when, len(sp.layers), n)
+		}
+		for i, l := range sp.layers {
+			if l.spillSheet != nil {
+				t.Errorf("%s: layer %d keeps what it drew with", when, i)
+			}
+		}
+		if len(sp.sheets) > most {
+			t.Errorf("%s: %d bitmaps to draw into, want at most %d", when, len(sp.sheets), most)
+		}
+		img := tt.Image()
+		for i := range n {
+			if c := img.RGBAAt(30+30*i, 30); c.B < 200 || c.R > 60 {
+				t.Errorf("%s: path %d shows %v", when, i, c)
+			}
+		}
+	}
+	check("drawn", 1)
+	// Unused for a while, the last one goes too; what the canvas shows stays.
+	for range 2*pathCrowdedPaints + 2 {
+		el.Repaint()
+		tt.Frame()
+	}
+	check("later", 0)
 }

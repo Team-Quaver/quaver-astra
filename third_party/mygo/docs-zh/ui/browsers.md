@@ -34,7 +34,7 @@ cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" .
 <html>
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content" />
     <style>html, body { margin: 0; height: 100%; }</style>
     <script src="wasm_exec.js"></script>
     <script>
@@ -46,7 +46,7 @@ cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" .
 </html>
 ```
 
-通过 HTTP 托管该目录，并让 WebAssembly 以 `application/wasm` 返回，多数服务器都会这样做。窗口填满 ID 为 `mygo` 的元素，没有该元素时则填满整个页面；后打开的窗口覆盖先打开的。窗口的大小由页面决定：尺寸、位置和标题栏选项都不起作用，最后打开的窗口的标题就是页面的标题。
+通过 HTTP 托管该目录，并让 WebAssembly 以 `application/wasm` 返回，多数服务器都会这样做。窗口填满 ID 为 `mygo` 的元素，没有该元素时则填满整个页面；后打开的窗口覆盖先打开的。窗口的大小由页面决定：尺寸、位置和标题栏选项都不起作用，最后打开的窗口的标题就是页面的标题。`SetFullScreen` 向浏览器请求全屏，浏览器只在用户操作时允许（例如在按钮的 `OnClick` 中），用户按 Escape 即可离开；iPhone 上的 Safari 没有全屏。`OnEnterFullScreen`、`OnLeaveFullScreen` 和 `IsFullScreen` 反映浏览器实际的状态。
 
 ## 可用的功能
 

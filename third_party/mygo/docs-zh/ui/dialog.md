@@ -24,7 +24,7 @@ ui.Dialog(renaming, func(panel ui.Element) {
 })
 ```
 
-面板宽度在 280 到 560 DIP 之间，内容在这个范围内换行。你给它的宽度就是它的宽度，超过 560 也一样，例如一个大的设置对话框。小于 280 的宽度仍然得到 280，除非你也给面板设置 `MinWidth`；你给它的 `MaxWidth` 会限制你给的宽度。按内容确定的宽度（`MaxContent`、`Fit`）仍在 560 以内。
+面板宽度在 280 到 560 DIP 之间，内容在这个范围内换行。你给它的宽度就是它的宽度，超过 560 也一样，例如一个大的设置对话框。小于 280 的宽度仍然得到 280，除非你也给面板设置 `MinWidth`；你给它的 `MaxWidth` 会限制你给的宽度。按内容确定的宽度（`MaxContent`、`Fit`）仍在 560 以内。280 和 560 对应默认的 `Spacing`（4），并随主题的 `Spacing` 缩放；窗口窄到放不下 280 时，面板会更窄，以留在窗口内。
 
 ```go
 ui.Dialog(settings, func(panel ui.Element) {

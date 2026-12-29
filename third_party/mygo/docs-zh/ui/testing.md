@@ -121,6 +121,11 @@ tt := ui.NewTesterWith(view, 400, 300, ui.TesterOptions{
 })
 ```
 
+字体在进程第一次绘制文本时从环境读取。修改 `XDG_CONFIG_HOME`、
+`FONTCONFIG_FILE` 或其他字体设置的测试，在修改之后、第一个测试器之前调用
+`golden.ResetTextFonts`，这样它的图像就不依赖之前的测试；
+`apptest.ResetTextFonts` 对应用的窗口做同样的事。
+
 ## 并行的测试
 
 进程中的所有视图共享一张信号图，每次只在一个 goroutine 上运行，因此并行运行（`t.Parallel`）并使用测试器、`Recorder` 或信号的测试需要轮流执行：每个测试先调用 `ui.TakeTurn(t)`，之后独占信号图直到测试结束。

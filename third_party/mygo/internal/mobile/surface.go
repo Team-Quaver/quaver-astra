@@ -283,22 +283,25 @@ func (s *surface) UpdateAccessibility(tree *platform.AccessTree) {
 	if !s.accessOn {
 		return
 	}
-	changed := old == nil || len(old.Nodes) != len(tree.Nodes) || old.Focus != tree.Focus
-	if !changed {
-		for i := range tree.Nodes {
-			a, b := &old.Nodes[i], &tree.Nodes[i]
-			if a.ID != b.ID || a.Label != b.Label || a.Value != b.Value || a.Bounds != b.Bounds || a.States != b.States ||
-				a.Now != b.Now || a.Min != b.Min || a.Max != b.Max || a.Actions != b.Actions || a.Description != b.Description {
-				changed = true
-				break
-			}
+	layout := old == nil || len(old.Nodes) != len(tree.Nodes) || old.Focus != tree.Focus
+	changed := layout
+	for i := range tree.Nodes {
+		if layout {
+			break
 		}
+		a, b := &old.Nodes[i], &tree.Nodes[i]
+		layout = a.ID != b.ID || a.Bounds != b.Bounds
+		changed = changed || layout || a.Label != b.Label || a.Value != b.Value || a.States != b.States ||
+			a.Now != b.Now || a.Min != b.Min || a.Max != b.Max || a.Actions != b.Actions || a.Description != b.Description
 	}
 	if changed {
-		s.w.b.call(&wire.AccessibilityChanged{ID: s.w.id, Focus: int(tree.Focus)}, nil)
+		s.w.b.call(&wire.AccessibilityChanged{ID: s.w.id, Focus: int(tree.Focus), Layout: layout}, nil)
 	}
 	for _, a := range tree.Announcements {
 		s.w.b.call(&wire.Announce{Text: a}, nil)
+	}
+	for _, a := range tree.Alerts {
+		s.w.b.call(&wire.Announce{Text: a, Interrupt: true}, nil)
 	}
 }
 
@@ -592,9 +595,9 @@ func (s *surface) mouse(e *wire.TouchEvent) {
 	}
 	// A pen (Apple Pencil) is a pointer of its own, with its pressure, as on
 	// the desktop: what draws can tell it from a finger and a mouse.
-	pointer, pressure, double := platform.PointerMouse, 0.0, platform.DefaultDoubleClick
+	pointer, pressure, pressureKnown, double := platform.PointerMouse, 0.0, false, platform.DefaultDoubleClick
 	if e.Kind == "pen" {
-		pointer, pressure = platform.PointerPen, e.Pressure
+		pointer, pressure, pressureKnown = platform.PointerPen, e.Pressure, true
 		// Taps land further apart than clicks.
 		double.DX, double.DY = platform.TouchSlop, platform.TouchSlop
 	}
@@ -602,7 +605,7 @@ func (s *surface) mouse(e *wire.TouchEvent) {
 	case "down":
 		s.mouseButton, s.mouseClicks = button, s.clicks.Press(button, e.X, e.Y, uint32(int64(e.Time*1000)), double)
 		s.send(platform.SurfaceEvent{Kind: platform.PointerDown, X: e.X, Y: e.Y, Button: button, Clicks: s.mouseClicks, Pointer: pointer, Pressure: pressure,
-			Time: e.Time * 1000, TiltX: e.TiltX, TiltY: e.TiltY, Twist: e.Twist})
+			PressureKnown: pressureKnown, Time: e.Time * 1000, TiltX: e.TiltX, TiltY: e.TiltY, Twist: e.Twist})
 	case "up":
 		// The one that went down: a release tells of none held any more.
 		s.send(platform.SurfaceEvent{Kind: platform.PointerUp, X: e.X, Y: e.Y, Button: s.mouseButton, Clicks: s.mouseClicks, Pointer: pointer,
@@ -611,7 +614,7 @@ func (s *surface) mouse(e *wire.TouchEvent) {
 		s.send(platform.SurfaceEvent{Kind: platform.PointerLeave})
 	default:
 		s.send(platform.SurfaceEvent{Kind: platform.PointerMove, X: e.X, Y: e.Y, Pointer: pointer, Pressure: pressure,
-			Time: e.Time * 1000, TiltX: e.TiltX, TiltY: e.TiltY, Twist: e.Twist})
+			PressureKnown: pressureKnown, Time: e.Time * 1000, TiltX: e.TiltX, TiltY: e.TiltY, Twist: e.Twist})
 	}
 }
 
@@ -678,6 +681,14 @@ func (s *surface) hardwareKey(e *wire.KeyEvent) bool {
 
 // accessTree encodes the content's accessible elements for the host,
 // asking the content for them first if it was not giving them yet.
+//
+// Phone screen readers read the emitted nodes as a flat list of stops
+// (VoiceOver's accessibilityElements, TalkBack's virtual children of the
+// surface). Unnamed non-control containers add no stop of their own, and
+// inside a named item, row, header, heading, link or tooltip whose label
+// already speaks for its content, only interactive controls and elements
+// with a value remain stops so a list row is not read whole and then
+// again text by text (#4578).
 func (s *surface) accessTree() []byte {
 	if !s.accessOn {
 		s.accessOn = true
@@ -688,22 +699,38 @@ func (s *surface) accessTree() []byte {
 	if s.access == nil {
 		return w.Buf
 	}
-	for i := range s.access.Nodes {
-		n := &s.access.Nodes[i]
-		w.Int(int(n.ID))
+	nodes := s.access.Nodes
+	covered := make([]bool, len(nodes))
+	emitted := make([]int, len(nodes))
+	for i := range nodes {
+		n := &nodes[i]
+		inCovered := false
 		parent := 0
-		if n.Parent >= 0 && n.Parent < len(s.access.Nodes) {
-			parent = int(s.access.Nodes[n.Parent].ID)
+		if n.Parent >= 0 && n.Parent < i {
+			inCovered = covered[n.Parent]
+			parent = emitted[n.Parent]
 		}
-		w.Int(parent)
-		w.Int(int(n.Role))
-		w.String(n.Label)
 		value := n.Value
 		// Now below Min is an unknown length (a Spinner, an indeterminate
 		// progress): there is no percentage to read.
 		if n.Role.Ranged() && value == "" && n.Max > n.Min && n.Now >= n.Min {
 			value = strconv.Itoa(int(math.Round(100*(n.Now-n.Min)/(n.Max-n.Min)))) + "%"
 		}
+		named := n.Label != "" || value != "" || n.Description != ""
+		control := accessControlRole(n.Role)
+		interactive := control || n.States&platform.AccessFocusable != 0 ||
+			n.Actions&^platform.ActionScrollIntoView != 0 || value != ""
+		if !named && !control || inCovered && !interactive {
+			covered[i] = inCovered
+			emitted[i] = parent
+			continue
+		}
+		covered[i] = inCovered || n.Label != "" && accessCoversContent(n.Role)
+		emitted[i] = int(n.ID)
+		w.Int(int(n.ID))
+		w.Int(parent)
+		w.Int(int(n.Role))
+		w.String(n.Label)
 		w.String(value)
 		w.String(n.Description)
 		w.Float(n.Bounds.X)
@@ -717,19 +744,53 @@ func (s *surface) accessTree() []byte {
 	return w.Buf
 }
 
+// accessControlRole reports whether nodes of role r are controls or status
+// meters that stay screen-reader stops on their own even when disabled or
+// empty, and inside a named row or item.
+func accessControlRole(r platform.AccessRole) bool {
+	switch r {
+	case platform.RoleButton, platform.RoleLink, platform.RoleCheckBox, platform.RoleRadio,
+		platform.RoleSwitch, platform.RoleSlider, platform.RoleProgress, platform.RoleTextField,
+		platform.RolePopUpButton, platform.RoleTab, platform.RoleSplitter, platform.RoleTreeItem,
+		platform.RoleMenuButton, platform.RoleToggleButton, platform.RoleComboBox, platform.RoleDisclosure,
+		platform.RoleMeter, platform.RoleStepper, platform.RoleColorWell, platform.RoleMenuItem,
+		platform.RoleMenuItemCheckBox, platform.RoleMenuItemRadio:
+		return true
+	}
+	return false
+}
+
+// accessCoversContent reports whether a named node of role r already
+// represents its passive descendants' text (rows, list items, cells,
+// headers, headings, links, tooltips), so flattening the tree for phones
+// does not read them twice.
+func accessCoversContent(r platform.AccessRole) bool {
+	switch r {
+	case platform.RoleListItem, platform.RoleRow, platform.RoleCell,
+		platform.RoleColumnHeader, platform.RoleRowHeader, platform.RoleHeading,
+		platform.RoleLink, platform.RoleTooltip:
+		return true
+	}
+	return false
+}
+
 // accessAction performs an assistive technology's action on an element.
 func (s *surface) accessAction(node int, action string) bool {
 	kinds := map[string]platform.AccessActionKind{
 		"press": platform.AccessPress, "focus": platform.AccessFocus, "increment": platform.AccessIncrement,
 		"decrement": platform.AccessDecrement, "scrollIntoView": platform.AccessScrollIntoView,
 		"expand": platform.AccessExpand, "collapse": platform.AccessCollapse,
+		"scrollUp": platform.AccessScrollUp, "scrollDown": platform.AccessScrollDown,
+		"scrollLeft": platform.AccessScrollLeft, "scrollRight": platform.AccessScrollRight,
 	}
 	k, ok := kinds[action]
 	if !ok {
 		return false
 	}
-	s.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: uint64(node), Action: k})
-	return true
+	did := s.send(platform.SurfaceEvent{Kind: platform.AccessAction, ID: uint64(node), Action: k})
+	// Scrolling alone says whether it did anything: the screen reader
+	// tells that an end is reached.
+	return did || k < platform.AccessScrollUp
 }
 
 // handleSurface handles the events of surfaces, and reports whether op

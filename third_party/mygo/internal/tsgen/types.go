@@ -139,7 +139,8 @@ func validate(t reflect.Type, seen map[reflect.Type]bool) error {
 type field struct {
 	name     string
 	typ      reflect.Type
-	optional bool
+	viaPtr   bool // promoted through an embedded pointer
+	omit     bool // the field itself has omitempty or omitzero
 	quoted   bool
 	goName   string
 	owner    reflect.Type
@@ -215,7 +216,8 @@ func structFields(t reflect.Type) []field {
 			if f.name == "" && !fallback {
 				f.name = sf.Name
 			}
-			f.optional = optional || opts.has("omitempty") || opts.has("omitzero")
+			f.viaPtr = optional
+			f.omit = opts.has("omitempty") || opts.has("omitzero")
 			f.quoted = opts.has("string")
 			all = append(all, f)
 		}

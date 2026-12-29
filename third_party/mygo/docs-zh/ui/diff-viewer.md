@@ -61,10 +61,11 @@ editor.DiffView(diff).Style(s.Grow(1), s.Width(s.Fill))
 
 设置 `Editable: true` 后，新文本一侧可以像代码编辑器一样编辑，每次按键都会更新差异。`EditableOriginal: true` 让分栏视图的旧文本一侧也可以编辑，适合比较两段用户都会输入的文本的工具；统一视图中的旧行仍然只读。Cmd+F8 / Shift+Cmd+F8（macOS 以外为 Alt+F5 / Shift+Alt+F5）在更改之间跳转，`GoToHunk` 也一样。
 
-- `HunkActions: true` 在悬停或活动的差异块上显示 Revert 和 Keep 按钮（`Revert(i)` 在 `New` 中恢复旧的行；`Accept(i)` 把新的行复制到 `Old` 中）。
-- `LineSelection: true` 允许通过单击、Shift 单击或拖动行号选择一个 `DiffLineRange`，由 `OnLineSelection` 报告，并可通过 `SelectedLines`、`SetSelectedLines` 和 `DraggingLines` 读取和设置。单击唯一选中的行号会清除选择，`OnLineSelection` 以零值 `DiffLineRange` 报告（此时 `SelectedLines` 返回 false）；`SetSelectedLines` 不报告。
+- `HunkActions: true` 在悬停或活动的差异块上显示 Revert 和 Keep 按钮（`Revert(i)` 在 `New` 中恢复旧的行；`Accept(i)` 把新的行复制到 `Old` 中）。按钮位于差异块第一行的末尾；如果那一行太长，则移到最近的、文字不会伸到按钮下面的一行。
+- `LineSelection: true` 允许通过单击、Shift 单击或拖动行号选择一个 `DiffLineRange`，由 `OnLineSelection` 报告，并可通过 `SelectedLines`、`SetSelectedLines` 和 `DraggingLines` 读取和设置。手指同样可以拖动行号，在其他位置则滚动差异。单击唯一选中的行号会清除选择，`OnLineSelection` 以零值 `DiffLineRange` 报告（此时 `SelectedLines` 返回 false）；`SetSelectedLines` 不报告。
 - `SetExtraSelectedLines` 会把另外几段行范围也画成选中状态，与 `SetSelectedLines` 保存的那一段并存。它们只改变行的外观：点击和按键仍然只会扩展那一段选区，需要同时保留多个独立选区的应用，可以把那一段当作最近一次的选择。传入 nil 即可清除。
 - `LineActions` 会把 `RenderLineActions` 构建的内容放在某一侧某一行的右边缘，类似合并工具放在冲突标记上的按钮（`DiffLineAction` 包含 `Side`、`Line` 和用来区分各项的 `Key`）。它们不占用额外空间，会随着滚动、编辑和重新换行跟着该行移动；折叠区域里的行没有这些按钮。统一视图也会在旧文本的行上显示它们。
+- `editor.DiffView(diff).ContextMenu(build)` 替换两侧编辑器的上下文菜单。
 - `OnGutterButton` 在悬停行的行号栏上显示一个 `+` 按钮，并以该行的 `DiffLineRange` 调用回调。
 - `Annotations` 和 `RenderAnnotation` 在行下方预留空间，用于审查评论或行内控件：
 
@@ -182,7 +183,7 @@ diff.RenderHunkActions = func(bar ui.Element, a *editor.DiffHunkActions) {
 
 ## 补丁
 
-`editor.ParsePatch` 解析统一格式的差异（`git diff`、`diff -u`），包括重命名、模式以及新建和删除的文件；`FilePatch.Apply` 把补丁应用到文件的文本上。`SetPatch` 只显示补丁的差异块，不需要完整文件；`SetPatchFiles(f, old, new)` 显示完整文件，并与补丁中确切的差异块对齐（文件是二进制或不匹配时返回错误）：
+`editor.ParsePatch` 解析统一格式的差异（`git diff`、`diff -u`），包括复制、重命名、模式以及新建和删除的文件。`FilePatch.Apply` 把补丁应用到文件的文本上。`SetPatch` 只显示补丁的差异块，不需要完整文件；`SetPatchFiles(f, old, new)` 显示完整文件，并与补丁中确切的差异块对齐（文件是二进制或不匹配时返回错误）：
 
 ```go
 files, err := editor.ParsePatch(output)
@@ -206,6 +207,8 @@ if err := os.WriteFile("notes.patch", []byte(p.Format()), 0o644); err != nil {
 	return err
 }
 ```
+
+当两个文件名都非空且不同时，`Format` 默认输出重命名操作。要保留源文件，可设置 `p.Copy = true`。`ParsePatch` 解析 Git 的复制操作时会自动设置这个标志。
 
 ## 辅助功能
 

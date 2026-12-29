@@ -772,7 +772,7 @@ func (p *Painter) image(img *scene.Image, box, dst Rect, iw, ih float32, pixelat
 	}
 	sx, sy := iw/d.W, ih/d.H
 	src := scene.Rect{X: (shown.X - d.X) * sx, Y: (shown.Y - d.Y) * sy, W: shown.W * sx, H: shown.H * sy}
-	op := scene.Op{Kind: scene.OpImage, Rect: shown, Image: img, Src: src, Pixelated: pixelated, Grayscale: p.imageGray}
+	op := scene.Op{Kind: scene.OpImage, Rect: shown, ImageIdx: p.s.AddImage(img), Src: src, Pixelated: pixelated, Grayscale: p.imageGray}
 	if p.imageRadii != [4]float32{} {
 		op.Radii, op.Continuous = p.pixelRadii(p.imageRadii), continuousCorners
 	}
@@ -951,7 +951,7 @@ func (p *Painter) ImageRegion(b *Bitmap, src, dst Rect, opts ...ImageOptions) {
 			tint = sceneColor(p.e.theme.Resolve(o.Tint))
 		}
 	}
-	p.add(scene.Op{Kind: scene.OpImage, Rect: d, Image: img, Src: sr, Color: tint, Pixelated: pixelated})
+	p.add(scene.Op{Kind: scene.OpImage, Rect: d, ImageIdx: p.s.AddImage(img), Src: sr, Color: tint, Pixelated: pixelated})
 }
 
 // outOfView reports whether d, in device pixels before the painter's

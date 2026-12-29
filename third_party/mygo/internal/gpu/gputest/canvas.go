@@ -28,8 +28,8 @@ func CanvasScene() *scene.Scene {
 	c.Scene.Ops = []scene.Op{
 		{Kind: scene.OpFill, Rect: scene.Rect{W: 16, H: 12}, Color: scene.Color{R: 37, G: 99, B: 235, A: 255}},
 		{Kind: scene.OpFill, Rect: scene.Rect{X: 1, Y: 1, W: 6, H: 6}, Radii: [4]float32{3, 3, 3, 3}, Color: scene.Color{R: 220, G: 40, B: 40, A: 200}},
-		{Kind: scene.OpImage, Rect: scene.Rect{X: 9, Y: 1, W: 4, H: 4}, Image: img, Src: scene.Rect{W: 4, H: 4}},
-		{Kind: scene.OpImage, Rect: scene.Rect{X: 2, Y: 7, W: 4, H: 4}, Image: inner, Src: scene.Rect{W: 4, H: 4}},
+		{Kind: scene.OpImage, Rect: scene.Rect{X: 9, Y: 1, W: 4, H: 4}, ImageIdx: c.Scene.AddImage(img), Src: scene.Rect{W: 4, H: 4}},
+		{Kind: scene.OpImage, Rect: scene.Rect{X: 2, Y: 7, W: 4, H: 4}, ImageIdx: c.Scene.AddImage(inner), Src: scene.Rect{W: 4, H: 4}},
 		{Kind: scene.OpFill, Rect: scene.Rect{X: 8, Y: 8, W: 8, H: 4}, Color: scene.Color{R: 255, G: 255, B: 255, A: 128}},
 	}
 	soft := scene.NewCanvas(40, 34)
@@ -41,11 +41,12 @@ func CanvasScene() *scene.Scene {
 		{Kind: scene.OpFill, Rect: scene.Rect{X: 14, Y: 2, W: 4, H: 30}, Color: scene.Color{R: 20, G: 24, B: 32, A: 160}},
 	}
 	s.Canvases = []*scene.Image{c, soft}
+	cIdx, softIdx := s.AddImage(c), s.AddImage(soft)
 	s.Ops = []scene.Op{
-		{Kind: scene.OpImage, Rect: scene.Rect{X: 4, Y: 4, W: 64, H: 48}, Image: c, Src: scene.Rect{W: 16, H: 12}, Pixelated: true},
-		{Kind: scene.OpImage, Rect: scene.Rect{X: 72, Y: 4, W: 44, H: 33}, Image: c, Src: scene.Rect{X: 16, W: -16, H: 12}},
-		{Kind: scene.OpImage, Rect: scene.Rect{X: 74, Y: 42, W: 40, H: 34}, Image: soft, Src: scene.Rect{W: 40, H: 34}, Blur: 2.5},
-		{Kind: scene.OpImage, Rect: scene.Rect{X: 4, Y: 56, W: 40, H: 20}, Image: soft, Src: scene.Rect{X: 0, Y: 34, W: 40, H: -34}, Blur: 5},
+		{Kind: scene.OpImage, Rect: scene.Rect{X: 4, Y: 4, W: 64, H: 48}, ImageIdx: cIdx, Src: scene.Rect{W: 16, H: 12}, Pixelated: true},
+		{Kind: scene.OpImage, Rect: scene.Rect{X: 72, Y: 4, W: 44, H: 33}, ImageIdx: cIdx, Src: scene.Rect{X: 16, W: -16, H: 12}},
+		{Kind: scene.OpImage, Rect: scene.Rect{X: 74, Y: 42, W: 40, H: 34}, ImageIdx: softIdx, Src: scene.Rect{W: 40, H: 34}, Blur: 2.5},
+		{Kind: scene.OpImage, Rect: scene.Rect{X: 4, Y: 56, W: 40, H: 20}, ImageIdx: softIdx, Src: scene.Rect{X: 0, Y: 34, W: 40, H: -34}, Blur: 5},
 	}
 	return s
 }
@@ -120,7 +121,7 @@ func OwnedCanvasScene(color bool) *scene.Scene {
 	s.Glyphs = glyphs(m, k, 52)
 	s.Canvases = []*scene.Image{c}
 	s.Ops = []scene.Op{
-		{Kind: scene.OpImage, Rect: scene.Rect{X: 4, Y: 4, W: 40, H: 24}, Image: c, Src: scene.Rect{W: 40, H: 24}},
+		{Kind: scene.OpImage, Rect: scene.Rect{X: 4, Y: 4, W: 40, H: 24}, ImageIdx: s.AddImage(c), Src: scene.Rect{W: 40, H: 24}},
 		{Kind: scene.OpGlyphs, Start: 0, End: 2},
 	}
 	return s
@@ -134,7 +135,7 @@ const OwnedCanvasFrames = 3
 // counted from 0: the second only shows the canvas, and the third draws
 // it anew on another ground, from its own atlases again.
 func OwnedCanvasNext(s *scene.Scene, frame int) {
-	c := s.Ops[0].Image
+	c := s.ImageOf(&s.Ops[0])
 	switch frame {
 	case 0:
 		s.Canvases = nil

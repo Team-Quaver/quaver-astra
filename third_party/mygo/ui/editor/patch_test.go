@@ -43,6 +43,42 @@ new file mode 100644
 +text
 `
 
+func TestParsePatchHunkLimits(t *testing.T) {
+	const change = "@@ -1 +1 @@\n-x\n+y\n"
+	for _, h := range []string{
+		"@@ -1,-1 +1,-1 @@\n",
+		"@@ --1 +1 @@\n-x\n+y\n",
+		"@@ -1 +-1 @@\n-x\n+y\n",
+		"@@ -1 +0 @@\n-x\n+y\n",
+		change + "+z\n", change + "-z\n", change + " z\n",
+	} {
+		if _, err := ParsePatch(h); err == nil {
+			t.Errorf("accepted %q", h)
+		}
+	}
+	files, err := ParsePatch("--- a/f\n+++ b/f\n" + change + "--- a/g\n+++ b/g\n" + change + "-- \n2.45.0\n")
+	if err != nil || len(files) != 2 || len(files[1].Hunks) != 1 {
+		t.Fatalf("file headers and Git signature: %+v, %v", files, err)
+	}
+}
+
+func TestSetPatchFilesDestinationRange(t *testing.T) {
+	for _, tc := range []struct{ patch, old, new string }{
+		{"@@ -1 +99 @@\n-x\n+y\n", "x\n", "y\n"},
+		{"@@ -1 +2,2 @@\n-x\n+y\n+z\n", "x\n", "y\nz\n"},
+		{"@@ -1 +1,0 @@\n-x\n", "x\n", ""},
+	} {
+		files, err := ParsePatch(tc.patch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var d DiffState
+		if err := d.SetPatchFiles(files[0], tc.old, tc.new); err == nil || d.New != nil {
+			t.Errorf("invalid destination in %q: error %v, new buffer %p", tc.patch, err, d.New)
+		}
+	}
+}
+
 func TestParsePatch(t *testing.T) {
 	files, err := ParsePatch(testPatch)
 	if err != nil {
@@ -84,6 +120,84 @@ func TestParsePatch(t *testing.T) {
 	}
 	if _, err := f.Apply("something else\n"); err == nil {
 		t.Fatal("applied to the wrong text")
+	}
+}
+
+func TestParsePatchNoPrefix(t *testing.T) {
+	for _, tt := range []struct{ paths, headers, old, new string }{
+		{"b/f b/f", "--- b/f\n+++ b/f\n@@ -1 +1 @@\n-old\n+new\n", "b/f", "b/f"},
+		{"a/f a/f", "--- a/f\n+++ a/f\n", "a/f", "a/f"},
+		{"a/b/f b/b/f", "--- a/b/f\n+++ b/b/f\n", "b/f", "b/f"},
+		{"b/my file b/my file", "new file mode 100644\n--- /dev/null\n+++ b/my file\t\n", "", "b/my file"},
+		{"a/f a/f", "deleted file mode 100644\n--- a/f\n+++ /dev/null\n", "a/f", ""},
+		{"\"b/x\\ty\" \"b/x\\ty\"", "old mode 100644\nnew mode 100755\n", "b/x\ty", "b/x\ty"},
+		{"a/old b/new", "rename from a/old\nrename to b/new\n--- a/old\n+++ b/new\n", "a/old", "b/new"},
+	} {
+		text := "diff --git " + tt.paths + "\n" + tt.headers
+		files, err := ParsePatch(text)
+		if err != nil || len(files) != 1 || files[0].OldName != tt.old || files[0].NewName != tt.new {
+			t.Errorf("ParsePatch(%q) = %+v, %v; want %q -> %q", text, files, err, tt.old, tt.new)
+		}
+	}
+}
+
+func TestParsePatchTrailingNewline(t *testing.T) {
+	for _, eol := range []string{"\n", "\r\n"} {
+		patch := "@@ -1,2 +1,2 @@\n-old" + eol + "+new" + eol
+		if _, err := ParsePatch(patch); err == nil {
+			t.Errorf("accepted a truncated hunk ending in %q", eol)
+		}
+		// A real blank context line counts even if its leading space was stripped.
+		for _, prefix := range []string{" ", ""} {
+			files, err := ParsePatch(patch + prefix + eol)
+			if err != nil {
+				t.Fatalf("blank context line %q: %v", prefix+eol, err)
+			}
+			got, err := files[0].Apply("old" + eol + eol)
+			if err != nil || got != "new"+eol+eol {
+				t.Errorf("blank context line %q: applied %q, %v", prefix+eol, got, err)
+			}
+		}
+	}
+}
+
+// Apply checks the old text's final newline against the "\ No newline at
+// end of file" lines of the hunks that reach the old text's last line.
+func TestApplyChecksOldFinalNewline(t *testing.T) {
+	cases := []struct {
+		name, old, new string
+	}{
+		{"newline at the end lost", "x\n", "y"},
+		{"newline at the end gained", "x", "y\n"},
+		{"no newline at the end of either", "x", "y"},
+		{"newline at the end of both", "x\n", "y\n"},
+		{"context at the end without a newline", "a\nb\nc\nd\ne", "a\nB\nc\nd\ne"},
+		{"context at the end with a newline", "a\nb\nc\nd\ne\n", "a\nB\nc\nd\ne\n"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := DiffPatch("f", "f", c.old, c.new)
+			if got, err := p.Apply(c.old); err != nil || got != c.new {
+				t.Fatalf("applied to the old text: %q, %v; want %q", got, err, c.new)
+			}
+			other := c.old + "\n"
+			if before, ok := strings.CutSuffix(c.old, "\n"); ok {
+				other = before
+			}
+			if got, err := p.Apply(other); err == nil {
+				t.Errorf("expected a final newline mismatch for %q, got %q without error", other, got)
+			}
+		})
+	}
+}
+
+func TestApplyLeavesUntouchedFinalNewline(t *testing.T) {
+	const old, new = "a\nb\nc\nd\ne\nf", "a\nB\nc\nd\ne\nf"
+	p := DiffPatch("f", "f", old, new)
+	for _, eol := range []string{"", "\n"} {
+		if got, err := p.Apply(old + eol); err != nil || got != new+eol {
+			t.Errorf("applied to %q: %q, %v; want %q", old+eol, got, err, new+eol)
+		}
 	}
 }
 
@@ -273,7 +387,7 @@ func TestPatchHunksHighlightApartStrings(t *testing.T) {
  
  def f():
      """Does f.
-@@ -20,3 +20,3 @@ def f():
+@@ -20,2 +20,2 @@ def f():
  def g():
 -    return 1
 +    return 2
@@ -369,7 +483,7 @@ func TestPatchRestartsOnSnapshot(t *testing.T) {
 +import sys
  
  x = 1
-@@ -20,2 +20,2 @@ def f():
+@@ -20 +20 @@ def f():
 -    return 1
 +    return 2
 `)
@@ -583,6 +697,7 @@ func TestSetPatchFilesEmptySides(t *testing.T) {
 	}{
 		{"added", "--- /dev/null\n+++ b/x.txt\n@@ -0,0 +1,2 @@\n+a\n+b\n", "", "a\nb\n", []DiffHunk{{0, 0, 0, 2}}},
 		{"deleted", "--- a/x.txt\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-a\n-b\n", "a\nb\n", "", []DiffHunk{{0, 2, 0, 0}}},
+		{"delete last", "@@ -2 +1,0 @@\n-b\n", "a\nb\n", "a\n", []DiffHunk{{1, 2, 1, 1}}},
 		{"-U0", "--- a/x.txt\n+++ b/x.txt\n@@ -2 +1,0 @@\n-b\n@@ -3,0 +3 @@\n+d\n", "a\nb\nc\n", "a\nc\nd\n", []DiffHunk{{1, 2, 1, 1}, {3, 3, 2, 3}}},
 	}
 	for _, c := range cases {
@@ -824,6 +939,25 @@ func TestReadOnlyDiffEditsCompareTheFinalNewline(t *testing.T) {
 		want := (&DiffState{Old: NewBuffer(c.old), New: NewBuffer(d.New.String())}).Hunks()
 		if !slices.Equal(got, want) {
 			t.Errorf("%s: hunks %+v, a whole comparison's %+v", c.name, got, want)
+		}
+	}
+}
+
+func TestParsePatchTrailingSpace(t *testing.T) {
+	p := DiffPatch("f ", "f ", "x\n", "y\n")
+	for _, text := range []string{
+		p.Format(),
+		"--- a/f \t2024-01-01 00:00:00 +0000\n+++ \"b/f \"\t2024-01-02 00:00:00 +0000\n@@ -1 +1 @@\n-x\n+y\n",
+	} {
+		files, err := ParsePatch(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(files) != 1 {
+			t.Fatalf("%d files", len(files))
+		}
+		if f := files[0]; f.OldName != "f " || f.NewName != "f " {
+			t.Errorf("parsing %q got %q -> %q, want %q on both sides", text, f.OldName, f.NewName, "f ")
 		}
 	}
 }

@@ -89,7 +89,7 @@ func (e *engine) takesPointer(id nodeID) bool {
 		return true
 	}
 	x := e.ext[id]
-	return x != nil && x.onScroll != nil
+	return x != nil && x.scroll.onScroll != nil
 }
 
 // paintsBefore reports whether a paints before b: the view before the

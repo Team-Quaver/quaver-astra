@@ -216,3 +216,162 @@ func TestSetBoundsTakesTheWindowManagersPlace(t *testing.T) {
 		}
 	})
 }
+
+func TestWindowCapabilitiesAndGestures(t *testing.T) {
+	savedResizable, savedDeletable := gtkWindowGetResizable, gtkWindowGetDeletable
+	savedIsMax, savedMax, savedUnmax := gtkWindowIsMaximized, gtkWindowMaximize, gtkWindowUnmaximize
+	savedNative, savedSurface, savedBeginMove := gtkWidgetGetNative, gtkNativeGetSurface, gdkToplevelBeginMove
+	t.Cleanup(func() {
+		gtkWindowGetResizable, gtkWindowGetDeletable = savedResizable, savedDeletable
+		gtkWindowIsMaximized, gtkWindowMaximize, gtkWindowUnmaximize = savedIsMax, savedMax, savedUnmax
+		gtkWidgetGetNative, gtkNativeGetSurface, gdkToplevelBeginMove = savedNative, savedSurface, savedBeginMove
+	})
+
+	resizable, deletable, maximized := true, true, false
+	var maximizes, unmaximizes, beginMoves int
+	gtkWindowGetResizable = func(ptr) bool { return resizable }
+	gtkWindowGetDeletable = func(ptr) bool { return deletable }
+	gtkWindowIsMaximized = func(ptr) bool { return maximized }
+	gtkWindowMaximize = func(ptr) { maximizes++; maximized = true }
+	gtkWindowUnmaximize = func(ptr) { unmaximizes++; maximized = false }
+	gtkWidgetGetNative = func(ptr) ptr { return 1 }
+	gtkNativeGetSurface = func(ptr) ptr { return 1 }
+	gdkToplevelBeginMove = func(ptr, ptr, int32, float64, float64, uint32) { beginMoves++ }
+
+	newWin := func(o platform.WindowOptions) *window {
+		return &window{
+			b:           &Backend{},
+			win:         1,
+			opts:        &o,
+			movable:     o.Movable,
+			minimizable: o.Minimizable,
+			maximizable: o.Maximizable,
+		}
+	}
+
+	t.Run("title-bar double-click honors maximizable", func(t *testing.T) {
+		maximizes, unmaximizes, resizable, maximized = 0, 0, true, false
+		w := newWin(platform.WindowOptions{Frameless: true, Panel: true, Resizable: true, Movable: true, Closable: true})
+		if w.IsMaximizable() || w.IsMinimizable() {
+			t.Fatalf("panel capabilities = min:%v max:%v, want false false", w.IsMinimizable(), w.IsMaximizable())
+		}
+		w.TitleBarDoubleClicked()
+		if maximizes != 0 || maximized {
+			t.Fatalf("panel double-click maximized the window: maximizes=%d", maximizes)
+		}
+
+		// Enabling maximize allows double-click to maximize and then restore.
+		w.SetMaximizable(true)
+		if !w.IsMaximizable() {
+			t.Fatal("SetMaximizable(true) did not take effect")
+		}
+		w.TitleBarDoubleClicked()
+		if maximizes != 1 || !maximized {
+			t.Fatalf("double-click did not maximize: maximizes=%d maximized=%v", maximizes, maximized)
+		}
+		w.TitleBarDoubleClicked()
+		if unmaximizes != 1 || maximized {
+			t.Fatalf("double-click did not unmaximize: unmaximizes=%d maximized=%v", unmaximizes, maximized)
+		}
+
+		// Runtime SetMaximizable(false) blocks double-click maximizing again.
+		w.SetMaximizable(false)
+		if w.IsMaximizable() {
+			t.Fatal("SetMaximizable(false) did not take effect")
+		}
+		w.TitleBarDoubleClicked()
+		if maximizes != 1 || maximized {
+			t.Fatalf("double-click maximized after SetMaximizable(false): maximizes=%d", maximizes)
+		}
+
+		// Non-resizable windows are never maximizable even if maximizable is true.
+		w.SetMaximizable(true)
+		resizable = false
+		if w.IsMaximizable() {
+			t.Fatal("non-resizable window reported IsMaximizable() == true")
+		}
+		w.TitleBarDoubleClicked()
+		if maximizes != 1 || maximized {
+			t.Fatalf("double-click maximized a non-resizable window: maximizes=%d", maximizes)
+		}
+	})
+
+	t.Run("StartDrag and checkDragStart honor movable", func(t *testing.T) {
+		beginMoves, resizable = 0, true
+		w := newWin(platform.WindowOptions{Frameless: true, Movable: false, Minimizable: true, Maximizable: true})
+		w.press.hasPressed = true
+		w.press.button = 1
+		w.StartDrag()
+		if w.dragPending || beginMoves != 0 {
+			t.Fatalf("immovable frameless window started drag: pending=%v moves=%d", w.dragPending, beginMoves)
+		}
+
+		// Decorated immovable window also refuses immediate beginMove.
+		decorated := newWin(platform.WindowOptions{Movable: false})
+		decorated.press.hasPressed = true
+		decorated.StartDrag()
+		if beginMoves != 0 {
+			t.Fatalf("immovable decorated window called beginMove: moves=%d", beginMoves)
+		}
+
+		// Enabling movable allows drag to arm and start after threshold.
+		w.SetMovable(true)
+		if !w.IsMovable() {
+			t.Fatal("SetMovable(true) did not take effect")
+		}
+		w.StartDrag()
+		if !w.dragPending {
+			t.Fatal("movable frameless window did not arm dragPending")
+		}
+		// Disabling movable while a drag is pending cancels it.
+		w.SetMovable(false)
+		if w.dragPending {
+			t.Fatal("SetMovable(false) did not cancel dragPending")
+		}
+		w.checkDragStart(50, 50, 1<<8)
+		if beginMoves != 0 {
+			t.Fatalf("checkDragStart moved after SetMovable(false): moves=%d", beginMoves)
+		}
+
+		// Re-enabling movable lets checkDragStart call beginMove.
+		w.SetMovable(true)
+		w.StartDrag()
+		w.checkDragStart(50, 50, 1<<8)
+		if beginMoves != 1 {
+			t.Fatalf("checkDragStart beginMoves = %d, want 1", beginMoves)
+		}
+	})
+
+	t.Run("popover capabilities are always false", func(t *testing.T) {
+		resizable = true
+		p := newWin(platform.WindowOptions{Movable: true, Minimizable: true, Maximizable: true})
+		p.popover = true
+		p.SetMovable(true)
+		p.SetMinimizable(true)
+		p.SetMaximizable(true)
+		if p.IsMovable() || p.IsMinimizable() || p.IsMaximizable() {
+			t.Fatalf("popover capabilities = move:%v min:%v max:%v, want all false",
+				p.IsMovable(), p.IsMinimizable(), p.IsMaximizable())
+		}
+	})
+
+	t.Run("motifFunctions reflects all five capabilities", func(t *testing.T) {
+		resizable, deletable = true, true
+		w := newWin(platform.WindowOptions{Resizable: true, Movable: true, Minimizable: true, Maximizable: true, Closable: true})
+		if got := w.motifFunctions(); got != mwmFuncStandard {
+			t.Fatalf("default motifFunctions = %#x, want %#x", got, mwmFuncStandard)
+		}
+		w.SetMovable(false)
+		w.SetMinimizable(false)
+		w.SetMaximizable(false)
+		if got, want := w.motifFunctions(), uint64(mwmFuncResize|mwmFuncClose); got != want {
+			t.Fatalf("disabled move/min/max motifFunctions = %#x, want %#x", got, want)
+		}
+		w.SetMovable(true)
+		resizable = false
+		deletable = false
+		if got, want := w.motifFunctions(), uint64(mwmFuncMove); got != want {
+			t.Fatalf("move-only motifFunctions = %#x, want %#x", got, want)
+		}
+	})
+}

@@ -141,10 +141,10 @@ func (t *Tester) AccessByRole(r AccessRole, name string) (AccessInfo, bool) {
 //		}
 //	}
 func (t *Tester) AccessAll() []AccessInfo {
-	tree, shown := t.accessShown()
+	tree := t.e.accessTree()
 	all := make([]AccessInfo, len(tree.Nodes))
 	for i := range tree.Nodes {
-		all[i] = t.accessInfoAt(tree, shown, i)
+		all[i] = t.accessInfoAt(tree, i)
 	}
 	return all
 }
@@ -152,31 +152,22 @@ func (t *Tester) AccessAll() []AccessInfo {
 // accessFind returns the info of the first node of the tree that match
 // takes.
 func (t *Tester) accessFind(match func(n *platform.AccessNode) bool) (AccessInfo, bool) {
-	tree, shown := t.accessShown()
+	tree := t.e.accessTree()
 	for i := range tree.Nodes {
 		if match(&tree.Nodes[i]) {
-			return t.accessInfoAt(tree, shown, i), true
+			return t.accessInfoAt(tree, i), true
 		}
 	}
 	return AccessInfo{}, false
 }
 
-// accessShown returns the tree assistive technology reads, and what
-// shows of each of its nodes.
-func (t *Tester) accessShown() (*platform.AccessTree, []Rect) {
-	var shown []Rect
-	t.e.accessShown = &shown
-	defer func() { t.e.accessShown = nil }()
-	tree := t.e.accessTree()
-	return tree, shown
-}
-
-// accessInfoAt describes node i of tree, with shown, what shows of each
-// node (accessShown), as its Bounds.
-func (t *Tester) accessInfoAt(tree *platform.AccessTree, shown []Rect, i int) AccessInfo {
+// accessInfoAt describes node i of tree, with what shows of it
+// (AccessNode.Visible) as its Bounds.
+func (t *Tester) accessInfoAt(tree *platform.AccessTree, i int) AccessInfo {
 	a := accessInfo(tree, &tree.Nodes[i])
+	v := tree.Nodes[i].Visible
 	a.UnclippedBounds = t.e.windowRect(a.Bounds)
-	a.Bounds = shown[i]
+	a.Bounds = t.e.windowRect(Rect{float32(v.X), float32(v.Y), float32(v.W), float32(v.H)})
 	for _, l := range tree.Nodes[i].LineBoxes {
 		b := l.Bounds
 		a.Lines = append(a.Lines, AccessTextLine{Line: l.Line, Count: l.Count,

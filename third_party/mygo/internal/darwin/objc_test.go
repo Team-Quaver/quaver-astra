@@ -38,3 +38,24 @@ func TestSuperFromDefinedClass(t *testing.T) {
 		})
 	}
 }
+
+// TestStringNotUTF8 checks that text cut inside a character still makes an
+// NSString: a nil one as a window's or a menu item's title raises, which
+// ends the app.
+func TestStringNotUTF8(t *testing.T) {
+	load()
+	withPool(func() {
+		for s, want := range map[string]string{
+			"":                      "",
+			"会议":                    "会议",
+			"a\x00b":                "a\x00b",
+			"会议纪要"[:4]:              "会\uFFFD",
+			"\xe4\xf6\xfc.mp3":      "\uFFFD.mp3",
+			"half \xed\xa0\xbd one": "half \uFFFD one",
+		} {
+			if got := goString(nsString(s)); got != want {
+				t.Errorf("%q became %q, want %q", s, got, want)
+			}
+		}
+	})
+}

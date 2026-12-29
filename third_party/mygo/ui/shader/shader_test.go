@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/internal/scene"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
@@ -570,5 +571,156 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	mid := img.RGBAAt(80, 10)
 	if mid.R < 90 || mid.R > 165 {
 		t.Errorf("halfway, the second pass shows %v", mid)
+	}
+}
+
+// TestEffectBackdropInPaddedLayer checks that Painter.EffectBackdrop clamps
+// its backdrop bounds to Scene.Drawn inside padded effect layers (whose
+// backing canvases round up to 64-pixel steps) for both sharp and blurred
+// backdrops along right and bottom edges, while leaving unpadded layers
+// unchanged.
+func TestEffectBackdropInPaddedLayer(t *testing.T) {
+	id := shader.MustCompile(`package main
+
+func ColorEffect(pos vec2, color vec4) vec4 {
+	return color
+}
+`)
+	sampleAt := func(dx, dy int) *shader.Shader {
+		return shader.MustCompile(fmt.Sprintf(`package main
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	b := backdropSample(pos + vec2(%d, %d))
+	return vec4(b.rgb, 1)
+}
+`, dx, dy))
+	}
+	rightSh := sampleAt(4, 0)
+	bottomSh := sampleAt(0, 4)
+	cornerSh := sampleAt(4, 4)
+
+	cases := []struct {
+		name             string
+		layerW, layerH   int
+		canvasW, canvasH int
+		drawn            image.Point
+		box              ui.Rect
+		blur             float32
+		sh               *shader.Shader
+		sampleX, sampleY int
+		wantW, wantH     int
+	}{
+		{
+			name:   "padded-right-sharp",
+			layerW: 100, layerH: 50,
+			canvasW: 128, canvasH: 64,
+			drawn:   image.Pt(100, 50),
+			box:     ui.Rect{X: 70, Y: 10, W: 30, H: 30},
+			blur:    0,
+			sh:      rightSh,
+			sampleX: 98, sampleY: 25,
+			wantW: 31, wantH: 32,
+		},
+		{
+			name:   "padded-right-blur",
+			layerW: 100, layerH: 50,
+			canvasW: 128, canvasH: 64,
+			drawn:   image.Pt(100, 50),
+			box:     ui.Rect{X: 70, Y: 10, W: 30, H: 30},
+			blur:    6,
+			sh:      rightSh,
+			sampleX: 98, sampleY: 25,
+			wantW: 25, wantH: 25,
+		},
+		{
+			name:   "padded-bottom-sharp",
+			layerW: 100, layerH: 50,
+			canvasW: 128, canvasH: 64,
+			drawn:   image.Pt(100, 50),
+			box:     ui.Rect{X: 10, Y: 20, W: 30, H: 30},
+			blur:    0,
+			sh:      bottomSh,
+			sampleX: 25, sampleY: 48,
+			wantW: 32, wantH: 31,
+		},
+		{
+			name:   "padded-bottom-blur",
+			layerW: 100, layerH: 50,
+			canvasW: 128, canvasH: 64,
+			drawn:   image.Pt(100, 50),
+			box:     ui.Rect{X: 10, Y: 20, W: 30, H: 30},
+			blur:    6,
+			sh:      bottomSh,
+			sampleX: 25, sampleY: 48,
+			wantW: 30, wantH: 25,
+		},
+		{
+			name:   "unpadded-control-sharp",
+			layerW: 128, layerH: 64,
+			canvasW: 128, canvasH: 64,
+			drawn:   image.Point{},
+			box:     ui.Rect{X: 98, Y: 34, W: 30, H: 30},
+			blur:    0,
+			sh:      cornerSh,
+			sampleX: 126, sampleY: 62,
+			wantW: 31, wantH: 31,
+		},
+		{
+			name:   "unpadded-control-blur",
+			layerW: 128, layerH: 64,
+			canvasW: 128, canvasH: 64,
+			drawn:   image.Point{},
+			box:     ui.Rect{X: 98, Y: 34, W: 30, H: 30},
+			blur:    6,
+			sh:      cornerSh,
+			sampleX: 126, sampleY: 62,
+			wantW: 25, wantH: 25,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotBk ui.EffectBackdrop
+			view := func() {
+				ui.Column().Style(style.Align(style.Start)).Children(func() {
+					ui.Box().Effect(id.Effect(shader.Options{})).Style(
+						style.Width(float32(tc.layerW)),
+						style.Height(float32(tc.layerH)),
+						style.Background(style.RGB(20, 180, 60)),
+					).Children(func() {
+						ui.Box().Style(
+							style.Position(style.Absolute),
+							style.Left(tc.box.X),
+							style.Top(tc.box.Y),
+							style.Width(tc.box.W),
+							style.Height(tc.box.H),
+						).Draw(func(p *ui.Painter, r ui.Rect) {
+							gotBk = p.EffectBackdrop(r, tc.blur*p.Scale(), ui.Point{})
+							tc.sh.Draw(p, r, shader.Options{BackdropBlur: tc.blur})
+						})
+					})
+				})
+			}
+			tt := ui.NewTester(view, float32(tc.layerW+20), float32(tc.layerH+20))
+			t.Cleanup(tt.Close)
+			img := tt.Image()
+
+			wantScene := &scene.Scene{Width: tc.canvasW, Height: tc.canvasH, Drawn: tc.drawn}
+			wantBk := wantScene.BackdropOf(scene.Rect{X: tc.box.X, Y: tc.box.Y, W: tc.box.W, H: tc.box.H}, tc.blur, tc.canvasW, tc.canvasH)
+			wantW, wantH := wantBk.Size()
+			if wantW != tc.wantW || wantH != tc.wantH {
+				t.Fatalf("expected BackdropOf size = %dx%d, table says %dx%d", wantW, wantH, tc.wantW, tc.wantH)
+			}
+			wantOrigin := [2]float32{float32(wantBk.Area.Min.X), float32(wantBk.Area.Min.Y)}
+			if gotBk.W != wantW || gotBk.H != wantH || gotBk.Origin != wantOrigin || gotBk.Down != float32(wantBk.Down) {
+				t.Errorf("EffectBackdrop = %dx%d origin=%v down=%v, want %dx%d origin=%v down=%v (clamped to Scene.Drawn=%v)",
+					gotBk.W, gotBk.H, gotBk.Origin, gotBk.Down,
+					wantW, wantH, wantOrigin, float32(wantBk.Down), tc.drawn)
+			}
+			got := img.RGBAAt(tc.sampleX, tc.sampleY)
+			if got.R > 30 || got.G < 170 || got.B < 50 || got.B > 70 || got.A < 250 {
+				t.Errorf("edge backdropSample at (%d,%d) = %v, want clamped opaque green backdrop", tc.sampleX, tc.sampleY, got)
+			}
+		})
 	}
 }

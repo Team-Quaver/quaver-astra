@@ -39,3 +39,13 @@ func TestMatch(t *testing.T) {
 	t.Setenv("MYGO_UPDATE_GOLDEN", "")
 	Match(t, ui.NewTester(view, 40, 40), path)
 }
+
+func TestResetTextFonts(t *testing.T) {
+	if err := ResetTextFonts(); err != nil {
+		t.Fatal(err)
+	}
+	tt := ui.NewTester(func() { ui.Text("hello") }, 120, 40)
+	if !tt.HasText("hello") {
+		t.Fatal("tester did not render text after ResetTextFonts")
+	}
+}

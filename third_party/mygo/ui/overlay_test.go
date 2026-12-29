@@ -291,6 +291,41 @@ func TestDialogPanelTakesTheAppsWidth(t *testing.T) {
 	}
 }
 
+// A Dialog's panel stays inside a narrow window, whatever the theme's
+// Spacing, which scales its least width, and follows both as they change;
+// a MinWidth the app gives it holds.
+func TestDialogPanelFitsNarrowWindow(t *testing.T) {
+	var c *Context
+	open, least := NewSignal(true), NewSignal(false)
+	tt := NewTester(func() {
+		c = Current()
+		Dialog(open, func(panel Element) {
+			panel.Label("panel").Style(style.When(least.Get, style.MinWidth(120)))
+			Text("Hello")
+		})
+	}, 1000, 600)
+	defer tt.Close()
+	for _, tc := range []struct{ spacing, window, want float32 }{
+		{4, 1000, 280}, {4, 328, 280}, {4, 300, 252},
+		{5, 1000, 350}, {5, 320, 260},
+		{8, 1000, 560}, {8, 400, 304}, {4, 400, 280},
+	} {
+		theme := *LightTheme()
+		theme.Spacing = tc.spacing
+		c.SetTheme(&theme)
+		tt.Resize(tc.window, 600)
+		tt.Frame()
+		if b := box(t, tt, "panel"); b.W != tc.want || b.X != (tc.window-tc.want)/2 {
+			t.Errorf("Spacing %v, a window %v wide: the panel is %v wide at %v, want %v, centered", tc.spacing, tc.window, b.W, b.X, tc.want)
+		}
+	}
+	least.Set(true)
+	tt.Frame()
+	if b := box(t, tt, "panel"); b.W != 120 {
+		t.Errorf("the panel is %v wide, want the app's least width, 120", b.W)
+	}
+}
+
 // A widget's own MaxHeight gives way to a height the app sets, as its
 // MaxWidth does to a width.
 func TestWidgetMaxHeightGivesWayToTheAppsHeight(t *testing.T) {

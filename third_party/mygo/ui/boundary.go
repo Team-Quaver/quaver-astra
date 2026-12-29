@@ -84,6 +84,7 @@ func (e *engine) setHidden(id nodeID, on bool) {
 		n.flags &^= flagHidden
 	}
 	e.moved++
+	e.hitDirty = true
 	e.mark(n.parent, dirtyLayout|dirtyPaint|dirtyAccess)
 	e.mark(id, dirtyLayout|dirtyPaint)
 	e.syncLayers()
@@ -200,6 +201,7 @@ func (e *engine) muteLayer(l *layer, on bool) bool {
 	}
 	e.mark(l.root, dirtyLayout|dirtyPaint|dirtyAccess)
 	e.restack = true
+	e.hitDirty = true
 	e.wake()
 	return true
 }

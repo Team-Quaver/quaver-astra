@@ -1,6 +1,7 @@
 package keepstate
 
 import (
+	"encoding/json"
 	"math"
 	"reflect"
 	"sync"
@@ -486,4 +487,162 @@ func TestRecursiveUnkeepableCollectionStaysWhole(t *testing.T) {
 			t.Fatalf("keepable recursive ptrs not restored: %+v", dst.ptrs)
 		}
 	})
+}
+
+type jsonCodec struct {
+	val  string
+	keep string // configuration not serialized, must survive restore
+}
+
+func (c *jsonCodec) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		Val string `json:"val"`
+	}{Val: c.val})
+}
+
+func (c *jsonCodec) UnmarshalJSON(b []byte) error {
+	var raw struct {
+		Val string `json:"val"`
+	}
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	c.val = raw.Val
+	return nil
+}
+
+type marshalOnlyCodec struct {
+	val string
+}
+
+func (c *marshalOnlyCodec) MarshalJSON() ([]byte, error) {
+	return json.Marshal(c.val)
+}
+
+// Non-nil pointers (and values) of MyGo's own types that implement both
+// json.Marshaler and json.Unmarshaler (as ui.Router does) round-trip through
+// them, keeping unserialized configuration.
+func TestFrameworkJSON(t *testing.T) {
+	defer func(m string) { ownModule = m }(ownModule)
+	ownModule = "github.com/egoist/mygo"
+
+	type state struct {
+		nav   *jsonCodec
+		Pub   *jsonCodec
+		val   jsonCodec
+		none  *jsonCodec
+		same  *jsonCodec
+		only  *marshalOnlyCodec
+		list  []*jsonCodec
+		byKey map[string]*jsonCodec
+		sig   *reactive.Signal[jsonCodec]
+	}
+
+	nav := &jsonCodec{val: "/notes/42", keep: "src-config"}
+	src := &state{
+		nav:   nav,
+		Pub:   &jsonCodec{val: "/settings"},
+		val:   jsonCodec{val: "/inline", keep: "src-inline"},
+		same:  nav,
+		only:  &marshalOnlyCodec{val: "skip"},
+		list:  []*jsonCodec{{val: "/list"}},
+		byKey: map[string]*jsonCodec{"k": {val: "/map"}},
+		sig:   reactive.NewSignal(jsonCodec{val: "/sig", keep: "src-sig"}),
+	}
+	data, err := Encode(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dstList := []*jsonCodec{{val: "made"}}
+	dstMap := map[string]*jsonCodec{"m": {val: "made"}}
+	dst := &state{
+		nav:   &jsonCodec{val: "/", keep: "dst-config"},
+		Pub:   &jsonCodec{val: "/"},
+		val:   jsonCodec{val: "/", keep: "dst-inline"},
+		same:  &jsonCodec{val: "/same-made", keep: "same-cfg"},
+		only:  &marshalOnlyCodec{val: "made"},
+		list:  dstList,
+		byKey: dstMap,
+		sig:   reactive.NewSignal(jsonCodec{val: "/", keep: "dst-sig"}),
+	}
+	if err := Decode(data, dst); err != nil {
+		t.Fatal(err)
+	}
+	if dst.nav.val != "/notes/42" || dst.nav.keep != "dst-config" {
+		t.Errorf("nav = %+v", dst.nav)
+	}
+	if dst.Pub.val != "/settings" {
+		t.Errorf("Pub = %+v", dst.Pub)
+	}
+	if dst.val.val != "/inline" || dst.val.keep != "dst-inline" {
+		t.Errorf("val = %+v", dst.val)
+	}
+	if dst.none != nil {
+		t.Errorf("none = %+v, want nil", dst.none)
+	}
+	if dst.same.val != "/same-made" {
+		t.Errorf("same = %+v, want untouched", dst.same)
+	}
+	if dst.only.val != "made" {
+		t.Errorf("only = %+v, want untouched", dst.only)
+	}
+	if len(dst.list) != 1 || dst.list[0] != dstList[0] || dst.list[0].val != "made" {
+		t.Errorf("list = %+v, want untouched", dst.list)
+	}
+	if len(dst.byKey) != 1 || dst.byKey["m"] != dstMap["m"] || dst.byKey["m"].val != "made" {
+		t.Errorf("byKey = %+v, want untouched", dst.byKey)
+	}
+	if got := dst.sig.Peek(); got.val != "/sig" || got.keep != "dst-sig" {
+		t.Errorf("sig = %+v", got)
+	}
+
+	// Top-level pointer to a framework JSON type.
+	topData, err := Encode(nav)
+	if err != nil {
+		t.Fatal(err)
+	}
+	topDst := &jsonCodec{val: "/", keep: "top-cfg"}
+	if err := Decode(topData, topDst); err != nil {
+		t.Fatal(err)
+	}
+	if topDst.val != "/notes/42" || topDst.keep != "top-cfg" {
+		t.Errorf("top = %+v", topDst)
+	}
+
+	// Code change / null JSON leaves the destination untouched.
+	bad := &state{nav: &jsonCodec{val: "/keep", keep: "cfg"}, Pub: &jsonCodec{val: "/keep2"}}
+	if err := Decode([]byte(`{"nav":42,"Pub":null}`), bad); err != nil {
+		t.Fatal(err)
+	}
+	if bad.nav.val != "/keep" || bad.nav.keep != "cfg" || bad.Pub.val != "/keep2" {
+		t.Errorf("bad decode mutated state: nav=%+v Pub=%+v", bad.nav, bad.Pub)
+	}
+}
+
+// An app's own types that happen to implement json.Marshaler/Unmarshaler are
+// still walked field by field so unexported state is kept.
+func TestAppJSONStillWalksFields(t *testing.T) {
+	type state struct {
+		ptr *jsonCodec
+		val jsonCodec
+	}
+	src := &state{
+		ptr: &jsonCodec{val: "a", keep: "secret-ptr"},
+		val: jsonCodec{val: "b", keep: "secret-val"},
+	}
+	data, err := Encode(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dst state
+	if err := Decode(data, &dst); err != nil {
+		t.Fatal(err)
+	}
+	if dst.ptr == nil || dst.ptr.val != "a" || dst.ptr.keep != "secret-ptr" {
+		t.Errorf("ptr = %+v", dst.ptr)
+	}
+	if dst.val.val != "b" || dst.val.keep != "secret-val" {
+		t.Errorf("val = %+v", dst.val)
+	}
 }

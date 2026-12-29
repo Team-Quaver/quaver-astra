@@ -5,6 +5,7 @@
 
 package dev.mygo
 
+import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -34,7 +35,7 @@ object PluginHost {
     private val plugins = HashMap<String, MyGoPlugin>()
     private var nextCode = 0x7000
     private val onResults = HashMap<Int, (Int, Intent?) -> Unit>()
-    private val onPermissions = HashMap<Int, (Boolean) -> Unit>()
+    private val onPermissions = HashMap<Int, () -> Unit>()
 
     private val viewMakers = HashMap<String, (Context, Long, JSONObject) -> android.view.View>()
 
@@ -84,20 +85,28 @@ object PluginHost {
         }
     }
 
-    /** Has the system ask the user for permissions the app lacks, and tells whether it has them all. */
+    /** Whether the app has permissions. Of the two for where the device is the rough one will do: since Android 12 the user may give it alone. */
+    fun hasPermissions(permissions: Array<String>): Boolean = hasAll(permissions) { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+
+    internal fun hasAll(permissions: Array<String>, granted: (String) -> Boolean): Boolean {
+        val rough = Manifest.permission.ACCESS_COARSE_LOCATION
+        return permissions.all { granted(it) || (it == Manifest.permission.ACCESS_FINE_LOCATION && rough in permissions && granted(rough)) }
+    }
+
+    /** Has the system ask the user for permissions the app lacks, and tells whether it has them (hasPermissions). */
     fun requestPermissions(permissions: Array<String>, done: (granted: Boolean) -> Unit) {
         val a = activity
         if (a == null) {
             done(false)
             return
         }
-        val missing = permissions.filter { a.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-        if (missing.isEmpty()) {
+        if (hasPermissions(permissions)) {
             done(true)
             return
         }
+        val missing = permissions.filter { a.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         val code = nextCode++
-        onPermissions[code] = done
+        onPermissions[code] = { done(hasPermissions(permissions)) }
         a.requestPermissions(missing.toTypedArray(), code)
     }
 
@@ -107,9 +116,9 @@ object PluginHost {
         return true
     }
 
-    internal fun permissionsResult(code: Int, results: IntArray): Boolean {
+    internal fun permissionsResult(code: Int): Boolean {
         val f = onPermissions.remove(code) ?: return false
-        f(results.isNotEmpty() && results.all { it == PackageManager.PERMISSION_GRANTED })
+        f()
         return true
     }
 

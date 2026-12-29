@@ -173,8 +173,8 @@ func TestImageBlur(t *testing.T) {
 				copy(src.Pix[4*(y*n+x):], []byte{255, 255, 255, 255})
 			}
 		}
-		s := &scene.Scene{Width: n, Height: n}
-		s.Ops = []scene.Op{{Kind: scene.OpImage, Rect: scene.Rect{W: n, H: n}, Image: src, Src: scene.Rect{W: n, H: n}, Blur: sigma}}
+		s := &scene.Scene{Width: n, Height: n, Images: []*scene.Image{src}}
+		s.Ops = []scene.Op{{Kind: scene.OpImage, Rect: scene.Rect{W: n, H: n}, ImageIdx: 1, Src: scene.Rect{W: n, H: n}, Blur: sigma}}
 		img := NewImage(n, n)
 		Render(img, s)
 		total := 0.0

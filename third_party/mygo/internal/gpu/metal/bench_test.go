@@ -102,8 +102,8 @@ func BenchmarkVideoFrameNV12(b *testing.B) {
 }
 
 func videoBenchScene(img *scene.Image) *scene.Scene {
-	return &scene.Scene{Width: 1280, Height: 720, Clear: scene.Color{A: 255}, Ops: []scene.Op{{
-		Kind: scene.OpImage, Rect: scene.Rect{W: 1280, H: 720}, Image: img, Src: scene.Rect{W: 1920, H: 1080},
+	return &scene.Scene{Width: 1280, Height: 720, Clear: scene.Color{A: 255}, Images: []*scene.Image{img}, Ops: []scene.Op{{
+		Kind: scene.OpImage, Rect: scene.Rect{W: 1280, H: 720}, ImageIdx: 1, Src: scene.Rect{W: 1920, H: 1080},
 	}}}
 }
 

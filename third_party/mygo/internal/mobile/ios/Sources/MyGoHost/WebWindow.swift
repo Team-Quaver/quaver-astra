@@ -155,7 +155,10 @@ final class WebWindow: HostWindow, WKNavigationDelegate, WKUIDelegate {
     private func failed(_ error: Error) {
         let e = error as NSError
         if e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled { return }
-        let url = (e.userInfo[NSURLErrorFailingURLStringErrorKey] as? String) ?? webView.url?.absoluteString ?? ""
+        // The URL that failed, as a string or a URL, whichever WebKit gives:
+        // the web view's own is the page still shown.
+        let url = (e.userInfo[NSURLErrorFailingURLStringErrorKey] as? String)
+            ?? (e.userInfo[NSURLErrorFailingURLErrorKey] as? URL)?.absoluteString ?? webView.url?.absoluteString ?? ""
         Go.send(Event.loadFailed(id: id, url: url, code: e.code, description: e.localizedDescription))
     }
 

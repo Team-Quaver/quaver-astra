@@ -327,7 +327,7 @@ func TestPlainCallbackNil(t *testing.T) {
 				el = Box().Label("box").Style(style.Width(10), style.Height(10)).Focusable()
 				tc.install(el)
 			}, 20, 20)
-			if x := tt.e.ext[el.node()]; x != nil && (x.draw != nil || x.drawOver != nil || x.onPointer != nil || x.onKey != nil) {
+			if x := tt.e.ext[el.node()]; x != nil && (x.more.draw != nil || x.more.drawOver != nil || x.more.onPointer != nil || x.more.onKey != nil) {
 				t.Error("a nil callback became a handler")
 			}
 			tt.MoveTo(Point{5, 5})

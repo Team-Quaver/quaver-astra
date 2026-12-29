@@ -126,7 +126,8 @@ type State struct {
 	// of the carets on the vertical one, showing while the text has
 	// anywhere to scroll, rather than only while the pointer is over the
 	// editor or drags a thumb, as ui's KeepScrollbars does for a scroll
-	// container; they look the same either way.
+	// container; they look the same either way. On a touch screen, where
+	// no pointer shows them, it has them there for a finger to drag.
 	// NoScrollbars takes the scroll bars away, with the marks of changes,
 	// matches and diagnostics on them, and their room, which goes to the
 	// text; the wheel, the keys and SetScrollY still scroll it.

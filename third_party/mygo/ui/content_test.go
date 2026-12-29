@@ -297,7 +297,7 @@ func TestContentTransitionOnOtherElementsDoesNothing(t *testing.T) {
 	tt := NewTester(func() {
 		Box().Label("box").ContentTransition(ContentTransition{Morph: true})
 	}, 100, 100)
-	if x := tt.e.ext[tt.find("box")]; x != nil && x.content != nil {
+	if x := tt.e.ext[tt.find("box")]; x != nil && x.more.content != nil {
 		t.Error("a box took a content transition")
 	}
 	if tt.e.motion != nil {

@@ -41,7 +41,7 @@ type disposedUse struct{ memo, dep *node }
 // recheck the dependencies it kept while leaving, without forcing a read.
 func SetOwnerExiting(o *Owner, exiting bool) {
 	if exiting {
-		if o.disposed {
+		if o.isDisposed() {
 			return
 		}
 		if gone.exits == nil {
@@ -98,7 +98,7 @@ func ownerGoing(o *Owner) bool {
 func ownerFate(o *Owner) (exiting *Owner, dead bool) {
 	owned := true
 	for ; o != nil; o = o.up {
-		if owned && (o.disposed || o.disposing) {
+		if owned && (o.isDisposed() || o.isDisposing()) {
 			return nil, true
 		}
 		if exiting == nil {
@@ -106,7 +106,7 @@ func ownerFate(o *Owner) (exiting *Owner, dead bool) {
 				exiting = o
 			}
 		}
-		owned = owned && !o.root
+		owned = owned && !o.isRoot()
 	}
 	return exiting, false
 }
@@ -154,7 +154,7 @@ func settleGone() {
 	gone.revived = nil
 	for _, u := range revived {
 		for l := u.dep.deps; l != nil; l = l.nextDep {
-			if l.src == u.memo {
+			if l.src == &u.memo.sourceNode {
 				add(u)
 				break
 			}

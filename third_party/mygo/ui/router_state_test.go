@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/internal/keepstate"
 	"github.com/egoist/mygo/style"
 )
 
@@ -589,4 +590,98 @@ func TestRestoredRouterCachedLayoutAndRightBuiltQueryVariant(t *testing.T) {
 				r.entries[0].pages, r.entries[1].pages, r.entries[2].pages)
 		}
 	})
+}
+
+func TestRouterKeepState(t *testing.T) {
+	type app struct {
+		nav    *Router
+		Second *Router
+		inline Router
+		none   *Router
+		same   *Router
+		name   *Signal[string]
+	}
+
+	nav := NewRouter("/")
+	nav.Push("/notes")
+	nav.Push("/notes/42?tab=info")
+	nav.Back()
+
+	second := NewRouter("/home")
+	second.Push("/settings?tab=fonts")
+
+	src := &app{
+		nav:    nav,
+		Second: second,
+		same:   nav,
+		name:   NewSignal("alice"),
+	}
+	src.inline.Push("/inline/a")
+
+	data, err := keepstate.Encode(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	guardCalled := false
+	dstNav := NewRouter("/")
+	dstNav.Transition = PageSlide
+	dstNav.BeforeNavigate = func(NavigationEvent) bool {
+		guardCalled = true
+		return true
+	}
+	dst := &app{
+		nav:    dstNav,
+		Second: NewRouter("/home"),
+		same:   NewRouter("/untouched"),
+		name:   NewSignal(""),
+	}
+	if err := keepstate.Decode(data, dst); err != nil {
+		t.Fatal(err)
+	}
+
+	if guardCalled {
+		t.Error("Decode called BeforeNavigate")
+	}
+	if dst.nav.Location() != "/notes" || !dst.nav.CanGoBack() || !dst.nav.CanGoForward() {
+		t.Fatalf("nav = %q (back=%v forward=%v)", dst.nav.Location(), dst.nav.CanGoBack(), dst.nav.CanGoForward())
+	}
+	if dst.nav.Transition != PageSlide || dst.nav.BeforeNavigate == nil {
+		t.Errorf("nav config lost: transition=%v guard=%v", dst.nav.Transition, dst.nav.BeforeNavigate != nil)
+	}
+	dst.nav.Forward()
+	if dst.nav.Location() != "/notes/42?tab=info" || dst.nav.Query("tab") != "info" {
+		t.Errorf("nav forward = %q", dst.nav.Location())
+	}
+	if !guardCalled {
+		t.Error("preserved BeforeNavigate was not called on Forward")
+	}
+	if dst.Second.Location() != "/settings?tab=fonts" || !dst.Second.CanGoBack() {
+		t.Errorf("Second = %q (back=%v)", dst.Second.Location(), dst.Second.CanGoBack())
+	}
+	if dst.inline.Location() != "/inline/a" || !dst.inline.CanGoBack() {
+		t.Errorf("inline = %q (back=%v)", dst.inline.Location(), dst.inline.CanGoBack())
+	}
+	if dst.none != nil {
+		t.Errorf("none = %v, want nil", dst.none)
+	}
+	if dst.same.Location() != "/untouched" {
+		t.Errorf("same = %q, want /untouched", dst.same.Location())
+	}
+	if dst.name.Peek() != "alice" {
+		t.Errorf("name = %q, want alice", dst.name.Peek())
+	}
+
+	// Top-level Router passed directly to KeepState.
+	topData, err := keepstate.Encode(nav)
+	if err != nil {
+		t.Fatal(err)
+	}
+	topDst := NewRouter("/")
+	if err := keepstate.Decode(topData, topDst); err != nil {
+		t.Fatal(err)
+	}
+	if topDst.Location() != "/notes" || !topDst.CanGoForward() {
+		t.Errorf("top = %q (forward=%v)", topDst.Location(), topDst.CanGoForward())
+	}
 }

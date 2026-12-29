@@ -5,8 +5,8 @@ import "github.com/egoist/mygo/internal/scene"
 // imagePixels draws an unscaled image on whole pixels without bilinear
 // sampling: every sample is exactly one texel. Clips and opacity still
 // apply, and translucent pixels use the same blend as sampled images.
-func (r *renderer) imagePixels(op *scene.Op, opacity float32) bool {
-	img, src, dst := op.Image, op.Src, op.Rect
+func (r *renderer) imagePixels(op *scene.Op, img *scene.Image, opacity float32) bool {
+	src, dst := op.Src, op.Rect
 	if img.Surface != nil || op.Grayscale || op.Pixelated || op.Color != (scene.Color{}) ||
 		op.Radii != ([4]float32{}) || src.W != dst.W || src.H != dst.H ||
 		src.W <= 0 || src.H <= 0 || src.X < 0 || src.Y < 0 ||

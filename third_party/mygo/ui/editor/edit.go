@@ -28,6 +28,9 @@ func (ed *editor) applyEnds(edits []Edit, ends func(lineEnds) []string, kind edi
 	if b == nil || ed.o.readOnly || len(edits) == 0 {
 		return false
 	}
+	if kind != editCompose && ed.markedActive {
+		ed.UnmarkText()
+	}
 	before := slices.Clone(ed.sels)
 	b.mu.Lock()
 	if b.version != ed.view.version {
@@ -62,6 +65,13 @@ func (ed *editor) applyEnds(edits []Edit, ends func(lineEnds) []string, kind edi
 		sels := after(func(off int, _ bias) int { return off })
 		if sels == nil {
 			return false
+		}
+		if kind == editCompose {
+			ed.sels = mergeSels(sels)
+			ed.reveal = max(ed.reveal, revealFit)
+			ed.keepScrollX = false
+			ed.blinkAgain = true
+			return true
 		}
 		ed.setSels(mergeSels(sels), revealFit)
 		return true
@@ -362,6 +372,31 @@ func (ed *editor) tokenAt(off int) TokenKind {
 	return kindAt(l.toks, max(off-l.start-1, 0))
 }
 
+// commentSpanStart returns the start byte offset of the contiguous
+// TokenComment run in toks holding byte i, or ok=false if byte i is not
+// a comment.
+func commentSpanStart(toks []Token, i int) (int, bool) {
+	from := 0
+	for k, t := range toks {
+		if i < t.End {
+			if t.Kind != TokenComment {
+				return 0, false
+			}
+			start := from
+			for j := k - 1; j >= 0 && toks[j].Kind == TokenComment; j-- {
+				if j == 0 {
+					start = 0
+				} else {
+					start = toks[j-1].End
+				}
+			}
+			return start, true
+		}
+		from = t.End
+	}
+	return 0, false
+}
+
 // inLineComment reports whether off is inside a line comment, rather than
 // a block comment or a string that happens to hold the line comment's
 // marker, and where in its line the comment's marker is.
@@ -375,24 +410,52 @@ func (ed *editor) inLineComment(off int) (int, bool) {
 	line := v.text.LineOf(off)
 	start := v.text.LineStart(line)
 	text := v.text.Line(line)
-	if kindAt(v.lineTokens(line, text), max(off-start-1, 0)) != TokenComment {
+	col := max(0, min(off-start, len(text)))
+	if col == 0 {
 		return 0, false
 	}
-	before := text[:max(0, min(off-start, len(text)))]
-	marker := strings.LastIndex(before, l.LineComment)
-	if marker < 0 || l.BlockComment[0] != "" && strings.HasPrefix(text[marker:], l.BlockComment[0]) {
+	spanStart, ok := commentSpanStart(v.lineTokens(line, text), col-1)
+	if !ok {
 		return 0, false
 	}
-	// The prefix before a real line comment ends in code. Tokenizing it
-	// from the state the line starts in tells a marker inside a multiline
-	// string or block comment from one that starts a line comment.
-	var state uint64
-	if h, ok := v.hl.(*tokenHighlighter); ok {
-		state, _ = h.stateOf(line)
+	before := text[:col]
+	if h, ok := v.hl.(*tokenHighlighter); ok && h.t != nil {
+		// The prefix before a real line comment ends in code. Tokenizing it
+		// with the highlighter's own tokenizer from the state the line starts
+		// in tells a marker inside a multiline string or block comment from
+		// one that starts a line comment, even when l.Tokenizer is a
+		// HighlighterFunc returning NewTokenHighlighter.
+		state, _ := h.stateOf(line)
+		for at := spanStart; at <= len(before)-len(l.LineComment); {
+			rel := strings.Index(before[at:], l.LineComment)
+			if rel < 0 {
+				return 0, false
+			}
+			marker := at + rel
+			at = marker + 1
+			if l.BlockComment[0] != "" && strings.HasPrefix(text[marker:], l.BlockComment[0]) {
+				continue
+			}
+			var end uint64
+			v.tokScratch, end = h.t.Tokenize(text[:marker], state, v.tokScratch[:0])
+			if end == 0 {
+				return marker, true
+			}
+		}
+		return 0, false
 	}
-	var end uint64
-	v.tokScratch, end = l.Tokenizer.Tokenize(text[:marker], state, v.tokScratch[:0])
-	return marker, end == 0
+	// Custom highlighters don't expose a line tokenizer or state, so check
+	// whether the comment span itself begins with the line comment marker.
+	if spanStart+len(l.LineComment) > col {
+		return 0, false
+	}
+	if !strings.HasPrefix(text[spanStart:], l.LineComment) {
+		return 0, false
+	}
+	if l.BlockComment[0] != "" && strings.HasPrefix(text[spanStart:], l.BlockComment[0]) {
+		return 0, false
+	}
+	return spanStart, true
 }
 
 // afterTyping asks for completions as a word is typed.
@@ -446,6 +509,9 @@ func (ed *editor) undo(redo bool) bool {
 	b.mu.Unlock()
 	if !ok {
 		return false
+	}
+	if ed.markedActive {
+		ed.UnmarkText()
 	}
 	ed.sync()
 	if sels != nil {

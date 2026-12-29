@@ -89,7 +89,8 @@ type DocumentsOptions[T any] struct {
 	AutosaveDelay time.Duration
 	// AskOnQuit asks to save the documents with unsaved changes when the
 	// app quits, rather than keeping them and opening them again, still
-	// edited, the next time the app starts, as VS Code and Zed do.
+	// edited, the next time the app starts, as VS Code and Zed do. One that
+	// cannot be kept, on a full disk say, is asked about either way.
 	AskOnQuit bool
 	// NoUntitled opens no untitled document when the app starts without
 	// documents to open, or (macOS) when its Dock icon is clicked while

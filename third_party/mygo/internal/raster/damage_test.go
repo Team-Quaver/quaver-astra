@@ -82,7 +82,7 @@ func (m *sceneMaker) op(s *scene.Scene) scene.Op {
 		}
 		return scene.Op{Kind: scene.OpGlyphs, Start: start, End: int32(len(s.Glyphs))}
 	default:
-		return scene.Op{Kind: scene.OpImage, Rect: m.rect(), Image: m.img, Src: scene.Rect{W: 8, H: 8}}
+		return scene.Op{Kind: scene.OpImage, Rect: m.rect(), ImageIdx: s.AddImage(m.img), Src: scene.Rect{W: 8, H: 8}}
 	}
 }
 

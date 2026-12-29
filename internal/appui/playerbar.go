@@ -1051,7 +1051,8 @@ func (a *App) loadSongTiers(mid string) []string {
 // 未收藏态用正文色（t.Text）而不是 t.TextMuted：这是一枚只有轮廓的线框图标，
 // 深色底上再降一档亮度就没什么可读性了（用户报的「无红心状态的红心在深色
 // 模式无可读性」）。正文色在浅/深两套主题下都有 10:1 以上的对比度；悬停时
-// 预演红心色（告诉用户点下去会变成什么），收藏后是实心红心。
+// 预演红心色（告诉用户点下去会变成什么）。收藏后是实心中性色（用户要求走带
+// 控制实心态为中性色，不再用 Danger 红），悬停也不再变红。
 func (a *App) loveBtn(s player.Song, hasCur bool, t *ui.Theme) ui.Element {
 	if !hasCur {
 		return ui.Element{}
@@ -1059,8 +1060,12 @@ func (a *App) loveBtn(s player.Song, hasCur bool, t *ui.Theme) ui.Element {
 	loved := a.PL.IsLoved(s.Mid)
 	b := ui.ButtonBase().Style(style.Width(32), style.Height(32)).Style(style.Radius(16), style.Align(style.Center), style.Justify(style.Center)).Style(hoverFade, style.Hover(style.Background(t.SurfaceHover))).Group()
 	b.Children(func() {
-		name, col := heartStyle(loved, false, t)
-		ui.Icon(Icons[name]).Style(style.FontSize(fz(17)), style.TextColor(col), style.AlignSelf(style.Center), style.GroupHover(style.TextColor(t.Danger))).
+		name, col := transportHeartStyle(loved, false, t)
+		hoverCol := t.Danger
+		if loved {
+			hoverCol = t.Text
+		}
+		ui.Icon(Icons[name]).Style(style.FontSize(fz(17)), style.TextColor(col), style.AlignSelf(style.Center), style.GroupHover(style.TextColor(hoverCol))).
 			Label(loveLabel(loved))
 	})
 	b.Tooltip(loveLabel(loved))

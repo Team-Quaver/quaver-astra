@@ -1,5 +1,10 @@
 package scene
 
+import (
+	"bytes"
+	"unsafe"
+)
+
 // KeepSame adds to the Kept runs of s the ops it painted anew that are
 // the same as the ones of prev, the scene painted before it, they took
 // the place of: between two runs of ops copied, the ops of each scene
@@ -80,53 +85,102 @@ func (s *Scene) validKept(prevOps int) []KeptRun {
 	return runs
 }
 
-// sameContent reports whether op i of a holds what op j of b does: its
-// fields, but for where its glyphs, stops, effect and wide colors are in
-// its scene's lists, and those.
-func sameContent(a *Scene, i int32, b *Scene, j int32) bool {
-	// Most ops painted anew differ in their kind, box or color: told
-	// apart before copying them.
-	if p, q := &a.Ops[i], &b.Ops[j]; p.Kind != q.Kind || p.Rect != q.Rect || p.Color != q.Color {
+// SameOp reports whether op i of a holds the same content as op j of b.
+func SameOp(a *Scene, i int32, b *Scene, j int32) bool { return sameContent(a, i, b, j) }
+
+//go:noinline
+func sameGlyphCore(a, b *Glyph) bool {
+	return a.X == b.X && a.Y == b.Y && a.W == b.W && a.H == b.H &&
+		a.U == b.U && a.V == b.V && a.UW == b.UW && a.VH == b.VH &&
+		a.Color == b.Color &&
+		a.Colored == b.Colored && a.Subpixel == b.Subpixel && a.Thin == b.Thin && a.Shape == b.Shape
+}
+
+// sameGlyphBytes compares two equal-length glyph slices byte-for-byte via SIMD
+// memequal; callers must check noExtras (no Wide colors or GlyphTransforms).
+//go:noinline
+func sameGlyphBytes(a, b []Glyph) bool {
+	if len(a) != len(b) {
 		return false
 	}
-	x, y := a.Ops[i], b.Ops[j]
+	if len(a) == 0 {
+		return true
+	}
+	n := len(a) * int(unsafe.Sizeof(Glyph{}))
+	return bytes.Equal(
+		unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(a))), n),
+		unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(b))), n),
+	)
+}
+
+// sameContent reports whether op i of a holds what op j of b does: its
+// fields, but for where its glyphs, stops, effect, images, glyph transforms
+// and wide colors are in its scene's lists, and those.
+func sameContent(a *Scene, i int32, b *Scene, j int32) bool {
+	p, q := &a.Ops[i], &b.Ops[j]
+	if p.Kind != q.Kind || p.Rect != q.Rect || p.Color != q.Color {
+		return false
+	}
 	var gx, gy []Glyph
-	switch {
-	case x.Kind == OpGlyphs:
-		if !inRange(x.Start, x.End, len(a.Glyphs)) || !inRange(y.Start, y.End, len(b.Glyphs)) {
+	switch p.Kind {
+	case OpGlyphs:
+		if !inRange(p.Start, p.End, len(a.Glyphs)) || !inRange(q.Start, q.End, len(b.Glyphs)) {
 			return false
 		}
-		gx, gy = a.Glyphs[x.Start:x.End], b.Glyphs[y.Start:y.End]
-	case x.Kind == OpEffect:
-		if int(x.Start) >= len(a.Effects) || int(y.Start) >= len(b.Effects) || x.Start < 0 || y.Start < 0 {
+		gx, gy = a.Glyphs[p.Start:p.End], b.Glyphs[q.Start:q.End]
+	case OpEffect:
+		if int(p.Start) >= len(a.Effects) || int(q.Start) >= len(b.Effects) || p.Start < 0 || q.Start < 0 {
 			return false
 		}
-		ex, ey := &a.Effects[x.Start], &b.Effects[y.Start]
-		if !ex.Same(ey) {
-			return false
-		}
-		if !inRange(ex.Glyphs[0], ex.Glyphs[1], len(a.Glyphs)) || !inRange(ey.Glyphs[0], ey.Glyphs[1], len(b.Glyphs)) {
+		ex, ey := &a.Effects[p.Start], &b.Effects[q.Start]
+		if !ex.Same(ey) || !inRange(ex.Glyphs[0], ex.Glyphs[1], len(a.Glyphs)) || !inRange(ey.Glyphs[0], ey.Glyphs[1], len(b.Glyphs)) {
 			return false
 		}
 		gx, gy = a.Glyphs[ex.Glyphs[0]:ex.Glyphs[1]], b.Glyphs[ey.Glyphs[0]:ey.Glyphs[1]]
 	}
-	if !sameStops(a.Stops, x.Stops, b.Stops, y.Stops) || !sameWideIn(a, x.Wide, b, y.Wide) {
+	if !sameAffine(&p.Transform, &q.Transform) || a.ImageOf(p) != b.ImageOf(q) ||
+		!sameStops(a.Stops, p.Stops, b.Stops, q.Stops) || !sameWideIn(a, p.Wide, b, q.Wide) {
 		return false
 	}
+	x, y := *p, *q
 	x.Start, x.End, y.Start, y.End = 0, 0, 0, 0
 	x.Stops, y.Stops = [2]int32{}, [2]int32{}
+	x.ImageIdx, y.ImageIdx = 0, 0
 	x.Wide, y.Wide = 0, 0
-	if x != y || len(gx) != len(gy) {
+	x.Transform, y.Transform = Affine{}, Affine{}
+	if x != y {
 		return false
 	}
-	for k := range gx {
-		g, h := gx[k], gy[k]
-		if !sameWideIn(a, g.Wide, b, h.Wide) {
+	return sameContentGlyphs(a, gx, b, gy)
+}
+
+func sameContentGlyphs(a *Scene, gx []Glyph, b *Scene, gy []Glyph) bool {
+	if len(gx) != len(gy) {
+		return false
+	}
+	if len(gx) == 0 {
+		return true
+	}
+	noExtras := len(a.Wide) == 0 && len(b.Wide) == 0 && len(a.GlyphTransforms) == 0 && len(b.GlyphTransforms) == 0
+	if noExtras && sameGlyphBytes(gx, gy) {
+		return true
+	}
+	_ = gx[len(gy)-1]
+	for k := range gy {
+		g, h := &gx[k], &gy[k]
+		if !sameGlyphCore(g, h) {
 			return false
 		}
-		g.Wide, h.Wide = 0, 0
-		if g != h {
-			return false
+		if !noExtras {
+			if !sameWideIn(a, g.Wide, b, h.Wide) {
+				return false
+			}
+			if g.TransformIdx != 0 || h.TransformIdx != 0 {
+				ma, mb := a.GlyphTransform(g), b.GlyphTransform(h)
+				if !sameAffine(&ma, &mb) {
+					return false
+				}
+			}
 		}
 	}
 	return true

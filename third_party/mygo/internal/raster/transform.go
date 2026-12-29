@@ -142,8 +142,7 @@ type linearImage struct {
 	opacity                float32
 }
 
-func newLinearImage(op *scene.Op, inv scene.Affine) linearImage {
-	img := op.Image
+func newLinearImage(op *scene.Op, img *scene.Image, inv scene.Affine) linearImage {
 	if inv.B != 0 || inv.C != 0 || op.Pixelated || op.Grayscale || op.Color != (scene.Color{}) || len(img.Pix) < 4*img.W*img.H {
 		return linearImage{}
 	}
@@ -272,7 +271,7 @@ func (l *linearImage) blendRow(dst []byte, y0 int, ty float32, cols []imageColum
 
 // transformed inverse maps pixels into the operation's coordinates.
 // Identity operations retain the existing span renderer.
-func (r *renderer) transformed(op *scene.Op, px scene.EffectPixels, b *scene.BackdropImage) {
+func (r *renderer) transformed(op *scene.Op, px scene.EffectPixels, b *scene.BackdropImage, img *scene.Image) {
 	inv, ok := op.Transform.Inverse()
 	inset := op.Kind == scene.OpShadow && op.Inset
 	if !ok || !inset && op.Rect.Empty() || inset && op.Cast.Empty() {
@@ -283,10 +282,10 @@ func (r *renderer) transformed(op *scene.Op, px scene.EffectPixels, b *scene.Bac
 	// them directly; without them it draws nothing.
 	var image *scene.Image
 	if op.Kind == scene.OpImage {
-		if op.Image == nil || op.Image.W == 0 || op.Image.H == 0 || unflipped(op.Src).Empty() || op.Image.Pixels() == nil {
+		if img == nil || img.W == 0 || img.H == 0 || unflipped(op.Src).Empty() || img.Pixels() == nil {
 			return
 		}
-		image = op.Image
+		image = img
 	}
 	radii := scene.Corners(op.Rect, op.Radii, op.Continuous)
 	outer := newShape(op.Rect, radii)
@@ -343,7 +342,7 @@ func (r *renderer) transformed(op *scene.Op, px scene.EffectPixels, b *scene.Bac
 	var linCols []imageColumn
 	var linColLo, linColHi int
 	if image != nil && affine && !generalTransforms {
-		lin = newLinearImage(op, inv)
+		lin = newLinearImage(op, image, inv)
 		if lin.ok {
 			linCols, linColLo, linColHi = lin.prepareColumns(r, op, inv, &outerCover, x0, x1, sx)
 		}
@@ -459,7 +458,7 @@ func (r *renderer) transformed(op *scene.Op, px scene.EffectPixels, b *scene.Bac
 					bx, by := inv.VectorAt(wx, wy, 0, 1)
 					du, dv = (abs32(ax)+abs32(bx))*abs32(sx), (abs32(ay)+abs32(by))*abs32(sy)
 				}
-				c := sampleOp(op, op.Src.X+(lx-op.Rect.X)*sx, op.Src.Y+(ly-op.Rect.Y)*sy, du, dv)
+				c := sampleOp(op, image, op.Src.X+(lx-op.Rect.X)*sx, op.Src.Y+(ly-op.Rect.Y)*sy, du, dv)
 				blend(p, c, cov*clip*opacityOf(op.Opacity))
 			case scene.OpEffect:
 				if px != nil {
@@ -557,7 +556,7 @@ func (r *renderer) transformedGlyphs(op *scene.Op) {
 		pt = &p
 	}
 	for _, g := range r.s.Glyphs[op.Start:op.End] {
-		m := op.Transform.Mul(g.Transform)
+		m := op.Transform.Mul(r.s.GlyphTransform(&g))
 		inv, ok := m.Inverse()
 		if !ok {
 			continue

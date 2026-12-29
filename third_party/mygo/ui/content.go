@@ -111,7 +111,7 @@ func (el Element) ContentTransition(t ContentTransition) Element {
 		}
 		w.contentTransition(cm)
 	}
-	e.x(id).content = cm
+	e.x(id).moreOf().content = cm
 	if e.motion == nil {
 		e.motion = motionCode{}
 	}
@@ -131,8 +131,8 @@ func (e *engine) startContent(id nodeID, cm *contentMotion) {
 
 // stopContent shows id's content at rest at once.
 func (e *engine) stopContent(id nodeID, cm *contentMotion) {
-	if x := e.ext[id]; x != nil && x.motion != nil && x.motion.tracks[propContent] != nil {
-		x.motion.tracks[propContent] = nil
+	if x := e.ext[id]; x != nil && x.more.motion != nil && x.more.motion.tracks[propContent] != nil {
+		x.more.motion.tracks[propContent] = nil
 		e.markTree(id, dirtyPaint)
 	}
 	cm.rest()
@@ -326,8 +326,8 @@ func (e *engine) contentMoving(id nodeID) (contentNode, float32, bool) {
 		return nil, 0, false
 	}
 	x := e.ext[id]
-	if x == nil || x.content == nil || x.motion == nil || x.motion.tracks[propContent] == nil {
+	if x == nil || x.more.content == nil || x.more.motion == nil || x.more.motion.tracks[propContent] == nil {
 		return nil, 0, false
 	}
-	return x.content, float32(x.motion.tracks[propContent].value[0]), true
+	return x.more.content, float32(x.more.motion.tracks[propContent].value[0]), true
 }

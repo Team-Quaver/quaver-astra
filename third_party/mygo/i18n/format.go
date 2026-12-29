@@ -134,7 +134,7 @@ func (f *formatter) argument(b *strings.Builder, n *node, pound *pluralValue) {
 		// An exact case matches the number itself, a keyword the number
 		// less the offset.
 		var chosen *msgCase
-		if exact, err := parseOperands(num.decimal); err == nil && !strings.HasPrefix(num.decimal, "-") {
+		if exact, err := parseOperands(num.decimal); err == nil && (!strings.HasPrefix(num.decimal, "-") || exact.I == 0 && exact.T == 0) {
 			for i := range n.cases {
 				c := &n.cases[i]
 				if strings.HasPrefix(c.key, "=") && c.exact.I == exact.I && c.exact.T == exact.T && c.exact.W == exact.W {

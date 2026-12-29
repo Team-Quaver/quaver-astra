@@ -44,8 +44,9 @@ final class SensorsPlugin: MyGoPlugin {
             guard let every else { return motion.stopAccelerometerUpdates() }
             motion.accelerometerUpdateInterval = every
             motion.startAccelerometerUpdates(to: queue) { [weak self] d, _ in
-                // Core Motion counts in gravities, against the screen's z.
-                if let a = d?.acceleration { self?.send(sensor, a.x * 9.81, a.y * 9.81, a.z * 9.81) }
+                // Core Motion counts in gravities, and the way gravity pulls: on
+                // a table it says -1 for z, where Android's sensor says 9.81.
+                if let a = d?.acceleration { self?.send(sensor, a.x * -9.81, a.y * -9.81, a.z * -9.81) }
             }
         case "gyroscope":
             guard let every else { return motion.stopGyroUpdates() }

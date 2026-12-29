@@ -899,16 +899,18 @@ func TestSurfaceTyping(hwnd uintptr, vk byte, char rune, mods ...byte) bool {
 	setState.Call(uintptr(unsafe.Pointer(&state)))
 	defer setState.Call(uintptr(unsafe.Pointer(&saved)))
 	down, chr, up := uint32(wmKeyDown), uint32(wmChar), uint32(wmKeyUp)
+	lp := uintptr(1)
 	if state[vkMenu] != 0 {
 		down, chr, up = wmSysKeyDown, wmSysChar, wmSysKeyUp
+		lp |= 1 << 29 // Alt is held, without which Alt+F4 closes nothing
 	}
-	procSendMessageW.Call(w.surface.hwnd, uintptr(down), uintptr(vk), 1)
+	procSendMessageW.Call(w.surface.hwnd, uintptr(down), uintptr(vk), lp)
 	if char != 0 {
 		for _, u := range utf16.Encode([]rune{char}) {
-			procSendMessageW.Call(w.surface.hwnd, uintptr(chr), uintptr(u), 1)
+			procSendMessageW.Call(w.surface.hwnd, uintptr(chr), uintptr(u), lp)
 		}
 	}
-	procSendMessageW.Call(w.surface.hwnd, uintptr(up), uintptr(vk), 1|3<<30)
+	procSendMessageW.Call(w.surface.hwnd, uintptr(up), uintptr(vk), lp|3<<30)
 	return true
 }
 

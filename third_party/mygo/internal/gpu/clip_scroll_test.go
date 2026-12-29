@@ -117,7 +117,7 @@ func TestScrollingMaskedClipCoverage(t *testing.T) {
 			area := image.Rect(int(c[0]), int(c[1]), int(c[0]+c[2]), int(c[1]+c[3]))
 			shapes := make([]scene.ClipShape, 3)
 			for i := range shapes {
-				shapes[i] = scene.ClipShapeOf(&ops[i], nil)
+				shapes[i] = scene.ClipShapeOf(&ops[i], nil, nil)
 			}
 			in := image.Rect(0, 100, 400, 700).Intersect(area)
 			want := raster.ClipMask(nil, shapes, in)

@@ -88,6 +88,28 @@ func TestAddRecentDocument(t *testing.T) {
 	}
 }
 
+// TestAddRecentDocumentNotUTF8 checks that a file whose name is not UTF-8 is
+// kept, and keeps no other from being kept.
+func TestAddRecentDocumentNotUTF8(t *testing.T) {
+	testRecent(t)
+	dir := t.TempDir()
+	// Half an emoji, which Windows allows too: it would replace other bytes.
+	want := []string{filepath.Join(dir, "a.txt"), filepath.Join(dir, "\xed\xa0\xbd.txt")}
+	for _, p := range slices.Backward(want) {
+		if err := App.AddRecentDocument(p); err != nil {
+			t.Error(err)
+		}
+	}
+	// As the next run reads it. RecentDocuments leaves out files that are
+	// not there, and macOS has no such name.
+	recentDocs.Lock()
+	defer recentDocs.Unlock()
+	recentDocs.loaded, recentDocs.paths = false, nil
+	if err := loadRecentLocked(); err != nil || !slices.Equal(recentDocs.paths, want) {
+		t.Errorf("the next run reads %q, %v, want %q", recentDocs.paths, err, want)
+	}
+}
+
 func TestClearRecentDocuments(t *testing.T) {
 	testRecent(t)
 	p := filepath.Join(t.TempDir(), "a.txt")

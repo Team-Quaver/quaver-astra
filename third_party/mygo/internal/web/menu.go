@@ -77,7 +77,8 @@ func (b *Backend) PopupMenu(m *platform.Menu, pw platform.Window, pos *platform.
 	p := &popup{b: b, w: w, rtl: m.RightToLeft}
 	chosen := 0
 	p.open(m, x, y, 0, func(id int) { chosen = id })
-	// Dismissed by a press elsewhere, Escape, or the page losing focus.
+	// Dismissed by a press elsewhere, Escape, the page losing focus, or
+	// full screen, which shows menus elsewhere on the page (open).
 	p.listen(doc, "pointerdown", func(e js.Value) {
 		if p.inside(e.Get("target")) {
 			// The window keeps the keyboard.
@@ -93,6 +94,7 @@ func (b *Backend) PopupMenu(m *platform.Menu, pw platform.Window, pos *platform.
 			p.done = true
 		}
 	})
+	p.listen(doc, "fullscreenchange", func(js.Value) { p.done = true })
 	p.listen(js.Global(), "blur", func(e js.Value) {
 		// The page's, not an element's, which capturing sees too.
 		if e.Get("target").Equal(js.Global()) {
@@ -223,7 +225,11 @@ func (p *popup) open(m *platform.Menu, x, y float64, level int, choose func(int)
 	if el.Get("children").Length() == 0 {
 		return
 	}
-	doc.Get("body").Call("appendChild", el)
+	parent := doc.Get("body")
+	if p.w.full {
+		parent = p.w.el // all that shows in full screen
+	}
+	parent.Call("appendChild", el)
 	// Kept on the page.
 	vw, vh := js.Global().Get("innerWidth").Float(), js.Global().Get("innerHeight").Float()
 	r := el.Call("getBoundingClientRect")

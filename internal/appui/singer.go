@@ -76,8 +76,13 @@ type singerState struct {
 	tab      *ui.Signal[int] // 0 热歌 1 新歌 2 专辑
 	expand   bool
 	scroll   *ui.ScrollState // 跨重建保留滚动位置（标签切换、展开收起、后台回填）
-	hotList  songListState
-	newList  songListState
+	// sticky 是头像/标签→吸顶条的连续形变状态（见 stickybar.go）。
+	sticky stickyMorph
+	// arcHover 覆盖层头像圆当前是否悬停（普通字段，cov OnHover 写），给弧点击 HitTest 门控。
+	arcHover bool
+
+	hotList songListState
+	newList songListState
 }
 
 // singerStateAt 取（或建）歌手页状态；每 mid 一份，往返保留数据。
@@ -106,113 +111,167 @@ func (st *singerState) displayName() string {
 func (a *App) singerView(mid, name string) {
 	st := a.singerStateAt(mid, name)
 	a.ensureSinger(st, mid)
+	if a.PL.LoggedIn() {
+		a.ensureFollowCache()
+	}
+	sc := scrollState(&st.scroll)
 
-	a.pageEnter(ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24), style.Gap(16)).TrackScroll(scrollState(&st.scroll))).Children(func() {
-		if st.err != "" {
-			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8), style.Padding(48)).Children(func() {
-				ui.Text(st.err).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
-				plainBtn("重试", func() {
-					st.loaded, st.loading, st.err = false, false, ""
-					a.invalidate()
+	root := a.pageEnter(ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)))
+	root.Children(func() {
+		var topEl ui.Element
+		if st.err == "" && st.loaded {
+			headURL := func() string {
+				pic := st.info.Avatar
+				if pic == "" {
+					pic = st.profile.Pic
+				}
+				return singerPicURL(mid, pic)
+			}
+			a.stickyMorphLayer(&st.sticky, sc, st.displayName(), func() ui.Element {
+				box := ui.Box().Style(style.Width(stickyCoverSize), style.Height(stickyCoverSize), style.NoShrink(true), style.Radius(stickyCoverSize/2), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center))
+				box.Children(func() {
+					ui.Icon(Icons["user"]).Style(style.FontSize(fz(56)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
+					if url := headURL(); url != "" {
+						a.coverImage(url)
+					}
+					if a.PL.LoggedIn() {
+						// 细圆弧画在覆盖层头像里随头像形变，悬停圆内才淡入；
+						// 吸顶缩成小头像时弧随 p 整体淡出并关掉点击。
+						arcSlot := ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(style.Fill), style.Height(style.Fill))
+						arcSlot.Style(ui.LiveOpacity(func() float32 {
+							k := 1 - a.stickyLive(&st.sticky)*4
+							if k < 0 {
+								return 0
+							}
+							if k > 1 {
+								return 1
+							}
+							return k
+						}))
+						arcSlot.Children(func() {
+							a.singerAvatarArc(backend.FollowedSinger{Mid: mid, Name: st.displayName(), Pic: headURL()}, func() bool {
+								// 未悬停弧透明时绝不能吃点击；吸顶缩成小头像后弧淡出也关掉点击。
+								return st.arcHover && st.sticky.p < 0.2
+							})
+						})
+					}
+				})
+				return box
+			}, "歌手头像", stickyAvatarOpts{
+				interactive: a.PL.LoggedIn(),
+				onHover:     func(in bool) { st.arcHover = in },
+			})
+		}
+		sv := ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24)).TrackScroll(sc)
+		sv.Children(func() {
+			if st.err != "" {
+				st.sticky = stickyMorph{}
+				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8), style.Padding(48)).Children(func() {
+					ui.Text(st.err).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
+					plainBtn("重试", func() {
+						st.loaded, st.loading, st.err = false, false, ""
+						a.invalidate()
+					})
+				})
+				return
+			}
+			if !st.loaded {
+				st.sticky = stickyMorph{}
+				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(48)).Children(func() { ui.Spinner() })
+				return
+			}
+
+			// 歌手页的右键菜单带「评论」，浮窗顶部的播放来源也从这里取。
+			st.hotList.source = pageSource("歌手", st.displayName())
+			st.newList.source = st.hotList.source
+
+			// 头像 + 标签一起滚出后，只剩歌曲列表时吸顶展示小头像 + 名称；
+			// 头像/标题画在固定覆盖层里连续形变，这里留占位、标签随进度淡出。
+			topEl = ui.Column().Style(style.Width(style.Fill), style.Gap(16))
+			topEl.Children(func() {
+				a.singerHead(st, mid, &st.sticky)
+				tabs := ui.Tabs(st.tabSig(), "热歌", "新歌", "专辑")
+				tabs.Style(a.stickyFade(&st.sticky))
+			})
+			ui.Box().Style(style.Width(style.Fill), style.Height(16))
+
+			// 内容区必须用局部 ui.Dynamic 订阅当前标签：本页经 Router.View 的
+			// Untrack 边界构建（newRouteView 里 r.track() 后 Untrack(v.update)），
+			// 深层 switch 读 tab 不会被根 ui.Dynamic 追踪，点标签只写信号、内容不
+			// 重建；真实窗口空闲不逐帧重绘，问题被 Tester 每帧 Frame 强制整树重建
+			// 掩盖。这里只让 tab.Get() 决定重建哪一块，面板内部用 Untrack 构建，
+			// 避免行内播放/封面等高频读取把整个面板拖进本次重建（同 ui.TabPanels）。
+			ui.Dynamic(func() {
+				tab := st.tabSig().Get()
+				ui.Untrack(func() struct{} {
+					switch tab {
+					case 1:
+						st.newList.songs = st.news
+						a.singerSongPanel(st.news, &st.newList, "暂无新歌", func(i int) {
+							a.playFrom(st.news, i, st.newList.source)
+						})
+					case 2:
+						a.singerAlbumPanel(st, mid)
+					default:
+						st.hotList.songs = st.hot
+						a.singerSongPanel(st.hot, &st.hotList, "没有取到热门歌曲", func(i int) {
+							a.playFrom(st.hot, i, st.hotList.source)
+						})
+					}
+					return struct{}{}
 				})
 			})
-			return
-		}
-		if !st.loaded {
-			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(48)).Children(func() { ui.Spinner() })
-			return
-		}
-
-		a.singerHead(st, mid)
-
-		// 歌手页的右键菜单带「评论」，浮窗顶部的播放来源也从这里取。
-		st.hotList.source = pageSource("歌手", st.displayName())
-		st.newList.source = st.hotList.source
-
-		ui.Tabs(st.tabSig(), "热歌", "新歌", "专辑")
-		// 内容区必须用局部 ui.Dynamic 订阅当前标签：本页经 Router.View 的
-		// Untrack 边界构建（newRouteView 里 r.track() 后 Untrack(v.update)），
-		// 深层 switch 读 tab 不会被根 ui.Dynamic 追踪，点标签只写信号、内容不
-		// 重建；真实窗口空闲不逐帧重绘，问题被 Tester 每帧 Frame 强制整树重建
-		// 掩盖。这里只让 tab.Get() 决定重建哪一块，面板内部用 Untrack 构建，
-		// 避免行内播放/封面等高频读取把整个面板拖进本次重建（同 ui.TabPanels）。
-		ui.Dynamic(func() {
-			tab := st.tabSig().Get()
-			ui.Untrack(func() struct{} {
-				switch tab {
-				case 1:
-					st.newList.songs = st.news
-					a.singerSongPanel(st.news, &st.newList, "暂无新歌", func(i int) {
-						a.playFrom(st.news, i, st.newList.source)
-					})
-				case 2:
-					a.singerAlbumPanel(st, mid)
-				default:
-					st.hotList.songs = st.hot
-					a.singerSongPanel(st.hot, &st.hotList, "没有取到热门歌曲", func(i int) {
-						a.playFrom(st.hot, i, st.hotList.source)
-					})
-				}
-				return struct{}{}
-			})
 		})
+		a.measureStickyHead(topEl, sv, sc, &st.sticky)
 	})
 }
 
 // singerHead 信息头：圆形立绘 + 名称/元信息/简介 + 行动区（与歌单页同一套骨架，
-// 主项目 mountHead 的歌手版：artRound）。
-func (a *App) singerHead(st *singerState, mid string) {
-	// Avatar 与 profile.Pic 是两个来源，这里取「先到先得」：info 的 avatar
-	// 在就用它，否则用 desc 的 pic（singerPicURL 负责 http→https 与 T001R 兜底）。
-	pic := st.info.Avatar
-	if pic == "" {
-		pic = st.profile.Pic
-	}
-	headURL := singerPicURL(mid, pic)
-
+// 主项目 mountHead 的歌手版：artRound）。头像与标题画在 stickyMorphLayer
+// 里，这里留同尺寸占位；meta/简介/按钮随展开进度淡出。
+func (a *App) singerHead(st *singerState, mid string, m *stickyMorph) {
 	ui.Row().Style(style.Width(style.Fill), style.Gap(20), style.Align(style.Start)).Children(func() {
-		ui.Box().Style(style.Width(168), style.Height(168)).Style(style.NoShrink(true), style.Radius(84), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center)).Label("歌手头像").Children(func() {
-			ui.Icon(Icons["user"]).Style(style.FontSize(fz(56)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
-			if headURL != "" {
-				a.coverImage(headURL)
-			}
-		})
-		ui.Column().Style(style.Grow(1), style.Gap(8)).Children(func() {
-			ui.Text(st.displayName()).Style(style.FontSize(fz(26)), style.FontWeight(800), style.MaxLines(2), style.Ellipsis("…"))
+		// 头部几何回到加关注功能之前：滚动内容里只有原 168×168 占位盒，头像下方无任何按钮/预留行；
+		// 关注蒙版直接画在覆盖层头像盒里（见 singerView 的 cover 回调）。
+		stickyCoverSlot()
+		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(8)).Children(func() {
+			stickyTitleSlot()
+			metaCol := ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Style(a.stickyFade(m))
+			metaCol.Children(func() {
+				meta := joinParts(
+					st.metaForeign(),
+					st.profile.Area,
+					st.profile.Birthday,
+					metaCount("歌曲", st.songTotal()),
+					metaCount("专辑", st.albumN),
+				)
+				ui.Text(meta).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
 
-			meta := joinParts(
-				st.metaForeign(),
-				st.profile.Area,
-				st.profile.Birthday,
-				metaCount("歌曲", st.songTotal()),
-				metaCount("专辑", st.albumN),
-			)
-			ui.Text(meta).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
+				if st.profile.Desc != "" {
+					lines := 2
+					toggle := "展开"
+					if st.expand {
+						lines = 0
+						toggle = "收起"
+					}
+					body := ui.Text(st.profile.Desc).Style(style.FontSize(fz(12.5)), style.TextColor(style.Palette.TextMuted))
+					if lines > 0 {
+						body = body.Style(style.MaxLines(lines), style.Ellipsis("…"))
+					}
+					linkButton(toggle, func() {
+						st.expand = !st.expand
+						a.invalidate()
+					})
+				}
 
-			if st.profile.Desc != "" {
-				lines := 2
-				toggle := "展开"
-				if st.expand {
-					lines = 0
-					toggle = "收起"
-				}
-				body := ui.Text(st.profile.Desc).Style(style.FontSize(fz(12.5)), style.TextColor(style.Palette.TextMuted))
-				if lines > 0 {
-					body = body.Style(style.MaxLines(lines), style.Ellipsis("…"))
-				}
-				linkButton(toggle, func() {
-					st.expand = !st.expand
-					a.invalidate()
+				ui.Row().Style(style.Gap(8), style.Margin(4, 0, 0, 0)).Children(func() {
+					if len(st.hot) > 0 {
+						primaryBtn("播放热歌", func() { a.playFrom(st.hot, 0, st.hotList.source) })
+					}
+					if len(st.news) > 0 {
+						plainBtn("播放新歌", func() { a.playFrom(st.news, 0, st.newList.source) })
+					}
 				})
-			}
-
-			ui.Row().Style(style.Gap(8), style.Margin(4, 0, 0, 0)).Children(func() {
-				if len(st.hot) > 0 {
-					primaryBtn("播放热歌", func() { a.playFrom(st.hot, 0, st.hotList.source) })
-				}
-				if len(st.news) > 0 {
-					plainBtn("播放新歌", func() { a.playFrom(st.news, 0, st.newList.source) })
-				}
 			})
 		})
 	})

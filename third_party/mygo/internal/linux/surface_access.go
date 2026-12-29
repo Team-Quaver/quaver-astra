@@ -961,10 +961,10 @@ func (t *accessTree) update(tree *platform.AccessTree) {
 	}
 	// Announcements are read after what is read; alerts interrupt it.
 	for _, text := range tree.Announcements {
-		gtkAccessibleAnnounce(t.s.area, cs(text), announceMedium)
+		gtkAccessibleAnnounce(t.s.area, textCS(text), announceMedium)
 	}
 	for _, text := range tree.Alerts {
-		gtkAccessibleAnnounce(t.s.area, cs(text), announceHigh)
+		gtkAccessibleAnnounce(t.s.area, textCS(text), announceHigh)
 	}
 }
 
@@ -994,7 +994,7 @@ func (an *accessNode) send(set []accessAttr, reset []uint16) {
 			case gTypeDouble:
 				v.data[0] = math.Float64bits(a.v.f)
 			case gTypeString:
-				str := gStrdup(cs(a.v.s))
+				str := gStrdup(textCS(a.v.s))
 				strs = append(strs, str)
 				v.data[0] = uint64(str)
 			case gTypePointer:

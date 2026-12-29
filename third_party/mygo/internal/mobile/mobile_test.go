@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"errors"
+	"net/textproto"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -287,7 +288,8 @@ func TestCallWhileHostWaits(t *testing.T) {
 func TestSchemeRequest(t *testing.T) {
 	b, h := startBackend(t)
 	wh := &winHandler{scheme: func(r *platform.SchemeRequest) {
-		if r.URL != "mygo://localhost/index.html" || r.Header["Accept"][0] != "text/html" {
+		h := textproto.MIMEHeader(r.Header)
+		if r.URL != "mygo://localhost/index.html" || h.Get("Accept") != "text/html" || h.Get("Origin") != "https://mygo.localhost" {
 			t.Errorf("request %s %v", r.URL, r.Header)
 		}
 		r.Responder.Respond(200, map[string][]string{"Content-Type": {"text/html"}})
@@ -302,7 +304,7 @@ func TestSchemeRequest(t *testing.T) {
 			w.Int(7)
 			w.String("GET")
 			w.String("mygo://localhost/index.html")
-			w.Strings([]string{"Accept", "text/html"})
+			w.Strings([]string{"accept", "text/html", "origin", "https://mygo.localhost"})
 			w.Bytes(nil)
 			w.Bool(false)
 		}), true)

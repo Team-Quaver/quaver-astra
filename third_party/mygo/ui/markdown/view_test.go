@@ -828,6 +828,42 @@ func TestCodeBlockHooks(t *testing.T) {
 	}
 }
 
+// The hook of the guide (docs/ui/markdown.md) follows a block as it is
+// written, closed and edited, and reads no signal outside a binding (#4401).
+func TestCodeBlockHookInDynamic(t *testing.T) {
+	src := ui.NewSignal("```mermaid\ngra")
+	runs := 0
+	o := &Options{Reveal: &Reveal{Unit: AtOnce}, Code: map[string]func(b *CodeBlockView){
+		"mermaid": func(b *CodeBlockView) {
+			ui.Dynamic(func() {
+				runs++
+				if b.Open() {
+					DefaultCodeBlock(b)
+					return
+				}
+				ui.Text("diagram of " + b.Code())
+			})
+		},
+	}}
+	tt := ui.NewTester(func() { Stream(src, false, o) }, 400, 200)
+	tt.Frame()
+	src.Set("```mermaid\ngraph TD\n")
+	tt.Frame()
+	if !tt.HasText("graph TD") || runs != 1 {
+		t.Errorf("a block being written shows %q, made %d times, want once", tt.Texts(), runs)
+	}
+	for _, code := range []string{"graph TD\n", "graph LR\n"} {
+		src.Set("```mermaid\n" + code + "```\n")
+		tt.Frame()
+		if !tt.HasText("diagram of " + code) {
+			t.Errorf("closed with %q, it shows %q", code, tt.Texts())
+		}
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Errorf("signals read outside any binding at %v", u)
+	}
+}
+
 func TestImages(t *testing.T) {
 	bmp := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 20, 10)))
 	release := make(chan struct{})

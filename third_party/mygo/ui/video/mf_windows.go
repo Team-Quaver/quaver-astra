@@ -44,6 +44,9 @@ var (
 	procMFCreateAttributes           = mfplat.NewProc("MFCreateAttributes")
 	procMFCreateMFByteStreamOnStream = mfplat.NewProc("MFCreateMFByteStreamOnStream")
 	procCoInitializeEx               = ole32.NewProc("CoInitializeEx")
+	procCoUninitialize               = ole32.NewProc("CoUninitialize")
+	procCoIncrementMTAUsage          = ole32.NewProc("CoIncrementMTAUsage")
+	procCoDecrementMTAUsage          = ole32.NewProc("CoDecrementMTAUsage")
 	procCoCreateInstance             = ole32.NewProc("CoCreateInstance")
 	procCoTaskMemAlloc               = ole32.NewProc("CoTaskMemAlloc")
 	procCoTaskMemFree                = ole32.NewProc("CoTaskMemFree")
@@ -189,7 +192,7 @@ func free(p *uintptr) {
 
 func loadMediaFoundation() error {
 	mfOnce.Do(func() {
-		for _, p := range []*syscall.LazyProc{procMFStartup, procMFCreateDXGIDeviceManager, procMFCreateAttributes, procMFCreateMFByteStreamOnStream, procCoCreateInstance, procSysAllocString, procSHCreateMemStream} {
+		for _, p := range []*syscall.LazyProc{procMFStartup, procMFCreateDXGIDeviceManager, procMFCreateAttributes, procMFCreateMFByteStreamOnStream, procCoInitializeEx, procCoUninitialize, procCoCreateInstance, procSysAllocString, procSHCreateMemStream} {
 			if err := p.Find(); err != nil {
 				// Windows Server without its Media Foundation feature, or
 				// an N edition without the Media Feature Pack.
@@ -239,6 +242,7 @@ func notifyEvent(this, event, param1, param2 uintptr) uintptr {
 // mfEngine plays a video with an IMFMediaEngine.
 type mfEngine struct {
 	id                    uint64
+	mta                   uintptr // CO_MTA_USAGE_COOKIE held until release
 	engine, ex            uintptr // IMFMediaEngine, IMFMediaEngineEx
 	notify                uintptr // the IMFMediaEngineNotify, CoTaskMemAlloc'd
 	dev, ctx, manager, mt uintptr
@@ -256,11 +260,11 @@ type mfEngine struct {
 	pictured, reseek bool
 	resought         int
 
-	mu        sync.Mutex
-	wake      func()
-	state     ui.VideoState
-	err       error
-	loop      bool
+	mu         sync.Mutex
+	wake       func()
+	state      ui.VideoState
+	err        error
+	loop       bool
 	seekTo     time.Duration
 	seekSince  time.Time // a seek not landed yet, until eventSeeked
 	seekActive bool      // seekTo is still the target if IsSeeking stays true after an earlier seek's eventSeeked
@@ -286,6 +290,67 @@ type sharedFrame struct {
 	w, h       int
 }
 
+const (
+	coinitMultithreaded = 0
+	rpcEChangedMode     = 0x80010106
+)
+
+var newVideoDevice = device.NewForVideo
+
+// classifyCOMInit interprets the HRESULT of CoInitializeEx: S_OK and S_FALSE
+// added a thread-local initialization that must be paired with CoUninitialize;
+// RPC_E_CHANGED_MODE means the thread is already initialized in another
+// apartment mode, so COM is usable there and CoUninitialize must not be called;
+// any other failure is an error.
+func classifyCOMInit(hr uintptr) (uninit bool, err error) {
+	if !failed(hr) {
+		return true, nil
+	}
+	if uint32(hr) == rpcEChangedMode {
+		return false, nil
+	}
+	return false, fmt.Errorf("video: CoInitializeEx: %#x", uint32(hr))
+}
+
+// enterCOM locks the calling goroutine to its OS thread and ensures COM is
+// initialized on it, returning a cleanup that balances CoInitializeEx (when it
+// returned S_OK or S_FALSE) before unlocking the OS thread.
+func enterCOM() (func(), error) {
+	runtime.LockOSThread()
+	hr, _, _ := procCoInitializeEx.Call(0, coinitMultithreaded)
+	uninit, err := classifyCOMInit(hr)
+	if err != nil {
+		runtime.UnlockOSThread()
+		return nil, err
+	}
+	return func() {
+		if uninit {
+			procCoUninitialize.Call()
+		}
+		runtime.UnlockOSThread()
+	}, nil
+}
+
+// acquireMTA keeps the process-wide MTA alive for the engine's lifetime,
+// independent of whichever thread constructs, uses, or closes it.
+func acquireMTA() (uintptr, error) {
+	if procCoIncrementMTAUsage.Find() != nil || procCoDecrementMTAUsage.Find() != nil {
+		return 0, nil
+	}
+	var cookie uintptr
+	if hr, _, _ := procCoIncrementMTAUsage.Call(uintptr(unsafe.Pointer(&cookie))); failed(hr) {
+		return 0, fmt.Errorf("video: CoIncrementMTAUsage: %#x", uint32(hr))
+	}
+	return cookie, nil
+}
+
+func releaseMTA(cookie *uintptr) {
+	if *cookie != 0 {
+		procCoDecrementMTAUsage.Call(*cookie)
+		*cookie = 0
+	}
+}
+
 func newEngine(s source) (ui.VideoEngine, error) {
 	if err := loadMediaFoundation(); err != nil {
 		return nil, err
@@ -303,11 +368,13 @@ func newEngine(s source) (ui.VideoEngine, error) {
 			}
 		}
 	}
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	// COM, for CoCreateInstance on this thread: the app's thread may
-	// have it already, in its own mode, which serves.
-	procCoInitializeEx.Call(0, 2) // COINIT_APARTMENTTHREADED
+	// Balance thread-local COM initialization for construction, while e.mta
+	// keeps the MTA alive across the player's lifetime until release.
+	leaveCOM, err := enterCOM()
+	if err != nil {
+		return nil, err
+	}
+	defer leaveCOM()
 
 	e := &mfEngine{id: lastEngine.Add(1), shown: -1}
 	ok := false
@@ -316,8 +383,10 @@ func newEngine(s source) (ui.VideoEngine, error) {
 			e.release()
 		}
 	}()
-	var err error
-	if e.dev, e.ctx, _, err = device.NewForVideo(); err != nil {
+	if e.mta, err = acquireMTA(); err != nil {
+		return nil, err
+	}
+	if e.dev, e.ctx, _, err = newVideoDevice(); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUnsupported, err)
 	}
 	// The engine decodes on the device from threads of its own.
@@ -786,9 +855,6 @@ func (e *mfEngine) Close() error {
 	e.closed = true
 	e.wake = nil
 	e.mu.Unlock()
-	if e.engine != 0 {
-		call(e.engine, engineShutdown)
-	}
 	e.release()
 	return nil
 }
@@ -805,6 +871,9 @@ func (e *mfEngine) NativePlayer() uintptr {
 }
 
 func (e *mfEngine) release() {
+	if e.engine != 0 {
+		call(e.engine, engineShutdown)
+	}
 	free(&e.ex)
 	free(&e.engine)
 	engines.Delete(e.id)
@@ -820,4 +889,5 @@ func (e *mfEngine) release() {
 	free(&e.mt)
 	free(&e.ctx)
 	free(&e.dev)
+	releaseMTA(&e.mta)
 }

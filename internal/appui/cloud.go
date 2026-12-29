@@ -8,6 +8,7 @@ package appui
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -50,9 +51,17 @@ type cloudState struct {
 	// list 复用歌曲列表那套虚拟列表状态（行高见 cloudRowHeight），
 	// 定位/回顶才能走同一份 listState 缓动与浮钮口径。
 	list songListState
+	// scroll 是整页滚动状态：页头随页面滚走，列表不再自己滚。
+	scroll *ui.ScrollState
 
 	// 手动编辑曲目信息（后端 /cloud/meta/set，编辑后刮削不再覆盖）。
 	edit cloudEditState
+
+	// 列表内搜索/排序的显示态（见 songview.go）：viewItems/viewRows 是
+	// 当前显示的条目及其「显示行 → 原始下标」映射，默认档 + 空搜索时为
+	// nil（恒等）；行渲染、右键菜单与播放队列都作用在显示序列上。
+	viewItems []backend.CloudItem
+	viewRows  []int
 }
 
 type cloudEditState struct {
@@ -69,14 +78,33 @@ func (st *cloudState) draft() *ui.Signal[string] {
 	return st.tokenDraft
 }
 
+// newCloudEditState 只建一次编辑的三路草稿信号；open 由 st.editOpen() 稳定
+// 持有、openEdit 负责挂回并置 true——不能每次编辑换一个 open 信号实例，否则
+// 根上的 DialogBase 订阅不到新实例，监听关框的 Watch 也会订阅错对象。
 func newCloudEditState(key, title, artist, album string) cloudEditState {
 	return cloudEditState{
-		open:   ui.NewSignal(true),
 		key:    key,
 		title:  ui.NewSignal(title),
 		artist: ui.NewSignal(artist),
 		album:  ui.NewSignal(album),
 	}
+}
+
+// editOpen 返回「编辑曲目信息」对话框稳定的开合信号（懒建一次，默认关闭）。
+func (st *cloudState) editOpen() *ui.Signal[bool] {
+	if st.edit.open == nil {
+		st.edit.open = ui.NewSignal(false)
+	}
+	return st.edit.open
+}
+
+// openEdit 用给定草稿打开「编辑曲目信息」。DialogBase 常驻主界面根上并订阅
+// open 信号，Set(true) 直接推入模态层，不需要整页 invalidate。
+func (st *cloudState) openEdit(key, title, artist, album string) {
+	open := st.editOpen()
+	st.edit = newCloudEditState(key, title, artist, album)
+	st.edit.open = open
+	open.Set(true)
 }
 
 // setItems 在条目回填处同步更新播放器曲目缓存，视图里不再每帧全量转换。
@@ -102,69 +130,142 @@ func (a *App) cloudView() {
 	st := &a.cloud
 	a.ensureCloud()
 	songs := st.syncSongs()
+	sc := scrollState(&st.scroll)
+	st.list.pageScroll = sc
+	st.list.list.scroll = sc
+	st.list.list.rowH = cloudRowHeight
 
 	root := a.pageEnter(ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)))
 	root.Children(func() {
+		// 已授权且有内容时走正式歌单版式；未登录 / 未授权 / 空态 / 错误态
+		// 仍保留原来的标题行与提示，不把授权面板藏进歌单头里。
+		formal := a.PL.LoggedIn() && st.err == "" && !(st.loading && !st.loaded) && len(st.items) > 0 && st.status.Configured
+		if !formal {
+			st.list.sticky = stickyMorph{}
+			// 非正式版式不出控件，也不沿用上次的过滤/排序显示态。
+			st.viewItems, st.viewRows = nil, nil
+			st.list.viewRows, st.list.viewSongs = nil, nil
+		}
 		// 浮钮先建：点击落在本帧时，后面的 List 才能在同一帧消费滚动请求。
 		if a.PL.LoggedIn() && st.err == "" && !(st.loading && !st.loaded) && len(st.items) > 0 {
 			st.list.songs = songs
 			st.list.list.rowH = cloudRowHeight
-			atTop := func() bool { return st.list.list.state().Y() <= 1 }
+			atTop := func() bool { return sc.Y() <= 1 }
 			atTopSig := a.listAtTopSignal(&st.list.listActionsAtTop, atTop)
 			a.trackListAtTop(atTopSig, atTop)
-			a.songListActions(songs, atTopSig,
-				func(idx int) { a.scrollSongListToRow(&st.list, idx) },
-				func() { a.scrollSongListToTop(&st.list) })
+			ui.Dynamic(func() {
+				if formal {
+					applyCloudView(st)
+				}
+				a.songListActions(st.list.displaySongs(), atTopSig,
+					func(idx int) { a.scrollSongListToRow(&st.list, idx) },
+					func() { a.scrollSongListToTop(&st.list) })
+			})
 		}
 
-		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24), style.Gap(14)).Children(func() {
-			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
-				ui.Text("音乐网盘").Style(style.FontSize(fz(24)), style.FontWeight(800))
-				if n := st.stats.Total; n > 0 {
-					ui.Textf("%d 个文件", n).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
-				}
-				ui.Spacer()
-				linkButton("刷新", func() {
-					a.refreshCloud(st)
-				})
-				if st.stats.Total > 0 {
-					linkButton("刮削全部", func() { a.startCloudScrape(st, nil, true) })
-				}
-			})
-
-			if !a.PL.LoggedIn() {
-				a.cloudNotice("登录 QQ 音乐后才能读取网盘列表。", "去登录", func() {
-					a.Router.Push("/login")
-				})
-				return
+		if formal {
+			a.stickyMorphLayer(&st.list.sticky, sc, "音乐网盘", func() ui.Element {
+				return virtualPlaylistCover("cloud", stickyCoverSize)
+			}, "音乐网盘封面", stickyAvatarOpts{}, func() { a.stickyDockLayer(&st.list.sticky, sc, &st.list.view) })
+		}
+		var head ui.Element
+		sv := ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24)).TrackScroll(sc)
+		ui.Effect(func() {
+			sv.Size().Get()
+			ui.Current().Size().Get()
+			if b := sv.Bounds(); b.H > 0 {
+				st.list.pageRect = b
+				st.list.viewport = b.H
+				st.list.list.viewport = b.H
 			}
-
-			// 微云 MCP 令牌是独立授权：QQ 登录只决定列表，播放还需要它。
-			a.cloudAuthPanel(st)
-
-			if st.loading && !st.loaded {
-				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(48)).Children(func() { ui.Spinner() })
-				return
-			}
-			if st.err != "" {
-				ui.Text(st.err).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted), style.Padding(12))
-				linkButton("重试", func() {
-					a.refreshCloud(st)
-				})
-				return
-			}
-			if len(st.items) == 0 {
-				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8), style.Padding(48)).Children(func() {
-					ui.Icon(Icons["cloud"]).Style(style.FontSize(fz(34)), style.TextColor(style.Palette.TextMuted))
-					ui.Text("网盘里还没有音乐文件").Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
-				})
-				return
-			}
-
-			a.cloudScrapeLine(st)
-			a.cloudList(st)
-			a.cloudEditDialog(st)
 		})
+		sv.Children(func() {
+			if formal {
+				meta := ""
+				if n := st.stats.Total; n > 0 {
+					meta = strconv.Itoa(n) + " 个文件"
+				} else {
+					meta = strconv.Itoa(len(st.items)) + " 个文件"
+				}
+				var play func()
+				play = func() {
+					// 队列按当前显示顺序（过滤/排序后的列表）起播。
+					for _, it := range st.displayItems() {
+						if it.Playable {
+							a.playCloudSong(st, it)
+							return
+						}
+					}
+				}
+				extra := func() {
+					plainBtn("刷新", func() { a.refreshCloud(st) })
+					if st.stats.Total > 0 || len(st.items) > 0 {
+						plainBtn("刮削全部", func() { a.startCloudScrape(st, nil, true) })
+					}
+				}
+				head = a.virtualPlaylistHeader("音乐网盘", meta, "cloud", play, extra, &st.list.sticky)
+				stickyDockGap(true)
+			} else {
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
+					ui.Text("音乐网盘").Style(style.FontSize(fz(24)), style.FontWeight(800))
+					if n := st.stats.Total; n > 0 {
+						ui.Textf("%d 个文件", n).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
+					}
+					ui.Spacer()
+					linkButton("刷新", func() {
+						a.refreshCloud(st)
+					})
+					if st.stats.Total > 0 {
+						linkButton("刮削全部", func() { a.startCloudScrape(st, nil, true) })
+					}
+				})
+				ui.Box().Style(style.Width(style.Fill), style.Height(14))
+			}
+
+			ui.Column().Style(style.Width(style.Fill), style.Gap(14)).Children(func() {
+				if !a.PL.LoggedIn() {
+					a.cloudNotice("登录 QQ 音乐后才能读取网盘列表。", "去登录", func() {
+						a.Router.Push("/login")
+					})
+					return
+				}
+
+				// 微云 MCP 令牌是独立授权：QQ 登录只决定列表，播放还需要它。
+				a.cloudAuthPanel(st)
+
+				if st.loading && !st.loaded {
+					ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(48)).Children(func() { ui.Spinner() })
+					return
+				}
+				if st.err != "" {
+					ui.Text(st.err).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted), style.Padding(12))
+					linkButton("重试", func() {
+						a.refreshCloud(st)
+					})
+					return
+				}
+				if len(st.items) == 0 {
+					ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(8), style.Padding(48)).Children(func() {
+						ui.Icon(Icons["cloud"]).Style(style.FontSize(fz(34)), style.TextColor(style.Palette.TextMuted))
+						ui.Text("网盘里还没有音乐文件").Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
+					})
+					return
+				}
+
+				a.cloudScrapeLine(st)
+				// 列表子树包 Dynamic：打字与点排序只重建列表，不重建吸顶
+				// 覆盖层里的控件/输入框（见 songview.go）。
+				ui.Dynamic(func() {
+					if formal {
+						applyCloudView(st)
+					}
+					a.cloudList(st)
+				})
+			})
+		})
+		if head.Valid() {
+			a.measureStickyHead(head, sv, sc, &st.list.sticky)
+		}
 	})
 }
 
@@ -490,11 +591,17 @@ const cloudRowHeight = 58.0
 
 func (a *App) cloudList(st *cloudState) {
 	c := ui.Current()
-	if len(st.items) == 0 {
-		ui.Text("网盘里还没有音乐文件").Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
+	st.syncSongs()
+	items := st.displayItems()
+	if len(items) == 0 {
+		msg := "网盘里还没有音乐文件"
+		if st.list.viewRows != nil {
+			msg = "没有匹配的歌曲"
+		}
+		ui.Text(msg).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
 		return
 	}
-	songs := st.syncSongs()
+	songs := st.displaySongs()
 	st.list.songs = songs
 	st.list.list.rowH = cloudRowHeight
 	a.advanceSongListScroll(&st.list)
@@ -506,7 +613,7 @@ func (a *App) cloudList(st *cloudState) {
 		}
 		a.playCloudSong(st, it)
 	}
-	lst := ui.List(st.items, func(it backend.CloudItem) string { return it.Key }, func(it backend.CloudItem, r ui.ListRow) {
+	lst := ui.List(items, func(it backend.CloudItem) string { return it.Key }, func(it backend.CloudItem, r ui.ListRow) {
 		// 行里读一次行号，外层整页重建时再取；不需要订阅索引信号。
 		idx := ui.Untrack(func() int { return r.Index() })
 		ui.Untrack(func() ui.Element { return a.cloudRow(st, idx, it) })
@@ -525,15 +632,24 @@ func (a *App) cloudList(st *cloudState) {
 		}
 		activate(it)
 	})
-	lst.Style(style.Grow(1), style.Width(style.Fill)).RowHeight(cloudRowHeight).TrackScroll(st.list.list.state())
+	// 整页滚动：列表按全部行高撑开，滚动交给外层 ScrollView，页头才能
+	// 随页面滚走并出现吸顶条。
+	lst.Style(style.Width(style.Fill), style.Padding(0, 0, 24, 0)).RowHeight(cloudRowHeight)
 	// 和 songList 一样：List 的虚拟行 Size reader 恒为 0，只能读布局后的
 	// Bounds；布局前为 0，不能覆盖上一帧量到的值。
 	ui.Effect(func() {
 		lst.Size().Get()
 		ui.Current().Size().Get()
-		if b := lst.Bounds(); b.H > 0 {
-			st.list.viewport = b.H
-			st.list.list.viewport = b.H
+		if b := lst.Bounds(); b.H > 0 && st.list.pageRect.H > 0 {
+			y := ui.Untrack(func() float32 {
+				if st.list.pageScroll == nil {
+					return 0
+				}
+				return st.list.pageScroll.Y()
+			})
+			st.list.pageTop = b.Y - st.list.pageRect.Y + y
+			st.list.viewport = st.list.pageRect.H
+			st.list.list.viewport = st.list.pageRect.H
 		}
 	})
 }
@@ -598,8 +714,7 @@ func (a *App) cloudRow(st *cloudState, i int, it backend.CloudItem) ui.Element {
 		}
 		m.Separator()
 		m.Item("编辑曲目信息").OnClick(func() {
-			st.edit = newCloudEditState(it.Key, it.Title, it.Artist, it.Album)
-			a.invalidate()
+			st.openEdit(it.Key, it.Title, it.Artist, it.Album)
 		})
 		m.Item("重新刮削此条").OnClick(func() {
 			a.startCloudScrape(st, []string{it.Key}, false)
@@ -641,11 +756,13 @@ func (a *App) cloudBadge(t *ui.Theme, it backend.CloudItem) {
 	})
 }
 
-// playCloudSong 用「网盘中所有可播条目」作为队列起播，保证下一首仍有歌。
+// playCloudSong 用「当前显示的网盘可播条目」作为队列起播（过滤/排序后
+// 按显示顺序），保证下一首仍有歌。
 func (a *App) playCloudSong(st *cloudState, it backend.CloudItem) {
-	songs := make([]player.Song, 0, len(st.items))
+	items := st.displayItems()
+	songs := make([]player.Song, 0, len(items))
 	start := 0
-	for _, item := range st.items {
+	for _, item := range items {
 		if !item.Playable {
 			continue
 		}
@@ -730,12 +847,11 @@ func (a *App) cloudCoverURL(it backend.CloudItem, size int) string {
 // cloudEditDialog 手动修正曲名/歌手/专辑。后端会把这条记录标记为已编辑，
 // 后续自动刮削不再覆盖。
 func (a *App) cloudEditDialog(st *cloudState) {
-	ed := &st.edit
-	if ed.open == nil || !ed.open.Get() {
-		return
-	}
-
-	ui.DialogBase(ed.open, func(backdrop, panel ui.Element) {
+	// open 信号常驻稳定，DialogBase 无条件挂载：开合完全交给 open 信号与
+	// MyGo 的 showLayer Watch，不依赖根树重建来挂/摘对话框（开着时根重建已被压后）。
+	open := st.editOpen()
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		ed := st.edit // 值拷贝拿定本层草稿的信号指针，不被后续替换串扰
 		backdrop.Style(style.Background(style.RGBA(0, 0, 0, 0.45)))
 		panel.Style(style.Width(420), style.Padding(18), style.Gap(12), style.Background(style.Palette.Surface), style.Radius(14),
 			style.BorderWidth(1), style.BorderColor(style.Palette.Border), style.Shadow(style.BoxShadow{Y: 12, Blur: 36, Color: style.RGBA(0, 0, 0, 0.28)}))
@@ -745,10 +861,10 @@ func (a *App) cloudEditDialog(st *cloudState) {
 			ui.TextInput(ed.artist).Placeholder("歌手").Label("歌手").Style(style.Width(style.Fill))
 			ui.TextInput(ed.album).Placeholder("专辑").Label("专辑").Style(style.Width(style.Fill))
 			ui.Row().Style(style.Justify(style.End), style.Gap(8)).Children(func() {
-				plainBtn("取消", func() { ed.open.Set(false) })
+				plainBtn("取消", func() { open.Set(false) })
 				primaryBtn("保存", func() {
 					key, title, artist, album := ed.key, ed.title.Get(), ed.artist.Get(), ed.album.Get()
-					ed.open.Set(false)
+					open.Set(false)
 					go func() {
 						err := a.API.CloudMetaSet(key, title, artist, album)
 						a.update(func() {

@@ -16,6 +16,16 @@ import (
 // keep; Safari keeps 100.
 const maxHistory = 50
 
+// WebKit takes 100 changes of a page's history in 10 seconds, in 30 in its
+// older versions, and throws at the next, which would end the app: a Router
+// whose query follows a slider, or a key held in a search field, makes
+// more. So past writeBurst at once the router's are written each
+// writeEvery, as they are by then.
+const (
+	writeBurst = 60
+	writeEvery = 750 * time.Millisecond
+)
+
 // browserHistory is the tab's history, which only a Router reaches
 // (getBrowserHistory): set in an init function, every app would link it.
 var browserHistory = &tabHistory{}
@@ -47,6 +57,11 @@ type tabHistory struct {
 	// for a moment.
 	pops  int
 	later func(fn func())
+	// due is when the writes so far would be done had they come evenly, each
+	// writeEvery, and waiting tells that sync goes on later, once it may
+	// write again (mayWrite).
+	due     time.Time
+	waiting bool
 	// popping tells that the router follows the browser (popped).
 	popping  bool
 	popstate js.Func
@@ -123,7 +138,7 @@ func (h *tabHistory) claim(r *Router, e *engine) {
 	// After a reload, the browser's entry has its number: anchor the
 	// router's opening entry there before BeforeNavigate may redirect.
 	n, _ := entryNumber(state)
-	h.at, h.last, h.going = n, n, false
+	h.at, h.last, h.going, h.waiting = n, n, false, false
 	r.base = max(0, n-r.at)
 	if loc := r.firstLocation(js.Global().Get("location"), state); loc != "" {
 		h.popping = true
@@ -157,6 +172,9 @@ func (h *tabHistory) sync() {
 	for i, e := range r.entries {
 		if e.inTab {
 			continue
+		}
+		if !h.mayWrite() {
+			return
 		}
 		n, final := r.base+i, i == len(r.entries)-1
 		// The browser's entries after the router's last go as it is pushed.
@@ -255,9 +273,26 @@ func (h *tabHistory) goTo(n int) bool {
 	return false
 }
 
+// mayWrite reports whether the browser takes a change of its history now.
+// Else sync goes on in a moment, or after the popstate that comes first.
+func (h *tabHistory) mayWrite() bool {
+	if time.Until(h.due) <= (writeBurst-1)*writeEvery {
+		return true
+	}
+	if !h.waiting {
+		h.waiting = true
+		h.later(func() { h.waiting = false; h.sync() })
+	}
+	return false
+}
+
 // write records entry n, of location loc, in the browser's current one
 // (replaceState) or a new one (pushState).
 func (h *tabHistory) write(method string, n int, loc string) {
+	if now := time.Now(); h.due.Before(now) {
+		h.due = now
+	}
+	h.due = h.due.Add(writeEvery)
 	js.Global().Get("history").Call(method, map[string]any{stateKey: n}, "", h.r.browserURLFor(loc))
 	h.at, h.last = n, max(h.last, n)
 }
@@ -281,6 +316,7 @@ func (h *tabHistory) popped(state js.Value, loc string) {
 		loc = "/"
 	}
 	h.pops++
+	h.waiting = false // later drops what waited
 	n, numbered := entryNumber(state)
 	if numbered && h.going && n != h.to {
 		h.at, h.last = n, max(h.last, n)
@@ -314,10 +350,88 @@ func (h *tabHistory) popped(state js.Value, loc string) {
 	}
 	if !numbered || !asked {
 		h.popping = true
-		h.follow(n, loc, numbered)
+		if !h.overlayBlocked(n, numbered) {
+			h.follow(n, loc, numbered)
+		}
 		h.popping = false
 	}
 	h.sync()
+}
+
+// overlayBlocked handles a browser Back or Forward while an overlay is open
+// above the router: going back closes the topmost overlay that Escape closes,
+// and a modal layer holds both Back and Forward from changing the page under
+// it, so sync takes the browser back to the current entry.
+func (h *tabHistory) overlayBlocked(n int, numbered bool) bool {
+	if !numbered || h.e == nil || h.e.closed {
+		return false
+	}
+	cur := h.r.base + h.r.at
+	if n == cur {
+		return false
+	}
+	below := h.e.routerLayer(h.r)
+	if n < cur {
+		if s, l := h.e.overlayForBack(below); s != nil {
+			h.e.handle(s.fn)
+			return true
+		} else if l != nil {
+			h.e.handle(l.dismiss)
+			return true
+		}
+	}
+	return h.e.topModal() > below
+}
+
+// routerLayer returns the index of the topmost layer holding r's view in e,
+// or -1 when r is in the window's main content.
+func (e *engine) routerLayer(r *Router) int {
+	top := -1
+	for _, v := range r.views {
+		if v.c.e == e && v.level == 0 {
+			if i := e.layerIndex(v.box.id); i > top {
+				top = i
+			}
+		}
+	}
+	return top
+}
+
+// overlayForBack returns the Escape overlay shortcut or dismissible layer
+// above below that a browser Back closes, or neither when none does.
+// Passive no-input layers such as tooltips are ignored.
+func (e *engine) overlayForBack(below int) (*overlayShortcut, *layer) {
+	floor := max(below+1, e.topModal())
+	var esc *layer
+	escAt := floor - 1
+	for i := len(e.layers) - 1; i >= floor; i-- {
+		l := e.layers[i]
+		if l.flags&layerEscape != 0 && l.flags&layerNoInput == 0 && l.dismiss != nil && !e.inertTree(l.root) {
+			esc, escAt = l, i
+			break
+		}
+	}
+	// An OverlayShortcut for Escape on or above esc takes precedence, as
+	// in engine.key (overlayKeys before escapeLayer).
+	if st, _ := e.inputs.(*inputState); st != nil && st.overlayList != nil {
+		minAt := max(floor, escAt)
+		best, bestAt := (*overlayShortcut)(nil), minAt-1
+		list := *st.overlayList
+		for i := len(list) - 1; i >= 0; i-- {
+			s := list[i]
+			id := s.el.node()
+			if id == 0 || s.key != KeyEscape || s.mods != 0 || !e.shown(id) || e.inertTree(id) {
+				continue
+			}
+			if at := e.layerIndex(id); at > bestAt && at >= minAt {
+				best, bestAt = s, at
+			}
+		}
+		if best != nil {
+			return best, nil
+		}
+	}
+	return nil, esc
 }
 
 // follow shows the router's entry n: one it has; next to its first or

@@ -594,6 +594,8 @@ func TestWindowExtras(t *testing.T) {
 		{ProgressBar{State: ProgressError, Value: 2}, "error", 1},
 		{ProgressBar{State: ProgressIndeterminate}, "indeterminate", 0},
 		{ProgressBar{Value: -1}, "", 0},
+		{ProgressBar{State: ProgressNormal, Value: math.NaN()}, "normal", 0}, // 0 of 0 done
+		{ProgressBar{Value: math.NaN()}, "", 0},
 		{ProgressBar{}, "", 0},
 	} {
 		w.SetProgressBar(c.p)

@@ -26,13 +26,13 @@ import (
 // com.canonical.dbusmenu (dbusmenu.go): KDE Plasma, GNOME's AppIndicator
 // extension, waybar, quickshell and the other panels of the spec draw
 // them, and none of it touches GTK. Each icon has a connection of its own
-// to the bus, which owns the name org.kde.StatusNotifierItem-<pid>-<n>-
-// <unique name> and exports the item at /StatusNotifierItem and its menu at /MenuBar,
-// the paths a panel looks for under a name. The icon registers its name
-// with the StatusNotifierWatcher, which the shell owns, and again whenever
-// the watcher gets a new owner, as when the shell restarts. Closing the
-// connection removes the icon: the bus releases the name, and the watcher
-// forgets it.
+// to the bus, which exports the item at /StatusNotifierItem and its menu
+// at /MenuBar. The icon registers with the shell's StatusNotifierWatcher
+// as org.kde.StatusNotifierItem-<pid>-<n>-<unique name>. If the bus
+// refuses that name, the icon registers the connection's unique name
+// instead. It registers again whenever the watcher gets a new owner, as
+// when the shell restarts. Closing the connection removes the icon: the
+// bus releases the name, and the watcher forgets it.
 //
 // A panel reads the properties when it shows the icon and again when the
 // icon tells it one changed (NewIcon, NewToolTip and the others), so a
@@ -278,7 +278,7 @@ func makeTray(b *Backend, id string, h platform.TrayHandler) (platform.Tray, err
 }
 
 // export opens the icon's connection, exports the item and its menu, and
-// takes the item's name.
+// chooses the name to register with the watcher.
 func (t *tray) export() error {
 	var gerr ptr
 	addr := gDBusAddressGetForBusSync(2, 0, &gerr) // G_BUS_TYPE_SESSION
@@ -297,29 +297,29 @@ func (t *tray) export() error {
 			return gErr(gerr)
 		}
 	}
+	// Flatpak's bus proxy refuses the item's name, which the manifest
+	// can't predict. The watcher also accepts the connection's unique name.
+	unique := goStr(gDBusConnectionGetUniqueName(t.conn))
+	t.busName = unique
+	name := trayBusName(os.Getpid(), t.id, unique)
 	// The bus daemon answers itself: nothing here waits for the main loop.
-	t.busName = trayBusName(os.Getpid(), t.id, goStr(gDBusConnectionGetUniqueName(t.conn)))
 	res, err := dbusCallOn(t.conn, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName",
-		tuple(gVariantNewString(cs(t.busName)), gVariantNewUint32(4)), "(u)") // DBUS_NAME_FLAG_DO_NOT_QUEUE
-	if err != nil {
-		return err
-	}
-	reply := gVariantGetChildValue(res, 0)
-	code := gVariantGetUint32(reply)
-	gVariantUnref(reply)
-	gVariantUnref(res)
-	if code != 1 && code != 4 { // PRIMARY_OWNER, ALREADY_OWNER
-		return fmt.Errorf("the bus name %s is taken", t.busName)
+		tuple(gVariantNewString(cs(name)), gVariantNewUint32(4)), "(u)") // DBUS_NAME_FLAG_DO_NOT_QUEUE
+	if err == nil {
+		reply := gVariantGetChildValue(res, 0)
+		code := gVariantGetUint32(reply)
+		gVariantUnref(reply)
+		gVariantUnref(res)
+		if code == 1 || code == 4 { // PRIMARY_OWNER, ALREADY_OWNER
+			t.busName = name
+		}
 	}
 	return nil
 }
 
-// trayBusName returns the name of an icon's connection, whose unique name
-// is unique: org.kde.StatusNotifierItem-<pid>-<n>, as KDE's items are
-// named and panels look for, followed by the unique name. Apps in Flatpak
-// or other containers have PIDs of their own namespaces, which two apps on
-// one session bus can share, and names that collide would leave the
-// second app's icon out.
+// trayBusName appends the connection's unique name to the name panels
+// look for, org.kde.StatusNotifierItem-<pid>-<n>. Two apps in separate
+// containers can share a PID on the same session bus.
 func trayBusName(pid, id int, unique string) string {
 	name := fmt.Sprintf("org.kde.StatusNotifierItem-%d-%d", pid, id)
 	// ":1.42" -> "1_42": an element of a bus name has letters, digits,

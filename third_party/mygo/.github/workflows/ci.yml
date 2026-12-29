@@ -486,6 +486,8 @@ jobs:
           jstest -run 'TestCanvas|TestKeepWords|TestClusterRunHost' ./internal/text
           # The router in the tab's URL and history, with a history of its test's.
           jstest -run 'TestRouterJS|TestRouterBrowser|TestRouterBasePath' ./ui
+          # Text laid out again once a font loads, with a page of its test's.
+          jstest -run TestBrowserFontLoads ./ui
       # Main's jobs save GOCACHE for the next runs: only what they used.
       # Pull requests, which save nothing, trim it all the same, for a
       # change of trim.go to run before main's jobs do.

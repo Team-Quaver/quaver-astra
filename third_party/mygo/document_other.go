@@ -13,6 +13,8 @@ func fileWritable(path string) bool {
 	return err == nil && info.Mode().Perm()&0o200 != 0
 }
 
+func acrossVolumes(error) bool { return false }
+
 func lockFile(*os.File) error { return nil }
 
 func lockBusy(error) bool { return false }

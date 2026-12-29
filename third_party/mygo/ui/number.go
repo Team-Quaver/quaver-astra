@@ -158,7 +158,7 @@ func NumberInput(value *Signal[float64], lo, hi, step float64, options ...Number
 		})
 		Watch(value.Get, func(v, _ float64) {
 			x := e.x(id)
-			x.min, x.max, x.now = lo, hi, v
+			x.accOf().min, x.accOf().max, x.accOf().now = lo, hi, v
 			e.mark(id, dirtyAccess)
 			if v != shown {
 				shown = v
@@ -394,9 +394,9 @@ func DecimalInput(value *Signal[string], lo, hi, step string) *NumberInputElemen
 		})
 		Watch(value.Get, func(s, _ string) {
 			x := e.x(id)
-			x.min, x.max = d.minF, d.maxF
+			x.accOf().min, x.accOf().max = d.minF, d.maxF
 			if v, f := parseDecimal(s, d.scale); f == decimalFine {
-				x.now = decimalFloat(v, d.scale)
+				x.accOf().now = decimalFloat(v, d.scale)
 			}
 			e.mark(id, dirtyAccess)
 			if s != shown {

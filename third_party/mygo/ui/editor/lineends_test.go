@@ -725,3 +725,52 @@ func TestWriteToRandomLarge(t *testing.T) {
 		}
 	}
 }
+
+// Replacing line endings with the same codes keeps the existing rope,
+// including ranges that cross chunk boundaries. A changed code still
+// updates both the rope and its counts, without changing the old version.
+func TestLineEndsReplaceUnchanged(t *testing.T) {
+	for _, codes := range []string{
+		strings.Repeat("n", 2*rope.ChunkBytes),
+		strings.Repeat("c", 2*rope.ChunkBytes),
+		strings.Repeat("ncr", rope.ChunkBytes),
+	} {
+		e := lineEnds{codes: rope.New(codes)}
+		e.count(codes, 1)
+		for _, r := range [][2]int{{0, 0}, {1, 2}, {rope.ChunkBytes - 2, rope.ChunkBytes + 2}, {0, len(codes)}} {
+			got := e.replace(r[0], r[1], codes[r[0]:r[1]])
+			if !got.codes.Same(e.codes) || got.crlf != e.crlf || got.cr != e.cr {
+				t.Fatalf("unchanged range %v rebuilt the endings", r)
+			}
+		}
+		a, z := rope.ChunkBytes-2, rope.ChunkBytes+2
+		want := codes[:a] + "rnc" + codes[z:]
+		got := e.replace(a, z, "rnc")
+		if got.codes.String() != want || got.crlf != strings.Count(want, "c") || got.cr != strings.Count(want, "r") || e.codes.String() != codes {
+			t.Fatal("changed range did not preserve the endings and their counts")
+		}
+	}
+}
+
+func TestLineEndsBatchKeepsBreaks(t *testing.T) {
+	for _, src := range []string{"a\nb\nc\nd\n", "a\r\nb\r\nc\r\nd\r\n", "a\rb\nc\r\nd\n"} {
+		b := NewBuffer(src)
+		before := b.Snapshot()
+		b.Edit(
+			Edit{Start: before.LineStart(0), End: before.LineStart(1), Text: "α\n"},
+			Edit{Start: before.LineStart(2), End: before.LineStart(3), Text: "β\n"},
+		)
+		want := strings.NewReplacer("a", "α", "c", "β").Replace(src)
+		if got := written(t, b); got != want {
+			t.Fatalf("written %q, want %q", got, want)
+		}
+		if !b.Snapshot().ends.codes.Same(before.ends.codes) {
+			t.Fatal("unchanged endings rebuilt the rope")
+		}
+		checkEnds(t, b)
+		checkReads(t, b)
+		if !b.Undo() || written(t, b) != src || !b.Redo() || written(t, b) != want {
+			t.Fatal("undo/redo did not preserve the line endings")
+		}
+	}
+}

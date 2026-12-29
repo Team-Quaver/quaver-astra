@@ -13,10 +13,11 @@ import (
 )
 
 // notes makes release notes, in the manner of the page of package
-// updater. Their text is selectable, and links open in the browser.
+// updater. Their text is selectable across blocks, and links open in the
+// browser.
 func notes(c *ui.Context, blocks []markdown.Block, imageBase string) {
 	n := &notesStyle{rtl: notesRightToLeft(blocks), small: rem(c, 12), imageBase: imageBase}
-	ui.Column().Children(func() { n.blocks(c, blocks, false, 0) })
+	ui.Column().Selectable().Children(func() { n.blocks(c, blocks, false, 0) })
 }
 
 // notesStyle is how release notes look. Like the page's notes, whose dir
@@ -102,8 +103,8 @@ func (n *notesStyle) block(c *ui.Context, b markdown.Block, depth int) {
 					if b.Ordered {
 						marker = strconv.Itoa(i+1) + "."
 					}
-					// The marker ends next to the item.
-					ui.Text(marker).Style(style.Width(20), style.NoShrink(true), style.TextAlign(style.End), style.Padding(0, 6, 0, 0))
+					// The marker ends next to the item and stays out of text selection.
+					ui.Text(marker).Style(style.Width(20), style.NoShrink(true), style.TextAlign(style.End), style.Padding(0, 6, 0, 0)).Unselectable()
 					ui.Column().Style(style.Grow(1)).Children(func() { n.blocks(c, item, true, depth+1) })
 				})
 			}
@@ -115,7 +116,7 @@ func (n *notesStyle) block(c *ui.Context, b markdown.Block, depth int) {
 		})
 	case markdown.Code:
 		ui.Box().Style(style.Background(track), style.Radius(3), style.Overflow(style.Clip)).Children(func() {
-			ui.Text(b.Text).Style(style.Font("monospace"), style.FontSize(n.small), style.NoWrap(true), style.Padding(6, 8)).Selectable()
+			ui.Text(b.Text).Style(style.Font("monospace"), style.FontSize(n.small), style.NoWrap(true), style.Padding(6, 8))
 		})
 	case markdown.Rule:
 		ui.Divider()
@@ -180,14 +181,14 @@ func noteImageURL(base, raw string) (string, bool) {
 	return "", false
 }
 
-// paragraph makes the text of a paragraph or heading, which the user may
-// select.
+// paragraph makes the text of a paragraph or heading, which shares the
+// surrounding notes container's selection.
 func (n *notesStyle) paragraph(inlines []markdown.Inline, st style.Attr) {
 	align := style.Start
 	if n.rtl {
 		align = style.End
 	}
-	ui.RichText(func() { n.runs(inlines, style.Attr{}, "") }).Style(st, style.TextAlign(align)).Selectable()
+	ui.RichText(func() { n.runs(inlines, style.Attr{}, "") }).Style(st, style.TextAlign(align))
 }
 
 // bullet returns the marker of the items of a list in depth lists, as

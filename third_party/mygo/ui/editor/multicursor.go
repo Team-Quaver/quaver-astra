@@ -314,6 +314,10 @@ func (ed *editor) stringAround(a, z int) (int, int, bool) {
 
 // selectSmaller takes back the selections Select Larger grew.
 func (ed *editor) selectSmaller() bool {
+	// Keep the simple search for small selections or histories.
+	if len(ed.larged) >= 128 && len(ed.sels) >= 128 {
+		return ed.selectSmallerMany()
+	}
 	if len(ed.larged) == 0 {
 		return false
 	}
@@ -334,4 +338,94 @@ func (ed *editor) selectSmaller() bool {
 		ed.reveal, ed.keepScrollX = revealFit, false
 	}
 	return changed
+}
+
+func (ed *editor) selectSmallerMany() bool {
+	sels := slices.Clone(ed.sels)
+	if !ed.restoreSmallerBatch(sels) {
+		return false
+	}
+	ed.sels = mergeSels(sels)
+	ed.reveal, ed.keepScrollX = revealFit, false
+	return true
+}
+
+// restoreSmallerBatch restores a complete latest round in order or in
+// reverse without a lookup. For other histories, retain cheap tail
+// removals, then switch to a single compaction if searches become costly.
+func (ed *editor) restoreSmallerBatch(sels []sel) bool {
+	h := ed.larged
+	if n := len(sels); len(h) >= n {
+		last := h[len(h)-n:]
+		start, step := 0, 1
+		if last[0].id != sels[0].id {
+			start, step = n-1, -1
+		}
+		matched := 0
+		for matched < n && sels[matched].id == last[start+matched*step].id {
+			matched++
+		}
+		if matched == n {
+			for i := range sels {
+				s := last[start+i*step]
+				sels[i].anchor, sels[i].head = s.anchor, s.head
+			}
+			clear(last)
+			ed.larged = h[:len(h)-n]
+			return true
+		}
+	}
+	changed := false
+	// Near-tail matches are cheap. Bound both the backward searches
+	// and the suffix copies from deleting individual entries.
+	budget := 8 * (len(sels) + len(h))
+	for i := range sels {
+		j := len(h) - 1
+		for ; j >= 0; j-- {
+			if h[j].id == sels[i].id {
+				sels[i].anchor, sels[i].head = h[j].anchor, h[j].head
+				changed = true
+				break
+			}
+		}
+		budget -= len(h) - max(0, j)
+		if j >= 0 {
+			h = slices.Delete(h, j, j+1)
+		}
+		if budget < 0 && len(sels)-i-1 >= 64 {
+			ed.larged = h
+			return ed.restoreSmallerHistory(sels[i+1:]) || changed
+		}
+	}
+	ed.larged = h
+	return changed
+}
+
+// restoreSmallerHistory takes the newest entry of each remaining selection
+// and keeps earlier and unmatched history entries in their original order.
+func (ed *editor) restoreSmallerHistory(sels []sel) bool {
+	h := ed.larged
+	// Live selection IDs are unique, even after overlapping selections merge.
+	indices := make(map[int]int, len(sels))
+	for i, s := range sels {
+		indices[s.id] = i
+	}
+	out := len(h)
+	for j := len(h) - 1; j >= 0; j-- {
+		old := h[j]
+		if i, ok := indices[old.id]; ok {
+			sels[i].anchor, sels[i].head = old.anchor, old.head
+			delete(indices, old.id)
+		} else {
+			out--
+			h[out] = old
+		}
+	}
+	if out == 0 {
+		return false
+	}
+	n := copy(h, h[out:])
+	clear(h[n:])
+	ed.larged = h[:n]
+	return true
 }

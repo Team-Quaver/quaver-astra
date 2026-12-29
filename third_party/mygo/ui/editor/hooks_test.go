@@ -409,3 +409,120 @@ func TestKeyboardKeepsCompositionAtItsSelection(t *testing.T) {
 	ct.tt.Frame()
 	ct.want("语音输入。|")
 }
+
+// SetTextSelection schedules a relayout and notifies reactive bindings right
+// away, as touch selection handles and on-screen keyboards move the selection,
+// while keeping a composition unchanged when called with its current range.
+func TestSetTextSelectionRefreshesViewAndBindings(t *testing.T) {
+	st := &State{Buffer: NewBuffer("hello world\nsecond line")}
+	var (
+		gotText string
+		gotPos  Pos
+		gotSels []Selection
+		runs    int
+	)
+	tt := ui.NewTester(func() {
+		focus(View(st).Style(fillStyle))
+		ui.Effect(func() {
+			runs++
+			gotText = st.SelectedText()
+			gotPos = st.CursorPos()
+			gotSels = st.Selections()
+		})
+	}, 600, 400)
+	if tt.FrameRequested() {
+		tt.Frame()
+	}
+	if tt.FrameRequested() {
+		t.Fatal("editor did not settle before SetTextSelection")
+	}
+
+	set, ok := any(&st.ed).(ui.TextInputSelectionSetter)
+	if !ok {
+		t.Fatal("editor does not implement ui.TextInputSelectionSetter")
+	}
+
+	// Moving the selection through the IME interface must notify bindings and
+	// schedule a relayout immediately, before any extra Frame call.
+	set.SetTextSelection(ui.TextInputRange{Start: 6, End: 11})
+	if gotText != "world" {
+		t.Fatalf("SelectedText effect = %q before Frame, want %q", gotText, "world")
+	}
+	if gotPos != (Pos{Line: 0, Col: 11}) {
+		t.Fatalf("CursorPos effect = %+v before Frame, want %+v", gotPos, Pos{Line: 0, Col: 11})
+	}
+	if want := []Selection{{Anchor: 6, Head: 11}}; !slices.Equal(gotSels, want) {
+		t.Fatalf("Selections effect = %+v before Frame, want %+v", gotSels, want)
+	}
+	if !tt.FrameRequested() {
+		t.Fatal("SetTextSelection did not request a frame for relayout/repaint")
+	}
+	paintedBefore := tt.Stats().Painted
+	tt.Frame()
+	if tt.Stats().Painted <= paintedBefore {
+		t.Fatalf("Frame after SetTextSelection painted %d nodes, want > 0", tt.Stats().Painted-paintedBefore)
+	}
+	if tt.FrameRequested() {
+		t.Fatal("frame remained pending after Frame")
+	}
+
+	// Cross-line selection updates CursorPos, Selections and SelectedText too.
+	set.SetTextSelection(ui.TextInputRange{Start: 12, End: 18})
+	if gotText != "second" {
+		t.Fatalf("SelectedText effect on line 2 = %q before Frame, want %q", gotText, "second")
+	}
+	if gotPos != (Pos{Line: 1, Col: 6}) {
+		t.Fatalf("CursorPos effect on line 2 = %+v before Frame, want %+v", gotPos, Pos{Line: 1, Col: 6})
+	}
+	if want := []Selection{{Anchor: 12, Head: 18}}; !slices.Equal(gotSels, want) {
+		t.Fatalf("Selections effect on line 2 = %+v before Frame, want %+v", gotSels, want)
+	}
+	if !tt.FrameRequested() {
+		t.Fatal("cross-line SetTextSelection did not request a frame")
+	}
+	tt.Frame()
+
+	// While composing, setting the exact current selection range keeps the
+	// composition and takes the early return without triggering extra refreshes.
+	st.ed.SetMarkedText(nil, "语", ui.TextInputRange{Start: 1, End: 1})
+	tt.Frame()
+	if _, marked := st.ed.MarkedRange(); !marked {
+		t.Fatal("expected active composition after SetMarkedText")
+	}
+	if tt.FrameRequested() {
+		t.Fatal("editor did not settle after SetMarkedText Frame")
+	}
+	runsBefore := runs
+	set.SetTextSelection(st.ed.Selection().Range)
+	if _, marked := st.ed.MarkedRange(); !marked {
+		t.Fatal("same-range SetTextSelection cleared active composition")
+	}
+	if runs != runsBefore {
+		t.Fatalf("same-range SetTextSelection while composing re-ran effect %d times, want 0", runs-runsBefore)
+	}
+	if tt.FrameRequested() {
+		t.Fatal("same-range SetTextSelection while composing requested a frame")
+	}
+
+	// Moving the selection away from the composition unmarks it and refreshes
+	// immediately before Frame.
+	set.SetTextSelection(ui.TextInputRange{Start: 0, End: 5})
+	if _, marked := st.ed.MarkedRange(); marked {
+		t.Fatal("SetTextSelection to a new range did not unmark composition")
+	}
+	if gotText != "hello" {
+		t.Fatalf("SelectedText effect after unmark = %q before Frame, want %q", gotText, "hello")
+	}
+	if gotPos != (Pos{Line: 0, Col: 5}) {
+		t.Fatalf("CursorPos effect after unmark = %+v before Frame, want %+v", gotPos, Pos{Line: 0, Col: 5})
+	}
+	if want := []Selection{{Anchor: 0, Head: 5}}; !slices.Equal(gotSels, want) {
+		t.Fatalf("Selections effect after unmark = %+v before Frame, want %+v", gotSels, want)
+	}
+	if !tt.FrameRequested() {
+		t.Fatal("SetTextSelection leaving composition did not request a frame")
+	}
+	if w := tt.OwnedWrites(); len(w) > 0 {
+		t.Fatalf("SetTextSelection reported owned writes: %v", w)
+	}
+}

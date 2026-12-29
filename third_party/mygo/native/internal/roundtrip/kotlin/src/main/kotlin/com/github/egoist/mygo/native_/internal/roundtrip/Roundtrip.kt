@@ -10,9 +10,11 @@ import java.util.Timer
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.fixedRateTimer
 import kotlin.time.Duration
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withTimeout
 
 // The implementation of package roundtrip on Android: every value it is
 // given, back, as the Swift, Rust and Zig ones do.
@@ -60,6 +62,8 @@ private class Echoer : Echo {
     }
 
     override fun count(n: Long, fail: Long): Flow<Long> = flow {
+        // A timeout of its own, which Kotlin throws as a cancellation.
+        if (fail == -2L) withTimeout(1) { awaitCancellation() }
         for (i in 0 until n) {
             if (i == fail) throw RoundtripException(RoundtripError.NAMED)
             emit(i)

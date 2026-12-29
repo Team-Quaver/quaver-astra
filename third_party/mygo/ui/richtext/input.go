@@ -1,6 +1,7 @@
 package richtext
 
 import (
+	"github.com/egoist/mygo/internal/l10n"
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/rope"
 	"github.com/egoist/mygo/internal/text"
@@ -209,8 +210,8 @@ func (ed *editor) linkAt(p ui.Point, i int) string {
 }
 
 // PointerCursor returns the pointer's shape at (x, y) in the editor: a
-// hand over a link, an arrow over a task's box, the editor's I-beam
-// elsewhere.
+// hand over a link, an arrow over a task's box, and elsewhere the editor's
+// I-beam, or an arrow where the text is only read.
 func (ed *editor) PointerCursor(x, y float32) style.CursorShape {
 	// (x, y) is in the box the layout gave the editor (the pointer is
 	// unposed before it arrives), not where a parent's pose shows it.
@@ -221,6 +222,9 @@ func (ed *editor) PointerCursor(x, y float32) style.CursorShape {
 	}
 	if ed.linkAt(p, 0) != "" {
 		return style.CursorPointer
+	}
+	if ed.opts.ReadOnly {
+		return style.CursorDefault
 	}
 	return 0
 }
@@ -877,9 +881,9 @@ func shortcut(key ui.Key, mods ui.Modifiers) (string, bool) {
 func (ed *editor) menu(m *ui.Menu) {
 	a, z := ed.selection()
 	ro := ed.opts.ReadOnly
-	m.Item("Cut").Shortcut(ui.Cmd, ui.KeyX).Disabled(ro || a == z).OnClick(func() { ed.editCommand("cut") })
-	m.Item("Copy").Shortcut(ui.Cmd, ui.KeyC).Disabled(a == z).OnClick(func() { ed.editCommand("copy") })
-	m.Item("Paste").Shortcut(ui.Cmd, ui.KeyV).Disabled(ro).OnClick(func() { ed.editCommand("paste") })
+	m.Item(l10n.Cut()).Shortcut(ui.Cmd, ui.KeyX).Disabled(ro || a == z).OnClick(func() { ed.editCommand("cut") })
+	m.Item(l10n.Copy()).Shortcut(ui.Cmd, ui.KeyC).Disabled(a == z).OnClick(func() { ed.editCommand("copy") })
+	m.Item(l10n.Paste()).Shortcut(ui.Cmd, ui.KeyV).Disabled(ro).OnClick(func() { ed.editCommand("paste") })
 	m.Separator()
-	m.Item("Select All").Shortcut(ui.Cmd, ui.KeyA).OnClick(func() { ed.editCommand("selectAll") })
+	m.Item(l10n.SelectAll()).Shortcut(ui.Cmd, ui.KeyA).OnClick(func() { ed.editCommand("selectAll") })
 }

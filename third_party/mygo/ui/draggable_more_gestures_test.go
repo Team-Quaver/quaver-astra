@@ -22,7 +22,7 @@ func dragCard(t *testing.T, tt *Tester) Rect {
 
 // dragTrack returns the spring of id's offset going to rest, if any.
 func dragTrack(tt *Tester, id nodeID) *track {
-	m := tt.e.ext[id].motion
+	m := tt.e.ext[id].more.motion
 	if m == nil {
 		return nil
 	}

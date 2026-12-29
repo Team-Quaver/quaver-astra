@@ -989,7 +989,7 @@ func TestBatchClasses(t *testing.T) {
 		{Kind: scene.OpFill, Rect: r(90), Color: red, Border: scene.Uniform(1), BorderColor: red},
 		{Kind: scene.OpShadow, Rect: r(0), Color: red, Blur: 8},
 		{Kind: scene.OpGlyphs, Start: 0, End: 1},
-		{Kind: scene.OpImage, Rect: r(0), Image: img, Src: scene.Rect{W: 2, H: 2}},
+		{Kind: scene.OpImage, Rect: r(0), ImageIdx: s.AddImage(img), Src: scene.Rect{W: 2, H: 2}},
 		{Kind: scene.OpFill, Rect: r(120), Color: red, Transform: scene.Translation(1, 1).Mul(scene.Scaling(1.01, 1))},
 	}
 	b := Builder{Classes: true, NoJoin: true}
@@ -1023,9 +1023,10 @@ func TestTransformedImageSeparateBatch(t *testing.T) {
 	s := &scene.Scene{
 		Width:  400,
 		Height: 400,
+		Images: []*scene.Image{img},
 		Ops: []scene.Op{
 			{Kind: scene.OpFill, Rect: scene.Rect{X: 0, Y: 0, W: 200, H: 200}, Color: scene.Color{R: 255, A: 255}, Transform: scene.Scaling(1.05, 1.05)},
-			{Kind: scene.OpImage, Rect: scene.Rect{X: 0, Y: 0, W: 300, H: 300}, Image: img, Src: scene.Rect{W: 4, H: 4}, Transform: scene.Scaling(1, 1.08)},
+			{Kind: scene.OpImage, Rect: scene.Rect{X: 0, Y: 0, W: 300, H: 300}, ImageIdx: 1, Src: scene.Rect{W: 4, H: 4}, Transform: scene.Scaling(1, 1.08)},
 		},
 	}
 	b := Builder{Classes: true}

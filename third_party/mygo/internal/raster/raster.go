@@ -92,11 +92,26 @@ type renderer struct {
 	imageScale *imageScaleScratch
 }
 
+var renderPool = sync.Pool{New: func() any { return new(Renderer) }}
+
 // Render draws s into dst, which must be s.Width×s.Height.
 func Render(dst *Image, s *scene.Scene) {
-	var r Renderer
+	r := renderPool.Get().(*Renderer)
 	r.drawCanvases(s)
 	r.d.draw(dst, s, image.Rect(0, 0, dst.W, dst.H), r.opBounds(s))
+	for i := range r.d.rs {
+		r.d.rs[i].dst = nil
+		r.d.rs[i].s = nil
+		r.d.rs[i].blurred = nil
+		clear(r.d.rs[i].clips)
+		r.d.rs[i].clips = r.d.rs[i].clips[:0]
+	}
+	r.d.blurCache = nil
+	r.d.fx = nil
+	r.d.fold = scene.TranslationFolder{}
+	r.d.inst = instancer{}
+	r.canvas = nil
+	renderPool.Put(r)
 }
 
 // restorePixels makes the pixels of the images s draws within area again
@@ -107,12 +122,17 @@ func Render(dst *Image, s *scene.Scene) {
 // (Bitmap.ReleasePixels) would be sampled from no pixels, which panics on
 // a slice of length 0.
 func restorePixels(s *scene.Scene, area image.Rectangle, bounds []image.Rectangle) {
+	if len(s.Images) == 0 {
+		return
+	}
 	for i := range s.Ops {
 		op := &s.Ops[i]
-		if op.Kind != scene.OpImage || op.Image == nil || !bounds[i].Overlaps(area) {
+		if op.Kind != scene.OpImage || op.ImageIdx <= 0 || !bounds[i].Overlaps(area) {
 			continue
 		}
-		op.Image.Pixels()
+		if img := s.ImageOf(op); img != nil {
+			img.Pixels()
+		}
 	}
 }
 
@@ -336,13 +356,13 @@ func (r *renderer) render(dst *Image, s *scene.Scene, area image.Rectangle, boun
 		switch op.Kind {
 		case scene.OpFill:
 			if op.Transform.Set {
-				r.transformed(op, nil, nil)
+				r.transformed(op, nil, nil, nil)
 			} else {
 				r.fill(op)
 			}
 		case scene.OpShadow:
 			if op.Transform.Set {
-				r.transformed(op, nil, nil)
+				r.transformed(op, nil, nil, nil)
 			} else if op.Inset {
 				r.insetShadow(op)
 			} else {
@@ -350,8 +370,13 @@ func (r *renderer) render(dst *Image, s *scene.Scene, area image.Rectangle, boun
 			}
 		case scene.OpGlyphs:
 			transformed := op.Transform.Set
-			for _, g := range s.Glyphs[op.Start:op.End] {
-				transformed = transformed || g.Transform.Set
+			if !transformed && len(s.GlyphTransforms) > 0 {
+				for gi := op.Start; gi < op.End; gi++ {
+					if g := &s.Glyphs[gi]; g.TransformIdx != 0 && s.GlyphTransform(g).Set {
+						transformed = true
+						break
+					}
+				}
 			}
 			if transformed {
 				r.transformedGlyphs(op)
@@ -359,20 +384,22 @@ func (r *renderer) render(dst *Image, s *scene.Scene, area image.Rectangle, boun
 				r.glyphs(op)
 			}
 		case scene.OpImage:
+			img := s.ImageOf(op)
 			if r.blurred != nil && r.blurred[i] != nil {
 				// The image blurred, in its place.
 				b := *op
-				b.Image, b.Src, b.Blur = r.blurred[i].img, r.blurred[i].src, 0
+				b.Src, b.Blur = r.blurred[i].src, 0
+				img = r.blurred[i].img
 				op = &b
 			}
 			if op.Transform.Set {
-				r.transformed(op, nil, nil)
+				r.transformed(op, nil, nil, img)
 			} else {
-				r.image(op)
+				r.image(op, img)
 			}
 		case scene.OpHole:
 			if op.Transform.Set {
-				r.transformed(op, nil, nil)
+				r.transformed(op, nil, nil, nil)
 			} else {
 				r.hole(op)
 			}
@@ -381,13 +408,13 @@ func (r *renderer) render(dst *Image, s *scene.Scene, area image.Rectangle, boun
 				if fx := &s.Effects[op.Start]; fx.Masked() {
 					r.maskedEffect(op, fx, px)
 				} else if op.Transform.Set {
-					r.transformed(op, px, b)
+					r.transformed(op, px, b, nil)
 				} else {
 					r.effect(op, px, b)
 				}
 			}
 		case scene.OpPushClip:
-			cs := scene.ClipShapeOf(op, s.Stops)
+			cs := scene.ClipShapeOf(op, s.Stops, s.Images)
 			radii := scene.Corners(cs.Rect, cs.Radii, cs.Continuous)
 			c := clip{shape: newShape(cs.Rect, radii), round: hasRadii(radii), spans: -1}
 			c.transform = cs.Transform
@@ -1693,8 +1720,7 @@ func mixMask(src, dst byte, coverage uint32) byte {
 	return byte((v + v>>8) >> 8)
 }
 
-func (r *renderer) image(op *scene.Op) {
-	img := op.Image
+func (r *renderer) image(op *scene.Op, img *scene.Image) {
 	if img == nil || img.W == 0 || img.H == 0 || op.Rect.Empty() || unflipped(op.Src).Empty() || img.Pixels() == nil {
 		return
 	}
@@ -1702,7 +1728,7 @@ func (r *renderer) image(op *scene.Op) {
 	if opacity == 0 {
 		opacity = 1
 	}
-	if r.imagePixels(op, opacity) {
+	if r.imagePixels(op, img, opacity) {
 		return
 	}
 	radii := scene.Corners(op.Rect, op.Radii, op.Continuous)
@@ -1710,7 +1736,7 @@ func (r *renderer) image(op *scene.Op) {
 	round := hasRadii(radii)
 	sx, sy := op.Src.W/op.Rect.W, op.Src.H/op.Rect.H
 	x0, y0, x1, y1 := r.pixelBounds(op.Rect)
-	if !round && !box.continuous && r.scaledImage(op, opacity, sx, sy, x0, y0, x1, y1) {
+	if !round && !box.continuous && r.scaledImage(op, img, opacity, sx, sy, x0, y0, x1, y1) {
 		return
 	}
 	for y := y0; y < y1; y++ {
@@ -1730,27 +1756,27 @@ func (r *renderer) image(op *scene.Op) {
 			if cov <= 0 {
 				continue
 			}
-			c := sampleOp(op, op.Src.X+(px-op.Rect.X)*sx, op.Src.Y+(py-op.Rect.Y)*sy, abs32(sx), abs32(sy))
+			c := sampleOp(op, img, op.Src.X+(px-op.Rect.X)*sx, op.Src.Y+(py-op.Rect.Y)*sy, abs32(sx), abs32(sy))
 			blend(row[4*x:4*x+4], c, cov)
 		}
 	}
 }
 
-// sampleOp reads op's image at (u, v), where a pixel spans du by dv of
+// sampleOp reads img for op at (u, v), where a pixel spans du by dv of
 // its pixels, as op samples, grays and tints it.
-func sampleOp(op *scene.Op, u, v, du, dv float32) [4]float32 {
+func sampleOp(op *scene.Op, img *scene.Image, u, v, du, dv float32) [4]float32 {
 	var c [4]float32
 	if op.Pixelated {
 		u, v = pixelated(u, du), pixelated(v, dv)
-		if s := op.Image.Surface; s == nil || s.Format != scene.SurfaceNV12 || s.Planes[1].Pix == nil {
-			c = samplePixelatedRGBA(op.Image, u, v, unflipped(op.Src))
+		if s := img.Surface; s == nil || s.Format != scene.SurfaceNV12 || s.Planes[1].Pix == nil {
+			c = samplePixelatedRGBA(img, u, v, unflipped(op.Src))
 			goto color
 		}
 	}
-	if s := op.Image.Surface; s != nil && s.Format == scene.SurfaceNV12 && s.Planes[1].Pix != nil {
-		c = sampleNV12(op.Image, s, u, v, unflipped(op.Src))
+	if s := img.Surface; s != nil && s.Format == scene.SurfaceNV12 && s.Planes[1].Pix != nil {
+		c = sampleNV12(img, s, u, v, unflipped(op.Src))
 	} else {
-		c = sample(op.Image, u, v, unflipped(op.Src))
+		c = sample(img, u, v, unflipped(op.Src))
 	}
 color:
 	if op.Grayscale {

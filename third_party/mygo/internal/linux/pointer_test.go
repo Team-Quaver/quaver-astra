@@ -52,3 +52,62 @@ func TestAxisDegrees(t *testing.T) {
 		})
 	}
 }
+
+func TestEventDevicePressure(t *testing.T) {
+	getTool, toolType := gdkEventGetDeviceTool, gdkDeviceToolGetToolType
+	getDevice, deviceSource := gdkEventGetDevice, gdkDeviceGetSource
+	getAxis := gdkEventGetAxis
+	t.Cleanup(func() {
+		gdkEventGetDeviceTool, gdkDeviceToolGetToolType = getTool, toolType
+		gdkEventGetDevice, gdkDeviceGetSource = getDevice, deviceSource
+		gdkEventGetAxis = getAxis
+	})
+
+	var (
+		hasTool, hasDevice, hasPressure bool
+		toolKind, devSource             int32
+		pressureVal                     float64
+	)
+	gdkEventGetDeviceTool = func(ptr) ptr {
+		if hasTool {
+			return 1
+		}
+		return 0
+	}
+	gdkDeviceToolGetToolType = func(ptr) int32 { return toolKind }
+	gdkEventGetDevice = func(ptr) ptr {
+		if hasDevice {
+			return 1
+		}
+		return 0
+	}
+	gdkDeviceGetSource = func(ptr) int32 { return devSource }
+	gdkEventGetAxis = func(_ ptr, axis int32, value *float64) bool {
+		if axis == gdkAxisPressure && hasPressure {
+			*value = pressureVal
+			return true
+		}
+		return false
+	}
+
+	// Pen with real zero pressure reported by GDK_AXIS_PRESSURE.
+	hasTool, toolKind, hasDevice, hasPressure, pressureVal = true, gdkToolPen, false, true, 0
+	if k, p, known := eventDevice(0); k != platform.PointerPen || p != 0 || !known {
+		t.Errorf("pen with zero pressure = (%v, %v, %v), want (%v, 0, true)", k, p, known, platform.PointerPen)
+	}
+	// Pen without pressure axis.
+	hasPressure = false
+	if k, p, known := eventDevice(0); k != platform.PointerPen || p != 0 || known {
+		t.Errorf("pen without pressure axis = (%v, %v, %v), want (%v, 0, false)", k, p, known, platform.PointerPen)
+	}
+	// Touchscreen finger with zero pressure reported.
+	hasTool, hasDevice, devSource, hasPressure, pressureVal = false, true, gdkSourceTouchscreen, true, 0
+	if k, p, known := eventDevice(0); k != platform.PointerTouch || p != 0 || !known {
+		t.Errorf("touch with zero pressure = (%v, %v, %v), want (%v, 0, true)", k, p, known, platform.PointerTouch)
+	}
+	// Mouse ignores pressure axis so UI applies the 0.5 default while pressed.
+	hasDevice, hasPressure, pressureVal = false, true, 0.75
+	if k, p, known := eventDevice(0); k != platform.PointerMouse || p != 0 || known {
+		t.Errorf("mouse = (%v, %v, %v), want (%v, 0, false)", k, p, known, platform.PointerMouse)
+	}
+}

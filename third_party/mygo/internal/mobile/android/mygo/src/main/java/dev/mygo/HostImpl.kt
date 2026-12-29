@@ -20,6 +20,7 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.hardware.input.InputManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -36,9 +37,10 @@ import android.util.Log
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewConfiguration
-import android.view.WindowManager
+import android.view.accessibility.AccessibilityManager
 import android.webkit.MimeTypeMap
 import android.widget.FrameLayout
+import android.widget.TextView
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -103,11 +105,14 @@ object HostImpl : HostCalls {
         a.setContentView(root)
         ViewCompat.requestApplyInsets(root)
         Navigation.attachActivity(a)
+        for (w in windows.values) (w as? WebWindow)?.activityChanged()
     }
 
     fun detach(a: Activity) {
         if (activity === a) {
             Navigation.detachActivity()
+            // Unanswered, a message box would keep the app waiting for ever.
+            for (d in boxes.toList()) d.cancel()
             activity = null
         }
     }
@@ -138,6 +143,21 @@ object HostImpl : HostCalls {
         }
         app.contentResolver.registerContentObserver(Settings.Secure.getUriFor("long_press_timeout"), false, settings)
         app.contentResolver.registerContentObserver(Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE), false, settings)
+        // The pointing devices it reads: a mouse comes and goes with no
+        // change of configuration.
+        var pointing = Pointing.now()
+        (app.getSystemService(Context.INPUT_SERVICE) as InputManager).registerInputDeviceListener(object : InputManager.InputDeviceListener {
+            override fun onInputDeviceAdded(id: Int) = changed()
+            override fun onInputDeviceRemoved(id: Int) = changed()
+            override fun onInputDeviceChanged(id: Int) = changed()
+
+            private fun changed() {
+                val p = Pointing.now()
+                if (p == pointing) return
+                pointing = p
+                Go.send(Event.themeChanged())
+            }
+        }, android.os.Handler(android.os.Looper.getMainLooper()))
         val files = a.filesDir.absolutePath
         val cache = a.cacheDir.absolutePath
         // Android sets none of these, which os.UserHomeDir, UserConfigDir,
@@ -391,6 +411,9 @@ object HostImpl : HostCalls {
         r.longPressTimeout = ViewConfiguration.getLongPressTimeout().toLong()
         r.minimumFling = vc.scaledMinimumFlingVelocity / density
         r.maximumFling = vc.scaledMaximumFlingVelocity / density
+        val pointing = Pointing.now()
+        r.touchscreen = pointing.touchscreen
+        r.mouse = pointing.mouse
         return r
     }
 
@@ -607,10 +630,12 @@ object HostImpl : HostCalls {
             }
         }
         val b = AlertDialog.Builder(a).setTitle(title)
-        if (message.isNotEmpty()) b.setMessage(message)
         // Android's dialogs take three buttons: the default one positive,
-        // the cancel one negative, another neutral; more make a list.
+        // the cancel one negative, another neutral; more make a list, led by
+        // the message, as a dialog shows either a message or a list.
         val buttons = c.buttons
+        val led = buttons.size > 3 && message.isNotEmpty()
+        if (message.isNotEmpty() && !led) b.setMessage(message)
         if (buttons.size <= 3) {
             val order = buttons.indices.sortedBy { if (it.toLong() == c.defaultID) 0 else if (it.toLong() == c.cancelID) 2 else 1 }
             order.forEachIndexed { slot, i ->
@@ -622,10 +647,29 @@ object HostImpl : HostCalls {
                 }
             }
         } else {
-            b.setItems(buttons.toTypedArray()) { _, i -> answer(i.toLong()) }
+            b.setItems(buttons.toTypedArray()) { _, i -> answer(if (led) i - 1L else i.toLong()) }
         }
         b.setOnCancelListener { answer(c.cancelID) }
-        b.show()
+        val d = b.create()
+        if (led) d.listView.addHeaderView(messageView(d.context, message), null, false)
+        d.setOnDismissListener { boxes.remove(d) }
+        boxes.add(d)
+        d.show()
+    }
+
+    /** The message boxes on screen, which go with their Activity. */
+    private val boxes = HashSet<AlertDialog>()
+
+    /** message, as a dialog of c shows one above its buttons. */
+    private fun messageView(c: Context, message: String): TextView {
+        val attrs = c.obtainStyledAttributes(intArrayOf(android.R.attr.dialogPreferredPadding))
+        val side = attrs.getDimensionPixelSize(0, 0)
+        attrs.recycle()
+        val v = TextView(c)
+        v.setTextAppearance(android.R.style.TextAppearance_Material_Subhead)
+        v.setPadding(side, 0, side, (8 * density).toInt())
+        v.text = message
+        return v
     }
 
     override fun openFiles(c: OpenFilesCall) {
@@ -640,8 +684,8 @@ object HostImpl : HostCalls {
         } else {
             Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
-                val types = c.extensions.mapNotNull { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.lowercase()) }.distinct()
-                type = if (types.size == 1) types[0] else "*/*"
+                val types = pickTypes(c.extensions, c.mimeTypes) { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it) }
+                type = types.singleOrNull() ?: "*/*"
                 if (types.size > 1) putExtra(Intent.EXTRA_MIME_TYPES, types.toTypedArray())
                 putExtra(Intent.EXTRA_ALLOW_MULTIPLE, c.multiple)
             }
@@ -661,7 +705,8 @@ object HostImpl : HostCalls {
             }
             Thread {
                 try {
-                    app.contentResolver.openOutputStream(uri)!!.use { out -> File(from).inputStream().use { it.copyTo(out) } }
+                    // Truncated: "w", the default, keeps the rest of a longer file from Android 10 on.
+                    app.contentResolver.openOutputStream(uri, "wt")!!.use { out -> File(from).inputStream().use { it.copyTo(out) } }
                     Go.send(Event.filesResult(req, listOf(uri.toString()), ""))
                 } catch (e: Exception) {
                     Go.send(Event.filesResult(req, emptyList(), e.toString()))
@@ -760,7 +805,7 @@ object HostImpl : HostCalls {
         var candidate = File(dir, name)
         var suffix = 2
         while (candidate.exists()) {
-            candidate = File(dir, "$name ($suffix)")
+            candidate = File(dir, numberedName(name, suffix))
             suffix++
         }
         return candidate
@@ -843,7 +888,7 @@ object HostImpl : HostCalls {
     }
 
     fun permissionsResult(requestCode: Int, results: IntArray) {
-        if (PluginHost.permissionsResult(requestCode, results)) return
+        if (PluginHost.permissionsResult(requestCode)) return
         if (requestCode == ASK_NOTIFICATIONS) {
             val granted = results.isNotEmpty() && results[0] == PackageManager.PERMISSION_GRANTED
             val notes = pendingNotes
@@ -879,6 +924,8 @@ object HostImpl : HostCalls {
             .setSmallIcon(app.applicationInfo.icon)
             .setContentTitle(c.title)
             .setContentText(c.body)
+            // Expanded, it shows the whole text, which is otherwise cut to a line or two.
+            .setStyle(android.app.Notification.BigTextStyle().bigText(c.body))
             .setContentIntent(pi)
             .setAutoCancel(true)
         if (c.subtitle.isNotEmpty()) b.setSubText(c.subtitle)
@@ -956,9 +1003,9 @@ object HostImpl : HostCalls {
         }
     }
 
+    // On the root, which every Activity takes over: a flag of an Activity's window goes with it.
     override fun keepAwake(c: KeepAwakeCall) {
-        val w = activity?.window ?: return
-        if (c.on) w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else w.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        root.keepScreenOn = c.on
     }
 
     // Network and power.
@@ -1152,20 +1199,23 @@ object HostImpl : HostCalls {
 
     /** A menu shown by the app, as a context menu, at a point of the window. */
     override fun popupMenu(c: PopupMenuCall) {
-        val w = surface(c.id)
         val a = activity
-        val host = w?.view ?: front()?.view
+        val host = windows[c.id]?.view?.takeIf { it.isAttachedToWindow } ?: front()?.view
         if (a == null || host == null) {
             Go.send(Event.menuPicked(c.req, 0))
             return
         }
-        // Where it shows: a view at the point, gone as the menu goes.
+        // Where it shows: a view at the point, in the screen of the window or
+        // in the sheet that shows it, gone as the menu goes.
         val anchor = View(a)
         val d = density
+        val at = IntArray(2)
+        host.getLocationInWindow(at)
         val lp = FrameLayout.LayoutParams(1, 1)
-        lp.leftMargin = (c.x * d).toInt()
-        lp.topMargin = (c.y * d).toInt()
-        root.addView(anchor, lp)
+        lp.leftMargin = at[0] + (c.x * d).toInt()
+        lp.topMargin = at[1] + (c.y * d).toInt()
+        val screen = host.rootView as FrameLayout
+        screen.addView(anchor, lp)
         val menu = android.widget.PopupMenu(a, anchor)
         val r = WireReader(c.items)
         var group = 0
@@ -1192,10 +1242,10 @@ object HostImpl : HostCalls {
             true
         }
         menu.setOnDismissListener {
-            root.removeView(anchor)
+            screen.removeView(anchor)
             Go.send(Event.menuPicked(c.req, picked))
         }
-        root.post { menu.show() }
+        anchor.post { menu.show() }
     }
 
     override fun setBarItems(c: SetBarItemsCall) {
@@ -1241,7 +1291,13 @@ object HostImpl : HostCalls {
     override fun setTextInput(c: SetTextInputCall) { surface(c.id)?.setTextInput(c) }
     override fun setCursor(c: SetCursorCall) { surface(c.id)?.setCursor(c.cursor) }
     override fun accessibilityChanged(c: AccessibilityChangedCall) { surface(c.id)?.accessibilityChanged(c.focus) }
-    override fun announce(c: AnnounceCall) { (front()?.view ?: root).announceForAccessibility(c.text) }
+    override fun announce(c: AnnounceCall) {
+        val view = front()?.view ?: root
+        // TalkBack reads what a view announces after what it is reading.
+        val manager = view.context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+        if (c.interrupt && manager?.isEnabled == true) manager.interrupt()
+        view.announceForAccessibility(c.text)
+    }
     override fun showMenu(c: ShowMenuCall) { surface(c.id)?.showMenu(c) }
     override fun hideMenu(c: HideMenuCall) { surface(c.id)?.hideMenu() }
     override fun setBackAvailable(c: SetBackAvailableCall) {

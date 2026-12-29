@@ -335,7 +335,7 @@ func TestFocusRevealsClientCaret(t *testing.T) {
 			Box().Style(style.Height(500), style.NoShrink(true))
 		})
 	}, 300, 200)
-	y := func() float32 { return tt.e.x(view.node()).scrollY }
+	y := func() float32 { return tt.e.x(view.node()).scroll.scrollY }
 	scroll := func(to float32) {
 		tt.e.handle(func() { view.ScrollTo(0, to) })
 		tt.Frame()
@@ -378,7 +378,7 @@ func TestSpaceInTextClientDoesNotScroll(t *testing.T) {
 			Box().Style(style.Height(2000), style.NoShrink(true))
 		})
 	}, 300, 200)
-	y := func() float32 { return tt.e.x(view.node()).scrollY }
+	y := func() float32 { return tt.e.x(view.node()).scroll.scrollY }
 	tt.Key(0, KeySpace)
 	tt.Type(" ")
 	if c.text != " " || y() != 0 {
@@ -417,7 +417,7 @@ func TestSpaceScrollsOnlyWithoutTextFocus(t *testing.T) {
 			Box().Style(style.Height(2000), style.NoShrink(true))
 		})
 	}, 300, 200)
-	y := func() float32 { return tt.e.x(view.node()).scrollY }
+	y := func() float32 { return tt.e.x(view.node()).scroll.scrollY }
 	tt.Key(0, KeySpace)
 	tt.Type(" ")
 	tt.Advance(time.Second)

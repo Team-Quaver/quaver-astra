@@ -302,12 +302,12 @@ func TestDraggableEndOrderVelocityUnmount(t *testing.T) {
 	}
 	tt2.ReleaseButton(Point{120, 25}, 0)
 	card := tt2.find("card")
-	tr := tt2.e.ext[card].motion.tracks[propDrag]
+	tr := tt2.e.ext[card].more.motion.tracks[propDrag]
 	if tr == nil || tr.velocity[0] == 0 {
 		t.Fatal("no throw to follow")
 	}
 	offset2.Set(Point{200, 0})
-	if tr = tt2.e.ext[card].motion.tracks[propDrag]; tr == nil || tr.velocity[0] == 0 {
+	if tr = tt2.e.ext[card].more.motion.tracks[propDrag]; tr == nil || tr.velocity[0] == 0 {
 		t.Error("an offset set as it flies stopped it dead")
 	}
 

@@ -169,10 +169,10 @@ func (a *accessProps) cursor() style.CursorShape {
 // propsOf returns the accessProps of id, made on first use.
 func (e *engine) propsOf(id nodeID) *accessProps {
 	x := e.x(id)
-	a, _ := x.props.(*accessProps)
+	a, _ := x.acc.props.(*accessProps)
 	if a == nil {
 		a = &accessProps{}
-		x.props = a
+		x.accOf().props = a
 	}
 	return a
 }
@@ -240,7 +240,10 @@ func (el Element) Busy[V BoolValue](v V) Element {
 			el.state(platform.AccessBusy, on)
 			if on {
 				// The pointer finds it, to show its cursor.
-				e.n(id).flags |= flagHovers
+				if e.n(id).flags&flagHovers == 0 {
+					e.n(id).flags |= flagHovers
+					e.hitDirty = true
+				}
 			}
 			if e.within(e.hovered, id) {
 				e.updateCursor()
@@ -286,7 +289,7 @@ func (el Element) Placeholder[V StringValue](v V) Element {
 		return el
 	}
 	x := el.c.e.x(id)
-	set := x.setPlaceholder
+	set := x.acc.setPlaceholder
 	if ed, ok := x.widget.(*textEdit); ok {
 		set = ed.setPlaceholder
 	}
@@ -349,6 +352,11 @@ func (el Element) Value[V StringValue](v V) Element {
 //	ui.Box().Style(gauge).Draw(drawGauge).Role(ui.RoleMeter).Label("Battery").Range(0, 100, level)
 func (el Element) Range[V FloatValue](lo, hi float64, now V) Element {
 	if id := el.node(); id != 0 {
+		// Replacing a widget's reported range changes its units, so its own
+		// absolute setter no longer matches what assistive technology sends.
+		if x := el.c.e.ext[id]; x != nil {
+			x.acc.setRange = nil
+		}
 		bindFloat(now, func(v float64) {
 			if el.node() != 0 {
 				el.prop(func(a *accessProps) { a.min, a.max, a.now, a.has = lo, hi, v, a.has|propRange })

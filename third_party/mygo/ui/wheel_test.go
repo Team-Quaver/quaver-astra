@@ -23,12 +23,12 @@ func TestWheelNotchGlides(t *testing.T) {
 	}
 	notch()
 	tt.Advance(wheelDuration / 3)
-	mid := tt.e.x(sv.id).scrollY
+	mid := tt.e.x(sv.id).scroll.scrollY
 	if mid <= 0 || mid >= 40 {
 		t.Fatalf("a third of the way through the glide, it scrolled %v of 40", mid)
 	}
 	tt.Advance(wheelDuration)
-	if got := tt.e.x(sv.id).scrollY; got != 40 {
+	if got := tt.e.x(sv.id).scroll.scrollY; got != 40 {
 		t.Fatalf("a notch of 40 DIPs scrolled %v", got)
 	}
 	// Two notches in a row go twice as far.
@@ -36,7 +36,7 @@ func TestWheelNotchGlides(t *testing.T) {
 	tt.Advance(time.Millisecond)
 	notch()
 	tt.Advance(2 * wheelDuration)
-	if got := tt.e.x(sv.id).scrollY; got != 120 {
+	if got := tt.e.x(sv.id).scroll.scrollY; got != 120 {
 		t.Fatalf("two more notches scrolled to %v, want 120", got)
 	}
 	if tt.FrameRequested() {

@@ -7,7 +7,9 @@ import (
 	"io/fs"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"syscall"
 	"testing"
@@ -279,6 +281,35 @@ func TestSingleInstanceForwardsToOlderVersion(t *testing.T) {
 	next.exit(t)
 	if msg := wait.For(t, "the message to be read", read); msg.WorkingDir == "" {
 		t.Errorf("handed over %+v", msg)
+	}
+}
+
+// TestSingleInstanceNotUTF8 checks that a launch hands over a file name and
+// a working directory that are not UTF-8 byte for byte, as they open nothing
+// otherwise.
+func TestSingleInstanceNotUTF8(t *testing.T) {
+	if !App.RequestSingleInstanceLock() {
+		t.Fatal("first instance did not get the lock")
+	}
+	dir := t.TempDir()
+	if gbk := filepath.Join(dir, "\xb2\xe2\xca\xd4"); os.Mkdir(gbk, 0o700) == nil { // not on macOS
+		dir = gbk
+	}
+	type launch struct {
+		args []string
+		dir  string
+	}
+	got := make(chan launch, 1)
+	defer App.OnSecondInstance(func(args []string, dir string) { got <- launch{args, dir} })()
+	args := []string{"-test.run=^$", "--open", "caf\xe9.txt", "测试.txt"}
+	cmd := exec.Command(os.Args[0], args...)
+	cmd.Dir = dir
+	cmd.Env = append(cmd.Environ(), "MYGO_TEST_SECOND_INSTANCE=1")
+	if out, err := cmd.Output(); err != nil {
+		t.Fatalf("second instance: %s %v", out, err)
+	}
+	if l := wait.For(t, "the command line", got); !slices.Equal(l.args, args) || l.dir != dir {
+		t.Errorf("handed over %q in %q, want %q in %q", l.args, l.dir, args, dir)
 	}
 }
 

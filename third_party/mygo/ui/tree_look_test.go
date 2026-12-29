@@ -23,7 +23,7 @@ func TestTreeLooks(t *testing.T) {
 		t.Errorf("the item chosen, with the focus, is on %v", bg)
 	}
 	arrow := tt.e.n(tt.e.n(row).first).first
-	if tt.e.x(arrow).draw == nil {
+	if tt.e.x(arrow).more.draw == nil {
 		t.Fatal("lib, which has children, draws no arrow")
 	}
 	lib := textBox(tt, "lib")

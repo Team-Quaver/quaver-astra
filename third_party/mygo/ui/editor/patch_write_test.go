@@ -6,6 +6,35 @@ import (
 	"testing"
 )
 
+func TestDiffPatchEmptyFile(t *testing.T) {
+	for _, tt := range []struct {
+		name, oldName, newName, want string
+	}{
+		{"add", "", "f", "diff --git a/f b/f\nnew file mode 100644\n"},
+		{"delete", "f", "", "diff --git a/f b/f\ndeleted file mode 100644\n"},
+		{"unchanged", "f", "f", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p := DiffPatch(tt.oldName, tt.newName, "", "")
+			text := FormatPatch([]FilePatch{p})
+			if text != tt.want {
+				t.Fatalf("FormatPatch = %q, want %q", text, tt.want)
+			}
+			files, err := ParsePatch(text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.want == "" {
+				if len(files) != 0 {
+					t.Fatalf("unchanged file produced %v", files)
+				}
+			} else if len(files) != 1 || !reflect.DeepEqual(files[0], p) {
+				t.Fatalf("ParsePatch = %#v, want one patch %#v", files, p)
+			}
+		})
+	}
+}
+
 func TestDiffPatch(t *testing.T) {
 	lines := func(n int) string {
 		var b strings.Builder
@@ -424,6 +453,40 @@ func TestFormatPatch(t *testing.T) {
 				t.Errorf("formatting it again\n%s\nwant\n%s", again, text)
 			}
 		})
+	}
+}
+
+func TestFormatPatchAfterMetadata(t *testing.T) {
+	for _, first := range []FilePatch{
+		{OldName: "old", NewName: "dest", Copy: true},
+		{OldName: "old", NewName: "dest"},
+		{OldName: "old", NewName: "old", OldMode: "100644", NewMode: "100755"},
+		{OldName: "old", NewName: "old", Binary: true},
+		{NewName: "empty", NewMode: "100644"},
+	} {
+		want := []FilePatch{first, DiffPatch("", "new", "", "z\n")}
+		text := FormatPatch(want)
+		got, err := ParsePatch(text)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("ParsePatch(%q) = %+v, %v; want %+v", text, got, err, want)
+		}
+	}
+}
+
+func TestFormatPatchCopy(t *testing.T) {
+	const copied = "diff --git a/old b/new\ncopy from old\ncopy to new\n"
+	const renamed = "diff --git a/x b/y\nrename from x\nrename to y\n"
+	for _, change := range []string{"", "--- a/old\n+++ b/new\n@@ -1 +1 @@\n-a\n+b\n"} {
+		text := copied + change + renamed
+		files, err := ParsePatch(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Check the headers themselves: parsing both operations as renames
+		// would still pass a comparison of the parsed patches.
+		if got := FormatPatch(files); got != text {
+			t.Errorf("formatted patch:\n%swant:\n%s", got, text)
+		}
 	}
 }
 

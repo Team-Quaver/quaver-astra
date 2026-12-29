@@ -79,14 +79,15 @@ func (e *engine) extendUnderBottom() {
 			// What scrolls inside it moves with it.
 			x := e.x(c)
 			end := cy + n.h
-			if x.under == b && near(end, edge+b) || !near(end, edge) {
+			if x.scroll.under == b && near(end, edge+b) || !near(end, edge) {
 				continue
 			}
 			n.h += b
-			if x.virt == nil {
-				x.contentH += b
+			sc := x.scrollOf()
+			if sc.virt == nil {
+				sc.contentH += b
 			}
-			x.under = b
+			sc.under = b
 			e.extended = append(e.extended, movingRef{c, n.gen})
 			e.mark(c, dirtyPaint)
 			// Hit testing looks under the inset, past its ancestors' boxes.
@@ -105,20 +106,21 @@ func (e *engine) extendUnderBottom() {
 func (e *engine) retract() {
 	for _, r := range e.extended {
 		n, x := e.n(r.id), e.ext[r.id]
-		if n.gen != r.gen || x == nil || x.under == 0 && x.underTop == 0 {
+		if n.gen != r.gen || x == nil || x.scroll.under == 0 && x.scroll.underTop == 0 {
 			continue
 		}
-		if t := x.underTop; t != 0 {
+		if t := x.scroll.underTop; t != 0 {
 			n.y += t
 			for k := e.firstKid(r.id); k != 0; k = e.nextKid(k, r.id) {
 				e.n(k).y -= t
 			}
 		}
-		n.h -= x.under + x.underTop
-		if x.virt == nil {
-			x.contentH -= x.under + x.underTop
+		n.h -= x.scroll.under + x.scroll.underTop
+		sc := x.scroll
+		if sc.virt == nil {
+			sc.contentH -= sc.under + sc.underTop
 		}
-		x.under, x.underTop = 0, 0
+		sc.under, sc.underTop = 0, 0
 		e.moved++
 		e.mark(r.id, dirtyPaint)
 	}
@@ -160,16 +162,17 @@ func (e *engine) extendUnderTop() {
 				continue
 			}
 			x := e.x(c)
-			if x.virt != nil {
+			if x.scroll.virt != nil {
 				continue
 			}
-			if x.underTop == t && near(cy, 0) || !near(cy, t) {
+			if x.scroll.underTop == t && near(cy, 0) || !near(cy, t) {
 				continue
 			}
 			n.y -= t
 			n.h += t
-			x.contentH += t
-			x.underTop = t
+			sc := x.scrollOf()
+			sc.contentH += t
+			sc.underTop = t
 			e.extended = append(e.extended, movingRef{c, n.gen})
 			for k := e.firstKid(c); k != 0; k = e.nextKid(k, c) {
 				e.n(k).y += t

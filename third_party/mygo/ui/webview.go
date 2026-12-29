@@ -227,14 +227,14 @@ func (w *webViews) show(id nodeID, v NativeWebView) {
 	x := e.x(id)
 	x.widget = we
 	x.role = platform.RoleGroup
-	x.draw = func(p *Painter, r Rect) { w.hole(p, we, r) }
-	x.onTabIn = func(back bool) {
+	x.moreOf().draw = func(p *Painter, r Rect) { w.hole(p, we, r) }
+	x.moreOf().onTabIn = func(back bool) {
 		if n := w.native(we); n != nil {
 			n.TabInto(back)
 		}
 	}
-	x.accessIn = func(t *platform.AccessTree, parent int) { w.access(we, t, parent) }
-	x.gone = func() {
+	x.accOf().accessIn = func(t *platform.AccessTree, parent int) { w.access(we, t, parent) }
+	x.moreOf().gone = func() {
 		w.elems = slices.DeleteFunc(w.elems, func(o *webElem) bool { return o == we })
 		w.dirty = true
 		e.wake()

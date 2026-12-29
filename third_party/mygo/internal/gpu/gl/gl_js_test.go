@@ -103,7 +103,7 @@ func TestWebGLAnamorphicVideo(t *testing.T) {
 	defer scene.RemoveElement(native)
 	img := gputest.SurfaceImage(&scene.Surface{Format: scene.SurfaceBGRA, Native: native}, 8, 4)
 	rect := scene.Rect{W: 8, H: 4}
-	s := &scene.Scene{Width: 8, Height: 4, Ops: []scene.Op{{Kind: scene.OpImage, Image: img, Rect: rect, Src: rect}}}
+	s := &scene.Scene{Width: 8, Height: 4, Images: []*scene.Image{img}, Ops: []scene.Op{{Kind: scene.OpImage, ImageIdx: 1, Rect: rect, Src: rect}}}
 	// Keep the display size and the texture while the picture changes.
 	for _, frame := range []struct {
 		width int

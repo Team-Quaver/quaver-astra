@@ -347,6 +347,38 @@ func TestSwipeRow(t *testing.T) {
 	tt.FingerUp(ui.Point{X: 151, Y: 100})
 }
 
+// A row that also drags what it stands for swipes under a finger, however
+// slowly it goes: only one that holds it drags it (#4515).
+func TestSwipeRowOfDragSource(t *testing.T) {
+	for _, step := range []float32{4, 12, 30} {
+		var row ui.Element
+		drags := 0
+		tt := ui.NewTester(func() {
+			ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				SwipeRow(nil, SwipeOptions{Trailing: []SwipeAction{{Label: "Delete"}}}, func() {
+					row = ui.Box().Style(style.Height(60), style.Width(style.Fill)).OnClick(func() {}).Drag("row").
+						OnDragging(func(on bool) {
+							if on {
+								drags++
+							}
+						})
+				})
+				ui.Box().Style(style.Height(1000), style.NoShrink(true))
+			})
+		}, 300, 200)
+		tt.FingerDown(ui.Point{X: 200, Y: 30})
+		for d := step; d <= 60; d += step {
+			tt.FingerMove(ui.Point{X: 200 - d, Y: 30})
+		}
+		tt.FingerUp(ui.Point{X: 140, Y: 30})
+		advance(tt, 2*time.Second)
+		if x := row.Bounds().X; x >= 0 || drags != 0 {
+			t.Errorf("%v DIPs a move: the row rests at %v, dragged %d times", step, x, drags)
+		}
+		tt.Close()
+	}
+}
+
 // A row at rest builds no actions: nothing of the actions' color then sits
 // behind the face, whose edges an over-scrolling list scales, and a line of
 // that color shows through (#2931). Swiping builds them, the action's tap
@@ -553,6 +585,45 @@ func TestTimePickerHourCycle(t *testing.T) {
 	tt.Frame()
 	if tt.HasText("AM") || !tt.HasText("00") {
 		t.Errorf("24 hours: %q", tt.Texts())
+	}
+}
+
+// DatePicker and TimePicker return their own *Element types embedding
+// ui.Element, with chainable Style, Label and Disabled.
+func TestPickerElements(t *testing.T) {
+	initial := time.Date(2024, time.March, 15, 9, 30, 0, 0, time.UTC)
+	date := ui.NewSignal(initial)
+	clock := ui.NewSignal(initial)
+	locked := ui.NewSignal(true)
+	var dp *DatePickerElement
+	var tp *TimePickerElement
+	tt := ui.NewTester(func() {
+		ui.Column().Children(func() {
+			dp = DatePicker(date).Style(style.Width(style.Fill)).Label("Birthday").Disabled(locked)
+			tp = TimePicker(clock).Style(style.Width(style.Fill)).Label("Alarm").Disabled(locked)
+		})
+	}, 400, 400)
+	if dp == nil || tp == nil {
+		t.Fatalf("nil picker element: dp=%v tp=%v", dp, tp)
+	}
+	if _, ok := tt.AccessNamed("Birthday"); !ok {
+		t.Errorf("DatePicker Label not exposed in accessibility tree")
+	}
+	if _, ok := tt.AccessNamed("Alarm"); !ok {
+		t.Errorf("TimePicker Label not exposed in accessibility tree")
+	}
+	// Disabled propagates to the wheels inside the picker.
+	tt.Focus("Day")
+	tt.Key(0, ui.KeyDown)
+	if !date.Peek().Equal(initial) {
+		t.Errorf("disabled DatePicker changed to %v", date.Peek())
+	}
+	locked.Set(false)
+	tt.Frame()
+	tt.Focus("Day")
+	tt.Key(0, ui.KeyDown)
+	if date.Peek().Day() != 16 {
+		t.Errorf("re-enabled DatePicker: day = %d, want 16", date.Peek().Day())
 	}
 }
 

@@ -448,6 +448,10 @@ func pinchPage(*mygo.Window, int, float64, float64, ...float64) bool { return fa
 // and dismissPageMenu.
 const pageMenusHooked = true
 
+// pageMenusDownload tells that the web view's menu has items that
+// download, which App Store builds leave out.
+const pageMenusDownload = !darwin.TestAppStore
+
 // rightClickPage right-clicks (x, y) in a window's page.
 func rightClickPage(w *mygo.Window, x, y float64) bool {
 	waitOnScreen(w)

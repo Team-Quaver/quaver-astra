@@ -627,3 +627,99 @@ func TestFirstFrameShowsBeforeTheDevice(t *testing.T) {
 		t.Fatalf("composed window: %d frames in memory, %d renderers, asked %d times", cs.pixels, len(renderers), len(asked))
 	}
 }
+
+// Showing a window can fire focus or blur synchronously before the first
+// SurfaceFrame. Focus state updates do not need layout or paint; real
+// pointer input before the first frame still lays out for hit testing,
+// and blur after the first frame still clears active input state.
+func TestFocusBeforeFirstFrame(t *testing.T) {
+	t.Run("focus and blur skip eager layout before first frame", func(t *testing.T) {
+		g := &testGPU{}
+		draws := 0
+		h, s, _ := windowGPUHost(t, func() {
+			Box().Style(style.Width(40), style.Height(40)).Draw(func(*Painter, Rect) { draws++ })
+		}, func() (gpuRenderer, error) { return g, nil })
+
+		h.event(platform.SurfaceEvent{Kind: platform.SurfaceFocus})
+		if h.e.unfocused || h.last != nil || h.unshown || h.e.laidW != 0 || h.e.laidH != 0 || draws != 0 || g.frames != 0 || s.pixels != 0 {
+			t.Fatalf("focus before first frame: unfocused=%v painted=%v unshown=%v laid=%vx%v draws=%d gpu=%d pixels=%d",
+				h.e.unfocused, h.last != nil, h.unshown, h.e.laidW, h.e.laidH, draws, g.frames, s.pixels)
+		}
+
+		h.event(platform.SurfaceEvent{Kind: platform.SurfaceBlur})
+		if !h.e.unfocused || h.last != nil || h.unshown || h.e.laidW != 0 || h.e.laidH != 0 || draws != 0 || g.frames != 0 || s.pixels != 0 {
+			t.Fatalf("blur before first frame: unfocused=%v painted=%v unshown=%v laid=%vx%v draws=%d gpu=%d pixels=%d",
+				h.e.unfocused, h.last != nil, h.unshown, h.e.laidW, h.e.laidH, draws, g.frames, s.pixels)
+		}
+
+		h.event(platform.SurfaceEvent{Kind: platform.SurfaceFocus})
+		if h.e.unfocused || h.last != nil || h.unshown || h.e.laidW != 0 || h.e.laidH != 0 || draws != 0 || g.frames != 0 || s.pixels != 0 {
+			t.Fatalf("refocus before first frame: unfocused=%v painted=%v unshown=%v laid=%vx%v draws=%d gpu=%d pixels=%d",
+				h.e.unfocused, h.last != nil, h.unshown, h.e.laidW, h.e.laidH, draws, g.frames, s.pixels)
+		}
+
+		// Without input, the first SurfaceFrame lays out and draws normally.
+		h.event(platform.SurfaceEvent{Kind: platform.SurfaceFrame})
+		if h.last == nil || h.e.laidW != 200 || h.e.laidH != 100 || draws != 1 || g.frames != 1 || s.pixels != 0 {
+			t.Fatalf("first frame after focus: painted=%v laid=%vx%v draws=%d gpu=%d pixels=%d",
+				h.last != nil, h.e.laidW, h.e.laidH, draws, g.frames, s.pixels)
+		}
+	})
+
+	t.Run("pointer down before first frame lays out and hit-tests button", func(t *testing.T) {
+		g := &testGPU{}
+		clicks := 0
+		h, _, _ := windowGPUHost(t, func() {
+			Button("Go").Style(style.Width(80), style.Height(40)).OnClick(func() { clicks++ })
+		}, func() (gpuRenderer, error) { return g, nil })
+
+		h.event(platform.SurfaceEvent{Kind: platform.PointerDown, X: 20, Y: 20, Button: 0, Clicks: 1})
+		if h.last == nil || h.e.laidW == 0 || h.e.laidH == 0 {
+			t.Fatalf("pointer down before first frame did not run eager layout: painted=%v laid=%vx%v",
+				h.last != nil, h.e.laidW, h.e.laidH)
+		}
+		if h.e.pressed == 0 {
+			t.Fatal("pointer down before first frame did not hit-test the button")
+		}
+		h.event(platform.SurfaceEvent{Kind: platform.PointerUp, X: 20, Y: 20, Button: 0})
+		if clicks != 1 {
+			t.Fatalf("button clicks after pre-frame press/release = %d, want 1", clicks)
+		}
+	})
+
+	t.Run("blur after first frame clears press hover and modifiers", func(t *testing.T) {
+		g := &testGPU{}
+		clicks := 0
+		h, _, _ := windowGPUHost(t, func() {
+			Button("Go").Style(style.Width(80), style.Height(40)).OnClick(func() { clicks++ })
+		}, func() (gpuRenderer, error) { return g, nil })
+
+		h.event(platform.SurfaceEvent{Kind: platform.SurfaceFrame})
+		if g.frames != 1 {
+			t.Fatalf("first frame gpu draws = %d, want 1", g.frames)
+		}
+
+		mods := platform.ModShift | platform.ModCtrl
+		h.event(platform.SurfaceEvent{Kind: platform.ModifiersChanged, Mods: mods})
+		h.event(platform.SurfaceEvent{Kind: platform.PointerMove, X: 20, Y: 20, Mods: mods})
+		h.event(platform.SurfaceEvent{Kind: platform.PointerDown, X: 20, Y: 20, Button: 0, Clicks: 1, Mods: mods})
+		if h.e.mods == 0 || h.e.hovered == 0 || h.e.pressed == 0 {
+			t.Fatalf("active state before blur: mods=%v hovered=%d pressed=%d", h.e.mods, h.e.hovered, h.e.pressed)
+		}
+
+		h.event(platform.SurfaceEvent{Kind: platform.SurfaceBlur})
+		if !h.e.unfocused || h.e.pressed != 0 || h.e.hovered != 0 || h.e.mods != 0 {
+			t.Fatalf("after blur: unfocused=%v pressed=%d hovered=%d mods=%v",
+				h.e.unfocused, h.e.pressed, h.e.hovered, h.e.mods)
+		}
+		// Releasing after blur must not click the canceled press.
+		h.event(platform.SurfaceEvent{Kind: platform.PointerUp, X: 20, Y: 20, Button: 0})
+		if clicks != 0 {
+			t.Fatalf("button clicks after blur-canceled press = %d, want 0", clicks)
+		}
+		h.event(platform.SurfaceEvent{Kind: platform.SurfaceFocus})
+		if h.e.unfocused {
+			t.Fatal("window stayed unfocused after SurfaceFocus")
+		}
+	})
+}

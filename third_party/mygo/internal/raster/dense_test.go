@@ -121,11 +121,12 @@ func TestDenseMixedTargetDrawsAsOne(t *testing.T) {
 	s.MaskAtlas = m.atlas
 	k := m.masks[0]
 	s.Glyphs = []scene.Glyph{{X: 354.25, Y: 22.5, W: float32(k[2]), H: float32(k[3]), U: k[0], V: k[1], UW: k[2], VH: k[3], Color: scene.Color{R: 220, G: 90, A: 170}}}
+	imgIdx := s.AddImage(m.img)
 	s.Ops = append(s.Ops,
-		scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 20.25, Y: 4.5, W: 120, H: 94}, Image: m.img, Src: scene.Rect{W: 8, H: 8}},
+		scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 20.25, Y: 4.5, W: 120, H: 94}, ImageIdx: imgIdx, Src: scene.Rect{W: 8, H: 8}},
 		scene.Op{Kind: scene.OpShadow, Rect: scene.Rect{X: 160.25, Y: 10.5, W: 64, H: 70}, Radii: scene.Uniform(6), Color: scene.Color{A: 120}, Blur: 6},
 		scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: 250.5, Y: 3.25, W: 70, H: 94}, Paint: scene.PaintLinear, Color: scene.Color{R: 210, A: 180}, Color2: scene.Color{B: 230, A: 90}, Gradient: [4]float32{250, 3, 320, 97}},
-		scene.Op{Kind: scene.OpPushClip, Rect: scene.Rect{X: 350.25, Y: 3.5, W: 100, H: 96}, Image: m.img, Src: scene.Rect{W: 8, H: 8}},
+		scene.Op{Kind: scene.OpPushClip, Rect: scene.Rect{X: 350.25, Y: 3.5, W: 100, H: 96}, ImageIdx: imgIdx, Src: scene.Rect{W: 8, H: 8}},
 		scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: 350, W: 100, H: 105}, Color: scene.Color{G: 180, A: 160}},
 		scene.Op{Kind: scene.OpGlyphs, Start: 0, End: 1},
 		scene.Op{Kind: scene.OpPopClip})
@@ -256,7 +257,7 @@ func BenchmarkShortTarget(b *testing.B) {
 				if canvas {
 					c = scene.NewCanvas(s.Width, s.Height)
 					*c.Scene = *s
-					s = &scene.Scene{Width: c.W, Height: c.H, Canvases: []*scene.Image{c}, Ops: []scene.Op{{Kind: scene.OpImage, Rect: scene.Rect{W: float32(c.W), H: float32(c.H)}, Src: scene.Rect{W: float32(c.W), H: float32(c.H)}, Image: c}}}
+					s = &scene.Scene{Width: c.W, Height: c.H, Canvases: []*scene.Image{c}, Images: []*scene.Image{c}, Ops: []scene.Op{{Kind: scene.OpImage, Rect: scene.Rect{W: float32(c.W), H: float32(c.H)}, Src: scene.Rect{W: float32(c.W), H: float32(c.H)}, ImageIdx: 1}}}
 				}
 				var r Renderer
 				defer r.Release()

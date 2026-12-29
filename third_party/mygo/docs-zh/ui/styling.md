@@ -234,7 +234,7 @@ ui.Row().Style(row, s.When(func() bool { return picked.Get() == id }, selected))
 
 ### 主题令牌和自适应颜色对
 
-- **`s.Palette`** 指代当前主题的 20 种颜色：`Background`、`Surface`、`SurfaceHover`、`SurfacePressed`、`Border`、`Text`、`TextMuted`、`Accent`、`AccentHover`、`AccentPressed`、`AccentText`、`Danger`、`Warning`、`Success`、`Selection`、`Focus`、`Scrollbar`、`BorderStrong`，以及 `Inverse` 和 `InverseText`：反转的主题，浅色主题中为深色，深色主题中为浅色，让工具提示和 toast 从下面的内容中突出。
+- **`s.Palette`** 指代当前主题的 22 种颜色：`Background`、`Surface`、`SurfaceHover`、`SurfacePressed`、`Border`、`Text`、`TextMuted`、`Accent`、`AccentHover`、`AccentPressed`、`AccentText`、`Danger`、`Warning`、`Success`、`Selection`、`Focus`、`Scrollbar`、`BorderStrong`、`Inverse` 和 `InverseText`（反转的主题，浅色主题中为深色，深色主题中为浅色，让工具提示和 toast 从下面的内容中突出），以及 `MenuHighlight` 和 `MenuHighlightText`（在窗口中绘制的菜单、选择器和组合框中高亮项的颜色，主题未设置时使用强调色）。
 - **`s.LightDark(light, dark)`** 创建一个自适应颜色，在绘制时于浅色主题中解析为 `light`，在深色主题中解析为 `dark`，无需绑定（作为包变量只定义一次；最多追踪 224 个不同的颜色对）：
 
 ```go

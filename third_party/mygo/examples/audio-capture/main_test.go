@@ -15,7 +15,7 @@ func TestAudioCaptureUI(t *testing.T) {
 	fb := audiocapture.NewToneBackend(440, 0.5, audiocapture.PresetSpeech, 3200, false)
 	outDir := t.TempDir()
 	m := newModel(fb, outDir)
-	tt := open(t, m)
+	tt := open(t, m, m.view)
 
 	for _, want := range []string{"Audio Capture", "Fake Tone Generator", "Speech (16 kHz Mono)", "Record", "Ready to record"} {
 		if _, ok := tt.Find(want); !ok {
@@ -41,10 +41,10 @@ func TestAudioCaptureUI(t *testing.T) {
 	}
 }
 
-// open shows the app, with its devices found.
-func open(t *testing.T, m *appModel) *ui.Tester {
+// open shows the app in view, with its devices found.
+func open(t *testing.T, m *appModel, view func()) *ui.Tester {
 	t.Helper()
-	tt := ui.NewTester(m.view, 680, 480)
+	tt := ui.NewTester(view, 680, 480)
 	wait.Until(t, "the devices", func() bool {
 		tt.Frame()
 		return m.state.Peek().devTick > 0
@@ -52,31 +52,36 @@ func open(t *testing.T, m *appModel) *ui.Tester {
 	return tt
 }
 
-// The level bar and the waveform are drawn anew as sound comes in: a window
-// that heard it shows what one opened after it does.
+// The level bar and the waveform are drawn anew as sound comes in: a view
+// that heard it shows what one made after it does. That one is made in the
+// same window, which has drawn its glyphs: another window draws them for
+// itself, which DirectWrite now and then does with other pixels.
 func TestMetersFollowSound(t *testing.T) {
-	same := func(what string, tt *ui.Tester, m *appModel) {
+	m := newModel(audiocapture.NewToneBackend(440, 0.5, audiocapture.PresetSpeech, 3200, false), t.TempDir())
+	made := ui.NewSignal(0)
+	tt := open(t, m, func() { ui.DynamicOn(made.Get, func(int) { m.view() }) })
+	same := func(what string) {
 		t.Helper()
-		fresh := newModel(m.backend, m.outDir)
-		st := m.state.Peek()
-		st.devTick = 0
-		fresh.state.Set(st)
-		fresh.peaks = m.peaks
-		if !bytes.Equal(tt.Image().Pix, open(t, fresh).Image().Pix) {
+		heard := tt.Image().Pix
+		tick := m.state.Peek().devTick
+		made.Update(func(n int) int { return n + 1 })
+		wait.Until(t, "the devices", func() bool {
+			tt.Frame()
+			return m.state.Peek().devTick > tick
+		})
+		if !bytes.Equal(tt.Image().Pix, heard) {
 			t.Errorf("%s: the window shows what it did before", what)
 		}
 	}
-	m := newModel(audiocapture.NewToneBackend(440, 0.5, audiocapture.PresetSpeech, 3200, false), t.TempDir())
-	tt := open(t, m)
-	same("nothing heard", tt, m)
+	same("nothing heard")
 	if !tt.HasText("Duration: 0s  |  RMS: -100.0 dBFS  |  Peak: -100.0 dBFS") {
 		t.Errorf("before any sound the level is not silence: %q", tt.Texts())
 	}
 	m.state.Update(func(st uiState) uiState { st.level.RMSDB = -10; return st })
 	tt.Frame()
-	same("a level", tt, m)
+	same("a level")
 	m.peaks = []audio.Peak{{Min: -1, Max: 1}, {Min: -0.2, Max: 0.4}, {Min: -0.5, Max: 0.5}}
 	m.state.Update(func(st uiState) uiState { st.peakTick++; return st })
 	tt.Frame()
-	same("peaks", tt, m)
+	same("peaks")
 }

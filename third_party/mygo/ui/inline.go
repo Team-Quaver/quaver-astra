@@ -114,10 +114,10 @@ func (ic inlineCode) fit(id nodeID, width float32) {
 		tn.stale = false
 		tn.compose()
 	}
-	st := x.inline
+	st := x.more.inline
 	if st == nil {
 		st = &inlineText{}
-		x.inline = st
+		x.moreOf().inline = st
 	}
 	src, srcSpans := e.texts[id], tn.enc
 	if !st.ok || src != st.src || srcSpans != st.srcSpans {
@@ -254,7 +254,7 @@ func (ic inlineCode) build(st *inlineText) {
 func (ic inlineCode) place(id nodeID, l, t, iw float32) {
 	e := ic.e
 	lay := e.shape(id, iw)
-	st := e.ext[id].inline
+	st := e.ext[id].more.inline
 	if st == nil || lay == nil {
 		return
 	}
@@ -367,11 +367,11 @@ func (e *engine) runsLabel(p nodeID, b *strings.Builder) {
 				e.runsLabel(c, b)
 			}
 		case n.kind == kindRun:
-			if x != nil && (x.accessHidden || x.run != nil && x.run.off) {
+			if x != nil && (x.accessHidden || x.more.run != nil && x.more.run.off) {
 				continue
 			}
-			if x != nil && x.run != nil && x.run.spans {
-				for _, sp := range x.run.list {
+			if x != nil && x.more.run != nil && x.more.run.spans {
+				for _, sp := range x.more.run.list {
 					b.WriteString(sp.Text)
 				}
 			} else {
@@ -393,7 +393,7 @@ func (ic inlineCode) plain(id nodeID, a, b int) string {
 func (ic inlineCode) text(id nodeID, a, b int, of func(nodeID) string) string {
 	e := ic.e
 	src := e.texts[id]
-	st := e.ext[id].inline
+	st := e.ext[id].more.inline
 	all := b < 0
 	if st == nil || !st.ok || st.src != src {
 		if all {

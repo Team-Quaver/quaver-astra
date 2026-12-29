@@ -59,14 +59,14 @@ func (el Element) ScrollSnap(mode style.Snap) Element {
 	e := el.c.e
 	xe := e.x(id)
 	if mode == 0 {
-		if xe.snap != nil {
-			xe.snap.halt(e)
-			xe.snap = nil
+		if xe.scroll.snap != nil {
+			xe.scroll.snap.halt(e)
+			xe.scrollOf().snap = nil
 		}
 		return el
 	}
-	if xe.snap == nil {
-		xe.snap = &snapState{fresh: true}
+	if xe.scroll.snap == nil {
+		xe.scrollOf().snap = &snapState{fresh: true}
 		sn, _ := e.snap.(*snapper)
 		if sn == nil {
 			sn = &snapper{e: e}
@@ -74,8 +74,8 @@ func (el Element) ScrollSnap(mode style.Snap) Element {
 		}
 		sn.ids = append(sn.ids, movingRef{id, e.n(id).gen})
 	}
-	xe.snap.mandatory = mode != style.SnapProximity
-	xe.snap.paged = mode == style.SnapPaged
+	xe.scroll.snap.mandatory = mode != style.SnapProximity
+	xe.scroll.snap.paged = mode == style.SnapPaged
 	e.mark(id, dirtyLayout|dirtyPaint)
 	return el
 }
@@ -152,7 +152,7 @@ const snapEps = 0.5
 
 func (s *snapper) of(id nodeID) *snapState {
 	if x := s.e.ext[id]; x != nil {
-		return x.snap
+		return x.scroll.snap
 	}
 	return nil
 }
@@ -392,7 +392,7 @@ func (s *snapper) glideWith(id nodeID, sn *snapState, x, y float32, refs [2]snap
 	e.scrollTo(id, x, y, []Animation{a})
 	s.gliding = false
 	sn.glide, sn.to, sn.rest = nil, refs, [2]snapRef{}
-	if m := e.ext[id].motion; m != nil && m.tracks[propScroll] != nil {
+	if m := e.ext[id].more.motion; m != nil && m.tracks[propScroll] != nil {
 		sn.glide = m.tracks[propScroll]
 		return
 	}
@@ -414,7 +414,7 @@ func (sn *snapState) stopSettling() {
 
 // gliding reports whether its glide is on its way.
 func (sn *snapState) gliding(e *engine, id nodeID) bool {
-	m := e.ext[id].motion
+	m := e.ext[id].more.motion
 	return e.n(id).flags&flagMoving != 0 && m != nil && m.tracks[propScroll] == sn.glide
 }
 

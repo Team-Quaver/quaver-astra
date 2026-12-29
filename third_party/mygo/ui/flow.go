@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"unsafe"
 
 	"github.com/egoist/mygo/internal/reactive"
+	sa "github.com/egoist/mygo/internal/styleattr"
 )
 
 // group makes a group node: what Show, For and Dynamic make goes in it,
@@ -47,27 +49,6 @@ func (e *engine) nextLive(id nodeID) nodeID {
 	return c
 }
 
-// boolReader returns a function reading a BoolValue, and whether it
-// changes at all.
-func boolReader[V BoolValue](v V) (func() bool, bool) {
-	switch x := any(v).(type) {
-	case bool:
-		return func() bool { return x }, false
-	case func() bool:
-		m := reactive.NewMemo(x)
-		return m.Get, true
-	case *Signal[bool]:
-		return x.Get, true
-	case *Memo[bool]:
-		return x.Get, true
-	}
-	if get, ok := asyncRead(v).(func() bool); ok {
-		return get, true
-	}
-	b := anyBool(v)
-	return func() bool { return b }, false
-}
-
 // Show makes the elements then makes while cond is true, and those of
 // otherwise, if given, while it is false. When cond changes, what the
 // other branch made goes, and the branch's elements are made anew.
@@ -75,59 +56,118 @@ func Show[V BoolValue](cond V, then func(), otherwise ...func()) {
 	c := here()
 	g := c.group()
 	id := g.id
-	e := c.e
-	read, changes := boolReader(cond)
-	branch := func(on bool) func() {
-		if on {
-			return then
-		}
-		if len(otherwise) > 0 {
-			return otherwise[0]
-		}
-		return nil
+	var alt func()
+	if len(otherwise) > 0 {
+		alt = otherwise[0]
 	}
-	if !changes {
-		if fn := branch(read()); fn != nil {
+	if _, ok := any((*V)(nil)).(*bool); ok {
+		on := *(*bool)(unsafe.Pointer(&cond))
+		fn := alt
+		if on {
+			fn = then
+		}
+		if fn != nil {
 			c.in(id, 0, fn)
 		}
 		return
 	}
-	e.n(id).grp |= groupBoundary
-	var shown *reactive.Owner
-	dispose := func() {
-		if shown != nil {
-			shown.Dispose()
-			shown = nil
-		}
-	}
-	reactive.OnCleanup(dispose)
-	alive := func() bool {
-		if g.Valid() {
-			return true
-		}
-		dispose()
-		return false
-	}
-	// apply runs as cond changes, and again after a branch panicked (an
-	// Errored's reset), with the same value: either way what the group
-	// holds goes, the other branch or what the one that panicked made.
-	// The old elements leave before their owner's cleanups run, so blur
-	// and hover handlers run while what they are made of still works.
-	watchWhile(alive, read, func(on, _ bool) {
-		old := shown
-		shown = nil
-		func() {
-			if old != nil {
-				defer old.Dispose()
+	bindShowAny(c, g, cond, then, alt)
+}
+
+func bindShowAny(c *Context, g Element, cond any, then, alt func()) {
+	id := g.id
+	srcK, ptr, ok := boolSrc(cond)
+	if !ok {
+		if get, aok := asyncRead(cond).(func() bool); aok {
+			srcK, ptr = boolSrcFunc, sa.FuncPtr(get)
+		} else {
+			fn := alt
+			if anyBool(cond) {
+				fn = then
 			}
-			e.clearGroup(id)
-		}()
-		if fn := branch(on); fn != nil {
-			o := reactive.NewRoot()
-			shown = o
-			o.Run(func() { c.in(id, 0, fn) })
+			if fn != nil {
+				c.in(id, 0, fn)
+			}
+			return
 		}
-	}, func(a, b bool) bool { return a == b })
+	}
+	c.e.n(id).grp |= groupBoundary
+	b := &showBinding{
+		c:         c,
+		parent:    reactive.CurrentOwner(),
+		then:      then,
+		otherwise: alt,
+		cond:      ptr,
+		id:        id,
+		gen:       g.gen,
+		srcK:      srcK,
+	}
+	reactive.InitRunnerEffect(&b.eff, b)
+}
+
+type showBinding struct {
+	eff       reactive.RunnerEffect
+	c         *Context
+	parent    *reactive.Owner
+	shown     *reactive.Owner
+	then      func()
+	otherwise func()
+	cond      unsafe.Pointer
+	id        nodeID
+	gen       uint32
+	srcK      uint8
+	last      bool
+	applied   bool
+}
+
+func (b *showBinding) DisposeEffect() {
+	if b.shown != nil {
+		o := b.shown
+		b.shown = nil
+		o.Dispose()
+	}
+}
+
+func (b *showBinding) clearAndDispose(old *reactive.Owner) {
+	if old != nil {
+		defer old.Dispose()
+	}
+	b.c.e.clearGroup(b.id)
+}
+
+func (b *showBinding) mount(o *reactive.Owner, fn func()) {
+	rs := o.EnterRun()
+	defer o.ExitRun(&rs, false)
+	b.c.in(b.id, 0, fn)
+	o.ExitRun(&rs, true)
+}
+
+func (b *showBinding) RunEffect() {
+	if !b.c.e.alive(b.id, b.gen) {
+		b.eff.Dispose()
+		return
+	}
+	on := readBoolSrc(b.srcK, b.cond)
+	if b.applied && on == b.last {
+		return
+	}
+	b.applied = false
+	u := reactive.EnterUntrack()
+	defer reactive.ExitUntrack(u)
+	old := b.shown
+	b.shown = nil
+	b.clearAndDispose(old)
+	fn := b.otherwise
+	if on {
+		fn = b.then
+	}
+	if fn != nil {
+		o := new(reactive.Owner)
+		reactive.InitRootUnder(o, b.parent)
+		b.shown = o
+		b.mount(o, fn)
+	}
+	b.last, b.applied = on, true
 }
 
 // watchWhile is reactive.NewWatch for what works on an element, a group
@@ -464,13 +504,15 @@ type ListValue[T any] interface {
 	[]T | func() []T | *Signal[[]T] | *Memo[[]T] | *Async[[]T]
 }
 
-// forRow is a row of a For: its group, its owner and the item it shows.
-type forRow[T any] struct {
-	seen  uint64 // last update that kept this row
+// forRow is a row of a For: its group, its owner, its key and the item it shows.
+type forRow[T any, K comparable] struct {
+	owner reactive.Owner
+	key   K
+	item  T
+	seen  uint32 // last update that kept this row
+	pos   int32  // index in the last placed order
 	group nodeID
 	gen   uint32
-	owner *reactive.Owner
-	item  T
 }
 
 // hasInterfaceType reports whether t is or contains an interface type,
@@ -585,23 +627,6 @@ func hashable(k any) (ok bool) {
 	return true
 }
 
-// makeRow makes r's elements with fn, in its owner. When fn panics (an
-// Errored around takes it, and runs the For again), what it made goes,
-// the row with it, and the panic goes on.
-func makeRow[T any](e *engine, r *forRow[T], fn func()) {
-	ok := false
-	defer func() {
-		if !ok {
-			untracked(func() {
-				r.owner.Dispose()
-				e.remove(r.group)
-			})
-		}
-	}()
-	r.owner.Run(fn)
-	ok = true
-}
-
 // rowsPlaced hears a For settle its rows, which came, went or moved, with
 // its group: what numbers elements by their places follows them, as a row
 // of tabs does (choiceBase), the first of which sets it, so that apps
@@ -625,14 +650,19 @@ func For[T any, K comparable, V ListValue[T]](items V, key func(T) K, row func(i
 	group := c.group()
 	id := group.id
 	e := c.e
-	var rows map[K]*forRow[T]
+	var rows map[K]*forRow[T, K]
 	// leaving are the rows whose keys went, on their way out: one comes
 	// back, from where it is, if its key does.
-	var leaving map[K]*forRow[T]
+	var leaving map[K]*forRow[T, K]
 	// odd are the rows of keys not equal to themselves, as a NaN, which
 	// no map finds: they are kept by their order among themselves, and
 	// oddLeaving are those of them on their way out.
-	var odd, oddLeaving []*forRow[T]
+	var odd, oddLeaving []*forRow[T, K]
+	// prev is the ordered slice of keyed rows as last placed (when no odd
+	// or leaving rows complicate prefix/suffix trimming); prevBuf is only
+	// retained for small lists (<= 64 rows) so large lists never pin a
+	// shadow slice while idle.
+	var prev, prevBuf []*forRow[T, K]
 	same := sameItem[T]()
 	dispose := func() {
 		for _, r := range rows {
@@ -649,31 +679,49 @@ func For[T any, K comparable, V ListValue[T]](items V, key func(T) K, row func(i
 		}
 	}
 	reactive.OnCleanup(dispose)
-	newRow := func(k K, item T) *forRow[T] {
-		r := &forRow[T]{owner: reactive.NewRoot(), item: item}
+	newRow := func(k K, item T) *forRow[T, K] {
+		r := &forRow[T, K]{pos: -1, key: k, item: item}
+		reactive.InitRoot(&r.owner)
 		r.group = e.alloc(kindGroup)
 		e.n(r.group).grp |= groupBoundary
 		r.gen = e.n(r.group).gen
 		e.insert(id, r.group, 0)
 		e.setNodeKey(r.group, k)
-		makeRow(e, r, func() { c.in(r.group, 0, func() { row(item) }) })
+		ok := false
+		rs := r.owner.EnterRun()
+		is := c.enterIn(r.group, 0)
+		defer func() {
+			c.exitIn(is)
+			r.owner.ExitRun(&rs, ok)
+			if !ok {
+				untracked(func() {
+					r.owner.Dispose()
+					e.remove(r.group)
+				})
+			}
+		}()
+		row(item)
+		if e.madeIn != nil {
+			e.madeIn(r.group)
+		}
+		ok = true
 		return r
 	}
 	// depart makes r go, after its Exit if it has one, reporting whether
 	// it is on its way out.
-	depart := func(r *forRow[T]) bool {
+	depart := func(r *forRow[T, K]) bool {
 		if e.motion != nil && (e.hasExit || e.matches != nil) {
-			e.x(r.group).owner = r.owner
+			e.x(r.group).moreOf().owner = &r.owner
 			return e.motion.leave(e, r.group)
 		}
 		e.remove(r.group)
 		r.owner.Dispose()
 		return false
 	}
-	// Reuse the retained rows for duplicate detection. The scratch order
-	// holds only node IDs, so it cannot keep a removed item or owner alive.
-	var revision uint64
-	var order []nodeID
+	// Reuse the retained rows for duplicate detection. Transient order,
+	// position and LIS buffers are checked out from the engine's shared
+	// forScratch so per-list closures retain zero reconciliation scratch.
+	var revision uint32
 	update := func(list []T) {
 		if len(list) == 0 && len(rows) > 0 && !e.hasExit && e.matches == nil && len(leaving) == 0 && len(odd) == 0 && len(oddLeaving) == 0 {
 			// Fast bulk clear: detach all row groups from id once and
@@ -699,25 +747,227 @@ func For[T any, K comparable, V ListValue[T]](items V, key func(T) K, row func(i
 				e.inline.moved(id)
 			}
 			clear(rows)
+			clear(prev)
+			if cap(prev) > 64 {
+				prev, prevBuf = nil, nil
+			} else {
+				prev = prev[:0]
+			}
 			e.mark(id, dirtyLayout|dirtyPaint|dirtyAccess)
 			return
 		}
 		if len(list) > 0 && rows == nil {
-			rows = make(map[K]*forRow[T], len(list))
+			rows = make(map[K]*forRow[T, K], len(list))
 		}
+		cleanState := len(leaving) == 0 && len(odd) == 0 && len(oddLeaving) == 0 && len(prev) == len(rows)
 		var indexed *flowIndex
-		if x := e.ext[id]; x != nil && x.flow != nil && x.flow.valid && !x.flow.row && !layoutDirty(e.n(id)) && len(x.flow.spans) == len(list) && len(rows) == len(list) && len(leaving)+len(odd)+len(oddLeaving) == 0 {
-			indexed = x.flow
+		if cleanState {
+			if x := e.ext[id]; x != nil && x.more.flow != nil && x.more.flow.valid && !x.more.flow.row && !layoutDirty(e.n(id)) && len(x.more.flow.spans) == len(prev) {
+				indexed = x.more.flow
+			}
+		}
+
+		// Fast path: trim common prefix and suffix when no leaving or NaN rows exist.
+		if cleanState && len(prev) > 0 {
+			limit := min(len(prev), len(list))
+			prefix := 0
+			for prefix < limit {
+				item := list[prefix]
+				k := key(item)
+				if k != k {
+					break
+				}
+				r := prev[prefix]
+				if r.key != k || !same(r.item, item) {
+					break
+				}
+				prefix++
+			}
+			// 1) Identical list: nothing changed at all.
+			if prefix == len(prev) && prefix == len(list) {
+				return
+			}
+			// 2) Pure tail append: process only list[prefix:].
+			if prefix == len(prev) && len(list) > prefix {
+				noOdd := true
+				fs := e.takeForScratch()
+				added := fs.added[:0]
+				defer func() {
+					fs.added = added
+					e.putForScratch(fs)
+				}()
+				for i := prefix; i < len(list); i++ {
+					item := list[i]
+					k := key(item)
+					if k != k {
+						noOdd = false
+						r := newRow(k, item)
+						odd = append(odd, r)
+						continue
+					}
+					if rows[k] != nil {
+						continue // first of a key wins
+					}
+					r := newRow(k, item)
+					r.pos = int32(len(prev))
+					rows[k] = r
+					prev = append(prev, r)
+					added = append(added, r.group)
+				}
+				if indexed != nil && noOdd && len(added) > 0 {
+					e.appendForSlots(id, indexed, added)
+				}
+				if !noOdd {
+					clear(prev)
+					if cap(prev) > 64 {
+						prev, prevBuf = nil, nil
+					} else {
+						prev = prev[:0]
+					}
+				}
+				if rowsPlaced != nil {
+					rowsPlaced(e, id)
+				}
+				return
+			}
+			// 3) Pure tail truncation: depart only prev[prefix:].
+			if prefix == len(list) && len(prev) > prefix {
+				for i := prefix; i < len(prev); i++ {
+					r := prev[i]
+					delete(rows, r.key)
+					if depart(r) {
+						if leaving == nil {
+							leaving = map[K]*forRow[T, K]{}
+						}
+						leaving[r.key] = r
+					}
+					prev[i] = nil
+				}
+				if cap(prev) > 64 && prefix*2 < cap(prev) {
+					if prefix == 0 {
+						prev = nil
+					} else {
+						shrunk := make([]*forRow[T, K], prefix)
+						copy(shrunk, prev[:prefix])
+						prev = shrunk
+					}
+				} else {
+					prev = prev[:prefix]
+				}
+				if indexed != nil && len(leaving) == 0 {
+					e.popForSlots(id, indexed, prefix)
+				}
+				if rowsPlaced != nil {
+					rowsPlaced(e, id)
+				}
+				return
+			}
+			// 4) Trim common suffix for single-row replacement fast path,
+			// skipping index prefix which was already compared above.
+			oldEnd, newEnd := len(prev), len(list)
+			for oldEnd > prefix && newEnd > prefix && !(oldEnd-1 == prefix && newEnd-1 == prefix) {
+				item := list[newEnd-1]
+				k := key(item)
+				if k != k {
+					break
+				}
+				r := prev[oldEnd-1]
+				if r.key != k || !same(r.item, item) {
+					break
+				}
+				oldEnd--
+				newEnd--
+			}
+			if oldEnd-prefix == 1 && newEnd-prefix == 1 {
+				item := list[prefix]
+				k := key(item)
+				if k == k {
+					ex := rows[k]
+					// Safe iff k is the replaced slot's key or a brand-new key
+					// (neither duplicating the prefix nor shadowing the suffix).
+					if ex == nil || ex.pos == int32(prefix) {
+						old := prev[prefix]
+						var nr *forRow[T, K]
+						if ex != nil {
+							// Same key, changed value: replace immediately without
+							// triggering an Exit/Match transition for a key that stays.
+							prev[prefix] = nil
+							delete(rows, old.key)
+							old.owner.Dispose()
+							e.remove(old.group)
+							nr = newRow(k, item)
+						} else {
+							// Different key: mount nr before departing old (matching
+							// the general path if newRow panics).
+							nr = newRow(k, item)
+							delete(rows, old.key)
+							if depart(old) {
+								if leaving == nil {
+									leaving = map[K]*forRow[T, K]{}
+								}
+								leaving[old.key] = old
+							}
+						}
+						nr.pos = int32(prefix)
+						rows[k] = nr
+						prev[prefix] = nr
+						var before nodeID
+						if prefix+1 < len(prev) {
+							before = prev[prefix+1].group
+						}
+						if before != 0 {
+							e.unlink(nr.group)
+							e.insert(id, nr.group, before)
+						}
+						if indexed != nil && len(leaving) == 0 {
+							e.reuseForSlotAt(id, indexed, nr.group, prefix)
+						}
+						if rowsPlaced != nil {
+							rowsPlaced(e, id)
+						}
+						return
+					}
+				}
+			}
+		}
+
+		// General path (reorders, multi-edits, leaving revivals, NaN keys, duplicate keys).
+		// Record current order positions for LIS minimal moves.
+		if !cleanState {
+			for _, r := range rows {
+				r.pos = -1
+			}
+			if len(prev) > 0 {
+				for i, r := range prev {
+					if r != nil {
+						r.pos = int32(i)
+					}
+				}
+			}
+		}
+		if indexed != nil && len(list) != len(prev) {
+			indexed = nil
 		}
 		changed := -1
 		revision++
-		order = slices.Grow(order[:0], len(list))
-		var kept []*forRow[T]
+		if revision == 0 {
+			for _, r := range rows {
+				r.seen = 0
+			}
+			revision = 1
+		}
+		fs := e.takeForScratch()
+		defer func() { e.putForScratch(fs) }()
+		order := slices.Grow(fs.order[:0], len(list))
+		oldPos := slices.Grow(fs.oldPos[:0], len(list))
+		nextPrev := slices.Grow(prevBuf[:0], len(list))
+		prevBuf = nil
+		var kept []*forRow[T, K]
 		for _, item := range list {
 			k := key(item)
 			if k != k {
 				indexed = nil
-				var r *forRow[T]
+				var r *forRow[T, K]
 				if len(kept) < len(odd) {
 					r = odd[len(kept)]
 					if !same(r.item, item) {
@@ -731,6 +981,7 @@ func For[T any, K comparable, V ListValue[T]](items V, key func(T) K, row func(i
 				}
 				kept = append(kept, r)
 				order = append(order, r.group)
+				oldPos = append(oldPos, -1)
 				continue
 			}
 			r := rows[k]
@@ -744,11 +995,14 @@ func For[T any, K comparable, V ListValue[T]](items V, key func(T) K, row func(i
 				g := e.n(r.group)
 				if g.gen == r.gen && g.flags&(flagRemoved|flagExiting) == flagExiting && same(r.item, item) {
 					// Back, from where it is.
-					e.ext[r.group].owner = nil
+					if x := e.ext[r.group]; x != nil && x.more != &emptyMore {
+						x.more.owner = nil
+					}
 					e.motion.revive(e, r.group)
 					if reactive.DisposedMemoDiagnostics && (reactive.DisposedDepended != nil || reactive.DisposedRead != nil) {
-						reactive.SetOwnerExiting(r.owner, false)
+						reactive.SetOwnerExiting(&r.owner, false)
 					}
+					r.pos = -1
 					rows[k] = r
 				} else {
 					r = nil
@@ -775,13 +1029,15 @@ func For[T any, K comparable, V ListValue[T]](items V, key func(T) K, row func(i
 			}
 			r.seen = revision
 			order = append(order, r.group)
+			oldPos = append(oldPos, r.pos)
+			nextPrev = append(nextPrev, r)
 		}
 		for k, r := range leaving {
 			if g := e.n(r.group); g.gen != r.gen || g.flags&flagRemoved != 0 {
 				delete(leaving, k)
 			}
 		}
-		oddLeaving = slices.DeleteFunc(oddLeaving, func(r *forRow[T]) bool {
+		oddLeaving = slices.DeleteFunc(oddLeaving, func(r *forRow[T, K]) bool {
 			g := e.n(r.group)
 			return g.gen != r.gen || g.flags&flagRemoved != 0
 		})
@@ -799,7 +1055,7 @@ func For[T any, K comparable, V ListValue[T]](items V, key func(T) K, row func(i
 					// goes with it, unless its key comes back first.
 					if depart(r) {
 						if leaving == nil {
-							leaving = map[K]*forRow[T]{}
+							leaving = map[K]*forRow[T, K]{}
 						}
 						leaving[k] = r
 					}
@@ -818,15 +1074,41 @@ func For[T any, K comparable, V ListValue[T]](items V, key func(T) K, row func(i
 				e.reuseForSlot(id, indexed, order, changed)
 			}
 		} else {
-			// Work backwards to keep leaving rows in place.
+			// Compute LIS over kept old positions to minimize tree unlink/insert moves.
+			useLIS := len(kept) == 0 && len(prev) > 0
+			if useLIS {
+				fs.lis.mark(oldPos)
+			}
+			// Work backwards to keep leaving rows and LIS rows in place.
 			var before nodeID
 			for i := len(order) - 1; i >= 0; i-- {
 				g := order[i]
+				if useLIS && fs.lis.kept(i) && e.n(g).parent == id {
+					before = g
+					continue
+				}
 				if e.nextLive(g) != before || e.n(g).parent != id {
 					e.unlink(g)
 					e.insert(id, g, before)
 				}
 				before = g
+			}
+		}
+		fs.order, fs.oldPos = order, oldPos
+		clear(prev)
+		if cap(prev) <= 64 {
+			prevBuf = prev[:0]
+		} else {
+			prevBuf = nil
+		}
+		prev = nextPrev
+		if len(odd) == 0 && len(oddLeaving) == 0 && len(leaving) == 0 {
+			for i, r := range prev {
+				r.pos = int32(i)
+			}
+		} else {
+			for _, r := range prev {
+				r.pos = -1
 			}
 		}
 		if rowsPlaced != nil {
@@ -839,7 +1121,7 @@ func For[T any, K comparable, V ListValue[T]](items V, key func(T) K, row func(i
 			return true
 		}
 		dispose()
-		rows, leaving, odd, oddLeaving = nil, nil, nil, nil
+		rows, leaving, odd, oddLeaving, prev, prevBuf = nil, nil, nil, nil, nil, nil
 		return false
 	}
 	bindItems[T](alive, items, update)

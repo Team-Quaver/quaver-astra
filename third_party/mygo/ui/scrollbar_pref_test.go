@@ -98,11 +98,11 @@ func TestScrollbarStyleMaxLengthRatio(t *testing.T) {
 	travel := g.vTrack.H - 4 - g.v.H // 204 - 4 - 80 = 120
 	tt.Press(Point{tx, ty}, 0)
 	tt.MoveTo(Point{tx, ty + travel/2})
-	if got := tt.e.ext[sc.node()].scrollY; !near(got, 20) {
+	if got := tt.e.ext[sc.node()].scroll.scrollY; !near(got, 20) {
 		t.Errorf("halfway drag scrolled to %v, want 20", got)
 	}
 	tt.MoveTo(Point{tx, ty + travel})
-	if got := tt.e.ext[sc.node()].scrollY; !near(got, 40) {
+	if got := tt.e.ext[sc.node()].scroll.scrollY; !near(got, 40) {
 		t.Errorf("end drag scrolled to %v, want 40", got)
 	}
 	tt.Release(Point{tx, ty + travel})
@@ -144,7 +144,7 @@ func TestScrollbarsFollowAlwaysShowPreference(t *testing.T) {
 	tt.Press(Point{x, y}, 0)
 	tt.MoveTo(Point{x, y + 20})
 	tt.Release(Point{x, y + 20})
-	if tt.e.ext[id].scrollY <= 0 {
+	if tt.e.ext[id].scroll.scrollY <= 0 {
 		t.Error("dragging thumb shown via AlwaysShowScrollbars did not scroll")
 	}
 

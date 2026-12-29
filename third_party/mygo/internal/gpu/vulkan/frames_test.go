@@ -9,6 +9,7 @@ import (
 	"testing"
 	"unsafe"
 
+	"github.com/egoist/mygo/internal/gpu"
 	"github.com/egoist/mygo/internal/gpu/gputest"
 	"github.com/egoist/mygo/internal/scene"
 )
@@ -226,14 +227,14 @@ func TestFramesInFlight(t *testing.T) {
 	s := gputest.OpaqueScene(w, h)
 	x, y, _ := s.MaskAtlas.Alloc(16, 16)
 	s.Glyphs = append(s.Glyphs, scene.Glyph{X: 300, Y: 300, W: 16, H: 16, U: uint16(x), V: uint16(y), UW: 16, VH: 16, Color: scene.Color{A: 255}})
-	s.Ops = append(s.Ops, scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 20, Y: 250, W: 80, H: 80}, Image: img, Src: scene.Rect{W: 8, H: 8}},
+	s.Ops = append(s.Ops, scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 20, Y: 250, W: 80, H: 80}, ImageIdx: s.AddImage(img), Src: scene.Rect{W: 8, H: 8}},
 		scene.Op{Kind: scene.OpGlyphs, Start: int32(len(s.Glyphs) - 1), End: int32(len(s.Glyphs))},
 		scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: 30, Y: 40, W: 200, H: 150}, Radii: [4]float32{12, 12, 12, 12}, Color: scene.Color{G: 120, B: 200, A: 255}})
 	last := len(s.Ops) - 1
 	canvas := scene.NewCanvas(160, 100)
 	canvas.Scene.Ops = []scene.Op{{Kind: scene.OpFill, Rect: scene.Rect{W: 160, H: 100}, Color: scene.Color{R: 40, A: 255}},
 		{Kind: scene.OpFill, Rect: scene.Rect{X: 10, Y: 10, W: 40, H: 40}, Color: scene.Color{G: 220, A: 255}}}
-	s.Ops = append(s.Ops, scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 300, Y: 20, W: 160, H: 100}, Image: canvas, Src: scene.Rect{W: 160, H: 100}})
+	s.Ops = append(s.Ops, scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 300, Y: 20, W: 160, H: 100}, ImageIdx: s.AddImage(canvas), Src: scene.Rect{W: 160, H: 100}})
 	step := func(i int) {
 		canvas.Scene.Ops[1].Rect.X = 10 + float32(i)*7
 		canvas.Scene.Ops[1].Color.R = byte(i * 20)
@@ -363,7 +364,7 @@ func TestOffscreenFreesImages(t *testing.T) {
 	for i := range frames {
 		s := gputest.OpaqueScene(64, 64)
 		img := scene.NewImageRGBA(4, 4, bytes.Repeat([]byte{byte(i), 0, 0, 255}, 16))
-		s.Ops = append(s.Ops, scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 8, Y: 8, W: 16, H: 16}, Image: img, Src: scene.Rect{W: 4, H: 4}})
+		s.Ops = append(s.Ops, scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 8, Y: 8, W: 16, H: 16}, ImageIdx: s.AddImage(img), Src: scene.Rect{W: 4, H: 4}})
 		if err := o.Draw(s); err != nil {
 			t.Fatal(err)
 		}
@@ -389,12 +390,12 @@ func TestOpaqueBeforeItsPipeline(t *testing.T) {
 		}
 	})
 	d := o.r.d
-	// As a device with no cache starts: no opaque general pipeline yet,
-	// though an earlier test made one.
+	// As a device with no cache starts: no opaque pipelines yet,
+	// though an earlier test made some.
 	d.mu.Lock()
 	stash := map[pipeKey]uintptr{}
 	for k, p := range d.pipelines {
-		if k.classes == general && k.mode == blendNone {
+		if k.mode == blendNone {
 			stash[k] = p
 			delete(d.pipelines, k)
 		}
@@ -416,7 +417,7 @@ func TestOpaqueBeforeItsPipeline(t *testing.T) {
 
 	s := gputest.OpaqueScene(640, 480)
 	first := render(t, o, s)
-	k := pipeKey{format: o.r.cur.format, classes: general, cont: true, mode: blendNone}
+	k := fallbackKey(o.r.cur.format, 1<<gpu.ClassPlain, false, blendNone)
 	if coresBlend(k.format) {
 		t.Skip("this format blends its opaque cores anyway")
 	}

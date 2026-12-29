@@ -279,7 +279,7 @@ func (e *engine) measureWidths(id nodeID) (most, least float32) {
 		return most + pad, least + pad
 	case n.flags&flagVirtual != 0:
 		// It scrolls: its rows take no room of their own.
-		w, _ := e.ext[id].virt.contentSize()
+		w, _ := e.ext[id].scroll.virt.contentSize()
 		return w + pad, pad
 	}
 	if n.first == 0 && m.flags&lmGrid == 0 && e.ext[id] == nil {
@@ -629,7 +629,7 @@ func (e *engine) contentHeight(id nodeID, s *cstyle, cw float32) float32 {
 	case n.flags&flagVirtual != 0:
 		// As high as its rows, known or estimated: it does not measure
 		// them.
-		_, h := e.ext[id].virt.contentSize()
+		_, h := e.ext[id].scroll.virt.contentSize()
 		return h
 	}
 	if m := e.measurer(id); m != nil {
@@ -720,10 +720,16 @@ type flexLine struct {
 //go:noinline
 func (e *engine) clearDirtyChain(id, c nodeID) {
 	n := e.n(id)
+	if n.dirtyKid == dirtyKidSome {
+		e.dropDirtyKids(id)
+	}
 	n.dirty &^= dirtyLayout << 16
 	n.dirtyKid = 0
 	for p := e.n(c).parent; p != 0 && p != id; p = e.n(p).parent {
 		pn := e.n(p)
+		if pn.dirtyKid == dirtyKidSome {
+			e.dropDirtyKids(p)
+		}
 		pn.dirty &^= dirtyLayout | dirtyLayout<<16
 		pn.dirtyKid = 0
 	}
@@ -740,6 +746,9 @@ func (e *engine) restoreDirtyChain(id, c nodeID) {
 		if pn.dirtyKid == 0 {
 			pn.dirtyKid = prev
 		} else if pn.dirtyKid != prev {
+			if pn.dirtyKid == dirtyKidSome {
+				e.dropDirtyKids(p)
+			}
 			pn.dirtyKid = dirtyKidMany
 		}
 		if p == id {
@@ -782,7 +791,7 @@ func (e *engine) tryFastArrange(id nodeID, w, h float32, needSameHeight bool, de
 	if n.kind != kindBox || n.flags&flagVirtual != 0 || n.dirtyKid == 0 || n.dirtyKid == dirtyKidMany {
 		return false
 	}
-	if x := e.ext[id]; x != nil && (x.widget != nil || x.snap != nil) {
+	if x := e.ext[id]; x != nil && (x.widget != nil || x.scroll.snap != nil) {
 		return false
 	}
 	s := e.style(id)
@@ -794,12 +803,18 @@ func (e *engine) tryFastArrange(id nodeID, w, h float32, needSameHeight bool, de
 		return false
 	}
 	if n.dirtyKid == dirtyKidSome {
-		return e.tryTextBatch(id, w, h, needSameHeight, depth)
+		return e.tryArrangeMultiDirty(id, w, h, needSameHeight, depth)
 	}
 	c := n.dirtyKid
 	for c != 0 && e.n(c).kind == kindGroup {
 		gn := e.n(c)
-		if gn.dirty&dirtyLayout != 0 || gn.flags&(flagHidden|flagExiting) != 0 || gn.dirtyKid == 0 || gn.dirtyKid >= dirtyKidSome {
+		if gn.dirty&dirtyLayout != 0 || gn.flags&(flagHidden|flagExiting) != 0 || gn.dirtyKid == 0 || gn.dirtyKid == dirtyKidMany {
+			return false
+		}
+		if gn.dirtyKid == dirtyKidSome {
+			if gn.parent == id {
+				return e.tryArrangeGroupMultiDirty(id, c, w, h, needSameHeight, depth)
+			}
 			return false
 		}
 		c = gn.dirtyKid
@@ -949,8 +964,8 @@ func (e *engine) tryFastArrange(id nodeID, w, h float32, needSameHeight bool, de
 			// around it: what shows of c arranges, and maybe more.
 			vc := s.clipTo(Rect{0, 0, w, h})
 			if x := e.ext[id]; x != nil {
-				vc.X += x.scrollX
-				vc.Y += x.scrollY
+				vc.X += x.scroll.scrollX
+				vc.Y += x.scroll.scrollY
 			}
 			e.layClip, e.layClipped = vc, true
 			e.arrangeClipped(c, cn.x, cn.y, cn.w, cn.h)
@@ -1681,7 +1696,7 @@ func (e *engine) canDefer(id nodeID) bool {
 	if n.kind != kindBox || n.first == 0 || n.flags&(flagVirtual|flagMoving|flagEntering|flagExiting|flagPosed|flagCollapsing) != 0 {
 		return false
 	}
-	if x := e.ext[id]; x != nil && (x.widget != nil || x.snap != nil) {
+	if x := e.ext[id]; x != nil && (x.widget != nil || x.scroll.snap != nil) {
 		return false
 	}
 	cm := &e.styles.meta[n.rstyle&styleSlotMask]
@@ -1768,7 +1783,7 @@ func (e *engine) isTightBoundary(id nodeID) bool {
 		n.flags&(flagVirtual|flagHidden|flagExiting|flagMoving|flagEntering|flagCollapsing) != 0 {
 		return false
 	}
-	if x := e.ext[id]; x != nil && (x.widget != nil || x.snap != nil) {
+	if x := e.ext[id]; x != nil && (x.widget != nil || x.scroll.snap != nil) {
 		return false
 	}
 	s := e.style(id)
@@ -1840,8 +1855,14 @@ func (e *engine) markToHidden(id nodeID) {
 	for child, p := id, e.n(id).parent; p != 0; child, p = p, e.n(p).parent {
 		n := e.n(p)
 		if n.dirty&(dirtyLayout<<16) == 0 {
+			if n.dirtyKid == dirtyKidSome {
+				e.dropDirtyKids(p)
+			}
 			n.dirtyKid = child
 		} else if n.dirtyKid != child {
+			if n.dirtyKid == dirtyKidSome {
+				e.dropDirtyKids(p)
+			}
 			n.dirtyKid = dirtyKidMany
 		}
 		n.dirty |= dirtyLayout << 16
@@ -1864,7 +1885,7 @@ func (e *engine) tryArrangeSingleText(id nodeID, w, h float32) bool {
 		cn.flags&(flagHidden|flagExiting|flagMoving|flagEntering|flagCollapsing|flagPosed) != 0 {
 		return false
 	}
-	if x := e.ext[id]; x != nil && (x.widget != nil || x.snap != nil) {
+	if x := e.ext[id]; x != nil && (x.widget != nil || x.scroll.snap != nil) {
 		return false
 	}
 	s := e.style(id)
@@ -2147,41 +2168,104 @@ func stackOffset(a style.Alignment, free float32, rtl bool) float32 {
 	return 0
 }
 
-// tryTextBatch reuses the single-child checks for a small batch of direct
-// text leaves whose words changed, and not their places (dirtyKidSome).
-// Any change of height or new invalidation needs normal flex.
-func (e *engine) tryTextBatch(id nodeID, w, h float32, same bool, depth int) bool {
-	s := e.style(id)
-	sx, sy := s.scrolls()
-	if sx || !sy || s.Direction == style.Horizontal {
-		return false
-	}
-	var kids [16]nodeID
+// tryArrangeMultiDirty arranges a small batch (<= maxDirtyKids) of
+// independent dirty children of id in O(K) using e.dirtyLists, avoiding
+// scanning all N siblings. Works for any non-wrapping flex container and
+// any child kind whose box in id cannot change (Text, fixed/unchanged-height
+// Box, or single-dirty Group). Any change of outer size or new invalidation
+// falls back to normal flex.
+func (e *engine) tryArrangeMultiDirty(id nodeID, w, h float32, same bool, depth int) bool {
+	var kids [maxDirtyKids]nodeID
 	count := 0
-	for c := e.n(id).first; c != 0; c = e.n(c).next {
-		n := e.n(c)
-		if !layoutDirty(n) {
-			continue
+	for i := range e.dirtyLists {
+		if e.dirtyLists[i].parent == id {
+			dl := e.dirtyLists[i]
+			count = int(dl.n)
+			kids = dl.kids
+			last := len(e.dirtyLists) - 1
+			e.dirtyLists[i] = e.dirtyLists[last]
+			e.dirtyLists = e.dirtyLists[:last]
+			break
 		}
-		if count == len(kids) || n.kind != kindText || n.first != 0 || n.flags != 0 || n.deferred || !n.laid || e.ext[c] != nil {
-			return false
-		}
-		kids[count] = c
-		count++
 	}
 	if count < 2 {
 		return false
 	}
 	for _, c := range kids[:count] {
+		cn := e.n(c)
+		if cn.parent != id || !layoutDirty(cn) {
+			continue
+		}
 		n := e.n(id)
 		n.dirty |= dirtyLayout << 16
 		n.dirtyKid = c
 		if !e.tryFastArrange(id, w, h, same, depth) || layoutDirty(e.n(id)) {
 			n = e.n(id)
+			if n.dirtyKid == dirtyKidSome {
+				e.dropDirtyKids(id)
+			}
 			n.dirty |= dirtyLayout << 16
 			n.dirtyKid = dirtyKidMany
 			return false
 		}
 	}
+	n := e.n(id)
+	n.dirty &^= dirtyLayout << 16
+	n.dirtyKid = 0
+	return true
+}
+
+// tryArrangeGroupMultiDirty arranges a small batch of dirty children inside
+// a direct kindGroup child g of id (such as a For/ForStore group) in O(K).
+func (e *engine) tryArrangeGroupMultiDirty(id, g nodeID, w, h float32, same bool, depth int) bool {
+	var kids [maxDirtyKids]nodeID
+	count := 0
+	for i := range e.dirtyLists {
+		if e.dirtyLists[i].parent == g {
+			dl := e.dirtyLists[i]
+			count = int(dl.n)
+			kids = dl.kids
+			last := len(e.dirtyLists) - 1
+			e.dirtyLists[i] = e.dirtyLists[last]
+			e.dirtyLists = e.dirtyLists[:last]
+			break
+		}
+	}
+	if count < 2 {
+		return false
+	}
+	for _, c := range kids[:count] {
+		cn := e.n(c)
+		if cn.parent != g || !layoutDirty(cn) {
+			continue
+		}
+		gn := e.n(g)
+		gn.dirty |= dirtyLayout << 16
+		gn.dirtyKid = c
+		n := e.n(id)
+		n.dirty |= dirtyLayout << 16
+		n.dirtyKid = g
+		if !e.tryFastArrange(id, w, h, same, depth) || layoutDirty(e.n(id)) {
+			gn = e.n(g)
+			if gn.dirtyKid == dirtyKidSome {
+				e.dropDirtyKids(g)
+			}
+			gn.dirty |= dirtyLayout << 16
+			gn.dirtyKid = dirtyKidMany
+			n = e.n(id)
+			if n.dirtyKid == dirtyKidSome {
+				e.dropDirtyKids(id)
+			}
+			n.dirty |= dirtyLayout << 16
+			n.dirtyKid = dirtyKidMany
+			return false
+		}
+	}
+	gn := e.n(g)
+	gn.dirty &^= dirtyLayout << 16
+	gn.dirtyKid = 0
+	n := e.n(id)
+	n.dirty &^= dirtyLayout << 16
+	n.dirtyKid = 0
 	return true
 }

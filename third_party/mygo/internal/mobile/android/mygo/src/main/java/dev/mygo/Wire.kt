@@ -151,6 +151,8 @@ class ThemeReply(
     @JvmField var longPressTimeout: Long = 0L,
     @JvmField var minimumFling: Double = 0.0,
     @JvmField var maximumFling: Double = 0.0,
+    @JvmField var touchscreen: Boolean = false,
+    @JvmField var mouse: Boolean = false,
 ) {
     fun encode(w: WireWriter) {
         w.bool(dark)
@@ -164,6 +166,8 @@ class ThemeReply(
         w.int(longPressTimeout)
         w.float(minimumFling)
         w.float(maximumFling)
+        w.bool(touchscreen)
+        w.bool(mouse)
     }
 }
 
@@ -643,12 +647,14 @@ class OpenFilesCall(
     @JvmField var multiple: Boolean = false,
     @JvmField var directories: Boolean = false,
     @JvmField var extensions: List<String> = emptyList(),
+    @JvmField var mimeTypes: List<String> = emptyList(),
 ) {
     constructor(r: WireReader) : this() {
         req = r.int()
         multiple = r.bool()
         directories = r.bool()
         extensions = r.strings()
+        mimeTypes = r.strings()
     }
 }
 
@@ -1086,18 +1092,22 @@ class SetCursorCall(
 class AccessibilityChangedCall(
     @JvmField var id: Long = 0L,
     @JvmField var focus: Long = 0L,
+    @JvmField var layout: Boolean = false,
 ) {
     constructor(r: WireReader) : this() {
         id = r.int()
         focus = r.int()
+        layout = r.bool()
     }
 }
 
 class AnnounceCall(
     @JvmField var text: String = "",
+    @JvmField var interrupt: Boolean = false,
 ) {
     constructor(r: WireReader) : this() {
         text = r.string()
+        interrupt = r.bool()
     }
 }
 
@@ -1576,7 +1586,7 @@ interface HostCalls {
     fun appInfo(): AppInfoReply
     /** the name of the system's time zone; any thread */
     fun timeZone(): TimeZoneReply
-    /** the appearance, the accessibility preferences, and the thresholds of touch gestures where the system has its own (Android's ViewConfiguration), in DIPs, DIPs a second and milliseconds, 0 for MyGo's */
+    /** the appearance, the accessibility preferences, and the thresholds of touch gestures where the system has its own (Android's ViewConfiguration), in DIPs, DIPs a second and milliseconds, 0 for MyGo's; and what points: Touchscreen, and Mouse, a mouse, a touchpad or a pen */
     fun theme(): ThemeReply
     /** the appearance the app asks for: "light", "dark" or "system" */
     fun setAppearance(c: SetAppearanceCall)
@@ -1689,8 +1699,9 @@ interface HostCalls {
     fun setTextInput(c: SetTextInputCall)
     /** the pointer's shape, for a mouse or a trackpad */
     fun setCursor(c: SetCursorCall)
-    /** the tree of accessible elements changed; Focus names the one with the focus */
+    /** the tree of accessible elements changed; Focus names the one with the focus, and Layout is whether elements came, went or moved, or the focus did, rather than only what they say */
     fun accessibilityChanged(c: AccessibilityChangedCall)
+    /** a text for the screen reader to read out: after what it is reading, or at once with Interrupt, as an alert's */
     fun announce(c: AnnounceCall)
     /** the system's edit menu at a point, with the actions given (cut, copy, paste, selectAll); TextCommand answers */
     fun showMenu(c: ShowMenuCall)
@@ -2395,7 +2406,7 @@ object Event {
         w.int(id)
         return w.toByteArray()
     }
-    /** an assistive technology's action on an element: "press", "increment", "decrement", "focus", "scrollForward", … */
+    /** an assistive technology's action on an element: "press", "increment", "decrement", "focus", "scrollIntoView", "scrollDown", … */
     @JvmStatic fun accessibilityAction(id: Long, node: Long, action: String): ByteArray {
         val w = WireWriter()
         w.uvarint(64)

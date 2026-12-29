@@ -116,7 +116,7 @@ func (e *engine) followShown(id nodeID, v virtualLayout, stale func(shown Rect) 
 		e.placeShown = func() bool {
 			again := false
 			for id, f := range followers {
-				if e.n(id).flags&flagRemoved != 0 || e.ext[id] == nil || e.ext[id].virt != f.v {
+				if e.n(id).flags&flagRemoved != 0 || e.ext[id] == nil || e.ext[id].scroll.virt != f.v {
 					delete(followers, id)
 					continue
 				}
@@ -141,7 +141,7 @@ func (el Element) Placer(p Placer) Element {
 	if id := el.node(); id != 0 {
 		e := el.c.e
 		e.n(id).flags |= flagVirtual
-		e.x(id).virt = &placer{e: e, id: id, p: p}
+		e.x(id).scrollOf().virt = &placer{e: e, id: id, p: p}
 		e.n(id).grp |= groupManaged
 		e.mark(id, dirtyLayout|dirtyPaint)
 	}
@@ -161,7 +161,7 @@ func (el Element) Shown() Rect {
 	e := el.c.e
 	var pl *placer
 	if x := e.ext[id]; x != nil {
-		pl, _ = x.virt.(*placer)
+		pl, _ = x.scroll.virt.(*placer)
 	}
 	if pl != nil {
 		if !pl.follows {
@@ -190,7 +190,7 @@ func (x *nodeExt) virtual() virtualLayout {
 	if x == nil {
 		return nil
 	}
-	return x.virt
+	return x.scroll.virt
 }
 
 // Place puts the element at (x, y) in its parent's content box, w×h, and
@@ -249,7 +249,7 @@ func (el Element) Remove() {
 // call says what is told.
 func (el Element) access(fn func(n *platform.AccessNode)) Element {
 	if id := el.node(); id != 0 {
-		el.c.e.x(id).access = fn
+		el.c.e.x(id).accOf().access = fn
 	}
 	return el
 }

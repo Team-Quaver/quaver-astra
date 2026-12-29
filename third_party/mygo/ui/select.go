@@ -97,7 +97,9 @@ func selectWith[V ListValue[string]](c *Context, sel *SelectParts[string], optio
 	Effect(func() {
 		v := shown(sel.selected.Get())
 		if e.n(id).flags&flagRemoved == 0 {
-			e.x(id).value = v
+			if x := e.x(id); v != "" || x.acc != &emptyAcc {
+				x.accOf().value = v
+			}
 			e.mark(id, dirtyAccess)
 		}
 	})
@@ -190,7 +192,7 @@ func MultiSelect[V ListValue[string]](selected *Signal[[]string], options V) *Mu
 	id := el.id
 	// The placeholder is the select's own, set as it is made.
 	m := &MultiSelectElement{Element: el, placeholder: NewSignal("").OwnedWrite()}
-	e.x(id).setPlaceholder = m.placeholder.Set
+	e.x(id).accOf().setPlaceholder = m.placeholder.Set
 	shown := func() string {
 		if v := selected.Get(); len(v) > 0 {
 			return strings.Join(v, l10n.In(c.Locale()).ListSeparator())
@@ -200,7 +202,9 @@ func MultiSelect[V ListValue[string]](selected *Signal[[]string], options V) *Mu
 	Effect(func() {
 		v := shown()
 		if e.n(id).flags&flagRemoved == 0 {
-			e.x(id).value = v
+			if x := e.x(id); v != "" || x.acc != &emptyAcc {
+				x.accOf().value = v
+			}
 			e.mark(id, dirtyAccess)
 		}
 	})

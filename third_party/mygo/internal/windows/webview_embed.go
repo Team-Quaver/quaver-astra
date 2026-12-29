@@ -692,17 +692,7 @@ func (w *window) closeWebView() {
 	if w.focused && s != nil && !h.destroying {
 		procSetFocus.Call(s.hwnd)
 	}
-	if w.controller != 0 {
-		comCall(w.controller, ctlClose)
-		release(w.settings)
-		release(w.webview)
-		release(w.controller)
-		w.controller, w.webview, w.settings = 0, 0, 0
-	}
-	release(w.comp)
-	release(w.comp3)
-	release(w.uia)
-	w.comp, w.comp3, w.uia = 0, 0, 0
+	w.releaseWebView()
 	if w.content != 0 {
 		if w.webVis != 0 {
 			comCall(w.webVis, dcompVisualSetContent, 0)
@@ -711,13 +701,6 @@ func (w *window) closeWebView() {
 		w.content = 0
 	}
 	if s != nil {
-		if s.webHover == w {
-			s.webHover = nil
-		}
-		if s.webCapture == w {
-			s.webCapture = nil
-			procReleaseCapture.Call()
-		}
 		s.placed = slices.DeleteFunc(s.placed, func(p platform.WebViewPlacement) bool { return p.WebView == platform.WebView(w) })
 		if i := slices.Index(s.stacked, w); i >= 0 && s.layer != nil {
 			comCall(s.layer.root, dcompVisualRemoveVisual, w.clipVis)
@@ -731,6 +714,51 @@ func (w *window) closeWebView() {
 	release(w.effect)
 	w.corners, w.webVis, w.clipVis, w.effect = 0, 0, 0, 0
 	h.webViews = slices.DeleteFunc(h.webViews, func(v *window) bool { return v == w })
+}
+
+// releaseEmbedded lets go of what a web view has of its composition
+// controller, and of the pointer it had.
+func (w *window) releaseEmbedded() {
+	release(w.comp)
+	release(w.comp3)
+	release(w.uia)
+	w.comp, w.comp3, w.uia, w.cursor = 0, 0, 0, 0
+	s := w.host.surface
+	if s == nil {
+		return
+	}
+	if s.webHover == w {
+		s.webHover = nil
+	}
+	if s.webCapture == w {
+		s.webCapture = nil
+		procReleaseCapture.Call()
+	}
+}
+
+// renewEmbedded readies a web view whose browser process ended for another
+// (browserExited): its host's content takes the keyboard back, and a new
+// visual shows nothing until the next page does.
+func (w *window) renewEmbedded() {
+	w.bandWorld, w.banding, w.bandKept = 0, false, false
+	w.bandGen++
+	s := w.host.surface
+	if s == nil {
+		return
+	}
+	if w.focused {
+		w.focused = false
+		procSetFocus.Call(s.hwnd)
+	}
+	if s.layer == nil {
+		return
+	}
+	comCall(w.clipVis, dcompVisualRemoveVisual, w.webVis)
+	release(w.corners)
+	release(w.webVis)
+	w.corners, w.webVis = 0, s.layer.visual()
+	comCall(w.clipVis, dcompVisualAddVisual, w.webVis, 1, 0)
+	s.layer.commit()
 }
 
 // closeWebViews closes the web views of a window that closes, and frees

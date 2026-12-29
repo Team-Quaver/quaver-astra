@@ -38,7 +38,7 @@ func blurRuns() {
 // runBlur returns how much run id of tn blurs, in DIPs: its Blur's.
 func (tn *textNode) runBlur(id nodeID) float32 {
 	if x := tn.e.ext[id]; x != nil {
-		if st, ok := x.fx.(*effectState); ok {
+		if st, ok := x.more.fx.(*effectState); ok {
 			return st.blur
 		}
 	}
@@ -112,7 +112,7 @@ func (tn *textNode) paintBlurred(p *Painter, l *text.Layout, x, y float32, ts *t
 	if rx == nil {
 		return false
 	}
-	own, ok := rx.fx.(*effectState)
+	own, ok := rx.more.fx.(*effectState)
 	if !ok {
 		return false
 	}
@@ -162,7 +162,7 @@ func (tn *textNode) paintBlurred(p *Painter, l *text.Layout, x, y float32, ts *t
 	st.img.Changed()
 	p.s.Canvases = append(p.s.Canvases, st.img)
 	e.stats.Layers++
-	p.add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: lx, Y: ly, W: float32(w), H: float32(h)}, Image: st.img,
+	p.add(scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: lx, Y: ly, W: float32(w), H: float32(h)}, ImageIdx: p.s.AddImage(st.img),
 		Src: scene.Rect{W: float32(w), H: float32(h)}, Blur: blur * s})
 	return true
 }

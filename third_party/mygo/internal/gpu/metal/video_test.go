@@ -24,8 +24,8 @@ func TestDrawsVideoAsTheCPURenderer(t *testing.T) {
 	defer r.Release()
 	s := gputest.VideoScene()
 	for range 2 {
-		for _, op := range s.Ops {
-			op.Image.Changed()
+		for i := range s.Ops {
+			s.ImageOf(&s.Ops[i]).Changed()
 		}
 		pix, err := r.renderOffscreen(s)
 		if err != nil {
@@ -33,8 +33,8 @@ func TestDrawsVideoAsTheCPURenderer(t *testing.T) {
 		}
 		gputest.Compare(t, "metal-video", pix, s.Width*4, s)
 	}
-	for _, op := range s.Ops {
-		if tex := r.images[op.Image.ID()]; tex == nil || tex.chroma == 0 {
+	for i := range s.Ops {
+		if tex := r.images[s.ImageOf(&s.Ops[i]).ID()]; tex == nil || tex.chroma == 0 {
 			t.Fatal("a frame of video drew from RGBA, not its planes")
 		}
 	}
@@ -50,8 +50,8 @@ func TestDrawsVideoAsTheCPURenderer(t *testing.T) {
 		}
 	}()
 	done := map[*scene.Image]bool{}
-	for _, op := range s.Ops {
-		img := op.Image
+	for i := range s.Ops {
+		img := s.ImageOf(&s.Ops[i])
 		if done[img] {
 			continue
 		}
@@ -74,8 +74,8 @@ func TestDrawsVideoAsTheCPURenderer(t *testing.T) {
 			img.Changed()
 		}
 	}
-	for _, op := range s.Ops {
-		if tex := r.images[op.Image.ID()]; tex == nil || tex.cv[1] == 0 {
+	for i := range s.Ops {
+		if tex := r.images[s.ImageOf(&s.Ops[i]).ID()]; tex == nil || tex.cv[1] == 0 {
 			t.Fatal("a frame in a CVPixelBuffer was not wrapped as textures")
 		}
 	}
@@ -154,10 +154,11 @@ func TestVideoTextureRetirement(t *testing.T) {
 	}
 	s := gputest.VideoScene()
 	s.Ops = s.Ops[:2]
-	for _, op := range s.Ops {
-		b := pixelBuffer(t, op.Image)
+	for i := range s.Ops {
+		img := s.ImageOf(&s.Ops[i])
+		b := pixelBuffer(t, img)
 		defer purego.SyscallN(cfRelease, b)
-		op.Image.Surface.Native = b
+		img.Surface.Native = b
 	}
 	draw := func(s *scene.Scene) {
 		t.Helper()
@@ -167,7 +168,7 @@ func TestVideoTextureRetirement(t *testing.T) {
 	}
 	r := f.r
 	draw(s)
-	a, b := s.Ops[0].Image.ID(), s.Ops[1].Image.ID()
+	a, b := s.ImageOf(&s.Ops[0]).ID(), s.ImageOf(&s.Ops[1]).ID()
 	first := r.images[a]
 	if first == nil || r.images[b] == nil {
 		t.Fatal("missing video textures")

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -88,6 +89,9 @@ type Backend struct {
 	// onKWin reports KWin under Wayland, which activates a layer surface
 	// that takes the keyboard on demand as it maps (layerMode).
 	onKWin bool
+	// layerMoving is the layer surface currently being moved or resized by
+	// the pointer, receiving zwp_relative_pointer_v1 deltas (layer.go).
+	layerMoving *window
 
 	// What the launcher entry shows (Window.SetProgressBar, badges).
 	launcher struct {
@@ -137,9 +141,29 @@ func (b *Backend) Init(h platform.AppHandler, opts platform.AppOptions) error {
 		_ = os.Setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
 	}
 	chooseRenderer()
+	// The program is its slug, else its executable, by whichever name
+	// started it, as a link in /usr/bin of another name (linux.command): GTK
+	// names the class of the windows and the app id after the program, which
+	// the desktop entry names too (StartupWMClass), and WebKitGTK the
+	// directories of the pages' data. The CLI names the executable after the
+	// slug, but the one that runs may be another: a package's wrapper renames
+	// it, as Nix's to .my-app-wrapped, or runs the dynamic loader with it.
+	// An app that named the program itself before Run (g_set_prgname), as
+	// one does to give its windows the reverse-DNS ID of its desktop entry,
+	// keeps its name: GLib leaves the name unset until gtk_init_check sets
+	// it, so a name here is the app's own.
+	if gGetPrgname() == 0 {
+		if opts.Slug != "" {
+			gSetPrgname(cs(opts.Slug))
+		} else if exe, err := os.Executable(); err == nil {
+			gSetPrgname(cs(filepath.Base(exe)))
+		}
+	}
 	// Before the display opens and again after, so whichever of GTK's
 	// program name or program class the compositor reads for the app id sees
-	// the identifier (see setProgramIdentity).
+	// the identifier (see setProgramIdentity). An app with an identifier
+	// overrides the slug's name with it: its desktop entry is named after
+	// the identifier.
 	b.setProgramIdentity()
 	if !gtkInitCheck() {
 		return errors.New("mygo: cannot open display (is DISPLAY or WAYLAND_DISPLAY set?)")
@@ -155,6 +179,9 @@ func (b *Backend) Init(h platform.AppHandler, opts platform.AppOptions) error {
 	// the portal during gtk_init_check, so skip the synchronous D-Bus round-trip
 	// when GTK already knows the scheme (or is already dark).
 	settings := gtkSettingsGetDefault()
+	if b.onX11 {
+		normalizeX11DPI(settings)
+	}
 	if scheme := interfaceColorScheme(settings); scheme != colorSchemeDark && !(b.onWayland && scheme != 0) {
 		followSystemScheme(settings)
 	}
@@ -376,7 +403,7 @@ func (a appController) SetDockIcon(png []byte) error {
 
 func (a appController) ShowAboutPanel(o platform.AboutPanelOptions) {
 	d := gtkAboutDialogNew()
-	gtkAboutDialogSetProgramName(d, cs(o.ApplicationName))
+	gtkAboutDialogSetProgramName(d, textCS(o.ApplicationName))
 	version := o.ApplicationVersion
 	if o.Version != "" {
 		version += " (" + o.Version + ")"

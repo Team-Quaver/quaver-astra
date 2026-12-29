@@ -53,7 +53,8 @@ func TestTransformedThinBorderGradientAndImage(t *testing.T) {
 		t.Fatalf("gradient not sampled locally: %v", p)
 	}
 	img := scene.NewImageRGBA(2, 1, []byte{255, 0, 0, 255, 0, 0, 255, 255})
-	s.Ops = []scene.Op{{Kind: scene.OpImage, Rect: scene.Rect{W: 20, H: 10}, Src: scene.Rect{W: 2, H: 1}, Image: img, Transform: scene.Translation(50, 20).Mul(scene.Rotation(90))}}
+	s.Images = []*scene.Image{img}
+	s.Ops = []scene.Op{{Kind: scene.OpImage, Rect: scene.Rect{W: 20, H: 10}, Src: scene.Rect{W: 2, H: 1}, ImageIdx: 1, Transform: scene.Translation(50, 20).Mul(scene.Rotation(90))}}
 	Render(m, s)
 	if at(45, 21)[2] < 240 || at(45, 38)[0] < 240 {
 		t.Fatalf("rotated image colors: %v %v", at(45, 21), at(45, 38))
@@ -70,7 +71,8 @@ func TestTransformedImageDrawsReleasedPixels(t *testing.T) {
 	img.Restore = func() []byte { return []byte{255, 0, 0, 255, 0, 0, 255, 255} }
 	img.Dropped = func() { img.Pix = nil }
 	img.Dropped()
-	s.Ops = []scene.Op{{Kind: scene.OpImage, Rect: scene.Rect{W: 20, H: 10}, Src: scene.Rect{W: 2, H: 1}, Image: img, Transform: scene.Translation(50, 20).Mul(scene.Rotation(90))}}
+	s.Images = []*scene.Image{img}
+	s.Ops = []scene.Op{{Kind: scene.OpImage, Rect: scene.Rect{W: 20, H: 10}, Src: scene.Rect{W: 2, H: 1}, ImageIdx: 1, Transform: scene.Translation(50, 20).Mul(scene.Rotation(90))}}
 	m := NewImage(100, 100)
 	Render(m, s)
 	at := func(x, y int) []byte { return m.Pix[y*m.Stride+4*x:][:4] }
@@ -97,11 +99,11 @@ func TestTransformedFastPathsDrawTheGeneralPixels(t *testing.T) {
 	white, ink := scene.Color{R: 255, G: 255, B: 255, A: 255}, scene.Color{R: 15, G: 23, B: 42, A: 90}
 	box := scene.Rect{X: 30, Y: 24, W: 120, H: 84}
 	ops := map[string]scene.Op{
-		"image":         {Kind: scene.OpImage, Rect: box, Src: scene.Rect{W: 37, H: 23}, Image: img, Opacity: 0.45},
-		"image 1:1":     {Kind: scene.OpImage, Rect: scene.Rect{X: 30, Y: 24, W: 37, H: 23}, Src: scene.Rect{W: 37, H: 23}, Image: img},
-		"image flipped": {Kind: scene.OpImage, Rect: scene.Rect{X: 30, Y: 24, W: 35, H: 21}, Src: scene.Rect{X: 36, Y: 22, W: -35, H: -21}, Image: img, Opacity: 0.6},
-		"image rounded": {Kind: scene.OpImage, Rect: box, Src: scene.Rect{X: 2, Y: 1, W: 30, H: 20}, Image: img, Radii: scene.Uniform(14)},
-		"image cont":    {Kind: scene.OpImage, Rect: box, Src: scene.Rect{W: 37, H: 23}, Image: img, Radii: scene.Uniform(14), Continuous: true},
+		"image":         {Kind: scene.OpImage, Rect: box, Src: scene.Rect{W: 37, H: 23}, ImageIdx: 1, Opacity: 0.45},
+		"image 1:1":     {Kind: scene.OpImage, Rect: scene.Rect{X: 30, Y: 24, W: 37, H: 23}, Src: scene.Rect{W: 37, H: 23}, ImageIdx: 1},
+		"image flipped": {Kind: scene.OpImage, Rect: scene.Rect{X: 30, Y: 24, W: 35, H: 21}, Src: scene.Rect{X: 36, Y: 22, W: -35, H: -21}, ImageIdx: 1, Opacity: 0.6},
+		"image rounded": {Kind: scene.OpImage, Rect: box, Src: scene.Rect{X: 2, Y: 1, W: 30, H: 20}, ImageIdx: 1, Radii: scene.Uniform(14)},
+		"image cont":    {Kind: scene.OpImage, Rect: box, Src: scene.Rect{W: 37, H: 23}, ImageIdx: 1, Radii: scene.Uniform(14), Continuous: true},
 		"fill border":   {Kind: scene.OpFill, Rect: box, Color: white, Radii: scene.Uniform(14), Border: scene.Uniform(1.5), BorderColor: ink},
 		"fill cont":     {Kind: scene.OpFill, Rect: box, Color: white, Radii: scene.Uniform(20), Continuous: true},
 		"shadow":        {Kind: scene.OpShadow, Rect: scene.Rect{X: 30, Y: 34, W: 120, H: 84}, Cast: box, Radii: scene.Uniform(14), CastRadii: scene.Uniform(14), Blur: 28, Color: ink},
@@ -141,7 +143,7 @@ func TestTransformedFastPathsDrawTheGeneralPixels(t *testing.T) {
 						o.Rect.X, o.Rect.Y = o.Rect.X-1500, o.Rect.Y-900
 						o.Cast.X, o.Cast.Y = o.Cast.X-1500, o.Cast.Y-900
 					}
-					s := &scene.Scene{Width: int(200 * scale), Height: int(150 * scale), Clear: scene.Color{R: 246, G: 247, B: 249, A: 255}}
+					s := &scene.Scene{Width: int(200 * scale), Height: int(150 * scale), Clear: scene.Color{R: 246, G: 247, B: 249, A: 255}, Images: []*scene.Image{img}}
 					for _, c := range clip {
 						c.Transform = scene.Scaling(scale, scale)
 						s.Ops = append(s.Ops, c)
@@ -208,9 +210,10 @@ func TestLinearImageBlendRowBranches(t *testing.T) {
 				Width:  80,
 				Height: 60,
 				Clear:  scene.Color{R: 40, G: 80, B: 120, A: 200},
+				Images: []*scene.Image{img},
 				Ops: []scene.Op{
 					{Kind: scene.OpPushClip, Rect: scene.Rect{X: 2.5, Y: 1.5, W: 70, H: 52}, Radii: scene.Uniform(8)},
-					{Kind: scene.OpImage, Rect: scene.Rect{X: 4, Y: 4, W: float32(w), H: float32(h)}, Src: scene.Rect{W: float32(w), H: float32(h)}, Image: img, Opacity: op, Transform: m},
+					{Kind: scene.OpImage, Rect: scene.Rect{X: 4, Y: 4, W: float32(w), H: float32(h)}, Src: scene.Rect{W: float32(w), H: float32(h)}, ImageIdx: 1, Opacity: op, Transform: m},
 					{Kind: scene.OpPopClip},
 				},
 			}
@@ -236,13 +239,13 @@ func BenchmarkTransformed(b *testing.B) {
 		name string
 		op   scene.Op
 	}{
-		{"layer subpixel", scene.Op{Kind: scene.OpImage, Rect: scene.Rect{W: w, H: h}, Src: scene.Rect{W: w, H: h}, Image: img, Opacity: 0.45, Transform: scene.Translation(0.37, 0)}},
+		{"layer subpixel", scene.Op{Kind: scene.OpImage, Rect: scene.Rect{W: w, H: h}, Src: scene.Rect{W: w, H: h}, ImageIdx: 1, Opacity: 0.45, Transform: scene.Translation(0.37, 0)}},
 		{"shadow scaled", scene.Op{Kind: scene.OpShadow, Rect: scene.Rect{X: 200, Y: 100, W: 480, H: 420}, Cast: scene.Rect{X: 200, Y: 80, W: 480, H: 420},
 			Radii: scene.Uniform(28), CastRadii: scene.Uniform(28), Blur: 56, Color: ink,
 			Transform: scene.Translation(440, 290).Mul(scene.Scaling(0.85, 0.85)).Mul(scene.Translation(-440, -290))}},
 	} {
 		b.Run(bc.name, func(b *testing.B) {
-			s := &scene.Scene{Width: w, Height: h, Ops: []scene.Op{bc.op}}
+			s := &scene.Scene{Width: w, Height: h, Images: []*scene.Image{img}, Ops: []scene.Op{bc.op}}
 			m := NewImage(w, h)
 			for b.Loop() {
 				Render(m, s)

@@ -145,7 +145,8 @@ For single-line glyph-by-glyph placement, see `ui.Shape` and
 its `BaselineShift`. Paint it with `p.TextSpans(layout, spans, x, y,
 color)`, with its spans' colors, backgrounds and lines, or with
 `p.TextColored`, giving each rune a color of your own. `ui.ShapeRichTextWith(spans, style, ui.TextShape{...})`
-lays it out as the paragraphs of a rich text editor or of a book:
+(or `c.ShapeRichTextWith`, or `p.ShapeRichTextWith` in a `Draw`, as
+above) lays it out as the paragraphs of a rich text editor or of a book:
 
 - `Align` aligns the lines within `Width`: `s.Start`, `s.Center` or
   `s.End`; `RTL` lays them out as in an element laid out right to left.

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -197,6 +198,17 @@ func Streams(t T) {
 	}
 	if !slices.Equal(got, []int{0, 1}) || !errors.Is(last, roundtrip.ErrNamed) {
 		t.Fatalf("Count failing = %v, %v", got, last)
+	}
+	// In Kotlin a timeout of the stream's own is a cancellation, which Go,
+	// having canceled nothing, hears of as an error.
+	if runtime.GOOS == "android" {
+		last = nil
+		for _, err := range e.Count(ctx(t), 5, -2) {
+			last = err
+		}
+		if e, ok := errors.AsType[*native.Error](last); !ok || !strings.Contains(e.Message, "Timed out") {
+			t.Fatalf("Count timing out = %v", last)
+		}
 	}
 	// Breaking out early stops the stream.
 	for n := range e.Count(ctx(t), 1000, -1) {

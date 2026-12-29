@@ -23,6 +23,10 @@ func openShared(path string) (*os.File, error) { return os.Open(path) }
 // fileWritable reports whether the user may write the file at path.
 func fileWritable(path string) bool { return syscall.Access(path, 2 /* W_OK */) == nil }
 
+// acrossVolumes reports whether a rename failed as the two names are on
+// different volumes.
+func acrossVolumes(err error) bool { return errors.Is(err, syscall.EXDEV) }
+
 // lockFile takes an exclusive lock on f, which fails while another
 // process holds it, until f is closed.
 func lockFile(f *os.File) error {

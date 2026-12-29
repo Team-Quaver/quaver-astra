@@ -1,15 +1,142 @@
 package automationdiscovery
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"unsafe"
 )
 
+const socketPathLimit = len(syscall.RawSockaddrUnix{}.Path) // 108 bytes including trailing NUL
+
 var advapi32 = syscall.NewLazyDLL("advapi32.dll") // a KnownDLL
+
+// socketPath shortens a Windows AF_UNIX socket address when base+".sock"
+// would reach the 108-byte sockaddr_un field (which needs a trailing NUL).
+// It keeps the record in place and prefers the existing discovery directory's
+// 8.3 short path before falling back to a per-user private directory under
+// TEMP, ProgramData, or USERPROFILE.
+func socketPath(base string, create bool) (string, error) {
+	path := base + ".sock"
+	if len(path) < socketPathLimit {
+		return path, nil
+	}
+	name := filepath.Base(path)
+	if short := shortPath(filepath.Dir(base)); short != "" && filepath.IsAbs(short) {
+		short = filepath.Clean(short)
+		if len(filepath.Join(short, name)) < socketPathLimit {
+			dir, err := privateDir(short, false)
+			if err != nil {
+				return "", err
+			}
+			return filepath.Join(dir, name), nil
+		}
+	}
+	uid, err := currentUserSID()
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(uid))
+	sub := "ma-" + hex.EncodeToString(sum[:4])
+	var firstErr error
+	for _, cand := range windowsSocketDirs(sub, name) {
+		dir, err := privateDir(cand, create)
+		if err == nil {
+			return filepath.Join(dir, name), nil
+		}
+		if create {
+			// Fall through only when the parent denies creating a new
+			// directory; never skip an existing directory that failed
+			// the privacy check.
+			if errors.Is(err, os.ErrPermission) {
+				if _, lerr := os.Lstat(cand); errors.Is(lerr, os.ErrNotExist) {
+					if firstErr == nil {
+						firstErr = err
+					}
+					continue
+				}
+			}
+			return "", err
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		return "", err
+	}
+	if firstErr != nil {
+		return "", firstErr
+	}
+	return "", fmt.Errorf("automation socket path too long: %q", path)
+}
+
+func windowsSocketDirs(sub, name string) []string {
+	var dirs []string
+	seen := map[string]bool{}
+	addRoot := func(root string) {
+		if root == "" || !filepath.IsAbs(root) {
+			return
+		}
+		root = filepath.Clean(root)
+		try := func(r string) bool {
+			cand := filepath.Join(r, sub)
+			if len(filepath.Join(cand, name)) >= socketPathLimit {
+				return false
+			}
+			key := strings.ToLower(cand)
+			if seen[key] {
+				return true
+			}
+			if fi, err := os.Stat(r); err != nil || !fi.IsDir() {
+				return false
+			}
+			seen[key] = true
+			dirs = append(dirs, cand)
+			return true
+		}
+		if !try(root) {
+			if short := shortPath(root); short != "" && !strings.EqualFold(short, root) {
+				try(filepath.Clean(short))
+			}
+		}
+	}
+	addRoot(os.TempDir())
+	if pd := os.Getenv("ProgramData"); pd != "" {
+		addRoot(pd)
+	} else {
+		addRoot(os.Getenv("ALLUSERSPROFILE"))
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		addRoot(home)
+	}
+	return dirs
+}
+
+// shortPath returns the 8.3 short path of dir, or "" when it has none.
+func shortPath(dir string) string {
+	p, err := syscall.UTF16PtrFromString(dir)
+	if err != nil {
+		return ""
+	}
+	buf := make([]uint16, syscall.MAX_PATH)
+	for {
+		n, err := syscall.GetShortPathName(p, &buf[0], uint32(len(buf)))
+		switch {
+		case err != nil || n == 0:
+			return ""
+		case int(n) < len(buf):
+			return syscall.UTF16ToString(buf[:n])
+		}
+		buf = make([]uint16, n) // n counts the terminating NUL here
+	}
+}
 
 func currentUserSID() (string, error) {
 	token, err := syscall.OpenCurrentProcessToken()

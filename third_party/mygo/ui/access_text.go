@@ -27,6 +27,12 @@ type AccessText struct {
 	// client's text by itself; AccessText takes its place, as to tell only
 	// the lines around the caret of a very large text.
 	Value string
+	// Start is where Value starts in the text of the element's
+	// TextInputClient, in UTF-16 code units, as the client's ranges count:
+	// 0 for a Value from the start of the text. What assistive technology
+	// selects in Value is selected there, and a value it sets takes the
+	// place of Value alone, not of the text around it.
+	Start int
 	// SelStart and SelEnd are the selection, from rune SelStart to rune
 	// SelEnd of Value, the caret where they are equal: where screen
 	// readers read from, and what they read as selected.
@@ -111,7 +117,7 @@ func (el Element) AccessText(fn func(t *AccessText)) Element {
 	return el.access(func(n *platform.AccessNode) {
 		t := AccessText{Value: n.Value, Placeholder: n.Placeholder, SelStart: n.SelStart, SelEnd: n.SelEnd}
 		fn(&t)
-		n.Value, n.Placeholder = t.Value, t.Placeholder
+		n.Value, n.Placeholder, n.ValueStart = t.Value, t.Placeholder, max(t.Start, 0)
 		count := utf8.RuneCountInString(t.Value)
 		clamp := func(i int) int { return min(max(i, 0), count) }
 		n.SelStart, n.SelEnd = clamp(t.SelStart), clamp(t.SelEnd)
@@ -195,7 +201,7 @@ func (el Element) AccessChildren(fn func(add func(c AccessChild))) Element {
 		return el
 	}
 	e := el.c.e
-	e.x(id).accessIn = func(t *platform.AccessTree, parent int) {
+	e.x(id).accOf().accessIn = func(t *platform.AccessTree, parent int) {
 		if parent < 0 {
 			return
 		}

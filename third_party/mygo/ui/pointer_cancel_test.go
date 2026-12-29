@@ -219,9 +219,9 @@ func TestScrollbarDragCanceledOnBlur(t *testing.T) {
 	if tt.e.barDrag.id != 0 {
 		t.Fatal("the scroll bar's drag outlived the window losing the keyboard")
 	}
-	was := tt.e.ext[sc.node()].scrollY
+	was := tt.e.ext[sc.node()].scroll.scrollY
 	tt.MoveTo(Point{x, y + 40})
-	if tt.e.ext[sc.node()].scrollY != was {
+	if tt.e.ext[sc.node()].scroll.scrollY != was {
 		t.Fatal("the thumb let go still follows the pointer")
 	}
 }
@@ -317,7 +317,7 @@ func TestPointerCancelDraggableGoesBack(t *testing.T) {
 	// Unthrown, it goes straight back, never further than where it was.
 	last := float32(96)
 	for i := 0; i < 200 && tt.Animating(); i++ {
-		x := tt.e.ext[card].motion.drag.x
+		x := tt.e.ext[card].more.motion.drag.x
 		if x > last+0.01 {
 			t.Fatalf("canceled at 96, it went on to %v: thrown", x)
 		}

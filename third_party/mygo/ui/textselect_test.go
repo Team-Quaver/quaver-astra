@@ -483,14 +483,14 @@ func TestSelectionDragScrolls(t *testing.T) {
 	from := textAt(t, tt, lines[0], 2)
 	tt.PressButton(from, 0, 1)
 	tt.MoveTo(Point{X: 100, Y: 195})
-	first := tt.e.x(scroller).scrollY
+	first := tt.e.x(scroller).scroll.scrollY
 	if first <= 0 {
 		t.Fatalf("near the bottom, the container did not scroll: %v", first)
 	}
 	for range 10 {
 		tt.Advance(16 * time.Millisecond)
 	}
-	later := tt.e.x(scroller).scrollY
+	later := tt.e.x(scroller).scroll.scrollY
 	if later <= first {
 		t.Fatalf("held near the bottom, it stopped at %v", later)
 	}
@@ -499,9 +499,9 @@ func TestSelectionDragScrolls(t *testing.T) {
 	if !strings.HasPrefix(text, "ne 0 of the text.\nLine 1") || strings.Count(text, "\n") < 8 {
 		t.Errorf("the selection did not follow the scroll: %q", text)
 	}
-	stopped := tt.e.x(scroller).scrollY
+	stopped := tt.e.x(scroller).scroll.scrollY
 	tt.Advance(100 * time.Millisecond)
-	if tt.e.x(scroller).scrollY != stopped {
+	if tt.e.x(scroller).scroll.scrollY != stopped {
 		t.Error("let go, it goes on scrolling")
 	}
 }
@@ -524,7 +524,7 @@ func TestSelectableTextDragScrolls(t *testing.T) {
 	for range 10 {
 		tt.Advance(16 * time.Millisecond)
 	}
-	if tt.e.x(scroller).scrollY <= 0 {
+	if tt.e.x(scroller).scroll.scrollY <= 0 {
 		t.Fatal("near the bottom, the container did not scroll")
 	}
 	tn := tt.e.ext[tt.find(long)].widgetOf().(*textNode)
@@ -534,9 +534,9 @@ func TestSelectableTextDragScrolls(t *testing.T) {
 		t.Errorf("the selection stays at %d as the text scrolls", tn.caret)
 	}
 	tt.ReleaseButton(Point{X: 100, Y: 198}, 0)
-	stopped := tt.e.x(scroller).scrollY
+	stopped := tt.e.x(scroller).scroll.scrollY
 	tt.Advance(100 * time.Millisecond)
-	if tt.e.x(scroller).scrollY != stopped {
+	if tt.e.x(scroller).scroll.scrollY != stopped {
 		t.Error("let go, it goes on scrolling")
 	}
 }

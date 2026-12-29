@@ -29,7 +29,7 @@ type Options struct {
 	AutoPlay bool
 	// Loop plays it again from the start as it ends.
 	Loop bool
-	// Muted plays it without sound.
+	// Muted plays it without sound, until SetVolume.
 	Muted bool
 }
 

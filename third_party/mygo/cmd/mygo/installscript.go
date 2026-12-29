@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/template"
 	"unicode"
@@ -24,7 +25,9 @@ import (
 // first MyGo runs on, or that has GTK 3 and no GTK 4, where the app would
 // not open, and says which GTK is there and what to do.
 // It warns when WebKitGTK is missing, with the command that installs it,
-// unless the app shows no web page (linux.webview false). It installs the
+// unless the app shows no web page (linux.webview false), and checks any
+// extra packages of linux.depends and imported packages' mygo-plugin.json
+// manifests, printing the command that installs any that are missing. It installs the
 // archive it is given, else the one of its version next to it, else, with
 // updates, the latest version, which the manifest of the machine's target
 // names, after checking its size and its Ed25519 signature against
@@ -55,27 +58,35 @@ import (
 const installScriptName = "install.sh"
 
 // writeInstallScript writes install.sh into dir and returns its path.
-func writeInstallScript(c *Config, dir string) (string, error) {
+func writeInstallScript(c *Config, dir string, manifests ...linuxManifest) (string, error) {
 	path := filepath.Join(dir, installScriptName)
-	return path, os.WriteFile(path, []byte(installScript(c)), 0o755)
+	return path, os.WriteFile(path, []byte(installScript(c, manifests...)), 0o755)
 }
 
-func installScript(c *Config) string {
+func installScript(c *Config, manifests ...linuxManifest) string {
+	debDeps, rpmDeps, archDeps := installLinuxDepends(c, manifests)
 	data := map[string]string{
-		"Name":       c.Name,
-		"Title":      strings.Join(strings.Fields(c.Name), " "),
-		"Slug":       c.slug(),
-		"Commands":   strings.Join(c.Linux.Command, " "),
-		"Version":    c.Version,
-		"Bundle":     c.executableName() + ".app",
-		"Identifier": c.Identifier,
-		"Env":        envName(c.slug()),
-		"Releases":   "",
-		"API":        "",
-		"TagPrefix":  "",
-		"PublicKey":  "",
-		"WebKit":     "",
-		"Updates":    "",
+		"Name":        c.Name,
+		"Title":       strings.Join(strings.Fields(c.Name), " "),
+		"Slug":        c.slug(),
+		"Commands":    strings.Join(c.Linux.Command, " "),
+		"Version":     c.Version,
+		"Bundle":      c.executableName() + ".app",
+		"Identifier":  c.Identifier,
+		"Env":         envName(c.slug()),
+		"Releases":    "",
+		"API":         "",
+		"TagPrefix":   "",
+		"PublicKey":   "",
+		"WebKit":      "",
+		"Updates":     "",
+		"DebDepends":  debDeps,
+		"RPMDepends":  rpmDeps,
+		"ArchDepends": archDeps,
+		"HasDepends":  "",
+	}
+	if debDeps != "" || rpmDeps != "" || archDeps != "" {
+		data["HasDepends"] = "yes"
 	}
 	if c.Linux.webView() {
 		data["WebKit"] = "yes"
@@ -141,6 +152,92 @@ func shQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+// installLinuxDepends returns the space-separated extra Linux package
+// dependencies for Debian, RPM and Arch Linux that install.sh checks after
+// installing, combining linux.depends with the app's package manifests and
+// omitting GTK and WebKitGTK (which check_gtk and has_webkit already check).
+func installLinuxDepends(c *Config, manifests []linuxManifest) (deb, rpm, arch string) {
+	debMerged := mergeLinuxPackages(formatDeb, c.Linux.Depends.Deb, manifests, nil).depends
+	var debList []string
+	for _, entry := range debMerged {
+		if tok := installDebToken(entry); tok != "" && !slices.Contains(debList, tok) {
+			debList = append(debList, tok)
+		}
+	}
+
+	rpmOwn, _ := c.Linux.rpmDepends("amd64")
+	rpmMerged := mergeLinuxPackages(formatRPM, rpmOwn, manifests, nil).depends
+	var rpmList []string
+	for _, entry := range rpmMerged {
+		if tok := installRPMToken(entry); tok != "" && !slices.Contains(rpmList, tok) {
+			rpmList = append(rpmList, tok)
+		}
+	}
+
+	archOwn, _ := c.Linux.archDepends()
+	archMerged := mergeLinuxPackages(formatArch, archOwn, manifests, nil).depends
+	var archList []string
+	for _, entry := range archMerged {
+		if tok := installArchToken(entry); tok != "" && !slices.Contains(archList, tok) {
+			archList = append(archList, tok)
+		}
+	}
+
+	return strings.Join(debList, " "), strings.Join(rpmList, " "), strings.Join(archList, " ")
+}
+
+func installDebToken(dep string) string {
+	var alts []string
+	for alt := range strings.SplitSeq(dep, "|") {
+		pkg := strings.TrimSpace(alt)
+		pkg, _, _ = strings.Cut(pkg, "(")
+		pkg, _, _ = strings.Cut(pkg, ":")
+		pkg = strings.TrimSpace(pkg)
+		if pkg == "" || strings.ContainsAny(pkg, " \t\n\r") {
+			continue
+		}
+		if pkg == "libgtk-4-1" || pkg == "libwebkitgtk-6.0-4" {
+			return ""
+		}
+		if !slices.Contains(alts, pkg) {
+			alts = append(alts, pkg)
+		}
+	}
+	return strings.Join(alts, "|")
+}
+
+func installRPMToken(dep string) string {
+	pkg := strings.TrimSpace(dep)
+	if pkg == "" || strings.HasPrefix(pkg, "(") {
+		return ""
+	}
+	if pkg == "libgtk-4.so.1()(64bit)" || pkg == rpmGTK || pkg == "libwebkitgtk-6.0.so.4()(64bit)" {
+		return ""
+	}
+	if i := strings.IndexAny(pkg, "<>="); i >= 0 {
+		pkg = strings.TrimSpace(pkg[:i])
+	}
+	if pkg == "" || strings.ContainsAny(pkg, " \t\n\r'") {
+		return ""
+	}
+	return pkg
+}
+
+func installArchToken(dep string) string {
+	pkg := linuxPkgName(dep)
+	if pkg == "" || strings.ContainsAny(pkg, " \t\n\r") {
+		return ""
+	}
+	name := pkg
+	if i := strings.IndexAny(name, "<>="); i >= 0 {
+		name = name[:i]
+	}
+	if name == "gtk4" || name == "webkitgtk-6.0" {
+		return ""
+	}
+	return pkg
+}
+
 var installScriptTemplate = template.Must(template.New("").Funcs(template.FuncMap{"q": shQuote, "phrase": commandsPhrase}).Parse(`#!/bin/sh
 # Installs {{.Title}} for the current user, without root. On Linux: the app in
 # ~/.local/{{.Slug}}.app{{with .Commands}}, {{phrase .}} in ~/.local/bin,{{end}} and its entry
@@ -161,6 +258,12 @@ name={{q .Slug}}
 # separated by spaces.
 command_names={{q .Commands}}
 version={{q .Version}}
+{{- if .HasDepends}}
+# Extra Linux packages from linux.depends and package manifests.
+deb_depends={{q .DebDepends}}
+rpm_depends={{q .RPMDepends}}
+arch_depends={{q .ArchDepends}}
+{{- end}}
 # Where the manifests of the latest version are, with updates: in the
 # release of the newest tag with the prefix when the repository's releases
 # (api) hold others too.
@@ -366,6 +469,9 @@ linux() {
 		echo "$app_name needs WebKitGTK, which is not installed. Install it with:" >&2
 		echo "  $(webkit_install_command)" >&2
 	fi
+{{- end}}
+{{- if .HasDepends}}
+	check_depends
 {{- end}}
 }
 {{- if .Updates}}
@@ -731,24 +837,111 @@ has_webkit() {
 	return 0
 }
 
-webkit_install_command() {
-	distro=
+linux_distro() {
 	for file in /etc/os-release /usr/lib/os-release; do
 		if [ -f "$file" ]; then
-			distro="$(. "$file" && echo "${ID:-} ${ID_LIKE:-}")" || true
-			break
+			(. "$file" && echo "${ID:-} ${ID_LIKE:-}") || true
+			return
 		fi
 	done
-	for id in $distro; do
+}
+
+webkit_install_command() {
+	for id in $(linux_distro); do
 		case "$id" in
 		debian | ubuntu) echo "sudo apt install libwebkitgtk-6.0-4" && return ;;
 		fedora) echo "sudo dnf install webkitgtk6.0" && return ;;
-		arch) echo "sudo pacman -S webkitgtk-6.0" && return ;;
+		arch | archlinux) echo "sudo pacman -S webkitgtk-6.0" && return ;;
 		opensuse* | suse) echo "sudo zypper install libwebkitgtk-6_0-4" && return ;;
 		esac
 	done
 	echo "the package manager of your system (the library is libwebkitgtk-6.0.so.4)"
 }
+{{- if .HasDepends}}
+
+has_deb_pkg() {
+	old_ifs=$IFS
+	IFS='|'
+	for alt in $1; do
+		IFS=$old_ifs
+		status="$(dpkg-query -W -f='${Status}' "$alt" 2>/dev/null || true)"
+		case "$status" in
+		*"install ok installed"*) return 0 ;;
+		esac
+	done
+	IFS=$old_ifs
+	return 1
+}
+
+check_depends() {
+	for id in $(linux_distro); do
+		case "$id" in
+		debian | ubuntu)
+			[ -n "$deb_depends" ] && command -v dpkg-query >/dev/null 2>&1 || return 0
+			missing=
+			for spec in $deb_depends; do
+				if ! has_deb_pkg "$spec"; then
+					missing="$missing ${spec%%|*}"
+				fi
+			done
+			if [ -n "$missing" ]; then
+				echo "$app_name needs packages that are not installed. Install them with:" >&2
+				echo "  sudo apt install$missing" >&2
+			fi
+			return 0
+			;;
+		fedora | rhel | centos)
+			[ -n "$rpm_depends" ] && command -v rpm >/dev/null 2>&1 || return 0
+			missing=
+			for pkg in $rpm_depends; do
+				if ! rpm -q --whatprovides "$pkg" >/dev/null 2>&1; then
+					case "$pkg" in
+					*"("* | *")"*) missing="$missing '$pkg'" ;;
+					*) missing="$missing $pkg" ;;
+					esac
+				fi
+			done
+			if [ -n "$missing" ]; then
+				echo "$app_name needs packages that are not installed. Install them with:" >&2
+				echo "  sudo dnf install$missing" >&2
+			fi
+			return 0
+			;;
+		opensuse* | suse)
+			[ -n "$rpm_depends" ] && command -v rpm >/dev/null 2>&1 || return 0
+			missing=
+			for pkg in $rpm_depends; do
+				if ! rpm -q --whatprovides "$pkg" >/dev/null 2>&1; then
+					case "$pkg" in
+					*"("* | *")"*) missing="$missing '$pkg'" ;;
+					*) missing="$missing $pkg" ;;
+					esac
+				fi
+			done
+			if [ -n "$missing" ]; then
+				echo "$app_name needs packages that are not installed. Install them with:" >&2
+				echo "  sudo zypper install$missing" >&2
+			fi
+			return 0
+			;;
+		arch | archlinux)
+			[ -n "$arch_depends" ] && command -v pacman >/dev/null 2>&1 || return 0
+			missing=
+			for pkg in $arch_depends; do
+				if ! pacman -T "$pkg" >/dev/null 2>&1; then
+					missing="$missing ${pkg%%[<>=]*}"
+				fi
+			done
+			if [ -n "$missing" ]; then
+				echo "$app_name needs packages that are not installed. Install them with:" >&2
+				echo "  sudo pacman -S$missing" >&2
+			fi
+			return 0
+			;;
+		esac
+	done
+}
+{{- end}}
 
 uninstall() {
 	[ -d "$app_dir" ] || fail "$app_name is not installed in $app_dir"

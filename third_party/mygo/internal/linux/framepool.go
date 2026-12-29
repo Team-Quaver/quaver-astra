@@ -141,12 +141,21 @@ func (p *framePool) since(frame uint64, width, height int) (rects []image.Rectan
 	if frame == 0 || p.frame-frame > frameHistory {
 		return nil, true
 	}
+	bounds := image.Rect(0, 0, width, height)
+	covered := false
 	for f := frame + 1; f <= p.frame; f++ {
 		d := &p.damage[f%frameHistory]
 		if d.whole || d.width != width || d.height != height {
 			return nil, true
 		}
-		rects = append(rects, d.rects...)
+		// Renderers report a full repaint as one window-sized rectangle.
+		// It covers every other pixel change, but keep checking for a
+		// whole frame or a resize above: those copy row padding too.
+		if len(d.rects) == 1 && d.rects[0] == bounds {
+			rects, covered = d.rects, true
+		} else if !covered {
+			rects = append(rects, d.rects...)
+		}
 	}
 	return rects, false
 }

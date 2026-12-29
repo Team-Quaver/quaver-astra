@@ -6,6 +6,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/text/cases"
 )
 
 // InlineKind is what an inline is.
@@ -1294,12 +1296,7 @@ func normalizeLabel(s string) string {
 		}
 		b.WriteByte(c)
 	}
-	s = b.String()
-	s = strings.ToLower(s)
-	if strings.Contains(s, "ß") {
-		s = strings.ReplaceAll(s, "ß", "ss")
-	}
-	return strings.ToUpper(s)
+	return cases.Fold().String(b.String())
 }
 
 // parseReference reads a link reference definition at the start of s,

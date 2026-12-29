@@ -254,12 +254,12 @@ func TestAccordionDisabledAndScroll(t *testing.T) {
 	}, 200, 200)
 	tt.Click("Section A")
 	tt.Key(0, KeyEnd)
-	if !focused(tt, "Section T") || tt.e.x(sc.id).scrollY == 0 {
-		t.Errorf("End: scrolled to %v", tt.e.x(sc.id).scrollY)
+	if !focused(tt, "Section T") || tt.e.x(sc.id).scroll.scrollY == 0 {
+		t.Errorf("End: scrolled to %v", tt.e.x(sc.id).scroll.scrollY)
 	}
 	tt.Key(0, KeyHome)
-	if !focused(tt, "Section A") || tt.e.x(sc.id).scrollY > 1 {
-		t.Errorf("Home: scrolled to %v", tt.e.x(sc.id).scrollY)
+	if !focused(tt, "Section A") || tt.e.x(sc.id).scroll.scrollY > 1 {
+		t.Errorf("Home: scrolled to %v", tt.e.x(sc.id).scroll.scrollY)
 	}
 }
 

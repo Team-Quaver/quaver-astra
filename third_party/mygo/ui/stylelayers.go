@@ -22,6 +22,243 @@ const (
 // gave, with layerBound set where a binding redoes it.
 const layerBound = 1 << 32
 
+// logicalUnitsMask marks units that can make cstyle.logical() true.
+var logicalUnitsMask = [sa.MaskWords]uint64{
+	1: 1<<(sa.UPaddingFlags-64) | 1<<(sa.UMarginFlags-64) | 1<<(sa.UStart-64) | 1<<(sa.UEnd-64) | 1<<(sa.UBordersFlags-64),
+	2: 1 << (sa.UHitSlopFlags - 128),
+}
+
+func hasLogicalUnit(s *cstyle) bool {
+	return s.set[1]&logicalUnitsMask[1]|s.set[2]&logicalUnitsMask[2] != 0
+}
+
+// metaPaintOnlyMask marks units that updateMeta never reads (neither layMeta
+// nor styleTable.slop depends on them).
+var metaPaintOnlyMask = [sa.MaskWords]uint64{
+	0: 1<<sa.UGradient | 1<<sa.UBorderGradient |
+		1<<sa.UFont | 1<<sa.UFontFeatures | 1<<sa.UEllipsis |
+		1<<sa.UMaxLines | 1<<sa.UFontSize | 1<<sa.ULineHeight | 1<<sa.ULetterSpacing |
+		1<<sa.UFixedLineHeight | 1<<sa.UDecorationThickness | 1<<sa.UUnderlineOffset |
+		1<<sa.UBaselineShift | 1<<sa.UTabSize | 1<<sa.UCaretWidth |
+		1<<sa.UTextColor | 1<<sa.UDecorationColor | 1<<sa.UTextBackground |
+		1<<sa.UTextStroke | 1<<sa.UTextShadow |
+		1<<sa.USelectionColor | 1<<sa.UCaretColor | 1<<sa.UPlaceholderColor |
+		1<<sa.UFontWeight | 1<<sa.UTextBoxEdge | 1<<sa.UItalic | 1<<sa.UTextAlign |
+		1<<sa.UNoWrap | 1<<sa.USingleLine | 1<<sa.UUnderline | 1<<sa.UStrikethrough |
+		1<<sa.UWavyUnderline | 1<<sa.UDottedUnderline | 1<<sa.UBalance | 1<<sa.UPretty |
+		1<<sa.UBreakAll | 1<<sa.UTextBoxTrim,
+	1: 1<<(sa.UBackground-64) | 1<<(sa.UBorderStyle-64) | 1<<(sa.UBorderColor-64) |
+		1<<(sa.URadius-64) | 1<<(sa.UCorners-64),
+}
+
+// metaRestylePatchMask marks units whose layMeta effect is limited to
+// layMeta.restyle bits patched cheaply in patchMetaFromDiff.
+var metaRestylePatchMask = [sa.MaskWords]uint64{
+	0: 1 << sa.UTransforms,
+	1: 1<<(sa.UInvisible-64) | 1<<(sa.UClipInset-64) |
+		1<<(sa.UOpacity-64) | 1<<(sa.UPoseX-64) | 1<<(sa.UPoseY-64),
+	2: 1<<(sa.UPoseXPercent-128) | 1<<(sa.UPoseYPercent-128) | 1<<(sa.UPoseScale-128) |
+		1<<(sa.UPoseRotate-128) | 1<<(sa.UPoseOriginX-128) | 1<<(sa.UPoseOriginY-128) |
+		1<<(sa.UPoseScaleX-128) | 1<<(sa.UPoseScaleY-128) | 1<<(sa.UPoseSkewX-128) |
+		1<<(sa.UPoseSkewY-128) | 1<<(sa.UPoseRotateX-128) | 1<<(sa.UPoseRotateY-128) |
+		1<<(sa.UPoseZ-128) | 1<<(sa.UPosePerspective-128) | 1<<(sa.UBackfaceHidden-128) | 1<<(sa.UCursor-128),
+}
+
+var metaAbsLTMask = [sa.MaskWords]uint64{
+	1: 1<<(sa.ULeft-64) | 1<<(sa.UTop-64),
+}
+
+var metaPatchAllowedMask = [sa.MaskWords]uint64{
+	0: metaPaintOnlyMask[0] | metaRestylePatchMask[0] | metaAbsLTMask[0],
+	1: metaPaintOnlyMask[1] | metaRestylePatchMask[1] | metaAbsLTMask[1],
+	2: metaPaintOnlyMask[2] | metaRestylePatchMask[2] | metaAbsLTMask[2],
+}
+
+// diff*Mask classify set-unit diffs directly into engine dirty bits and
+// restyle checks, skipping full cstyle-vs-cstyle styleDiff when a ping-pong
+// update already computed the exact changed unit mask.
+var diffLayoutMask = [sa.MaskWords]uint64{
+	0: 1<<sa.UColumns | 1<<sa.URows | 1<<sa.UAutoRows | 1<<sa.UAutoColumns |
+		1<<sa.UDirection | 1<<sa.UReverse | 1<<sa.UWidth | 1<<sa.UHeight |
+		1<<sa.UMinWidth | 1<<sa.UMinHeight | 1<<sa.UMaxWidth,
+	1: 1<<(sa.UMaxHeight-64) |
+		1<<(sa.UPaddingTop-64) | 1<<(sa.UPaddingRight-64) | 1<<(sa.UPaddingBottom-64) | 1<<(sa.UPaddingLeft-64) | 1<<(sa.UPaddingFlags-64) |
+		1<<(sa.UMarginTop-64) | 1<<(sa.UMarginRight-64) | 1<<(sa.UMarginBottom-64) | 1<<(sa.UMarginLeft-64) | 1<<(sa.UMarginFlags-64) |
+		1<<(sa.UGap-64) | 1<<(sa.UGapX-64) | 1<<(sa.UGapY-64) | 1<<(sa.UWrap-64) | 1<<(sa.UWrapReverse-64) |
+		1<<(sa.UGrow-64) | 1<<(sa.UNoShrink-64) | 1<<(sa.UBasis-64) | 1<<(sa.UShrink-64) | 1<<(sa.UYieldGrow-64) |
+		1<<(sa.UAspectRatio-64) | 1<<(sa.UAlign-64) | 1<<(sa.UJustify-64) | 1<<(sa.UAlignSelf-64) | 1<<(sa.UAlignContent-64) |
+		1<<(sa.UJustifyItems-64) | 1<<(sa.UJustifySelf-64) | 1<<(sa.UColumnStart-64) | 1<<(sa.URowStart-64) |
+		1<<(sa.UColumnSpan-64) | 1<<(sa.URowSpan-64) | 1<<(sa.UPosition-64) |
+		1<<(sa.UTop-64) | 1<<(sa.URight-64) | 1<<(sa.UBottom-64) | 1<<(sa.ULeft-64) | 1<<(sa.UStart-64) | 1<<(sa.UEnd-64) |
+		1<<(sa.UAttach-64) | 1<<(sa.UOverflow-64) | 1<<(sa.USnapAlign-64) | 1<<(sa.USnapAlignX-64) | 1<<(sa.USnapAlignY-64) |
+		1<<(sa.UBorderWidth-64) |
+		1<<(sa.UBordersTop-64) | 1<<(sa.UBordersRight-64) | 1<<(sa.UBordersBottom-64) | 1<<(sa.UBordersLeft-64) | 1<<(sa.UBordersFlags-64),
+	2: 1<<(sa.UCollapse-128) | 1<<(sa.UAutoFlow-128) | 1<<(sa.UOrder-128),
+}
+
+var diffTextLayoutMask = [sa.MaskWords]uint64{
+	0: 1<<sa.UFont | 1<<sa.UFontFeatures | 1<<sa.UEllipsis | 1<<sa.UMaxLines |
+		1<<sa.UFontSize | 1<<sa.ULineHeight | 1<<sa.ULetterSpacing | 1<<sa.UFixedLineHeight |
+		1<<sa.UBaselineShift | 1<<sa.UTabSize | 1<<sa.UFontWeight | 1<<sa.UTextBoxEdge |
+		1<<sa.UItalic | 1<<sa.UTextAlign | 1<<sa.UNoWrap | 1<<sa.USingleLine |
+		1<<sa.UBalance | 1<<sa.UPretty | 1<<sa.UBreakAll | 1<<sa.UTextBoxTrim,
+}
+
+var diffTextPaintMask = [sa.MaskWords]uint64{
+	0: 1<<sa.UDecorationThickness | 1<<sa.UUnderlineOffset | 1<<sa.UCaretWidth |
+		1<<sa.UTextColor | 1<<sa.UDecorationColor | 1<<sa.UTextBackground |
+		1<<sa.UTextStroke | 1<<sa.UTextShadow |
+		1<<sa.USelectionColor | 1<<sa.UCaretColor | 1<<sa.UPlaceholderColor |
+		1<<sa.UUnderline | 1<<sa.UStrikethrough | 1<<sa.UWavyUnderline | 1<<sa.UDottedUnderline,
+}
+
+var diffPaintMask = [sa.MaskWords]uint64{
+	0: 1<<sa.UShadows | 1<<sa.UTransforms | 1<<sa.UGradient | 1<<sa.UBorderGradient,
+	1: 1<<(sa.UZIndex-64) | 1<<(sa.UBackground-64) | 1<<(sa.UBorderStyle-64) | 1<<(sa.UBorderColor-64) |
+		1<<(sa.URadius-64) | 1<<(sa.UCorners-64) | 1<<(sa.UShadow-64) | 1<<(sa.UClipInset-64) |
+		1<<(sa.UOpacity-64) | 1<<(sa.UPoseX-64) | 1<<(sa.UPoseY-64),
+	2: 1<<(sa.UPoseXPercent-128) | 1<<(sa.UPoseYPercent-128) | 1<<(sa.UPoseScale-128) |
+		1<<(sa.UPoseRotate-128) | 1<<(sa.UPoseOriginX-128) | 1<<(sa.UPoseOriginY-128) |
+		1<<(sa.UPoseScaleX-128) | 1<<(sa.UPoseScaleY-128) | 1<<(sa.UPoseSkewX-128) |
+		1<<(sa.UPoseSkewY-128) | 1<<(sa.UPoseRotateX-128) | 1<<(sa.UPoseRotateY-128) |
+		1<<(sa.UPoseZ-128) | 1<<(sa.UPosePerspective-128) | 1<<(sa.UBackfaceHidden-128) |
+		1<<(sa.UCursor-128) | 1<<(sa.UBlur-128),
+}
+
+var diffFlowMask = [sa.MaskWords]uint64{
+	0: 1<<sa.UShadows | 1<<sa.UTransforms,
+	1: 1<<(sa.UPosition-64) | 1<<(sa.UZIndex-64) | 1<<(sa.UShadow-64) | 1<<(sa.UPoseX-64) | 1<<(sa.UPoseY-64),
+	2: 1<<(sa.UPoseXPercent-128) | 1<<(sa.UPoseYPercent-128) | 1<<(sa.UPoseScale-128) |
+		1<<(sa.UPoseRotate-128) | 1<<(sa.UPoseOriginX-128) | 1<<(sa.UPoseOriginY-128) |
+		1<<(sa.UPoseScaleX-128) | 1<<(sa.UPoseScaleY-128) | 1<<(sa.UPoseSkewX-128) |
+		1<<(sa.UPoseSkewY-128) | 1<<(sa.UPoseRotateX-128) | 1<<(sa.UPoseRotateY-128) |
+		1<<(sa.UPoseZ-128) | 1<<(sa.UPosePerspective-128) | 1<<(sa.UBlur-128),
+}
+
+var diffReposeMask = [sa.MaskWords]uint64{
+	0: 1 << sa.UTransforms,
+	1: 1<<(sa.UOpacity-64) | 1<<(sa.UPoseX-64) | 1<<(sa.UPoseY-64),
+	2: 1<<(sa.UPoseXPercent-128) | 1<<(sa.UPoseYPercent-128) | 1<<(sa.UPoseScale-128) |
+		1<<(sa.UPoseRotate-128) | 1<<(sa.UPoseOriginX-128) | 1<<(sa.UPoseOriginY-128) |
+		1<<(sa.UPoseScaleX-128) | 1<<(sa.UPoseScaleY-128) | 1<<(sa.UPoseSkewX-128) |
+		1<<(sa.UPoseSkewY-128) | 1<<(sa.UPoseRotateX-128) | 1<<(sa.UPoseRotateY-128) |
+		1<<(sa.UPoseZ-128) | 1<<(sa.UPosePerspective-128),
+}
+
+// diffHitMask covers every style unit that pointer hit-testing reads.
+var diffHitMask = [sa.MaskWords]uint64{
+	0: 1<<sa.UHover | 1<<sa.UTransforms,
+	1: 1<<(sa.UPosition-64) | 1<<(sa.UZIndex-64) | 1<<(sa.UOverflow-64) |
+		1<<(sa.UInvisible-64) | 1<<(sa.UClipInset-64) | 1<<(sa.UPoseX-64) | 1<<(sa.UPoseY-64),
+	2: 1<<(sa.UPoseXPercent-128) | 1<<(sa.UPoseYPercent-128) | 1<<(sa.UPoseScale-128) |
+		1<<(sa.UPoseRotate-128) | 1<<(sa.UPoseOriginX-128) | 1<<(sa.UPoseOriginY-128) |
+		1<<(sa.UPoseScaleX-128) | 1<<(sa.UPoseScaleY-128) | 1<<(sa.UPoseSkewX-128) |
+		1<<(sa.UPoseSkewY-128) | 1<<(sa.UPoseRotateX-128) | 1<<(sa.UPoseRotateY-128) |
+		1<<(sa.UPoseZ-128) | 1<<(sa.UPosePerspective-128) | 1<<(sa.UBackfaceHidden-128) |
+		1<<(sa.UCollapse-128) | 1<<(sa.UCursor-128) |
+		1<<(sa.UHitSlopTop-128) | 1<<(sa.UHitSlopRight-128) | 1<<(sa.UHitSlopBottom-128) |
+		1<<(sa.UHitSlopLeft-128) | 1<<(sa.UHitSlopFlags-128),
+}
+
+func diffHasAny(diff, mask [sa.MaskWords]uint64) bool {
+	return diff[0]&mask[0]|diff[1]&mask[1]|diff[2]&mask[2] != 0
+}
+
+func diffHasUnit(diff [sa.MaskWords]uint64, u uint) bool {
+	return diff[u/64]&(1<<(u%64)) != 0
+}
+
+func diffToDirty(diff [sa.MaskWords]uint64) uint32 {
+	var d uint32
+	if diffHasAny(diff, diffLayoutMask) {
+		d |= dirtyLayout | dirtyPaint
+	}
+	if diffHasAny(diff, diffTextLayoutMask) {
+		d |= dirtyText | dirtyLayout | dirtyPaint | dirtyInherit
+	} else if diffHasAny(diff, diffTextPaintMask) {
+		d |= dirtyPaint | dirtyInherit
+	}
+	if d&dirtyPaint == 0 && diffHasAny(diff, diffPaintMask) {
+		d |= dirtyPaint
+	}
+	if diffHasUnit(diff, sa.UInvisible) {
+		d |= dirtyPaint | dirtyAccess | dirtyInherit
+	}
+	return d
+}
+
+// patchMetaFromDiff updates t.meta[slot] from t.meta[prevSlot] when diff only
+// contains paint-only units, restyle-flag units, or simple-absolute Left/Top
+// updates. Returns false if a full updateMeta(slot) is required.
+func (t *styleTable) patchMetaFromDiff(slot, prevSlot uint32, m *cstyle, diff [sa.MaskWords]uint64) bool {
+	if diff[0]&^metaPatchAllowedMask[0] != 0 ||
+		diff[1]&^metaPatchAllowedMask[1] != 0 ||
+		diff[2]&^metaPatchAllowedMask[2] != 0 {
+		return false
+	}
+	meta := t.meta[prevSlot]
+	if diffHasAny(diff, metaAbsLTMask) {
+		if meta.extra&lmeSimpleAbs == 0 {
+			return false
+		}
+		lv, lok := m.Left.Resolve(inf)
+		tv, tok := m.Top.Resolve(inf)
+		if (m.Left != 0 && !lok) || (m.Top != 0 && !tok) {
+			return false
+		}
+		meta.absL, meta.absT = lv, tv
+	}
+	if diffHasAny(diff, metaRestylePatchMask) {
+		meta.restyle &^= rfHasInvisible | rfHasOpacity | rfHasPosed | rfHasCursor | rfHasHitShape
+		if m.Invisible {
+			meta.restyle |= rfHasInvisible
+		}
+		if m.Opacity != (style.Fraction{}) {
+			meta.restyle |= rfHasOpacity
+		}
+		if m.posed() {
+			meta.restyle |= rfHasPosed
+		}
+		if m.Cursor != 0 {
+			meta.restyle |= rfHasCursor
+		}
+		if m.ClipInset != (style.Inset{}) || m.BackfaceHidden || m.HitSlop.IsSet() {
+			meta.restyle |= rfHasHitShape
+		}
+	}
+	t.meta[slot] = meta
+	return true
+}
+
+// reusablePingSlot checks whether oldID is a live hashOwn ping-pong slot
+// distinct from n's current styles. Generation wrap-around is handled by
+// advancePing, keeping long-running animations bounded to 2 slots with 0 leaks.
+func reusablePingSlot(t *styleTable, n *node, oldID uint32) (slot uint32, nextGen uint16, ok bool) {
+	if n == nil || oldID == 0 || oldID == n.app || oldID == n.style || oldID == n.rstyle ||
+		!t.valid(oldID) || t.hashed[oldID&styleSlotMask] != hashOwn {
+		return 0, 0, false
+	}
+	slot = oldID & styleSlotMask
+	nextGen = (t.gens[slot] + 1) & styleGenMask
+	return slot, nextGen, true
+}
+
+// advancePing commits nextGen on a reused hashOwn ping-pong slot and returns
+// its new style ID. When nextGen wraps to 0, it wraps cleanly to 1 and clears
+// cached style pairs and resolved state entries so no stale entry from a prior
+// generation cycle can alias (slot, nextGen).
+func (t *styleTable) advancePing(slot uint32, nextGen uint16) uint32 {
+	if nextGen == 0 {
+		nextGen = 1
+		clear(t.pairs[:])
+		if len(t.resolved) > 0 {
+			clear(t.resolved)
+		}
+	}
+	t.gens[slot] = nextGen
+	return slot | uint32(nextGen)<<styleSlotBits
+}
+
 // addLayer returns the index of the layer of the app's style of id that a
 // Style call sets, bound for one a binding redoes. A Style given after
 // one given merges into its layer, so that an app setting a style again
@@ -196,6 +433,7 @@ func (e *engine) mergeLayers(id nodeID) uint32 {
 	usePing := !(inspectorBuilt && e.insp != nil)
 	pi := 0
 	var slot uint32
+	var nextGen uint16
 	reused := false
 	if usePing {
 		if x.appPing[0] != n.app && x.appPing[1] != n.app {
@@ -206,14 +444,7 @@ func (e *engine) mergeLayers(id nodeID) uint32 {
 		if x.appPing[0] == n.app {
 			pi = 1
 		}
-		if oldID := x.appPing[pi]; oldID != 0 && oldID != n.app && oldID != n.style && oldID != n.rstyle &&
-			t.valid(oldID) && t.hashed[oldID&styleSlotMask] == hashOwn {
-			s := oldID & styleSlotMask
-			if (t.gens[s]+1)&styleGenMask != 0 {
-				slot = s
-				reused = true
-			}
-		}
+		slot, nextGen, reused = reusablePingSlot(t, n, x.appPing[pi])
 	}
 	if !reused {
 		slot = t.reserve()
@@ -249,9 +480,7 @@ func (e *engine) mergeLayers(id nodeID) uint32 {
 			t.logical = true
 		}
 		t.updateMeta(slot)
-		nextGen := (t.gens[slot] + 1) & styleGenMask
-		t.gens[slot] = nextGen
-		idOut := slot | uint32(nextGen)<<styleSlotBits
+		idOut := t.advancePing(slot, nextGen)
 		x.appPing[pi] = idOut
 		n.app = idOut
 		return e.composeStyle(id)

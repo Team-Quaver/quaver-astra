@@ -58,7 +58,9 @@ func (v *view) readImages(term *vt.Terminal) {
 			})
 			return
 		}
-		if !pl.Visible || pl.Width <= 0 || pl.Height <= 0 || pl.SrcW <= 0 || pl.SrcH <= 0 {
+		// While pulled down, the row above the viewport shows too.
+		shown := pl.Visible || v.pull > 0 && pl.Row+pl.Rows == 0
+		if !shown || pl.Width <= 0 || pl.Height <= 0 || pl.SrcW <= 0 || pl.SrcH <= 0 {
 			return
 		}
 		bmp := v.bitmap(term, pl.ImageID)
@@ -117,11 +119,12 @@ func layerOf(z int32) int {
 	return aboveText
 }
 
-// drawImages draws the images of a layer in row y of the grid, whose
-// band of the view is band.
-func (v *view) drawImages(p *ui.Painter, layer int, ox, oy float32, y int, band ui.Rect) {
+// drawImages draws the images of a layer in row y of the grid, line,
+// whose band of the view is band.
+func (v *view) drawImages(p *ui.Painter, layer int, ox, oy float32, y int, line *rowCache, band ui.Rect) {
 	s := v.scale
-	grid := ui.Rect{X: ox, Y: oy, W: float32(v.cols*v.cellW) / s, H: float32(v.rows*v.cellH) / s}.Intersect(band)
+	above := float32(v.cellH) / s // aboveRow
+	grid := ui.Rect{X: ox, Y: oy - above, W: float32(v.cols*v.cellW) / s, H: float32(v.rows*v.cellH)/s + above}.Intersect(band)
 	if grid.Empty() {
 		return
 	}
@@ -135,7 +138,7 @@ func (v *view) drawImages(p *ui.Painter, layer int, ox, oy float32, y int, band 
 		}
 		p.Clip(grid, 0, func() { p.ImageRegion(im.bmp, im.src, dst) })
 	}
-	v.drawHolders(p, layer, ox, oy, y, grid)
+	v.drawHolders(p, layer, ox, oy, y, line, grid)
 }
 
 // decoded returns an image's pixels as an image.

@@ -140,7 +140,7 @@ opts.LinkMenu = func(m *ui.Menu, url string) {
 
 ### 锚点
 
-当 `OnLink` 为 nil 或返回 `false` 时，单击 `#a-heading` 链接只会滚动当前视图，即使多个视图共用同一个 `*markdown.Options`。脚注引用始终直接滚动到对应的脚注，不调用 `OnLink`，并将焦点交给脚注旁的返回链接；激活返回链接会滚动回刚才的引用并恢复其键盘焦点，同一脚注有多处引用时也是如此。`Anchor` 让文档打开在某个标题处，就像文档阅读器打开 `guide.md#install`：它是一个函数（例如信号的 `Get`），返回带或不带 `#` 的 slug。和 GitHub 一样，slug 与前面某个标题相同的标题依次加上 `-1`、`-2` 等：第二个 `## Install` 是 `#install-1`。文档首次显示时、另一个文档替换它时，以及 `Anchor` 变化时，视图把该标题滚动到外围滚动容器的顶部；仍在流式传入的标题会在出现时滚动到。`ViewElement.ScrollToAnchor` 随时滚动到某个锚点，并报告文档中是否有它：
+当 `OnLink` 为 nil 或返回 `false` 时，单击 `#a-heading` 链接只会滚动当前视图，即使多个视图共用同一个 `*markdown.Options`。脚注引用始终直接滚动到对应的脚注，不调用 `OnLink`，并将焦点交给脚注旁的返回链接；激活返回链接会滚动回刚才的引用并恢复其键盘焦点，同一脚注有多处引用时也是如此。`Anchor` 让文档打开在某个标题或 HTML 锚点处，就像文档阅读器打开 `guide.md#install`：它是一个函数（例如信号的 `Get`），返回带或不带 `#` 的 slug 或 `<a id="…">` / `<a name="…">` 锚点名。和 GitHub 一样，slug 与前面某个标题相同的标题依次加上 `-1`、`-2` 等：第二个 `## Install` 是 `#install-1`。当没有标题匹配该 slug 时，标题、段落、表格单元格或独立锚点行中的显式 HTML 锚点（`<a id="goals"></a>` 或 `<a name="goals"></a>`）也会被解析。文档首次显示时、另一个文档替换它时，以及 `Anchor` 变化时，视图把目标块滚动到外围滚动容器的顶部；仍在流式传入的目标会在出现时滚动到。`ViewElement.ScrollToAnchor` 随时滚动到某个锚点，并报告文档中是否有它：
 
 ```go
 anchor := ui.NewSignal("#install")
@@ -239,9 +239,11 @@ opts.OnTask = func(line int, checked bool) {
 ```go
 opts.Code = map[string]func(*markdown.CodeBlockView){
 	"mermaid": func(b *markdown.CodeBlockView) {
-		ui.Show(b.Open, func() {
-			markdown.DefaultCodeBlock(b) // still streaming
-		}, func() {
+		ui.Dynamic(func() {
+			if b.Open() {
+				markdown.DefaultCodeBlock(b) // still streaming
+				return
+			}
 			ui.Image(renderDiagram(b.Code()))
 		})
 	},
@@ -254,6 +256,8 @@ opts.CodeBlock = func(b *markdown.CodeBlockView) {
 	})
 }
 ```
+
+直接在钩子中或在 `ui.Show` 的分支中调用时，`b.Code()` 和 `b.Open()` 只读取一次，开发构建会[报告](views.md)这样的读取：在流式传入期间出现的代码块会一直停留在当时的样子。
 
 代码以四列宽的制表符缩进，与编辑器一致；钩子可在生成代码块之前设置 `b.TabSize`，使用其他制表位，例如以两列缩进的语言：
 
@@ -283,7 +287,7 @@ opts.Code = map[string]func(*markdown.CodeBlockView){
 
 位于 `$$…$$`、`\[…\]` 或 `\(…\)` 之间的数学公式以代码字体显示其 TeX（启用 `parser.ExtDollarMath` 时 `$…$` 也是，货币除外）。`Options.Math` 改为渲染独立显示的数学公式块，TeX 变化时在 `ui.Dynamic` 中重新运行。
 
-原始 HTML 块默认显示为文本，这样回复就无法隐藏内容。`Options.HTML` 改为渲染 HTML 块（例如 `<details>` 或 `<think>`）。在行内文本中，格式标签（`<b>`、`<i>`、`<u>`、`<s>`、`<code>`、`<kbd>`、`<mark>`、`<sub>`、`<sup>` 和 `<br>`）会自动生效。
+原始 HTML 块默认显示为文本，这样回复就无法隐藏内容；仅包含空 HTML 锚点（`<a id="…"></a>`、`<a name="…"/>`）的块除外，未设置 `Options.HTML` 时默认隐藏。`Options.HTML` 改为渲染 HTML 块（例如 `<details>` 或 `<think>`）。在行内文本中，格式标签（`<b>`、`<i>`、`<u>`、`<s>`、`<code>`、`<kbd>`、`<mark>`、`<sub>`、`<sup>` 和 `<br>`）会自动生效；HTML 锚点标签（不含 `href` 的 `<a id="…">`、`<a name="…">` 及其闭合 `</a>`）不显示内容，同时可作为锚点跳转目标。
 
 `InlineMath` 根据 TeX 和周围文本的字号，把文本中的数学公式变成段落中的一个 `InlineObject`，随单词一起换行。以文本或 Markdown 复制时，它是自己的源文本，例如 `$x_i$`。它返回 false 时，公式显示为 TeX。每当所在段落变化时都会询问它，流式传入时每一帧都会，因此要保留它生成的结果：
 

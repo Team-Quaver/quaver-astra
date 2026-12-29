@@ -87,7 +87,7 @@ func (l *ListElement[T, K]) reorderRow(r *vrow[T, K]) {
 		if rows == nil {
 			return nil
 		}
-		return &rowDrag{e: l.c.e, list: l.id, n: len(rows), rows: l.ch.follow(rows), at: l.dropAt, line: l.lineAt, scroll: l.v.scrollBy, user: l.v.noteUser}
+		return &rowDrag{e: l.c.e, list: l.id, gen: l.gen, n: len(rows), rows: l.ch.follow(rows), at: l.dropAt, line: l.lineAt, scroll: l.v.scrollBy, user: l.v.noteUser}
 	})
 }
 
@@ -161,6 +161,7 @@ func (l *ListElement[T, K]) lineAt(p Point) (line, box Rect) {
 type rowDrag struct {
 	e    *engine
 	list nodeID
+	gen  uint32
 	// n is how many rows are dragged, and rows returns their indexes now.
 	n    int
 	rows func() []int
@@ -186,9 +187,9 @@ func (d *rowDrag) dragMove(p Point) {
 	d.p = p
 	e := d.e
 	d.speed = 0
-	if dr := e.madeDrops(); dr != nil && dr.valueOver == d.list {
+	if dr := e.madeDrops(); dr != nil && dr.valueOver == d.list && e.alive(d.list, d.gen) {
 		r := e.absRect(d.list)
-		if b := e.ext[d.list].bars; b != nil {
+		if b := e.ext[d.list].scroll.bars; b != nil {
 			// The edges are those of the part not under the bars the
 			// scroll bars keep clear of (ScrollbarInsets).
 			r.Y += b.inset.Top
@@ -202,7 +203,12 @@ func (d *rowDrag) dragMove(p Point) {
 			d.speed = reorderSpeed * min((p.Y-(r.Y+r.H-reorderEdge))/reorderEdge, 1)
 		}
 	}
-	if d.speed != 0 && d.stop == nil {
+	if d.speed == 0 {
+		if d.stop != nil {
+			d.stop()
+			d.stop = nil
+		}
+	} else if d.stop == nil {
 		d.step()
 	}
 }
@@ -210,10 +216,13 @@ func (d *rowDrag) dragMove(p Point) {
 // step scrolls the list a frame's way while the pointer is near its edge.
 func (d *rowDrag) step() {
 	d.stop = nil
-	if d.speed == 0 {
+	if d.speed == 0 || d.e.closed || !d.e.alive(d.list, d.gen) {
 		return
 	}
-	if d.scroll(float64(d.speed)) && d.user != nil {
+	if !d.scroll(float64(d.speed)) {
+		return
+	}
+	if d.user != nil {
 		d.user()
 	}
 	d.stop = d.e.schedule(16*time.Millisecond, d.step)
@@ -222,6 +231,9 @@ func (d *rowDrag) step() {
 // keeps keeps the list the rows' target off it, above or below it or over
 // a bar covering its end, while the pointer is between its sides.
 func (d *rowDrag) keeps(p Point) nodeID {
+	if !d.e.alive(d.list, d.gen) {
+		return 0
+	}
 	p = d.e.unpose(d.list, p)
 	if r := d.e.absRect(d.list); p.X >= r.X && p.X < r.X+r.W {
 		return d.list
@@ -253,7 +265,7 @@ func (d *rowDrag) dragPaint(p *Painter) {
 	// A badge counts the rows dragged.
 	paintDragCount(p, d.p, d.n, nil)
 	dr := d.e.madeDrops()
-	if dr == nil || dr.valueOver != d.list {
+	if dr == nil || dr.valueOver != d.list || !d.e.alive(d.list, d.gen) {
 		return
 	}
 	line, box := d.line(d.p)

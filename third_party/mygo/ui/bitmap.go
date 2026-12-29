@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/draw"
 	"image/png"
 	"math"
 	"weak"
@@ -68,11 +69,19 @@ func DecodeBitmapScaled(data []byte, maxSide int) (*Bitmap, error) {
 	if s, ok := decodeBitmapScaledPNG(data, maxSide); ok {
 		return &Bitmap{img: s, w: s.W, h: s.H}, nil
 	}
-	s, err := decodeImage(data)
+	if pngTooShort(data) {
+		return nil, png.FormatError("not enough pixel data")
+	}
+	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
-	s = shrinkImage(s, maxSide)
+	// Shrunk before it is turned upright, and never whole in RGBA, which for
+	// a photo takes several times what its decoder made.
+	s := shrinkDecoded(img, maxSide)
+	if o := exifOrientation(data); o > 1 {
+		s = orient(s, o)
+	}
 	return &Bitmap{img: s, w: s.W, h: s.H}, nil
 }
 
@@ -100,16 +109,43 @@ func DecodeImage(data []byte) (ImageSource, error) {
 
 // shrinkImage shrinks s to no more than maxSide pixels on either side.
 func shrinkImage(s *scene.Image, maxSide int) *scene.Image {
-	if maxSide <= 0 || (s.W <= maxSide && s.H <= maxSide) {
+	w, h := shrunkSize(s.W, s.H, maxSide)
+	if w == s.W && h == s.H {
 		return s
 	}
-	w, h := maxSide, maxSide
-	if s.W > s.H {
-		h = max(s.H*maxSide/s.W, 1)
-	} else {
-		w = max(s.W*maxSide/s.H, 1)
-	}
 	return shrinkTo(s, w, h)
+}
+
+// shrunkSize is w×h shrunk to no more than maxSide on either side.
+func shrunkSize(w, h, maxSide int) (int, int) {
+	switch {
+	case maxSide <= 0 || w <= maxSide && h <= maxSide:
+		return w, h
+	case w > h:
+		return maxSide, max(h*maxSide/w, 1)
+	}
+	return max(w*maxSide/h, 1), maxSide
+}
+
+// shrinkDecoded is shrinkImage(scene.NewImage(img), maxSide), converting only
+// the rows of img that one row of the result covers at a time.
+func shrinkDecoded(img image.Image, maxSide int) *scene.Image {
+	b := img.Bounds()
+	w, h := shrunkSize(b.Dx(), b.Dy(), maxSide)
+	if w == b.Dx() && h == b.Dy() {
+		return scene.NewImage(img)
+	}
+	if _, ok := img.(*image.RGBA); ok {
+		return shrinkTo(scene.NewImage(img), w, h)
+	}
+	out := make([]byte, 4*w*h)
+	rows := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()/h+1))
+	for y := range h {
+		y0, y1 := shrinkSpan(y, h, b.Dy())
+		draw.Draw(rows, image.Rect(0, 0, b.Dx(), y1-y0), img, image.Pt(b.Min.X, b.Min.Y+y0), draw.Src)
+		shrinkRow(out[4*w*y:4*w*(y+1)], rows.Pix, b.Dx(), y1-y0)
+	}
+	return scene.NewImageRGBA(w, h, out)
 }
 
 // shrinkTo shrinks s to w×h, no larger on either side, averaging each
@@ -117,25 +153,38 @@ func shrinkImage(s *scene.Image, maxSide int) *scene.Image {
 func shrinkTo(s *scene.Image, w, h int) *scene.Image {
 	out := make([]byte, 4*w*h)
 	for y := range h {
-		y0, y1 := y*s.H/h, max((y+1)*s.H/h, y*s.H/h+1)
-		for x := range w {
-			x0, x1 := x*s.W/w, max((x+1)*s.W/w, x*s.W/w+1)
-			var sum [4]int
-			for sy := y0; sy < y1; sy++ {
-				row := s.Pix[sy*s.W*4:]
-				for sx := x0; sx < x1; sx++ {
-					for k := range 4 {
-						sum[k] += int(row[sx*4+k])
-					}
-				}
-			}
-			n := (x1 - x0) * (y1 - y0)
-			for k := range 4 {
-				out[(y*w+x)*4+k] = byte((sum[k] + n/2) / n)
-			}
-		}
+		y0, y1 := shrinkSpan(y, h, s.H)
+		shrinkRow(out[4*w*y:4*w*(y+1)], s.Pix[4*s.W*y0:], s.W, y1-y0)
 	}
 	return scene.NewImageRGBA(w, h, out)
+}
+
+// shrinkSpan is what pixel i of n covers of size pixels.
+func shrinkSpan(i, n, size int) (from, to int) {
+	from = i * size / n
+	return from, max((i+1)*size/n, from+1)
+}
+
+// shrinkRow makes out, a row of RGBA pixels, of the rows of pix it covers,
+// each width pixels long.
+func shrinkRow(out, pix []byte, width, rows int) {
+	w := len(out) / 4
+	for x := range w {
+		x0, x1 := shrinkSpan(x, w, width)
+		var sum [4]int
+		for sy := range rows {
+			row := pix[sy*width*4:]
+			for sx := x0; sx < x1; sx++ {
+				for k := range 4 {
+					sum[k] += int(row[sx*4+k])
+				}
+			}
+		}
+		n := (x1 - x0) * rows
+		for k := range 4 {
+			out[x*4+k] = byte((sum[k] + n/2) / n)
+		}
+	}
 }
 
 // decodeImage decodes the bytes to a premultiplied RGBA bitmap, upright

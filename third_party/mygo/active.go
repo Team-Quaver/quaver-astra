@@ -1,6 +1,9 @@
 package mygo
 
-import "slices"
+import (
+	"slices"
+	"time"
+)
 
 // A window is drawn as active while the user's input goes to it, as native
 // apps tell which of their windows has it: macOS fades a sidebar's
@@ -13,7 +16,8 @@ import "slices"
 // tells it, and are drawn active as their materials are. A window that
 // never had the keyboard, and was not shown without it, counts as active,
 // so that the first frame of a window about to take it does not show it
-// otherwise.
+// otherwise: for focusWait, as the system may not give it the keyboard at
+// all, while the user goes on in another app.
 //
 // Its native UI reads it with ui.Context.WindowActive, and its pages from
 // the attribute data-mygo-window-inactive of their <html>, which the bridge
@@ -47,6 +51,22 @@ func updateActive() {
 			w.setActive(w.drawnActive(focused))
 		}
 	}
+}
+
+// awaitFocus has w, shown to take the keyboard, drawn as one without it if
+// it has not come after focusWait. Main thread only.
+func (w *Window) awaitFocus() {
+	if w.focusKnown || w.panel || w.flyout != nil {
+		return
+	}
+	time.AfterFunc(focusWait, func() {
+		postMain(func() {
+			if !w.focusKnown && w.native != nil && w.native.IsVisible() {
+				w.focusKnown = true
+				scheduleActive()
+			}
+		})
+	})
 }
 
 // drawnActive reports whether w is drawn as active while focused has the

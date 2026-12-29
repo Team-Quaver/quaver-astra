@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/i18n"
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/style"
 )
@@ -190,7 +191,8 @@ func TestTouchTextZoom(t *testing.T) {
 // TestTouchPansSelectableText: a finger dragging over a text that can be
 // selected, alone or in a Selectable container, pans what scrolls around
 // it rather than selecting, also once it rested past the press delay, as
-// before 1.0 (#3450); what the app gave OnPointer still follows it.
+// before 1.0 (#3450); what the app gave OnPointer does too, unless it
+// claims the drag (DragAxis, #4416).
 func TestTouchPansSelectableText(t *testing.T) {
 	long := strings.Repeat("A line of text to drag a finger over. ", 200)
 	cases := []struct {
@@ -206,7 +208,10 @@ func TestTouchPansSelectableText(t *testing.T) {
 		{"rich text in a column", func() {
 			Column().Children(func() { RichText(func() { Text(long) }) }).Selectable()
 		}, false},
-		{"OnPointer", func() { Text(long).Selectable().OnPointer(func(PointerEvent) {}) }, true},
+		{"OnPointer", func() { Text(long).Selectable().OnPointer(func(PointerEvent) {}) }, false},
+		{"OnPointer with DragAxis", func() {
+			Text(long).Selectable().OnPointer(func(PointerEvent) {}).DragAxis()
+		}, true},
 	}
 	for _, c := range cases {
 		for _, rest := range []time.Duration{0, 150 * time.Millisecond} {
@@ -677,6 +682,90 @@ func scopeEnds(t *testing.T, tt *Tester) selEnds {
 	return s
 }
 
+// TestTouchHandleSelecting: Selecting is true while a finger holds a
+// handle of the selection, of a Selectable container and of a Selectable
+// text alone, until the finger lifts or the system takes it away, and an
+// effect follows it.
+func TestTouchHandleSelecting(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		view func() Element
+	}{
+		{"container", func() Element {
+			return Column().Selectable().Style(style.Padding(12)).Children(func() { Text("Alpha beta gamma") })
+		}},
+		{"text alone", func() Element { return Text("Alpha beta gamma").Selectable().Style(style.Padding(12)) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			withOverscroll(t, overscrollBounce)
+			var el Element
+			var seen []bool
+			tt := NewTester(func() {
+				el = c.view()
+				Effect(func() { seen = append(seen, el.Selecting()) })
+			}, 300, 150)
+			tt.Frame()
+			holdWord(t, tt, "Alpha beta gamma", 7)
+			for _, cancel := range []bool{false, true} {
+				s := scopeEnds(t, tt)
+				seen = nil
+				tt.FingerDown(Point{float32(s.end.X), float32(s.end.Y + s.end.H)})
+				if !el.Selecting() {
+					t.Errorf("cancel %v: not selecting as the finger takes the handle", cancel)
+				}
+				to := textAt(t, tt, "Alpha beta gamma", 14)
+				to.Y += 12
+				tt.FingerMove(to)
+				if !el.Selecting() {
+					t.Errorf("cancel %v: not selecting as the handle moves", cancel)
+				}
+				if cancel {
+					tt.FingerCancel()
+				} else {
+					tt.FingerUp(to)
+				}
+				if el.Selecting() {
+					t.Errorf("cancel %v: still selecting after the finger went", cancel)
+				}
+				if len(seen) == 0 || !seen[0] || seen[len(seen)-1] {
+					t.Errorf("cancel %v: the effect saw %v", cancel, seen)
+				}
+			}
+		})
+	}
+}
+
+// TestTouchHandleSelectingDropped: Selecting is false once the text whose
+// handle a finger holds goes, before the finger lifts.
+func TestTouchHandleSelectingDropped(t *testing.T) {
+	withOverscroll(t, overscrollBounce)
+	shown := NewSignal(true)
+	var doc Element
+	tt := NewTester(func() {
+		doc = Column().Selectable().Style(style.Padding(12)).Children(func() {
+			Show(shown, func() { Text("Alpha beta") })
+			Text("Gamma delta")
+		})
+	}, 300, 150)
+	tt.Frame()
+	holdWord(t, tt, "Alpha beta", 7)
+	s := scopeEnds(t, tt)
+	from := Point{float32(s.end.X), float32(s.end.Y + s.end.H)}
+	tt.FingerDown(from)
+	if !doc.Selecting() {
+		t.Fatal("not selecting as the finger takes the handle")
+	}
+	shown.Set(false)
+	tt.Frame()
+	if doc.Selecting() || len(doc.SelectedTexts()) != 0 {
+		t.Errorf("the text went: selecting %v, selected %+v", doc.Selecting(), doc.SelectedTexts())
+	}
+	tt.FingerUp(from)
+	if doc.Selecting() {
+		t.Error("selecting after the finger lifted")
+	}
+}
+
 // TestTouchScopeHandles: a Selectable container's selection that a finger
 // chose has handles at its ends, which drag them across its paragraphs;
 // a tap leaves a caret, without them.
@@ -904,5 +993,676 @@ func TestTouchReadOnlyCaretNoHandle(t *testing.T) {
 			t.Errorf("read-only %v: a tap leaves %+v, handles %v", readOnly, s, ok)
 		}
 		tt.Close()
+	}
+}
+
+// TestTouchTextTapShowsKeyboard: tapping an already-focused editable text
+// input, text area, password field or TextInputClient increments
+// TextInputState.ShowKeyboard so mobile hosts re-open a dismissed soft
+// keyboard; first focus, mouse clicks and read-only inputs do not, and
+// TimeInput's own ShowKeyboard counter is preserved.
+func TestTouchTextTapShowsKeyboard(t *testing.T) {
+	tap := func(t *testing.T, tt *Tester, p Point) {
+		t.Helper()
+		tt.FingerDown(p)
+		tt.Advance(50 * time.Millisecond)
+		tt.FingerUp(p)
+		tt.Advance(16 * time.Millisecond)
+	}
+
+	t.Run("TextInput", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			kind overscroll
+		}{
+			{"iOS", overscrollBounce},
+			{"Android", overscrollStretch},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				withOverscroll(t, tc.kind)
+				tt, _ := textTester(t)
+				defer tt.Close()
+				r := box(t, tt, "Note")
+				// Near the right edge of the 300px field, well away from the
+				// caret handle at the end of "hello world".
+				p := Point{r.X + r.W - 10, r.Y + r.H/2}
+				tap(t, tt, p)
+				if in := tt.TextInputState(); !in.Active || in.ShowKeyboard != 0 {
+					t.Fatalf("first tap focusing input: Active=%v ShowKeyboard=%d, want true and 0", in.Active, in.ShowKeyboard)
+				}
+				tap(t, tt, p)
+				if in := tt.TextInputState(); !in.Active || in.ShowKeyboard != 1 {
+					t.Fatalf("second tap on focused input: Active=%v ShowKeyboard=%d, want true and 1", in.Active, in.ShowKeyboard)
+				}
+				tap(t, tt, p)
+				if in := tt.TextInputState(); !in.Active || in.ShowKeyboard != 2 {
+					t.Fatalf("third tap on focused input: Active=%v ShowKeyboard=%d, want true and 2", in.Active, in.ShowKeyboard)
+				}
+				// A mouse click on the already-focused input does not request the on-screen keyboard.
+				tt.Click("Note")
+				if in := tt.TextInputState(); !in.Active || in.ShowKeyboard != 2 {
+					t.Fatalf("mouse click on focused input: Active=%v ShowKeyboard=%d, want true and 2", in.Active, in.ShowKeyboard)
+				}
+			})
+		}
+	})
+
+	t.Run("TextArea", func(t *testing.T) {
+		withOverscroll(t, overscrollBounce)
+		v := NewSignal("hello world\nsecond line")
+		tt := NewTester(func() {
+			Column().Style(style.Padding(20), style.Align(style.Start)).Children(func() {
+				TextArea(v).Label("Area").Style(style.Width(300), style.Height(100))
+			})
+		}, 400, 200)
+		defer tt.Close()
+		r := box(t, tt, "Area")
+		p := Point{r.X + r.W - 10, r.Y + 14}
+		tap(t, tt, p)
+		if in := tt.TextInputState(); !in.Active || in.ShowKeyboard != 0 {
+			t.Fatalf("first tap on TextArea: Active=%v ShowKeyboard=%d, want true and 0", in.Active, in.ShowKeyboard)
+		}
+		tap(t, tt, p)
+		if in := tt.TextInputState(); !in.Active || in.ShowKeyboard != 1 {
+			t.Fatalf("second tap on TextArea: Active=%v ShowKeyboard=%d, want true and 1", in.Active, in.ShowKeyboard)
+		}
+	})
+
+	t.Run("Password", func(t *testing.T) {
+		withOverscroll(t, overscrollBounce)
+		v := NewSignal("secret")
+		tt := NewTester(func() {
+			Column().Style(style.Padding(20), style.Align(style.Start)).Children(func() {
+				TextInput(v).Password(true).Label("Secret").Style(style.Width(300))
+			})
+		}, 400, 200)
+		defer tt.Close()
+		r := box(t, tt, "Secret")
+		p := Point{r.X + r.W - 10, r.Y + r.H/2}
+		tap(t, tt, p)
+		if in := tt.TextInputState(); !in.Active || !in.Traits.Secure || in.ShowKeyboard != 0 {
+			t.Fatalf("first tap on password input: Active=%v Secure=%v ShowKeyboard=%d", in.Active, in.Traits.Secure, in.ShowKeyboard)
+		}
+		tap(t, tt, p)
+		if in := tt.TextInputState(); !in.Active || in.ShowKeyboard != 1 {
+			t.Fatalf("second tap on password input: Active=%v ShowKeyboard=%d, want true and 1", in.Active, in.ShowKeyboard)
+		}
+	})
+
+	t.Run("TextInputClient", func(t *testing.T) {
+		withOverscroll(t, overscrollBounce)
+		c := &readOnlyTouchClient{
+			text:     "alpha beta",
+			readOnly: false,
+		}
+		tt := NewTester(func() {
+			Box().Style(style.Width(250), style.Height(80)).Label("ed").TextInputClient(c)
+		}, 300, 120)
+		defer tt.Close()
+		r := box(t, tt, "ed")
+		p := Point{r.X + 180, r.Y + 40}
+		tap(t, tt, p)
+		if in := tt.TextInputState(); !in.Active || in.ShowKeyboard != 0 {
+			t.Fatalf("first tap on TextInputClient: Active=%v ShowKeyboard=%d, want true and 0", in.Active, in.ShowKeyboard)
+		}
+		tap(t, tt, p)
+		if in := tt.TextInputState(); !in.Active || in.ShowKeyboard != 1 {
+			t.Fatalf("second tap on TextInputClient: Active=%v ShowKeyboard=%d, want true and 1", in.Active, in.ShowKeyboard)
+		}
+	})
+
+	t.Run("ReadOnly", func(t *testing.T) {
+		withOverscroll(t, overscrollBounce)
+		editVal := NewSignal("hello")
+		roVal := NewSignal("locked")
+		roAreaVal := NewSignal("locked area")
+		roClient := &readOnlyTouchClient{
+			text:     "locked client",
+			readOnly: true,
+		}
+		tt := NewTester(func() {
+			Column().Style(style.Padding(12), style.Gap(8), style.Align(style.Start)).Children(func() {
+				TextInput(editVal).Label("Edit").Style(style.Width(240))
+				TextInput(roVal).ReadOnly(true).Label("ROInput").Style(style.Width(240))
+				TextArea(roAreaVal).ReadOnly(true).Label("ROArea").Style(style.Width(240), style.Height(50))
+				Box().Style(style.Width(240), style.Height(30)).Label("ROClient").TextInputClient(roClient)
+			})
+		}, 300, 260)
+		defer tt.Close()
+
+		// First bump the window's keyboardShows via the editable input so we
+		// also verify inactive/read-only states never inherit a non-zero count.
+		editBox := box(t, tt, "Edit")
+		editP := Point{editBox.X + editBox.W - 10, editBox.Y + editBox.H/2}
+		tap(t, tt, editP)
+		tap(t, tt, editP)
+		if in := tt.TextInputState(); !in.Active || in.ShowKeyboard != 1 {
+			t.Fatalf("editable input before read-only check: Active=%v ShowKeyboard=%d, want true and 1", in.Active, in.ShowKeyboard)
+		}
+
+		for _, label := range []string{"ROInput", "ROArea", "ROClient"} {
+			rb := box(t, tt, label)
+			rp := Point{rb.X + rb.W - 10, rb.Y + rb.H/2}
+			tap(t, tt, rp)
+			tap(t, tt, rp)
+			if in := tt.TextInputState(); in.Active || in.ShowKeyboard != 0 {
+				t.Errorf("%s after retap: Active=%v ShowKeyboard=%d, want false and 0", label, in.Active, in.ShowKeyboard)
+			}
+		}
+
+		// Returning focus to the editable input keeps the prior count (not bumped
+		// by tapping read-only inputs or by initial focus), and another tap bumps it.
+		tap(t, tt, editP)
+		if in := tt.TextInputState(); !in.Active || in.ShowKeyboard != 1 {
+			t.Fatalf("refocusing editable input: Active=%v ShowKeyboard=%d, want true and 1", in.Active, in.ShowKeyboard)
+		}
+		tap(t, tt, editP)
+		if in := tt.TextInputState(); !in.Active || in.ShowKeyboard != 2 {
+			t.Fatalf("retapping editable input: Active=%v ShowKeyboard=%d, want true and 2", in.Active, in.ShowKeyboard)
+		}
+	})
+
+	t.Run("TimeInput", func(t *testing.T) {
+		withOverscroll(t, overscrollBounce)
+		note := NewSignal("hello")
+		alarm := NewSignal(time.Date(2026, 10, 4, 7, 30, 0, 0, time.UTC))
+		tt := NewTester(func() {
+			Column().Style(style.Padding(12), style.Gap(12), style.Align(style.Start)).Children(func() {
+				TextInput(note).Label("Note").Style(style.Width(240))
+				TimeInput(alarm).Label("Alarm")
+			})
+		}, 320, 160)
+		defer tt.Close()
+		tt.SetRegion(i18n.Region{Locale: "en-US", FirstWeekday: time.Sunday, HourCycle: 12})
+
+		noteBox := box(t, tt, "Note")
+		noteP := Point{noteBox.X + noteBox.W - 10, noteBox.Y + noteBox.H/2}
+		tap(t, tt, noteP)
+		tap(t, tt, noteP)
+		if in := tt.TextInputState(); !in.Active || in.ShowKeyboard != 1 {
+			t.Fatalf("Note retap: Active=%v ShowKeyboard=%d, want true and 1", in.Active, in.ShowKeyboard)
+		}
+
+		hr, ok := tt.Find("7")
+		if !ok {
+			t.Fatalf("no %q among %q", "7", shownTexts(tt))
+		}
+		tap(t, tt, hr.Center())
+		first := tt.TextInputState()
+		if !first.Active || first.Traits.Keyboard != KeyboardNumber || first.ShowKeyboard == 0 {
+			t.Fatalf("first tap on TimeInput hours: %+v", first)
+		}
+		tap(t, tt, hr.Center())
+		second := tt.TextInputState()
+		if !second.Active || second.ShowKeyboard <= first.ShowKeyboard {
+			t.Fatalf("second tap on TimeInput hours: ShowKeyboard=%d, want > %d", second.ShowKeyboard, first.ShowKeyboard)
+		}
+	})
+}
+
+func TestTouchKeepFocusDoesNotShowKeyboard(t *testing.T) {
+	for _, name := range []string{"TextInput", "Password", "TextInputClient"} {
+		t.Run(name, func(t *testing.T) {
+			withOverscroll(t, overscrollStretch)
+			val := NewSignal("draft")
+			client := &readOnlyTouchClient{text: "draft"}
+			var focused bool
+			var clicks int
+			tt := NewTester(func() {
+				Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+					ScrollView().KeyboardDismiss().Style(style.Width(style.Fill), style.Height(180)).Children(func() {
+						Button("Pin").KeepFocus().OnClick(func() { clicks++ }).Style(style.Width(style.Fill), style.Height(60))
+					})
+					field := style.Of(style.Width(style.Fill), style.Height(40))
+					onFocus := func(f bool) { focused = f }
+					if name == "TextInputClient" {
+						Box().TextInputClient(client).OnFocus(onFocus).Style(field).Children(func() {
+							Box().Style(style.Width(style.Fill), style.Height(style.Fill))
+						})
+					} else {
+						TextInput(val).Password(name == "Password").OnFocus(onFocus).Style(field)
+					}
+				})
+			}, 320, 240)
+			defer tt.Close()
+
+			tap := func(p Point) {
+				tt.FingerDown(p)
+				tt.FingerUp(p)
+				tt.Advance(16 * time.Millisecond)
+			}
+			field := Point{300, 200} // Away from the caret handle after "draft".
+			tap(field)
+			before := tt.TextInputState()
+			if !focused || !before.Active || before.ShowKeyboard != 0 {
+				t.Fatalf("first tap: focused=%v active=%v shows=%d", focused, before.Active, before.ShowKeyboard)
+			}
+			tap(Point{160, 30})
+			if in := tt.TextInputState(); clicks != 1 || !focused || !in.Active || in.ShowKeyboard != before.ShowKeyboard {
+				t.Fatalf("Pin: clicks=%d focused=%v active=%v shows=%d, want 1 true true %d", clicks, focused, in.Active, in.ShowKeyboard, before.ShowKeyboard)
+			}
+			tap(field)
+			if in := tt.TextInputState(); !focused || !in.Active || in.ShowKeyboard != before.ShowKeyboard+1 {
+				t.Fatalf("field retap: focused=%v active=%v shows=%d, want true true %d", focused, in.Active, in.ShowKeyboard, before.ShowKeyboard+1)
+			}
+		})
+	}
+}
+
+func TestTouchEmbeddedKeepFocusDoesNotShowKeyboard(t *testing.T) {
+	withOverscroll(t, overscrollStretch)
+	client := &readOnlyTouchClient{text: "draft"}
+	clicks := 0
+	tt := NewTester(func() {
+		Box().Label("Composer").TextInputClient(client).Style(style.Width(320), style.Height(160)).Children(func() {
+			Button("Pin").KeepFocus().OnClick(func() { clicks++ }).Style(style.Width(80), style.Height(40))
+		})
+	}, 360, 200)
+	defer tt.Close()
+
+	field := box(t, tt, "Composer").Center()
+	tt.FingerDown(field)
+	tt.FingerUp(field)
+	if in := tt.TextInputState(); !tt.Focused("Composer") || !in.Active || in.ShowKeyboard != 0 {
+		t.Fatalf("first tap: focused=%v active=%v shows=%d", tt.Focused("Composer"), in.Active, in.ShowKeyboard)
+	}
+	pin := box(t, tt, "Pin").Center()
+	tt.FingerDown(pin)
+	tt.FingerUp(pin)
+	if in := tt.TextInputState(); clicks != 1 || !tt.Focused("Composer") || !in.Active || in.ShowKeyboard != 0 {
+		t.Fatalf("Pin: clicks=%d focused=%v active=%v shows=%d, want 1 true true 0", clicks, tt.Focused("Composer"), in.Active, in.ShowKeyboard)
+	}
+}
+
+func TestTouchDecorationAllowsKeyboardRequest(t *testing.T) {
+	withOverscroll(t, overscrollStretch)
+	val := NewSignal("hello world")
+	tt := NewTester(func() {
+		Box().Style(style.Width(300), style.Height(50)).Children(func() {
+			TextInput(val).Label("Note").Style(style.Width(300), style.Height(50))
+			Box().Label("Decoration").Style(style.Position(style.Absolute), style.Right(0), style.Top(0), style.Width(150), style.Height(50))
+		})
+	}, 350, 140)
+	defer tt.Close()
+
+	r := box(t, tt, "Note")
+	start := Point{r.X + 11, r.Y + r.H/2}
+	tt.FingerDown(start)
+	tt.FingerUp(start)
+	before := tt.TextInputState()
+	if !tt.Focused("Note") || !before.Active || before.ShowKeyboard != 0 {
+		t.Fatalf("first tap: focused=%v active=%v shows=%d", tt.Focused("Note"), before.Active, before.ShowKeyboard)
+	}
+	covered := box(t, tt, "Decoration").Center()
+	tt.FingerDown(covered)
+	tt.FingerUp(covered)
+	after := tt.TextInputState()
+	if !tt.Focused("Note") || !after.Active || after.Start == before.Start || after.ShowKeyboard != before.ShowKeyboard+1 {
+		t.Fatalf("through decoration: focused=%v active=%v caret=%d -> %d shows=%d -> %d", tt.Focused("Note"), after.Active, before.Start, after.Start, before.ShowKeyboard, after.ShowKeyboard)
+	}
+}
+
+// TestTouchQueuedTapsKeyboardShows: mobile hosts may deliver multiple touch
+// sequences in one batch before a frame or timer runs. Each completed tap
+// must evaluate its own keyboard request independently, matching separate
+// frames across direct taps, ScrollView fast taps, password fields,
+// embedded KeepFocus buttons, and non-interactive decorations.
+func TestTouchQueuedTapsKeyboardShows(t *testing.T) {
+	tapRaw := func(tt *Tester, p Point, at float64) {
+		x, y := float64(p.X), float64(p.Y)
+		tt.e.event(platform.SurfaceEvent{Kind: platform.PointerMove, X: x, Y: y, Touch: true, Pointer: platform.PointerTouch, Time: at * 1000})
+		tt.e.event(platform.SurfaceEvent{Kind: platform.PointerDown, X: x, Y: y, Clicks: 1, Touch: true, Pointer: platform.PointerTouch, TouchTime: at, Time: at * 1000})
+		tt.e.event(platform.SurfaceEvent{Kind: platform.PointerUp, X: x, Y: y, Clicks: 1, Touch: true, Pointer: platform.PointerTouch, TouchTime: at + 0.04, Time: (at + 0.04) * 1000})
+		tt.e.event(platform.SurfaceEvent{Kind: platform.PointerLeave, Touch: true})
+	}
+
+	t.Run("TextInput", func(t *testing.T) {
+		withOverscroll(t, overscrollStretch)
+		for _, tc := range []struct {
+			name                   string
+			buttonFirst, sameBatch bool
+		}{
+			{"field-then-pin/separate", false, false},
+			{"pin-then-field/separate", true, false},
+			{"field-then-pin/queued", false, true},
+			{"pin-then-field/queued", true, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				clicks := 0
+				value := NewSignal("draft")
+				tt := NewTester(func() {
+					Column().Style(style.Width(320), style.Gap(18)).Children(func() {
+						TextInput(value).Label("Composer").Style(style.Width(300), style.Height(50))
+						Button("Pin").KeepFocus().OnClick(func() { clicks++ }).Style(style.Width(100), style.Height(50))
+					})
+				}, 340, 200)
+				defer tt.Close()
+
+				r := box(t, tt, "Composer")
+				start := Point{r.X + 10, r.Y + r.H/2}
+				tt.FingerDown(start)
+				tt.FingerUp(start)
+				if in := tt.TextInputState(); !tt.Focused("Composer") || !in.Active || in.ShowKeyboard != 0 {
+					t.Fatalf("initial focus: focused=%v active=%v shows=%d", tt.Focused("Composer"), in.Active, in.ShowKeyboard)
+				}
+				a, b := Point{r.X + 240, r.Y + r.H/2}, box(t, tt, "Pin").Center()
+				if tc.buttonFirst {
+					a, b = b, a
+				}
+				tapRaw(tt, a, 10)
+				if !tc.sameBatch {
+					tt.Frame()
+				}
+				tapRaw(tt, b, 10.1)
+				tt.Frame()
+
+				in := tt.TextInputState()
+				if clicks != 1 || !tt.Focused("Composer") || !in.Active || in.Start != 5 || in.ShowKeyboard != 1 {
+					t.Fatalf("got clicks=%d focused=%v active=%v caret=%d shows=%d, want 1 true true 5 1",
+						clicks, tt.Focused("Composer"), in.Active, in.Start, in.ShowKeyboard)
+				}
+			})
+		}
+
+		for _, sameBatch := range []bool{false, true} {
+			mode := "separate"
+			if sameBatch {
+				mode = "queued"
+			}
+			t.Run("initial-focus-then-retap/"+mode, func(t *testing.T) {
+				value := NewSignal("draft")
+				tt := NewTester(func() {
+					TextInput(value).Label("Composer").Style(style.Width(300), style.Height(50))
+				}, 340, 120)
+				defer tt.Close()
+				tt.e.enableTouch()
+
+				r := box(t, tt, "Composer")
+				tapRaw(tt, Point{r.X + 10, r.Y + r.H/2}, 10)
+				if !sameBatch {
+					tt.Frame()
+				}
+				tapRaw(tt, Point{r.X + 240, r.Y + r.H/2}, 10.1)
+				tt.Frame()
+
+				in := tt.TextInputState()
+				if !tt.Focused("Composer") || !in.Active || in.Start != 5 || in.ShowKeyboard != 1 {
+					t.Fatalf("got focused=%v active=%v caret=%d shows=%d, want true true 5 1",
+						tt.Focused("Composer"), in.Active, in.Start, in.ShowKeyboard)
+				}
+			})
+
+			t.Run("field-then-pin-then-field/"+mode, func(t *testing.T) {
+				clicks := 0
+				value := NewSignal("draft")
+				tt := NewTester(func() {
+					Column().Style(style.Width(320), style.Gap(18)).Children(func() {
+						TextInput(value).Label("Composer").Style(style.Width(300), style.Height(50))
+						Button("Pin").KeepFocus().OnClick(func() { clicks++ }).Style(style.Width(100), style.Height(50))
+					})
+				}, 340, 200)
+				defer tt.Close()
+
+				r := box(t, tt, "Composer")
+				start := Point{r.X + 10, r.Y + r.H/2}
+				tt.FingerDown(start)
+				tt.FingerUp(start)
+
+				field := Point{r.X + 240, r.Y + r.H/2}
+				pin := box(t, tt, "Pin").Center()
+				tapRaw(tt, field, 10)
+				if !sameBatch {
+					tt.Frame()
+				}
+				tapRaw(tt, pin, 10.1)
+				if !sameBatch {
+					tt.Frame()
+				}
+				tapRaw(tt, field, 10.2)
+				tt.Frame()
+
+				in := tt.TextInputState()
+				if clicks != 1 || !tt.Focused("Composer") || !in.Active || in.ShowKeyboard != 2 {
+					t.Fatalf("got clicks=%d focused=%v active=%v shows=%d, want 1 true true 2",
+						clicks, tt.Focused("Composer"), in.Active, in.ShowKeyboard)
+				}
+			})
+		}
+	})
+
+	t.Run("ScrollViewFastTap", func(t *testing.T) {
+		withOverscroll(t, overscrollStretch)
+		for _, tc := range []struct {
+			name        string
+			buttonFirst bool
+		}{
+			{"field-then-pin", false},
+			{"pin-then-field", true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				clicks := 0
+				value := NewSignal("draft")
+				tt := NewTester(func() {
+					ScrollView().Style(style.Width(320), style.Height(160)).Children(func() {
+						Column().Style(style.Width(300), style.Gap(16)).Children(func() {
+							TextInput(value).Label("Composer").Style(style.Width(300), style.Height(44))
+							Button("Pin").KeepFocus().OnClick(func() { clicks++ }).Style(style.Width(100), style.Height(44))
+							Box().Style(style.Height(400), style.NoShrink(true))
+						})
+					})
+				}, 340, 200)
+				defer tt.Close()
+
+				r := box(t, tt, "Composer")
+				start := Point{r.X + 10, r.Y + r.H/2}
+				tt.FingerDown(start)
+				tt.FingerUp(start)
+				if in := tt.TextInputState(); !tt.Focused("Composer") || !in.Active || in.ShowKeyboard != 0 {
+					t.Fatalf("initial focus: focused=%v active=%v shows=%d", tt.Focused("Composer"), in.Active, in.ShowKeyboard)
+				}
+				a, b := Point{r.X + 240, r.Y + r.H/2}, box(t, tt, "Pin").Center()
+				if tc.buttonFirst {
+					a, b = b, a
+				}
+				tapRaw(tt, a, 10)
+				tapRaw(tt, b, 10.05)
+				tt.Frame()
+
+				in := tt.TextInputState()
+				if clicks != 1 || !tt.Focused("Composer") || !in.Active || in.Start != 5 || in.ShowKeyboard != 1 {
+					t.Fatalf("got clicks=%d focused=%v active=%v caret=%d shows=%d, want 1 true true 5 1",
+						clicks, tt.Focused("Composer"), in.Active, in.Start, in.ShowKeyboard)
+				}
+			})
+		}
+	})
+
+	t.Run("Password", func(t *testing.T) {
+		withOverscroll(t, overscrollStretch)
+		for _, tc := range []struct {
+			name        string
+			buttonFirst bool
+		}{
+			{"field-then-pin", false},
+			{"pin-then-field", true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				clicks := 0
+				value := NewSignal("secret")
+				tt := NewTester(func() {
+					Column().Style(style.Width(320), style.Gap(18)).Children(func() {
+						TextInput(value).Password(true).Label("Secret").Style(style.Width(300), style.Height(50))
+						Button("Pin").KeepFocus().OnClick(func() { clicks++ }).Style(style.Width(100), style.Height(50))
+					})
+				}, 340, 200)
+				defer tt.Close()
+
+				r := box(t, tt, "Secret")
+				start := Point{r.X + 10, r.Y + r.H/2}
+				tt.FingerDown(start)
+				tt.FingerUp(start)
+				a, b := Point{r.X + 240, r.Y + r.H/2}, box(t, tt, "Pin").Center()
+				if tc.buttonFirst {
+					a, b = b, a
+				}
+				tapRaw(tt, a, 10)
+				tapRaw(tt, b, 10.1)
+				tt.Frame()
+
+				in := tt.TextInputState()
+				if clicks != 1 || !tt.Focused("Secret") || !in.Active || in.ShowKeyboard != 1 {
+					t.Fatalf("got clicks=%d focused=%v active=%v shows=%d, want 1 true true 1",
+						clicks, tt.Focused("Secret"), in.Active, in.ShowKeyboard)
+				}
+			})
+		}
+	})
+
+	t.Run("EmbeddedKeepFocus", func(t *testing.T) {
+		withOverscroll(t, overscrollStretch)
+		for _, tc := range []struct {
+			name        string
+			buttonFirst bool
+		}{
+			{"field-then-pin", false},
+			{"pin-then-field", true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				clicks := 0
+				client := &readOnlyTouchClient{text: "draft"}
+				tt := NewTester(func() {
+					Box().Label("Composer").TextInputClient(client).Style(style.Width(320), style.Height(160)).Children(func() {
+						Button("Pin").KeepFocus().OnClick(func() { clicks++ }).Style(style.Width(80), style.Height(40))
+					})
+				}, 360, 200)
+				defer tt.Close()
+
+				r := box(t, tt, "Composer")
+				field := Point{r.X + 240, r.Y + 110}
+				tt.FingerDown(field)
+				tt.FingerUp(field)
+				a, b := field, box(t, tt, "Pin").Center()
+				if tc.buttonFirst {
+					a, b = b, a
+				}
+				tapRaw(tt, a, 10)
+				tapRaw(tt, b, 10.1)
+				tt.Frame()
+
+				in := tt.TextInputState()
+				if clicks != 1 || !tt.Focused("Composer") || !in.Active || in.ShowKeyboard != 1 {
+					t.Fatalf("got clicks=%d focused=%v active=%v shows=%d, want 1 true true 1",
+						clicks, tt.Focused("Composer"), in.Active, in.ShowKeyboard)
+				}
+			})
+		}
+	})
+
+	t.Run("Decoration", func(t *testing.T) {
+		withOverscroll(t, overscrollStretch)
+		for _, tc := range []struct {
+			name        string
+			buttonFirst bool
+		}{
+			{"decoration-then-pin", false},
+			{"pin-then-decoration", true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				clicks := 0
+				val := NewSignal("hello world")
+				tt := NewTester(func() {
+					Column().Style(style.Width(320), style.Gap(18)).Children(func() {
+						Box().Style(style.Width(300), style.Height(50)).Children(func() {
+							TextInput(val).Label("Note").Style(style.Width(300), style.Height(50))
+							Box().Label("Decoration").Style(style.Position(style.Absolute), style.Right(0), style.Top(0), style.Width(150), style.Height(50))
+						})
+						Button("Pin").KeepFocus().OnClick(func() { clicks++ }).Style(style.Width(100), style.Height(50))
+					})
+				}, 350, 200)
+				defer tt.Close()
+
+				r := box(t, tt, "Note")
+				start := Point{r.X + 11, r.Y + r.H/2}
+				tt.FingerDown(start)
+				tt.FingerUp(start)
+				a, b := box(t, tt, "Decoration").Center(), box(t, tt, "Pin").Center()
+				if tc.buttonFirst {
+					a, b = b, a
+				}
+				tapRaw(tt, a, 10)
+				tapRaw(tt, b, 10.1)
+				tt.Frame()
+
+				in := tt.TextInputState()
+				if clicks != 1 || !tt.Focused("Note") || !in.Active || in.Start == 0 || in.ShowKeyboard != 1 {
+					t.Fatalf("got clicks=%d focused=%v active=%v caret=%d shows=%d, want 1 true true >0 1",
+						clicks, tt.Focused("Note"), in.Active, in.Start, in.ShowKeyboard)
+				}
+			})
+		}
+	})
+}
+
+// TestTouchQueuedCancelDoesNotShowKeyboard: tapping a KeepFocus button
+// followed by a canceled press on the focused editor must not request the
+// keyboard, even when both arrive before a frame or timer runs.
+func TestTouchQueuedCancelDoesNotShowKeyboard(t *testing.T) {
+	withOverscroll(t, overscrollStretch)
+	for _, tc := range []struct {
+		name     string
+		queued   bool
+		password bool
+		inScroll bool
+	}{
+		{"separate", false, false, false},
+		{"queued", true, false, false},
+		{"queued-password", true, true, false},
+		{"queued-scrollview", true, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text := NewSignal("draft")
+			clicks := 0
+			tt := NewTester(func() {
+				body := func() {
+					Column().Style(style.Width(300), style.Gap(18)).Children(func() {
+						TextInput(text).Password(tc.password).Label("Composer").Style(style.Width(300), style.Height(50))
+						Button("Pin").KeepFocus().OnClick(func() { clicks++ }).Style(style.Width(100), style.Height(50))
+						if tc.inScroll {
+							Box().Style(style.Height(400), style.NoShrink(true))
+						}
+					})
+				}
+				if tc.inScroll {
+					ScrollView().Style(style.Width(320), style.Height(160)).Children(body)
+				} else {
+					body()
+				}
+			}, 340, 200)
+			defer tt.Close()
+
+			r := box(t, tt, "Composer")
+			p := Point{r.X + 10, r.Y + r.H/2}
+			tt.FingerDown(p)
+			tt.FingerUp(p)
+			if in := tt.TextInputState(); !tt.Focused("Composer") || !in.Active || in.ShowKeyboard != 0 {
+				t.Fatalf("initial focus: focused=%v active=%v shows=%d", tt.Focused("Composer"), in.Active, in.ShowKeyboard)
+			}
+
+			btn := box(t, tt, "Pin").Center()
+			tt.FingerDown(btn)
+			tt.e.event(platform.SurfaceEvent{Kind: platform.PointerUp, X: float64(btn.X), Y: float64(btn.Y), Clicks: 1, Touch: true, Pointer: platform.PointerTouch})
+			tt.e.event(platform.SurfaceEvent{Kind: platform.PointerLeave, Touch: true})
+			if !tc.queued {
+				tt.Frame()
+			}
+			tt.FingerDown(Point{r.X + 240, r.Y + r.H/2})
+			tt.FingerCancel()
+
+			in := tt.TextInputState()
+			if clicks != 1 || !tt.Focused("Composer") || !in.Active || in.ShowKeyboard != 0 {
+				t.Fatalf("got clicks=%d focused=%v active=%v shows=%d, want 1 true true 0",
+					clicks, tt.Focused("Composer"), in.Active, in.ShowKeyboard)
+			}
+		})
 	}
 }

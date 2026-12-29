@@ -20,7 +20,7 @@ func referenceFills(s *scene.Scene) *Image {
 		op := &s.Ops[i]
 		switch op.Kind {
 		case scene.OpPushClip:
-			cs := scene.ClipShapeOf(op, s.Stops)
+			cs := scene.ClipShapeOf(op, s.Stops, s.Images)
 			c := clip{shape: newShape(cs.Rect, scene.Corners(cs.Rect, cs.Radii, cs.Continuous)), spans: -1}
 			c.round = hasRadii(c.radii)
 			c.transform = cs.Transform
@@ -133,10 +133,15 @@ func TestMaskedSolidRows(t *testing.T) {
 		case "horizontal":
 			c.Gradient = [4]float32{0, 0, 40, 0}
 		case "image":
-			c.Image = scene.NewImageRGBA(1, 1, []byte{0, 0, 0, 128})
+			s.Images = []*scene.Image{scene.NewImageRGBA(1, 1, []byte{0, 0, 0, 128})}
+			c.ImageIdx = 1
 			c.Src = scene.Rect{W: 1, H: 1}
 		case "transformed":
+			s.Images = nil
 			c.Transform = scene.Rotation(3)
+		}
+		if kind != "image" {
+			s.Images = nil
 		}
 		s.Ops[0] = c
 		dst := NewImage(s.Width, s.Height)

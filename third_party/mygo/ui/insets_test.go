@@ -40,8 +40,8 @@ func TestSafeArea(t *testing.T) {
 	}
 	id := tt.find("list")
 	x := tt.e.ext[id]
-	if want := float32(1040 + 34); x.contentH != want {
-		t.Errorf("the list scrolls over %v, want %v", x.contentH, want)
+	if want := float32(1040 + 34); x.scroll.contentH != want {
+		t.Errorf("the list scrolls over %v, want %v", x.scroll.contentH, want)
 	}
 	more.Set(true)
 	tt.Frame()
@@ -49,13 +49,13 @@ func TestSafeArea(t *testing.T) {
 		t.Errorf("laid out anew, the list ends at %v", list.Y+list.H)
 	}
 	// Scrolled to its end, its last row comes out from under the inset.
-	x.scrollY = x.contentH - tt.e.n(id).h
+	x.scrollOf().scrollY = x.scroll.contentH - tt.e.n(id).h
 	tt.e.mark(id, dirtyPaint)
 	tt.Frame()
 	if r := box(t, tt, "last"); r.Y+r.H > 600-34+0.5 {
 		t.Errorf("at the end, the last row ends at %v, under the inset", r.Y+r.H)
 	}
-	x.scrollY = x.contentH - tt.e.n(id).h - 34
+	x.scrollOf().scrollY = x.scroll.contentH - tt.e.n(id).h - 34
 	tt.e.mark(id, dirtyPaint)
 	tt.Frame()
 	tt.ClickAt(Point{X: 150, Y: 590})
@@ -106,8 +106,8 @@ func TestTitleScrollAndExtendUnderTop(t *testing.T) {
 	}
 	id := tt.find("list")
 	x := tt.e.ext[id]
-	if want := float32(1060 + 148 + 34); x.contentH != want {
-		t.Fatalf("contentH = %v, want %v", x.contentH, want)
+	if want := float32(1060 + 148 + 34); x.scroll.contentH != want {
+		t.Fatalf("contentH = %v, want %v", x.scroll.contentH, want)
 	}
 	if len(h.scrolls) == 0 || h.scrolls[len(h.scrolls)-1] != 0 {
 		t.Fatalf("initial title scrolls = %v, want 0", h.scrolls)
@@ -136,8 +136,8 @@ func TestTitleScrollAndExtendUnderTop(t *testing.T) {
 
 	tt.SetInsets(0, 0, 0, 0) // the bars go
 	tt.Frame()
-	if first := box(t, tt, "first"); first.Y != 0 || x.contentH != 1140 {
-		t.Fatalf("without insets, first child Y = %v in %v, want 0 in 1140", first.Y, x.contentH)
+	if first := box(t, tt, "first"); first.Y != 0 || x.scroll.contentH != 1140 {
+		t.Fatalf("without insets, first child Y = %v in %v, want 0 in 1140", first.Y, x.scroll.contentH)
 	}
 }
 
@@ -176,7 +176,7 @@ func TestTitleScrollUnderLayers(t *testing.T) {
 		}
 		tt.Scroll(middle, 0, 50)
 		tt.Frame()
-		if y := tt.e.ext[tt.find(name)].scrollY; y != 50 {
+		if y := tt.e.ext[tt.find(name)].scroll.scrollY; y != 50 {
 			t.Fatalf("the %s scrolled to %v, want 50", name, y)
 		}
 		if last() != 120 {

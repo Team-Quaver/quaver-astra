@@ -202,6 +202,9 @@ func (s *System) MakeRoom() {
 const (
 	keptGlyphFrames = 360
 	keptAtlasBytes  = 4 << 20
+	// KeptGlyphFrames is keptGlyphFrames for callers that schedule a retry
+	// once old frames' glyphs have aged out of an oversized atlas.
+	KeptGlyphFrames = keptGlyphFrames
 )
 
 func (s *System) makeRoom(color bool, want int, size image.Point, grow bool) {
@@ -294,6 +297,21 @@ func entrySizes(keep []*atlasEntry) []image.Point {
 		sizes[i] = image.Pt(int(keep[k].W), int(keep[k].H))
 	}
 	return sizes
+}
+
+// Frames returns how many frames EndFrame has ended.
+func (s *System) Frames() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.frame
+}
+
+// AtlasOversized reports whether either shared glyph atlas is larger than
+// the budget TrimAtlases shrinks toward.
+func (s *System) AtlasOversized() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.MaskAtlas.Pix) > keptAtlasBytes || len(s.ColorAtlas.Pix) > keptAtlasBytes
 }
 
 // TrimAtlases gives back unused room between frames when a window goes

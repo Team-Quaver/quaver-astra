@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"unicode"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -576,12 +577,19 @@ func fontSmoothing() bool {
 	return objc.Send[int](defaults, objc.RegisterName("integerForKey:"), key) != 0
 }
 
+// cfString makes a CFString, which the caller releases. Bytes of s that are
+// not UTF-8 become U+FFFD: there is none of them as they are, and Core
+// Foundation crashes on what is made of a NULL.
 func cfString(s string) uintptr {
 	if s == "" {
 		return ct.stringWithBytes(0, nil, 0, cfStringEncodingUTF8, false)
 	}
 	b := []byte(s)
-	return ct.stringWithBytes(0, &b[0], len(b), cfStringEncodingUTF8, false)
+	str := ct.stringWithBytes(0, &b[0], len(b), cfStringEncodingUTF8, false)
+	if str == 0 && !utf8.ValidString(s) {
+		return cfString(strings.ToValidUTF8(s, "\uFFFD"))
+	}
+	return str
 }
 
 func goString(s uintptr) string {

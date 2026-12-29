@@ -57,12 +57,13 @@ func BenchmarkRenderStretchLayer(b *testing.B) {
 		Height:   fh,
 		Clear:    scene.Color{R: 20, G: 22, B: 26, A: 255},
 		Canvases: []*scene.Image{canvas},
+		Images:   []*scene.Image{canvas},
 		Ops: []scene.Op{
 			{Kind: scene.OpPushClip, Rect: scene.Rect{W: vw, H: vh}},
 			{
 				Kind:      scene.OpImage,
 				Rect:      scene.Rect{W: vw, H: vh},
-				Image:     canvas,
+				ImageIdx:  1,
 				Src:       scene.Rect{W: vw, H: vh},
 				Transform: scene.Scaling(1, 1.08),
 			},
@@ -147,8 +148,8 @@ func BenchmarkVideoFrameNV12(b *testing.B) {
 }
 
 func videoBenchScene(img *scene.Image) *scene.Scene {
-	return &scene.Scene{Width: 1280, Height: 720, Clear: scene.Color{A: 255}, Ops: []scene.Op{{
-		Kind: scene.OpImage, Rect: scene.Rect{W: 1280, H: 720}, Image: img, Src: scene.Rect{W: 1920, H: 1080},
+	return &scene.Scene{Width: 1280, Height: 720, Clear: scene.Color{A: 255}, Images: []*scene.Image{img}, Ops: []scene.Op{{
+		Kind: scene.OpImage, Rect: scene.Rect{W: 1280, H: 720}, ImageIdx: 1, Src: scene.Rect{W: 1920, H: 1080},
 	}}}
 }
 

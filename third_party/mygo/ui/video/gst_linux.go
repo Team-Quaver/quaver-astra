@@ -659,7 +659,7 @@ func (e *gstEngine) readBack(s *scene.Surface, w, h int, dst []byte) []byte {
 	img := scene.NewImageRGBA(w, h, nil)
 	img.Surface = s
 	r := scene.Rect{W: float32(w), H: float32(h)}
-	if err := e.offscreen.Draw(&scene.Scene{Width: w, Height: h, Ops: []scene.Op{{Kind: scene.OpImage, Rect: r, Image: img, Src: r}}}); err != nil {
+	if err := e.offscreen.Draw(&scene.Scene{Width: w, Height: h, Images: []*scene.Image{img}, Ops: []scene.Op{{Kind: scene.OpImage, Rect: r, ImageIdx: 1, Src: r}}}); err != nil {
 		return nil
 	}
 	if n := 4 * w * h; cap(dst) < n {

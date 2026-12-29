@@ -33,10 +33,16 @@ type AccessNode struct {
 	// Label names the element; Value is its value, as the text of a text
 	// field, for elements that have one.
 	Label, Value string
-	// Bounds is the element's visible box, in DIPs relative to the
-	// surface.
+	// Bounds is the element's box, in DIPs relative to the surface: all
+	// of it, as assistive technology frames it, even where a scroll
+	// container around it cuts it.
 	Bounds RectF
-	States AccessStates
+	// Visible is what the window shows of Bounds, cut by the containers
+	// around it that clip, in the same DIPs: empty when none of it shows.
+	// Hit tests find elements by it, so that a row scrolled up
+	// under a list's edge is not found at the control above the list.
+	Visible RectF
+	States  AccessStates
 	// Min, Max and Now are the range and the value of a slider or a
 	// progress bar; Now is below Min for progress of unknown length. Step
 	// is how far an increment moves the value, 0 for none.
@@ -45,6 +51,9 @@ type AccessNode struct {
 	// and Placeholder what it shows while empty.
 	SelStart, SelEnd int
 	Placeholder      string
+	// ValueStart is where Value starts in the text of a text field that
+	// tells only a part of it, in UTF-16 code units.
+	ValueStart int
 	// Description tells more about the element than its name, as help
 	// text read after it: a field's description and its error, or a
 	// tooltip.
@@ -495,4 +504,12 @@ const (
 	// AccessInsertText replaces the selection of a text field with Text,
 	// as typing it does: at the caret when nothing is selected.
 	AccessInsertText
+	// AccessScrollUp, AccessScrollDown, AccessScrollLeft and
+	// AccessScrollRight show what is above, below, left or right by about
+	// a page, scrolling the innermost container around the element that can
+	// go that way; the event is handled if one did.
+	AccessScrollUp
+	AccessScrollDown
+	AccessScrollLeft
+	AccessScrollRight
 )

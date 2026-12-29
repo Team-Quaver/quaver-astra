@@ -163,8 +163,8 @@ func splitButton(c *Context, label string, primary bool) SplitButtonParts {
 		if k.Key != KeyDown || k.Mods != Alt {
 			return false
 		}
-		if x := e.ext[arrow]; x != nil && x.onKey != nil && e.n(arrow).flags&(flagDisabled|flagRemoved) == 0 {
-			return x.onKey(KeyEvent{Key: KeyDown})
+		if x := e.ext[arrow]; x != nil && x.more.onKey != nil && e.n(arrow).flags&(flagDisabled|flagRemoved) == 0 {
+			return x.more.onKey(KeyEvent{Key: KeyDown})
 		}
 		return false
 	})

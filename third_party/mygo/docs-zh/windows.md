@@ -593,7 +593,7 @@ mygo.NewWindow(mygo.WindowOptions{
 | `OnDidFailLoad(func(err *mygo.LoadError))` | 页面加载失败 |
 | `OnPageTitleUpdated(func(e *mygo.TitleEvent))` | 页面的 `<title>` 改变；阻止该事件会保持窗口标题不变 |
 | `OnThemeColorChanged(func(c color.NRGBA, ok bool))` | 页面的[主题色](#主题色)改变；当它不再有主题色时 `ok` 为 false |
-| `OnRenderProcessGone(func(reason string))` | Web 内容进程崩溃或被杀死；`Reload` 可恢复 |
+| `OnRenderProcessGone(func(reason string))` | Web 内容进程崩溃或被杀死；`Reload` 可恢复。在 Windows 上，`browser-exited` 表示应用各页面共用的 WebView2 浏览器进程已结束：每个页面都会报告它，`Reload` 或 `LoadURL` 会给页面一个新的 Web 视图，但不保留前进和后退历史 |
 | `OnAudibleChanged(func(audible bool))` | 页面开始或停止[发出声音](#声音) |
 | `OnCaptureStateChanged(func(kind mygo.CaptureKind, s mygo.CaptureState))` | 页面开始或停止[捕获](#摄像头和麦克风)摄像头、麦克风或显示器，或捕获被静音或取消静音 |
 | `OnConsoleMessage(func(m mygo.ConsoleMessage))` | 页面用控制台[输出了消息](#页面的控制台)，或有错误未被捕获 |

@@ -31,6 +31,7 @@ func initSystemCallbacks() {
 	cbThemeChanged = purego.NewCallback(func(a, b, data ptr) {
 		if data == themeNameChanged {
 			keepThemeColors()
+			controlsThemeChanged()
 		}
 		theBackend.h.ThemeChanged()
 	})
@@ -354,6 +355,26 @@ func primaryMonitor() ptr {
 		return 0
 	}
 	return monitors[0] // the display's list keeps it
+}
+
+// monitorRects returns the geometry of every monitor on the default display.
+func monitorRects() []platform.Rect {
+	d := gdkDisplayGetDefault()
+	if d == 0 {
+		return nil
+	}
+	monitors, release := listModel(gdkDisplayGetMonitors(d))
+	defer release()
+	if len(monitors) == 0 {
+		return nil
+	}
+	rects := make([]platform.Rect, 0, len(monitors))
+	for _, m := range monitors {
+		var g gdkRectangle
+		gdkMonitorGetGeometry(m, &g)
+		rects = append(rects, platform.Rect{X: int(g.X), Y: int(g.Y), Width: int(g.Width), Height: int(g.Height)})
+	}
+	return rects
 }
 
 // monitorAt returns the monitor at a point of the screen, or the primary
@@ -748,7 +769,6 @@ const colorSchemeDark, colorSchemeLight = 2, 3
 
 var (
 	gObjectClassFindProperty func(class ptr, name *byte) ptr
-	gObjectSetInt            func(obj ptr, name *byte, v int32, end ptr) // g_object_set
 	gObjectNotify            func(obj ptr, name *byte)
 )
 
@@ -764,8 +784,7 @@ func hasColorScheme(settings ptr) bool {
 // which hears of gtk-application-prefer-dark-theme alone. WebKitGTK
 // before 2.54 also reads that alone, which then takes the scheme too.
 func setColorScheme(settings ptr, scheme int32) bool {
-	if gObjectSetInt == nil && (!bind(libGObject, &gObjectSetInt, "g_object_set") || !bind(libGObject, &gObjectNotify, "g_object_notify")) {
-		gObjectSetInt = nil
+	if gObjectNotify == nil && !bind(libGObject, &gObjectNotify, "g_object_notify") {
 		return false
 	}
 	if webKitReadsPreferDark() {
@@ -933,7 +952,7 @@ func (b *Backend) updateLauncherEntry() {
 // desktopEntryID is the file name of the app's desktop entry: the one it
 // was launched from, else the one named after the app's identifier (the
 // reverse-DNS id the portals and launchers key apps by), else the one
-// named after the executable.
+// named after the program (Init), as `mygo build` names its own.
 func desktopEntryID() string {
 	for _, env := range []string{"GIO_LAUNCHED_DESKTOP_FILE", "BAMF_DESKTOP_FILE_HINT"} {
 		if p := os.Getenv(env); p != "" {
@@ -943,8 +962,7 @@ func desktopEntryID() string {
 	if theBackend != nil && theBackend.identifier != "" {
 		return desktopName(theBackend.identifier) + ".desktop"
 	}
-	exe, _ := os.Executable()
-	return filepath.Base(exe) + ".desktop"
+	return goStr(gGetPrgname()) + ".desktop"
 }
 
 // Notifications (org.freedesktop.Notifications).

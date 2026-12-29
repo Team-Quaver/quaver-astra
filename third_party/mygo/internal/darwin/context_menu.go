@@ -36,6 +36,9 @@ func contextMenuMethods() []objc.MethodDef {
 	return []objc.MethodDef{
 		method("willOpenMenu:withEvent:", func(self id, cmd objc.SEL, menu, ev id) {
 			sendSuper(self, "MyGoWebView", cmd, uintptr(menu), uintptr(ev))
+			if spiContextMenuDidCreateDownload == "" {
+				dropDownloadItems(menu)
+			}
 			// A listener the core heard of was added after the code was
 			// linked: HandlesContextMenu, which takes the listeners' lock,
 			// sees showContextMenu set.
@@ -49,6 +52,35 @@ func contextMenuMethods() []objc.MethodDef {
 				openContextMenu = 0
 			}
 		}),
+	}
+}
+
+// contextDownloadMethods are the window delegate's method that takes the
+// downloads WebKit's context menu starts, such as Download Image: without
+// a delegate they end at once, and say nothing.
+func contextDownloadMethods() []objc.MethodDef {
+	if spiContextMenuDidCreateDownload == "" {
+		return nil
+	}
+	return []objc.MethodDef{method(spiContextMenuDidCreateDownload, func(self id, _ objc.SEL, web, download id) {
+		w := theBackend.windowFor(self)
+		if w == nil || w.schemeDownload(send(download, "originalRequest")) {
+			send(download, "cancel:", 0)
+			return
+		}
+		send(download, "setDelegate:", uintptr(self))
+	})}
+}
+
+// dropDownloadItems takes the items that download out of WebKit's context
+// menu, for the App Store's builds: they do nothing without the delegate's
+// method, which is private.
+func dropDownloadItems(menu id) {
+	for i := sendInt(menu, "numberOfItems") - 1; i >= 0; i-- {
+		switch itemIdentifier(send(menu, "itemAtIndex:", uintptr(i))) {
+		case "WKMenuItemIdentifierDownloadImage", "WKMenuItemIdentifierDownloadLinkedFile", "WKMenuItemIdentifierDownloadMedia":
+			send(menu, "removeItemAtIndex:", uintptr(i))
+		}
 	}
 }
 

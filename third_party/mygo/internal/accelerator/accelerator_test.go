@@ -19,6 +19,8 @@ func TestParse(t *testing.T) {
 		{"CmdOrCtrl++", "darwin", Accelerator{Super, "+"}},
 		{"CmdOrCtrl+=", "darwin", Accelerator{Super, "="}},
 		{"Cmd+,", "darwin", Accelerator{Super, ","}},
+		{"CmdOrCtrl+Comma", "darwin", Accelerator{Super, ","}},
+		{"ctrl+comma", "windows", Accelerator{Ctrl, ","}},
 		{"Shift+Return", "darwin", Accelerator{Shift, "Enter"}},
 		{"Esc", "darwin", Accelerator{0, "Escape"}},
 		{"Ctrl+Num5", "linux", Accelerator{Ctrl, "Num5"}},

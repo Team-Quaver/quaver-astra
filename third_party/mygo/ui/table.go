@@ -186,7 +186,7 @@ func Table[T any, K comparable, V ListValue[T]](items V, key func(T) K, columns 
 	t.owner = tb.id
 	e.n(tb.id).grp |= groupManaged
 	n := len(columns)
-	e.x(tb.id).access = func(a *platform.AccessNode) { a.ColCount = n }
+	e.x(tb.id).accOf().access = func(a *platform.AccessNode) { a.ColCount = n }
 	tb.Children(func() {
 		head := c.add(kindBox).baseStyle(tableHeadStyle.get()).Role(RoleRow)
 		t.head = t.newStrip(head.id, true)
@@ -224,7 +224,7 @@ func Table[T any, K comparable, V ListValue[T]](items V, key func(T) K, columns 
 		t.rowsW = func() float32 { return rows.v.w }
 		rows.v.laidRow = func(r *vrow[T, K]) {
 			if s := t.strips[r.node]; s != nil && s.follows() && (s.s != t.side.sx || t.virtCols && s.view != rows.v.w) {
-				e.x(r.node).virt.layout(false)
+				e.x(r.node).scroll.virt.layout(false)
 			}
 		}
 		rows.v.dropped = func(r *vrow[T, K]) { delete(t.strips, r.node) }
@@ -264,7 +264,7 @@ func Table[T any, K comparable, V ListValue[T]](items V, key func(T) K, columns 
 					var owner *reactive.Owner
 					r.owner.Run(func() { owner = reactive.NewRoot() })
 					owner.Run(mk)
-					e.x(id).owner = owner
+					e.x(id).moreOf().owner = owner
 				}
 				t.cellMade(s, j, id)
 				return id
@@ -312,6 +312,9 @@ func (tb *TableElement[T, K]) header(c *Context, j int) {
 		}
 	})
 	h.OnPointer(func(ev PointerEvent) { t.headPointer(j, ev) })
+	if !col.Fixed {
+		e.touchOf(h.id).drags = panX
+	}
 	sorts := col.sortable()
 	if sorts || col.RowHeader {
 		cell := t.cellStyle(j)

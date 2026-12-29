@@ -76,6 +76,8 @@ const (
 	spiInspector            = "_inspector"
 	spiIsUserInitiated      = "_isUserInitiated"
 
+	spiContextMenuDidCreateDownload = "_webView:contextMenuDidCreateDownload:"
+
 	// The GUI tests' (testhooks.go).
 	spiSetMockCaptureDevicesEnabled       = "_setMockCaptureDevicesEnabled:"
 	spiSetMediaDevicesEnabled             = "_setMediaDevicesEnabled:"

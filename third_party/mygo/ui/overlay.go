@@ -144,30 +144,38 @@ func expands(el Element, open func() bool) {
 // its panel; backdropBase is a DialogBase's backdrop, which centers its
 // panel.
 func backdropStyle() style.Attr {
-	return style.Of(style.Align(style.Center), style.Justify(style.Center), style.Padding(24), style.Background(style.RGBA(0, 0, 0, 0.4)))
+	return style.Of(style.Align(style.Center), style.Justify(style.Center), style.Padding(dialogMargin), style.Background(style.RGBA(0, 0, 0, 0.4)))
 }
 
 func backdropBase() style.Attr {
 	return style.Of(style.Align(style.Center), style.Justify(style.Center))
 }
 
-func dialogStyle() style.Attr {
+// dialogStyle's sizes are scaled by the theme's Spacing, the least width
+// too: least is dialogLeast, or less in a narrow window.
+func dialogStyle(least float32) style.Attr {
 	return style.Of(
-		style.MinWidth(280), style.MaxWidth(560), style.Padding(20), style.Gap(12), style.Radius(12),
+		style.MinWidth(least), style.MaxWidth(560), style.Padding(20), style.Gap(12), style.Radius(12),
 		style.Background(style.Palette.Background), style.BorderWidth(1), style.BorderColor(style.Palette.Border),
 		style.Shadow(style.BoxShadow{Y: 12, Blur: 40, Color: style.RGBA(0, 0, 0, 0.25)}),
 	)
 }
+
+// dialogLeast is the least width of a dialog's panel, and dialogMargin
+// the backdrop's padding around it.
+const dialogLeast, dialogMargin = 280, 24
 
 // Dialog shows a panel over the dimmed window while open is true: fn gets
 // the panel, to style, and makes its content. The panel is 280 to 560
 // DIPs wide. A Width the app gives it, not one of its content
 // (MaxContent, Fit), takes the place of the 560, wider included; a width
 // under 280 still gets 280, unless the app gives it a MinWidth too, and a
-// MaxWidth the app gives it bounds the width. A press outside the panel
-// or Escape sets open to false; an app that must keep it open, as while
-// work it shows goes on, sets open back to true as it sees it go false,
-// and the dialog stays as it was, its content and the focus kept:
+// MaxWidth the app gives it bounds the width. The 280 and the 560 scale
+// with the theme's Spacing, and in a window too narrow for the 280 the
+// panel gets less, to stay inside it. A press outside the panel or Escape
+// sets open to false; an app that must keep it open, as while work it
+// shows goes on, sets open back to true as it sees it go false, and the
+// dialog stays as it was, its content and the focus kept:
 //
 //	ui.Watch(open.Get, func(on, _ bool) {
 //		if !on && app.busy.Peek() {
@@ -296,7 +304,13 @@ func dialogPanel(c *Context, l *layer, look bool, fn func(back, panel Element)) 
 		backdrop := backdropBase
 		if look {
 			backdrop = backdropStyle
-			panel.baseStyle(dialogStyle())
+			reactive.Bind(func() float32 {
+				// Within the room the window leaves inside the backdrop's
+				// padding, both scaled by the theme's Spacing.
+				w := c.Size().Get().Width
+				c.Theme()
+				return max(0, min(dialogLeast, w/c.e.spacingOf(panel.id)-2*dialogMargin))
+			}, func(least float32) { panel.baseStyle(dialogStyle(least)) })
 		}
 		back.baseStyle(backdrop())
 		l.panel = panel.id
@@ -349,7 +363,9 @@ func AlertDialog[T, M StringValue](open *Signal[bool], title T, message M, butto
 			return style.Of(style.MinWidth(min(280, room)), style.MaxWidth(min(420, room)))
 		}))
 		bindString(message, func(s string) {
-			c.e.x(panel.id).desc = s
+			if x := c.e.x(panel.id); s != "" || x.acc != &emptyAcc {
+				x.accOf().desc = s
+			}
 			c.e.mark(panel.id, dirtyAccess)
 		})
 		if def < 0 && len(buttons) > 0 {

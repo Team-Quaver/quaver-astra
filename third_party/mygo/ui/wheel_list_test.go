@@ -121,7 +121,7 @@ func TestListWheelPassesOnAtItsEnd(t *testing.T) {
 		wheelNotch(tt, p, 40)
 		tt.Advance(time.Second)
 	}
-	if got := tt.e.x(sv.id).scrollY; got <= 0 {
+	if got := tt.e.x(sv.id).scroll.scrollY; got <= 0 {
 		t.Fatalf("notches past the end of the list left the view around it at %v", got)
 	}
 }

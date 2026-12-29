@@ -17,10 +17,10 @@ type ringOpts struct {
 // ringOf returns the ring options of id, made on first use.
 func (e *engine) ringOf(id nodeID) *ringOpts {
 	x := e.x(id)
-	if x.ring == nil {
-		x.ring = &ringOpts{}
+	if x.more.ring == nil {
+		x.moreOf().ring = &ringOpts{}
 	}
-	return x.ring
+	return x.more.ring
 }
 
 // FocusRing sets whether MyGo rings the element while it has the
@@ -155,8 +155,12 @@ func (e *engine) dimDisabled(id nodeID, r uint32) uint32 {
 // FocusRingWidth wide and FocusRingOffset outside r, or with the offset
 // and the color the element sets (FocusRingOffset, FocusRingColor). A
 // widget that turned its own ring off (FocusRing(false)) draws it so
-// while FocusVisible.
+// while FocusVisible. As every focus ring, it does not show while the
+// window is not drawn active (Context.WindowActive).
 func (p *Painter) FocusRing(r Rect, radius float32) {
+	if p.e.inactive {
+		return
+	}
 	p.ringAround(p.id, r, [4]float32{radius, radius, radius, radius})
 }
 
@@ -172,8 +176,8 @@ func (e *engine) ringWidth() float32 {
 // outside the edge it rings, in DIPs: negative for a ring inside it.
 func (e *engine) ringOutset(id nodeID) float32 {
 	off := e.theme.FocusRingOffset
-	if x := e.ext[id]; x != nil && x.ring != nil && x.ring.offsetSet {
-		off = x.ring.offset
+	if x := e.ext[id]; x != nil && x.more.ring != nil && x.more.ring.offsetSet {
+		off = x.more.ring.offset
 	}
 	return off + e.ringWidth()
 }
@@ -189,8 +193,8 @@ func (e *engine) ringReach(id nodeID) float32 {
 func (p *Painter) ringAround(id nodeID, r Rect, radii [4]float32) {
 	t := p.e.theme
 	c := t.Focus
-	if x := p.e.ext[id]; x != nil && x.ring != nil && x.ring.color.IsSet() {
-		c = x.ring.color
+	if x := p.e.ext[id]; x != nil && x.more.ring != nil && x.more.ring.color.IsSet() {
+		c = x.more.ring.color
 	}
 	w, d := p.e.ringWidth(), p.e.ringOutset(id)
 	o := Rect{r.X - d, r.Y - d, r.W + 2*d, r.H + 2*d}
@@ -210,7 +214,7 @@ func (p *Painter) ringAround(id nodeID, r Rect, radii [4]float32) {
 // keyboard focus: owner turns its own ring off (FocusRing(false)), and
 // the part repaints as owner's FocusVisible changes.
 func (p *Painter) partRing(owner nodeID, r Rect, radius float32) {
-	if e := p.e; e.focused == owner && e.focusVisible {
+	if e := p.e; e.focused == owner && e.focusVisible && !e.inactive {
 		p.ringAround(owner, r, [4]float32{radius, radius, radius, radius})
 	}
 }

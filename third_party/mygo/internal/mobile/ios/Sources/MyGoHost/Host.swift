@@ -28,15 +28,25 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
         return vc
     }
 
-    /// Presents over what shows, once what shows stops going away: UIKit only
-    /// logs a presentation it refuses, whose answer would never come.
-    func present(_ vc: UIViewController, tries: Int = 20, then done: (() -> Void)? = nil) {
+    /// Whether a presentation is on its way. A picker drawn by another process
+    /// is nobody's presentedViewController until that process is ready, which
+    /// may take seconds.
+    private(set) var presenting = false
+
+    /// Presents over what shows, once what shows stops coming or going (ten
+    /// seconds at most): UIKit only logs a presentation it refuses, whose
+    /// answer would never come.
+    func present(_ vc: UIViewController, tries: Int = 200, then done: (() -> Void)? = nil) {
         let top = presenter
-        if (top.isBeingDismissed || top.isBeingPresented) && tries > 0 {
+        if (presenting || top.isBeingDismissed || top.isBeingPresented) && tries > 0 {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.present(vc, tries: tries - 1, then: done) }
             return
         }
-        top.present(vc, animated: true, completion: done)
+        presenting = top.viewIfLoaded?.window != nil // or UIKit refuses it
+        top.present(vc, animated: true) {
+            self.presenting = false
+            done?()
+        }
     }
 
     func timeZone() -> TimeZoneReply {
@@ -83,7 +93,20 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
         r.reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
         r.increaseContrast = UIAccessibility.isDarkerSystemColorsEnabled
         r.textScale = Double(UIFontMetrics.default.scaledValue(for: 17) / 17)
+        r.touchscreen = true
+        r.mouse = pointerSeen
         return r
+    }
+
+    /// Whether a mouse, a trackpad or a pen hovered over native UI since the
+    /// app started. UIKit does not say whether one is connected, and
+    /// GameController, which knows of mice, would load in every app.
+    private var pointerSeen = false
+
+    func sawPointer() {
+        if pointerSeen { return }
+        pointerSeen = true
+        Go.send(Event.themeChanged())
     }
 
     func setAppearance(_ c: SetAppearanceCall) {
@@ -296,7 +319,10 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
     }
 
     func openFiles(_ c: OpenFilesCall) {
-        var types: [UTType] = c.extensions.compactMap { UTType(filenameExtension: $0) }
+        // UTType knows no wildcards.
+        let kinds: [String: UTType] = ["image/*": .image, "audio/*": .audio, "video/*": .movie, "text/*": .text, "font/*": .font]
+        var types = c.extensions.compactMap { UTType(filenameExtension: $0) }
+        types += c.mimeTypes.compactMap { kinds[$0] ?? UTType(mimeType: $0) }
         if c.directories { types = [.folder] } else if types.isEmpty { types = [.item] }
         let p = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: !c.directories)
         p.allowsMultipleSelection = c.multiple
@@ -896,8 +922,15 @@ final class Host: NSObject, HostCalls, UNUserNotificationCenterDelegate, UIDocum
     func setFrameRate(_ c: SetFrameRateCall) { surface(c.id)?.setFrameRate(c.fps) }
     func setTextInput(_ c: SetTextInputCall) { surface(c.id)?.setTextInput(c) }
     func setCursor(_ c: SetCursorCall) { surface(c.id)?.setCursor(c.cursor) }
-    func accessibilityChanged(_ c: AccessibilityChangedCall) { surface(c.id)?.accessibilityChanged(focus: c.focus) }
-    func announce(_ c: AnnounceCall) { UIAccessibility.post(notification: .announcement, argument: c.text) }
+    func accessibilityChanged(_ c: AccessibilityChangedCall) { surface(c.id)?.accessibilityChanged(c) }
+    func announce(_ c: AnnounceCall) {
+        // VoiceOver reads one of a low priority after what it is reading,
+        // and one of a high priority at once, which nothing after it cuts
+        // short. One of neither cuts short what it is reading.
+        let priority: UIAccessibilityPriority = c.interrupt ? .high : .low
+        UIAccessibility.post(notification: .announcement,
+                             argument: NSAttributedString(string: c.text, attributes: [.accessibilitySpeechAnnouncementPriority: priority]))
+    }
     func showMenu(_ c: ShowMenuCall) { surface(c.id)?.showMenu(c) }
     func hideMenu(_ c: HideMenuCall) { surface(c.id)?.hideMenu() }
     // iOS's back is the swipe from the edge the content handles itself.

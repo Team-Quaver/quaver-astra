@@ -1,6 +1,55 @@
 package reactive
 
-import "fmt"
+import (
+	"fmt"
+	"unsafe"
+)
+
+func eqInt(a, b int) bool         { return a == b }
+func eqString(a, b string) bool   { return a == b }
+func eqBool(a, b bool) bool       { return a == b }
+func eqFloat64(a, b float64) bool { return a == b }
+func eqFloat32(a, b float32) bool { return a == b }
+func eqInt64(a, b int64) bool     { return a == b }
+func eqUint32(a, b uint32) bool   { return a == b }
+
+// comparableEqPtr returns a static non-allocating equality function pointer
+// for common scalar types, or nil for other comparable types.
+//
+//go:noinline
+func comparableEqPtr(t any) unsafe.Pointer {
+	switch t.(type) {
+	case *int:
+		f := eqInt
+		return *(*unsafe.Pointer)(unsafe.Pointer(&f))
+	case *string:
+		f := eqString
+		return *(*unsafe.Pointer)(unsafe.Pointer(&f))
+	case *bool:
+		f := eqBool
+		return *(*unsafe.Pointer)(unsafe.Pointer(&f))
+	case *float64:
+		f := eqFloat64
+		return *(*unsafe.Pointer)(unsafe.Pointer(&f))
+	case *float32:
+		f := eqFloat32
+		return *(*unsafe.Pointer)(unsafe.Pointer(&f))
+	case *int64:
+		f := eqInt64
+		return *(*unsafe.Pointer)(unsafe.Pointer(&f))
+	case *uint32:
+		f := eqUint32
+		return *(*unsafe.Pointer)(unsafe.Pointer(&f))
+	}
+	return nil
+}
+
+func comparableEq[T comparable]() (func(a, b T) bool, flags) {
+	if fn := comparableEqPtr(any((*T)(nil))); fn != nil {
+		return *(*func(a, b T) bool)(unsafe.Pointer(&fn)), 0
+	}
+	return nil, cmpEqual
+}
 
 // Signal holds a value that memos and effects read and are run again for
 // when it changes.
@@ -9,23 +58,26 @@ import "fmt"
 // a struct the app keeps by pointer: every write wakes what reads it, as
 // NewSignalFunc's with a nil equal (NewSignal's compares with ==).
 // Readers link to its address, so it must not be copied once used.
+// Pointer fields sit first (equal, n.subs, n.subsTail = 24 bytes ptrdata
+// for scalar T) so GC skips trailing scalars.
 type Signal[T any] struct {
-	n     node
-	value T
 	equal func(a, b T) bool
+	n     sourceNode
+	value T
 }
 
 // NewSignal returns a signal holding v. A write of an equal value (==)
 // wakes nothing.
 func NewSignal[T comparable](v T) *Signal[T] {
-	return &Signal[T]{n: node{kind: kindSignal}, value: v, equal: func(a, b T) bool { return a == b }}
+	eq, f := comparableEq[T]()
+	return &Signal[T]{equal: eq, n: sourceNode{kind: kindSignal, flags: f}, value: v}
 }
 
 // NewSignalFunc returns a signal holding v, whose writes wake nothing when
 // equal says the values are equal. With a nil equal every write wakes what
 // reads it, as for slices and maps changed in place.
 func NewSignalFunc[T any](v T, equal func(a, b T) bool) *Signal[T] {
-	return &Signal[T]{n: node{kind: kindSignal}, value: v, equal: equal}
+	return &Signal[T]{n: sourceNode{kind: kindSignal}, value: v, equal: equal}
 }
 
 // Get returns the value, and subscribes the memo or effect running to it.
@@ -42,7 +94,11 @@ func (s *Signal[T]) Set(v T) {
 	if inOwned() {
 		checkWrite(&s.n)
 	}
-	if s.equal != nil && s.equal(s.value, v) {
+	if s.equal != nil {
+		if s.equal(s.value, v) {
+			return
+		}
+	} else if s.n.flags&cmpEqual != 0 && any(s.value) == any(v) {
 		return
 	}
 	s.value = v
@@ -92,7 +148,12 @@ type Memo[T any] struct {
 
 // NewMemo returns a memo of fn, belonging to the current owner.
 func NewMemo[T comparable](fn func() T) *Memo[T] {
-	return newMemo(fn, func(a, b T) bool { return a == b })
+	eq, f := comparableEq[T]()
+	m := &Memo[T]{fn: fn, equal: eq}
+	m.n.sourceNode = sourceNode{kind: kindMemo, flags: dirty | f}
+	m.n.self = m
+	adopt(&m.n)
+	return m
 }
 
 // NewMemoFunc returns a memo of fn whose value counts as unchanged when
@@ -103,10 +164,17 @@ func NewMemoFunc[T any](fn func() T, equal func(a, b T) bool) *Memo[T] {
 
 func newMemo[T any](fn func() T, equal func(a, b T) bool) *Memo[T] {
 	m := &Memo[T]{fn: fn, equal: equal}
-	m.n = node{kind: kindMemo, flags: dirty}
+	m.n.sourceNode = sourceNode{kind: kindMemo, flags: dirty}
 	m.n.self = m
 	adopt(&m.n)
 	return m
+}
+
+func (m *Memo[T]) same(a, b T) bool {
+	if m.equal != nil {
+		return m.equal(a, b)
+	}
+	return m.n.flags&cmpEqual != 0 && any(a) == any(b)
 }
 
 func (m *Memo[T]) compute() bool {
@@ -119,7 +187,7 @@ func (m *Memo[T]) compute() bool {
 	if st != 0 || m.n.status != 0 {
 		return m.computed(v, st, first)
 	}
-	if !first && m.equal != nil && m.equal(m.value, v) {
+	if !first && m.same(m.value, v) {
 		return false
 	}
 	m.value = v
@@ -150,7 +218,7 @@ func (m *Memo[T]) computed(v T, st status, first bool) bool {
 		// A run the flush made failed (catch): it ran through now.
 		settled(&m.n)
 	}
-	if !first && !had && m.equal != nil && m.equal(m.value, v) {
+	if !first && !had && m.same(m.value, v) {
 		return false
 	}
 	m.value = v
@@ -231,7 +299,7 @@ func (m *Memo[T]) Get() T {
 	if m.n.flags&memoReadFlags != 0 || m.n.checked != rt.epoch {
 		refreshRead(&m.n)
 	}
-	track(&m.n)
+	track(&m.n.sourceNode)
 	if m.n.status&(notReady|errored) != 0 {
 		throwStatus(&m.n)
 	}
@@ -252,7 +320,7 @@ func refreshRead(n *node) {
 	ok := false
 	defer func() {
 		if !ok {
-			track(n)
+			track(&n.sourceNode)
 		}
 	}()
 	refresh(n)
@@ -288,13 +356,13 @@ func (m *Memo[T]) Peek() T {
 func (m *Memo[T]) Set(v T) {
 	offMain(true)
 	if inOwned() {
-		checkWrite(&m.n)
+		checkWrite(&m.n.sourceNode)
 	}
 	// Made at least once, so that it follows its sources; a computation
 	// that panics follows what it read up to there, and v stands.
 	refreshQuiet(&m.n)
 	had := m.n.status&(notReady|errored|threw) != 0
-	if !had && m.equal != nil && m.equal(m.value, v) {
+	if !had && m.same(m.value, v) {
 		return
 	}
 	m.value = v

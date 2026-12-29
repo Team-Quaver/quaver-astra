@@ -2,6 +2,7 @@ package appui
 
 import (
 	"errors"
+	"image"
 	"image/color"
 	"image/png"
 	"os"
@@ -180,6 +181,153 @@ func TestUIShots(t *testing.T) {
 	navTester.Advance(260 * time.Millisecond)
 	shot(navTester, "home-quick-nav.png")
 
+	// 首页排行榜（巅峰榜）：四个主榜 Top5 卡片，宽屏两列。
+	shotHome := featuredFixtureApp(t)
+	cn := []string{"一", "二", "三", "四", "五"}
+	featSongs := func(prefix string) []player.Song {
+		out := make([]player.Song, 5)
+		for i := range out {
+			out[i] = player.Song{
+				Mid: prefix + string(rune('a'+i)), Title: prefix + " 第" + cn[i] + "首",
+				Artists: []string{"周杰伦", "林俊杰", "邓紫棋", "陈奕迅", "五月天"}[i], Interval: float64(200 + i*17),
+			}
+		}
+		return out
+	}
+	shotHome.home.topFeat = map[string]*homeToplistFeature{
+		"飙升榜":   {title: "飙升榜", id: 1, songs: featSongs("飙升"), loaded: true},
+		"热歌榜":   {title: "热歌榜", id: 2, songs: featSongs("热歌"), loaded: true},
+		"新歌榜":   {title: "新歌榜", id: 3, songs: featSongs("新歌"), loaded: true},
+		"流行指数榜": {title: "流行指数榜", id: 4, songs: featSongs("流行"), loaded: true},
+	}
+	shot(ui.NewTester(shotHome.View, 1280, 1800), "home-toplists.png")
+
+	// 排行榜详情：与歌单同一套页头/吸顶形变版式，期次下拉放在吸顶 dock 槽位。
+	toplistShotSongs := listActionSongs(24)
+	toplistShot := &App{
+		PL:     player.New(npBackend{}, loadEngine{}, &nullPrefs{}),
+		Conf:   conf.Open(t.TempDir()),
+		Router: ui.NewRouter("/toplist/26"),
+		Covers: NewCoverCache(),
+		toplists: map[int64]*toplistState{26: {
+			loaded: true, page: 1,
+			info: backend.ToplistInfo{
+				ID: 5, Title: "内地榜", Songnum: 300, Listennum: 12340000,
+				Period: "2026_52", UpdateType: 0, UpdateTime: "2026-12-24", UpdateTips: "每周更新",
+				History: backend.ToplistHistory{
+					Year:      []int{2026},
+					SubPeriod: [][]int{[]int{52, 51, 50, 49, 48, 47, 46, 45, 44, 43}},
+				},
+			},
+			songs: toplistShotSongs,
+		}},
+		playlist:      map[int64]*playlistState{},
+		lastLyricLine: -2,
+	}
+	setToplistPeriodOptions(toplistShot.toplists[26], toplistShot.toplists[26].info)
+	toplistShot.initSignals()
+	toplistShot.PL.PlayList(toplistShotSongs, 3)
+	toplistTester := ui.NewTester(toplistShot.View, testWinW, testWinH)
+	toplistTester.Frame()
+	toplistTester.Frame()
+	shot(toplistTester, "toplist-detail.png")
+	// 期次弹层展开在覆盖层 dock 里：截一张确认弹层不被吸顶覆盖层裁切/遮挡。
+	if err := toplistTester.Click("选择榜单期次"); err == nil {
+		toplistTester.Frame()
+		shot(toplistTester, "toplist-period-open.png")
+		toplistTester.Key(0, ui.KeyEscape)
+		toplistTester.Frame()
+	}
+	// 吸顶态：期次下拉收进吸顶条右侧。
+	ts := toplistShot.toplists[26]
+	ts.scroll.ScrollTo(0, ts.sticky.headBottom-stickyBarHeight)
+	toplistTester.Frame()
+	settleSticky(t, toplistTester)
+	shot(toplistTester, "toplist-detail-sticky.png")
+
+	// 四个虚拟歌单页：正式歌单版式头部 + 歌曲列表。
+	dailyApp := &App{
+		PL:            player.New(npBackend{}, loadEngine{}, &nullPrefs{}),
+		Conf:          conf.Open(t.TempDir()),
+		Router:        ui.NewRouter("/daily"),
+		Covers:        NewCoverCache(),
+		daily:         songListState{loaded: true, songs: listActionSongs(12)},
+		playlist:      map[int64]*playlistState{},
+		lastLyricLine: -2,
+	}
+	dailyApp.initSignals()
+	shot(ui.NewTester(dailyApp.View, testWinW, testWinH), "virtual-daily.png")
+
+	likedShotApp, _, likedShotTester := likedListApp(t, listActionSongs(12))
+	shot(likedShotTester, "virtual-liked.png")
+
+	histShotApp, _, histShotTester := historyTestApp(t)
+	histShotTester.Frame()
+	if err := histShotTester.Click("播放历史"); err != nil {
+		t.Fatal(err)
+	}
+	histShotTester.Advance(400 * time.Millisecond)
+	shot(histShotTester, "virtual-history.png")
+	_ = histShotApp
+
+	_, _, cloudShotTester := cloudListApp(t, cloudTestItems(12))
+	shot(cloudShotTester, "virtual-cloud.png")
+
+	// 吸顶连续形变：顶部 p=0、半程 p≈0.5、完全吸顶 p=1、列表底部四张。
+	stickyApp, _, stickyTester := likedListApp(t, listActionSongs(40))
+	windowMode(stickyApp)
+	stickyTester.Frame()
+	stickyTester.Frame()
+	shot(stickyTester, "sticky-0.png")
+	span := stickyApp.liked.sticky.headBottom - stickyBarHeight
+	stickyApp.liked.pageScroll.ScrollTo(0, span*0.5)
+	stickyTester.Frame()
+	stickyTester.Advance(700 * time.Millisecond)
+	shot(stickyTester, "sticky-half.png")
+	stickyApp.liked.pageScroll.ScrollTo(0, span)
+	stickyTester.Frame()
+	stickyTester.Advance(700 * time.Millisecond)
+	shot(stickyTester, "sticky-full.png")
+	stickyApp.liked.pageScroll.ScrollTo(0, stickyApp.liked.pageScroll.MaxY())
+	stickyTester.Frame()
+	stickyTester.Advance(700 * time.Millisecond)
+	shot(stickyTester, "sticky-bottom.png")
+	_ = likedShotApp
+
+	// 跟手性：连续滚动（每 16ms 40px）过程中的几帧。Tester 的 ScrollState
+	// 在呈现后回写，Effect 更新进度后下一帧才进场景；这里每步滚动后补画
+	// 一帧，导出「当前滚动偏移对应已更新形变」的画面。
+	followApp, _, followTester := likedListApp(t, listActionSongs(40))
+	windowMode(followApp)
+	followTester.Frame()
+	followTester.Frame()
+	for _, name := range []string{"follow-mid40-1.png", "follow-mid40-2.png", "follow-mid40-3.png", "follow-mid40-4.png"} {
+		followTester.Scroll(ui.Point{X: 500, Y: 350}, 0, 40)
+		followTester.Frame()
+		shot(followTester, name)
+	}
+
+	// 歌手页（圆形头像）的吸顶形变落点。
+	singerShotApp, singerShotTester, singerShotSt := singerScrollFixture(t)
+	windowMode(singerShotApp)
+	singerShotTester.Frame()
+	singerShotSt.scroll.ScrollTo(0, singerShotSt.sticky.headBottom-stickyBarHeight)
+	singerShotTester.Frame()
+	singerShotTester.Advance(700 * time.Millisecond)
+	shot(singerShotTester, "sticky-singer-full.png")
+
+	// 设置页主题区：模式圆预览与浅/深变体色块。
+	themeShotApp, themeShotTester := testApp(t)
+	themeShotApp.settings.tabSig().Set(appearanceTab)
+	shot(ui.NewTester(themeShotApp.View, 1280, 1000), "settings-theme.png")
+	_ = themeShotTester
+
+	// 播放条红心：已收藏为实心中性色（列表行与正在播放页仍是实心红）。
+	heartShotApp, heartShotTester := heartsTestApp(t, "/settings")
+	heartShotApp.PL.PlayList([]player.Song{{Mid: "m1", Title: "稻香", Artists: "周杰伦", Interval: 239}}, 0)
+	heartShotApp.invalidate()
+	shot(heartShotTester, "playerbar-heart-loved.png")
+
 	// 猜你喜欢：无限电台主舞台。
 	radioBackend := shotRadioBackend{}
 	radioPlayer := player.New(radioBackend, nilEngine{}, &nullPrefs{})
@@ -207,6 +355,163 @@ func TestUIShots(t *testing.T) {
 	cov.Router = ui.NewRouter("/playlists")
 	cov.favLists = favListsState{loaded: true}
 	shot(ui.NewTester(cov.View, testWinW, testWinH), "playlists.png")
+
+	// 关注的歌手页：真实纹理「照片」头像 + 底部细圆弧（悬停圆才淡入，未悬停头像完全干净）。
+	favSingers := []backend.FollowedSinger{
+		{Mid: "s1", Name: "周杰伦", Pic: "cover://fs1"},
+		{Mid: "s2", Name: "林俊杰", Pic: "cover://fs2"},
+		{Mid: "s3", Name: "陈奕迅", Pic: "cover://fs3"},
+		{Mid: "s4", Name: "邓紫棋", Pic: "cover://fs4"},
+		{Mid: "s5", Name: "五月天", Pic: "cover://fs5"},
+		{Mid: "s6", Name: "孙燕姿", Pic: "cover://fs6"},
+	}
+	favMids := map[string]bool{"s1": true, "s2": false, "s3": true, "s4": false, "s5": true, "s6": false}
+	newFollowShotApp := func() (*App, *ui.Tester) {
+		fa := coverApp(t)
+		fa.singers = map[string]*singerState{}
+		seedSinger(fa)
+		fa.singers["s1"].info.Avatar = ""
+		fa.singers["s1"].profile.Pic = ""
+		fa.Covers.PutRaw(singerPicURL("s1", ""), photoLikeCoverPNG(t, true))
+		for i := range favSingers {
+			if i%2 == 0 {
+				fa.Covers.PutRaw(favSingers[i].Pic, brightPhotoCoverPNG(t))
+			} else {
+				fa.Covers.PutRaw(favSingers[i].Pic, darkPhotoCoverPNG(t))
+			}
+		}
+		fa.followSingers = followSingersState{loaded: true, page: 1, singers: favSingers}
+		fa.followCache = singerFollowCache{loaded: true, mids: favMids}
+		windowMode(fa)
+		fa.Router = ui.NewRouter("/singers")
+		ft := ui.NewTester(fa.View, testWinW, testWinH)
+		ft.Frame()
+		ft.Advance(500 * time.Millisecond)
+		ft.Frame()
+		return fa, ft
+	}
+	// 放大导出工具：最近邻整数倍放大头像底部外接区（含圆外四角边缘）检查贴合。
+	zoomSave := func(name string, src image.Image, r ui.Rect, scale int) {
+		dst := image.NewRGBA(image.Rect(0, 0, int(r.W)*scale, int(r.H)*scale))
+		for y := 0; y < dst.Bounds().Dy(); y++ {
+			for x := 0; x < dst.Bounds().Dx(); x++ {
+				dst.Set(x, y, src.At(int(r.X)+x/scale, int(r.Y)+y/scale))
+			}
+		}
+		f, err := os.Create(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1) 未悬停：所有头像干净无弧。
+	_, fsCleanTester := newFollowShotApp()
+	fsCleanTester.MoveTo(ui.Point{X: testWinW - 5, Y: testWinH - 5})
+	fsCleanTester.Advance(250 * time.Millisecond)
+	shot(fsCleanTester, "followsingers.png")
+
+	// 2) 悬停圆内：第一张卡底部细弧淡入贴边。
+	_, fsHoverTester := newFollowShotApp()
+	fsCard := mustFind(t, fsHoverTester, "周杰伦")
+	fsHoverTester.MoveTo(ui.Point{X: fsCard.X + fsCard.W/2, Y: fsCard.Y + fsCard.W*0.3})
+	fsHoverTester.Advance(250 * time.Millisecond)
+	shot(fsHoverTester, "followsingers-hover.png")
+	// 细弧贴合 4x / 8x 放大图（裁底部区域并外扩 6px 圆外边缘）。
+	cardCrop := ui.Rect{X: float32(int(fsCard.X)) - 6, Y: float32(int(fsCard.Y + fsCard.W*0.74)), W: float32(int(fsCard.W)) + 12, H: float32(int(fsCard.W*0.26)) + 12}
+	zoomSave("arc-zoom-card-4x.png", fsHoverTester.Image(), cardCrop, 4)
+	zoomSave("arc-zoom-card-8x.png", fsHoverTester.Image(), cardCrop, 8)
+
+	// 3) 悬停圆外（方角/名字行）：第一张卡弧淡出消失、头像恢复干净。
+	fsHoverTester.MoveTo(ui.Point{X: fsCard.X + 6, Y: fsCard.Y + 6})
+	fsHoverTester.Advance(250 * time.Millisecond)
+	shot(fsHoverTester, "followsingers-hover-outside.png")
+
+	// 亮/暗纹理照片封面 × 已关注/未关注 四种组合全图 + 4x/8x 底部放大图（半透明强调色 vs 深色）。
+	comboSingers := []backend.FollowedSinger{
+		{Mid: "cb1", Name: "亮封已关注", Pic: "cover://cb1"},
+		{Mid: "cb2", Name: "亮封未关注", Pic: "cover://cb2"},
+		{Mid: "cd3", Name: "暗封已关注", Pic: "cover://cd3"},
+		{Mid: "cd4", Name: "暗封未关注", Pic: "cover://cd4"},
+	}
+	comboCovers := map[string][]byte{}
+	for _, g := range comboSingers {
+		switch g.Mid {
+		case "cb1", "cb2":
+			comboCovers[g.Pic] = brightPhotoCoverPNG(t)
+		default:
+			comboCovers[g.Pic] = darkPhotoCoverPNG(t)
+		}
+	}
+	newComboTester := func() *ui.Tester {
+		ca := coverApp(t)
+		ca.followSingers = followSingersState{loaded: true, page: 1, singers: comboSingers}
+		ca.followCache = singerFollowCache{loaded: true, mids: map[string]bool{"cb1": true, "cb2": false, "cd3": true, "cd4": false}}
+		for u, raw := range comboCovers {
+			ca.Covers.PutRaw(u, raw)
+		}
+		windowMode(ca)
+		ca.Router = ui.NewRouter("/singers")
+		ct := ui.NewTester(ca.View, testWinW, testWinH)
+		ct.Frame()
+		ct.Advance(500 * time.Millisecond)
+		ct.Frame()
+		return ct
+	}
+	for _, c := range []struct {
+		key, label string
+	}{
+		{"bright-followed", "亮封已关注"},
+		{"bright-unfollowed", "亮封未关注"},
+		{"dark-followed", "暗封已关注"},
+		{"dark-unfollowed", "暗封未关注"},
+	} {
+		ct := newComboTester()
+		cardR := mustFind(t, ct, c.label)
+		ct.MoveTo(ui.Point{X: cardR.X + cardR.W/2, Y: cardR.Y + cardR.W*0.3})
+		ct.Advance(250 * time.Millisecond)
+		shot(ct, "arc-"+c.key+".png")
+		crop := ui.Rect{X: float32(int(cardR.X)) - 6, Y: float32(int(cardR.Y + cardR.W*0.74)), W: float32(int(cardR.W)) + 12, H: float32(int(cardR.W*0.26)) + 12}
+		zoomSave("arc-zoom-"+c.key+"-4x.png", ct.Image(), crop, 4)
+		zoomSave("arc-zoom-"+c.key+"-8x.png", ct.Image(), crop, 8)
+	}
+
+	// 4) 歌手页悬停：覆盖层 168 头像底部细弧贴边出现（已关注强调色弧白 −）；另出未悬停干净对照。
+	sfa2, sft2 := newFollowShotApp()
+	sfa2.followCache.mids["s1"] = true
+	sfa2.Router.Push("/singer/s1?name=周杰伦")
+	sft2.Frame()
+	sft2.Advance(500 * time.Millisecond)
+	sft2.Frame()
+	sft2.MoveTo(ui.Point{X: testWinW - 5, Y: testWinH - 5})
+	sft2.Advance(250 * time.Millisecond)
+	shot(sft2, "singer-arc-clean.png")
+
+	sav, svt := newFollowShotApp()
+	sav.followCache.mids["s1"] = true
+	sav.Router.Push("/singer/s1?name=周杰伦")
+	svt.Frame()
+	svt.Advance(500 * time.Millisecond)
+	svt.Frame()
+	savAvatar := mustFind(t, svt, "歌手头像")
+	svt.MoveTo(ui.Point{X: savAvatar.Center().X, Y: savAvatar.Y + 45})
+	svt.Advance(250 * time.Millisecond)
+	shot(svt, "singer-arc-hover.png")
+	singerCrop := ui.Rect{X: float32(int(savAvatar.X)) - 6, Y: float32(int(savAvatar.Y + savAvatar.H*0.74)), W: float32(int(savAvatar.W)) + 12, H: float32(int(savAvatar.H*0.26)) + 12}
+	zoomSave("arc-zoom-singer-4x.png", svt.Image(), singerCrop, 4)
+	zoomSave("arc-zoom-singer-8x.png", svt.Image(), singerCrop, 8)
+
+	// 歌手页取消关注确认框沿用同一全局弹窗。
+	sav.followCache.mids["s1"] = true
+	sav.invalidate()
+	unfollowSt := sav.unfollowDialogState()
+	unfollowSt.target = backend.FollowedSinger{Mid: "s1", Name: "周杰伦"}
+	unfollowSt.open.Set(true)
+	svt.Frame()
+	shot(svt, "singer-unfollow-dialog.png")
 
 	// 设置 - 快捷键：一格处于录制态，绑定态与录制态同框
 	hk, _, _ := hotkeyApp(t)

@@ -723,6 +723,9 @@ st.RenderHover = func(panel ui.Element, h *editor.HoverCard) {
 - `HoverCard`: `Diagnostics()`, `Text()`, `Content()`, `Range()`, `Font()`,
   `Theme()`.
 
+The completions and the hover are built again as the theme changes, so colors
+read from `Theme()` stay the editor's.
+
 ## Accessibility
 
 Assistive technology sees a multi-line text field (`RoleTextField`) named by

@@ -2365,6 +2365,9 @@ func (v *view) measureWraps(near int, budget time.Duration) bool {
 			if l.segs != nil {
 				v.segScratch = l.segs[:0]
 			}
+			// As line lays it out: text at its end cut to the room left
+			// takes no row of its own.
+			v.ellipsizeTrailing(&l)
 			var faces []faceRun
 			if len(l.reps) > 0 {
 				// The widths of the elements replacements show.

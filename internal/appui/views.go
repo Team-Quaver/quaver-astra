@@ -62,6 +62,15 @@ type homeState struct {
 	navShown   bool
 	navHideAt  time.Time
 	navActive  int
+	// navActiveSig 是激活项的响应式镜像：滚动/布局变化只改它，目录按钮的
+	// 样式绑定跟着换强调色，不重建首页（滚动期间重建会打断悬停/按压/拖动）。
+	navActiveSig *ui.Signal[int]
+	// navAnchorVer 在各区块顶部测量落地时加一，唤醒激活项计算；锚点本身
+	// 放普通切片（同一视图线程读写，Effect 不订阅滚动，只在布局后量一次），
+	// 长度跟随 items 数量分配，不写死区块数。
+	navAnchorVer *ui.Signal[int]
+	navAnchors   []homeNavAnchor
+	navAnchorOK  bool
 	// gripHover/layerHover 是上一帧结束时指针在不在把手/目录上：视图重建会
 	// 换掉节点，所以每次重建先清掉，帧尾的 rehover 会重新报 enter。
 	gripHover  bool
@@ -89,11 +98,26 @@ type homeState struct {
 	topLoaded bool
 	topBusy   bool
 	topErr    string
+
+	// topFeat 是「巅峰榜」分类下四个主榜（飙升/热歌/新歌/流行指数）的
+	// Top5 特写数据，按标题索引；单个榜失败或未命中只影响自己那张卡。
+	topFeat map[string]*homeToplistFeature
+}
+
+// homeToplistFeature 是首页主榜 Top5 卡片的数据态。
+type homeToplistFeature struct {
+	title   string
+	id      int64
+	songs   []player.Song
+	loaded  bool
+	loading bool
+	err     bool
 }
 
 func (a *App) homeView() {
 	st := &a.home
 	a.ensureHome()
+	st.ensureNavSignals()
 
 	root := a.pageEnter(ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)))
 	var items []homeNavItem
@@ -122,15 +146,19 @@ func (a *App) homeView() {
 				{label: "排行榜", anchor: tops},
 			}
 		})
-		// 布局后的视口位置：快捷跳转要用它把区块滚到顶。
+		// 布局后的视口位置与各区块顶部：快捷跳转要用它把区块滚到顶，
+		// 也要按滚动位置算当前高亮项。Effect 第一次运行在布局前（尺寸为 0），
+		// 订阅尺寸信号保证布局落地后重跑一次；滚动不在这里重算。
 		ui.Effect(func() {
 			sv.Size().Get()
-			if b := sv.Bounds(); b.H > 0 {
+			ui.Current().Size().Get()
+			if b := sv.LayoutBounds(); b.H > 0 {
 				st.scrollRect = b
+				a.homeNavMeasure(items, b, st)
 			}
 		})
 
-		a.homeQuickNav(items, a.homeActiveSection(items))
+		a.homeQuickNav(items)
 	})
 }
 
@@ -480,6 +508,9 @@ func (a *App) homeAI(st *homeState) ui.Element {
 }
 
 func (a *App) homeToplists(st *homeState) ui.Element {
+	// 空壳/失效榜单在首页排行榜入口统一过滤一次：分类标签、分类卡片网格、
+	// 巅峰榜 Top5 与「其余榜单」网格以及跳详情的卡片都从这里取数据。
+	topGroups := filterHiddenToplists(st.topGroups)
 	if st.topErr != "" {
 		return ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
 			sectionHeader("排行榜", func() {
@@ -492,22 +523,22 @@ func (a *App) homeToplists(st *homeState) ui.Element {
 			ui.Text(st.topErr).Style(style.FontSize(fz(12.5)), style.TextColor(style.Palette.TextMuted))
 		})
 	}
-	if st.topBusy && len(st.topGroups) == 0 {
+	if st.topBusy && len(topGroups) == 0 {
 		return ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
 			sectionHeader("排行榜", nil)
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(28)).Children(func() { ui.Spinner() })
 		})
 	}
-	if len(st.topGroups) == 0 {
+	if len(topGroups) == 0 {
 		return ui.Element{}
 	}
-	if st.topGroup < 0 || st.topGroup >= len(st.topGroups) {
+	if st.topGroup < 0 || st.topGroup >= len(topGroups) {
 		st.topGroup = 0
 	}
 	return ui.Column().Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
 		sectionHeader("排行榜", func() {
 			ui.Row().Style(style.Wrap(true), style.Gap(6)).Children(func() {
-				for i, g := range st.topGroups {
+				for i, g := range topGroups {
 					idx := i
 					label := g.Name
 					if label == "" {
@@ -538,7 +569,209 @@ func (a *App) homeToplists(st *homeState) ui.Element {
 				}
 			})
 		})
-		a.toplistGrid(st.topGroups[st.topGroup].Toplists)
+		g := topGroups[st.topGroup]
+		if isFeaturedToplistGroup(g) {
+			a.homeToplistFeatured(st, g)
+		} else {
+			a.toplistGrid(g.Toplists)
+		}
+	})
+}
+
+// isFeaturedToplistGroup 认出「巅峰榜」分类：只有它把四个主榜换成 Top5
+// 卡片，特色榜/地区榜/全球榜/网络榜仍保持榜单卡片网格。
+func isFeaturedToplistGroup(g backend.ToplistGroup) bool {
+	return strings.TrimSpace(g.Name) == "巅峰榜"
+}
+
+// featuredToplistSummary 在当前分类里按 trim 后的精确标题找主榜摘要；
+// 不用关键词模糊匹配，避免「国风热歌榜」误命中「热歌榜」。
+func featuredToplistSummary(g backend.ToplistGroup, title string) (backend.ToplistSummary, bool) {
+	for _, pl := range g.Toplists {
+		if strings.TrimSpace(pl.Title) == title {
+			return pl, true
+		}
+	}
+	return backend.ToplistSummary{}, false
+}
+
+// startHomeToplistFeatures 在分类数据到位后，为四个主榜各拉一次
+// ToplistDetail(id, 1, 5)；每个榜独立 goroutine + withAPILimit，失败或
+// 空结果只把该卡片降级成「封面 + 榜单名 + 查看榜单」，不影响其他卡。
+func (a *App) startHomeToplistFeatures(st *homeState) {
+	if st.topFeat == nil {
+		st.topFeat = map[string]*homeToplistFeature{}
+	}
+	var group *backend.ToplistGroup
+	for i := range st.topGroups {
+		if isFeaturedToplistGroup(st.topGroups[i]) {
+			group = &st.topGroups[i]
+			break
+		}
+	}
+	if group == nil || a.API == nil {
+		return
+	}
+	for _, title := range featuredToplistTitles {
+		card := st.topFeat[title]
+		if card == nil {
+			card = &homeToplistFeature{title: title}
+			st.topFeat[title] = card
+		}
+		sum, ok := featuredToplistSummary(*group, title)
+		if !ok {
+			// 未命中：降级为封面 + 榜单名（没有 id 就没法跳详情）。
+			card.id, card.songs = 0, nil
+			card.loaded, card.loading, card.err = true, false, false
+			continue
+		}
+		if card.id == sum.ID && (card.loaded || card.loading) {
+			continue
+		}
+		card.id = sum.ID
+		card.songs = nil
+		card.loaded, card.loading, card.err = false, true, false
+		id, c := sum.ID, card
+		go func() {
+			var d backend.ToplistDetail
+			var err error
+			a.withAPILimit(func() { d, err = a.API.ToplistDetail(id, 1, 5, "") })
+			a.update(func() {
+				c.loading = false
+				c.loaded = true
+				if err != nil {
+					c.err = true
+					c.songs = nil
+					return
+				}
+				c.err = false
+				c.songs = toPlayerSongs(d.Songs)
+				if len(c.songs) > 5 {
+					c.songs = c.songs[:5]
+				}
+			})
+		}()
+	}
+}
+
+// homeToplistFeatured 铺四张主榜 Top5 卡片：宽屏两列，窄屏（含队列停靠
+// 栏打开）自动折成单列；主榜下面把该分类其余榜单用普通单品卡片补齐，避免
+// 上游同分类的其他榜（巅峰潮流榜、分享热度榜…）被整批丢掉。
+func (a *App) homeToplistFeatured(st *homeState, g backend.ToplistGroup) {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(18)).Children(func() {
+		ui.Box().Style(
+			style.Width(style.Fill),
+			style.Columns(style.RepeatAutoFill(style.Fr(1).Min(420))),
+			style.GapX(18),
+			style.GapY(18),
+		).Children(func() {
+			for _, title := range featuredToplistTitles {
+				a.featuredToplistCard(st, g, title)
+			}
+		})
+		if rest := featuredToplistRest(g); len(rest) > 0 {
+			a.toplistGrid(rest)
+		}
+	})
+}
+
+// featuredToplistRest 取「巅峰榜」分类里除四个主榜外的其余榜单：四张 Top5
+// 特写已经占用了主榜，这里按 trim 后标题精确去重（上游偶尔重复下发同一榜），
+// 并跳过 id=0（点不进详情的占位项）。
+func featuredToplistRest(g backend.ToplistGroup) []backend.ToplistSummary {
+	seen := make(map[string]bool, len(featuredToplistTitles)+len(g.Toplists))
+	for _, title := range featuredToplistTitles {
+		seen[strings.TrimSpace(title)] = true
+	}
+	var rest []backend.ToplistSummary
+	for _, pl := range g.Toplists {
+		if pl.ID == 0 {
+			continue
+		}
+		key := strings.TrimSpace(pl.Title)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		rest = append(rest, pl)
+	}
+	return rest
+}
+
+func (a *App) featuredToplistCard(st *homeState, g backend.ToplistGroup, title string) {
+	t := ui.Untrack(func() *ui.Theme { return ui.Current().Theme() })
+	sum, hasSum := featuredToplistSummary(g, title)
+	var card *homeToplistFeature
+	if st.topFeat != nil {
+		card = st.topFeat[title]
+	}
+	if card == nil {
+		card = &homeToplistFeature{title: title, id: sum.ID}
+	}
+	if hasSum && card.id == 0 {
+		card.id = sum.ID
+	}
+	art := toplistArtFor(title)
+
+	el := ui.Row().Style(style.Width(style.Fill), style.Gap(14), style.Padding(14), style.Radius(14),
+		style.Background(t.Surface), style.BorderWidth(1), style.BorderColor(t.Border), style.Align(style.Start)).Label(title + " Top 5")
+	el.Children(func() {
+		// 左侧方形渐变封面 + 白色图标（与榜单卡片同一套虚位封面）。
+		cover := ui.Box().Style(style.Width(132), style.Height(132), style.NoShrink(true), style.Radius(12), style.Overflow(style.Clip),
+			ui.GradientFill(toplistArtGradient(art.color)), style.Align(style.Center), style.Justify(style.Center))
+		cover.Children(func() {
+			ui.Icon(art.icon).Style(style.FontSize(fz(46)), style.TextColor(style.Hex("#ffffff")), style.AlignSelf(style.Center))
+		})
+
+		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(2)).Children(func() {
+			// 顶部：榜单名 + 右对齐「查看榜单 >」。
+			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6), style.Height(28)).Children(func() {
+				ui.Text(title).Style(style.FontSize(fz(15)), style.FontWeight(800), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1))
+				if card.id > 0 {
+					id := card.id
+					link := linkButton("查看榜单 >", func() {
+						a.Router.Push("/toplist/" + strconv.FormatInt(id, 10))
+					})
+					link.Label("查看榜单：" + title)
+					link.Style(style.NoShrink(true))
+				}
+			})
+
+			// 单榜失败/加载中/空结果都只剩「封面 + 榜单名 + 查看榜单」，
+			// 不在这里转圈，避免整块区域被一个慢榜卡死。
+			for i, s := range card.songs {
+				if i >= 5 {
+					break
+				}
+				idx := i
+				song := s
+				loved := a.PL.IsLoved(song.Mid)
+				row := ui.Row().Style(style.Width(style.Fill), style.Height(26), style.Gap(8), style.Align(style.Center), style.Radius(6), hoverFade).Label(title + "第" + strconv.Itoa(i+1) + "首")
+				row.Style(style.Hover(style.Background(t.SurfaceHover)))
+				row.Children(func() {
+					ui.Textf("%d", i+1).Style(style.Font("monospace"), style.FontSize(fz(11)), style.FontWeight(700), style.TextColor(t.TextMuted), style.Width(14))
+					label := song.DisplayName()
+					if song.Artists != "" {
+						label += " · " + song.Artists
+					}
+					ui.Text(label).Style(style.FontSize(fz(12.5)), style.SingleLine(true), style.Ellipsis("…"), style.Grow(1))
+					hb := ui.ButtonBase().Style(style.Width(22), style.Height(22)).Style(style.Radius(11), style.Align(style.Center), style.Justify(style.Center)).Style(hoverFade, style.Hover(style.Background(t.SurfaceHover))).Group()
+					hb.Children(func() {
+						icon, col := heartStyle(loved, false, t)
+						ui.Icon(Icons[icon]).Style(style.FontSize(fz(13)), style.TextColor(col), style.AlignSelf(style.Center), style.GroupHover(style.TextColor(t.Danger))).Label(loveLabel(loved))
+					})
+					hb.OnClick(func() {
+						a.PL.ToggleLove(song)
+					})
+					ui.Text(fmtTime(song.Interval)).Style(style.FontSize(fz(11)), style.TextColor(t.TextMuted), style.Width(36), style.TextAlign(style.End))
+				})
+				row.OnClick(func() {
+					if len(card.songs) > 0 {
+						a.playFrom(card.songs, idx, pageSource("排行榜", title))
+					}
+				})
+			}
+		})
 	})
 }
 
@@ -617,6 +850,7 @@ func (a *App) ensureHome() {
 			}
 			st.topErr = ""
 			st.topGroups = tops.Groups
+			a.startHomeToplistFeatures(st)
 		})
 	}()
 	go func() {
@@ -790,24 +1024,56 @@ func (a *App) likedView() {
 	if len(liked) > 0 {
 		st.songs = liked
 	}
+	sc := scrollState(&st.pageScroll)
+	st.pageScroll = sc
 	root := a.pageEnter(ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)))
 	root.Children(func() {
 		// 浮钮先建：点击落在本帧时，后面的 List 才能在同一帧消费滚动请求。
+		// 定位钮要找「当前曲在显示列表里的行号」，包在只读搜索/排序信号的
+		// Dynamic 里，过滤后定位仍落到显示行。
 		if a.PL.LoggedIn() && len(liked) > 0 {
-			atTop := func() bool { return st.list.state().Y() <= 1 }
+			atTop := func() bool { return sc.Y() <= 1 }
 			atTopSig := a.listAtTopSignal(&st.listActionsAtTop, atTop)
 			a.trackListAtTop(atTopSig, atTop)
-			a.songListActions(st.songs, atTopSig,
-				func(idx int) { a.scrollSongListToRow(st, idx) },
-				func() { a.scrollSongListToTop(st) })
-		}
-		ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24), style.Gap(14)).Children(func() {
-			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
-				ui.Text("我喜欢").Style(style.FontSize(fz(24)), style.FontWeight(800))
-				if n := a.PL.LikedTotal(); n > 0 {
-					ui.Textf("%d 首", n).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
-				}
+			ui.Dynamic(func() {
+				applySongView(st)
+				a.songListActions(st.displaySongs(), atTopSig,
+					func(idx int) { a.scrollSongListToRow(st, idx) },
+					func() { a.scrollSongListToTop(st) })
 			})
+		}
+		// 形变层先于滚动容器入树：Tester/无障碍按树序找文本时，形变标题
+		// 排在歌曲行前面；绘制上它用 ZIndex(5) 盖在滚动内容上方。
+		var dock func()
+		if a.PL.LoggedIn() && len(liked) > 0 {
+			dock = func() { a.stickyDockLayer(&st.sticky, sc, &st.view) }
+		}
+		a.stickyMorphLayer(&st.sticky, sc, "我喜欢", func() ui.Element {
+			return virtualPlaylistCover("heart", stickyCoverSize)
+		}, "我喜欢封面", stickyAvatarOpts{}, dock)
+		var head ui.Element
+		sv := ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24)).TrackScroll(sc)
+		ui.Effect(func() {
+			sv.Size().Get()
+			ui.Current().Size().Get()
+			if b := sv.Bounds(); b.H > 0 {
+				st.pageRect = b
+				st.list.viewport = b.H
+			}
+		})
+		sv.Children(func() {
+			meta := ""
+			if n := a.PL.LikedTotal(); n > 0 {
+				meta = strconv.FormatInt(n, 10) + " 首"
+			} else if len(liked) > 0 {
+				meta = strconv.Itoa(len(liked)) + " 首"
+			}
+			var play func()
+			if a.PL.LoggedIn() && len(liked) > 0 {
+				play = func() { a.playFrom(st.displaySongs(), 0, st.source) }
+			}
+			head = a.virtualPlaylistHeader("我喜欢", meta, "heart", play, nil, &st.sticky)
+			stickyDockGap(true)
 			if !a.PL.LoggedIn() {
 				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(10), style.Padding(48)).Children(func() {
 					ui.Text("登录后同步你收藏的音乐").Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
@@ -821,9 +1087,21 @@ func (a *App) likedView() {
 				})
 				return
 			}
-			a.enableSongReorder(st, func(rows []int, to int) { a.reorderLiked(st, rows, to) })
-			a.songList(st, nil, func(i int) { a.playFrom(st.songs, i, st.source) })
+			// 列表子树包 Dynamic：打字/点排序只重建这里，不重建吸顶覆盖
+			// 层里的输入框；非默认档或搜索有内容时关掉拖拽重排。
+			ui.Dynamic(func() {
+				st.songs = a.PL.LikedCache()
+				applySongView(st)
+				if st.view.isDefault() {
+					a.enableSongReorder(st, func(rows []int, to int) { a.reorderLiked(st, rows, to) })
+				} else {
+					st.list.reorder = nil
+					st.list.key = nil
+				}
+				a.songList(st, nil, func(i int) { a.playFrom(st.displaySongs(), i, st.source) })
+			})
 		})
+		a.measureStickyHead(head, sv, sc, &st.sticky)
 	})
 }
 
@@ -831,23 +1109,52 @@ func (a *App) dailyView() {
 	st := &a.daily
 	st.source = "每日 30 首"
 	a.ensureDaily()
-	a.pageEnter(ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24), style.Gap(14))).Children(func() {
-		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
-			ui.Text("每日 30 首").Style(style.FontSize(fz(24)), style.FontWeight(800))
-			ui.Spacer()
-			if len(st.songs) > 0 {
-				primaryBtn("播放全部", func() { a.playFrom(st.songs, 0, st.source) })
+	sc := scrollState(&st.pageScroll)
+	st.pageScroll = sc
+	root := a.pageEnter(ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)))
+	root.Children(func() {
+		var dock func()
+		if len(st.songs) > 0 {
+			dock = func() { a.stickyDockLayer(&st.sticky, sc, &st.view) }
+		}
+		a.stickyMorphLayer(&st.sticky, sc, "每日 30 首", func() ui.Element {
+			return virtualPlaylistCover("daily", stickyCoverSize)
+		}, "每日 30 首封面", stickyAvatarOpts{}, dock)
+		var head ui.Element
+		sv := ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24)).TrackScroll(sc)
+		ui.Effect(func() {
+			sv.Size().Get()
+			ui.Current().Size().Get()
+			if b := sv.Bounds(); b.H > 0 {
+				st.pageRect = b
+				st.list.viewport = b.H
 			}
 		})
-		if st.err != "" {
-			ui.Text(st.err).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted), style.Padding(24))
-			return
-		}
-		if len(st.songs) == 0 {
-			ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(48)).Children(func() { ui.Spinner() })
-			return
-		}
-		a.songList(st, nil, func(i int) { a.playFrom(st.songs, i, st.source) })
+		sv.Children(func() {
+			meta := ""
+			var play func()
+			if len(st.songs) > 0 {
+				meta = strconv.Itoa(len(st.songs)) + " 首"
+				play = func() { a.playFrom(st.displaySongs(), 0, st.source) }
+			}
+			head = a.virtualPlaylistHeader("每日 30 首", meta, "daily", play, nil, &st.sticky)
+			stickyDockGap(len(st.songs) > 0)
+			if st.err != "" {
+				ui.Text(st.err).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted), style.Padding(24))
+				return
+			}
+			if len(st.songs) == 0 {
+				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(48)).Children(func() { ui.Spinner() })
+				return
+			}
+			// 列表子树包 Dynamic：打字与点排序只重建列表，不重建吸顶
+			// 覆盖层里的输入框（见 songview.go）。
+			ui.Dynamic(func() {
+				applySongView(st)
+				a.songList(st, nil, func(i int) { a.playFrom(st.displaySongs(), i, st.source) })
+			})
+		})
+		a.measureStickyHead(head, sv, sc, &st.sticky)
 	})
 }
 
@@ -998,8 +1305,11 @@ type playlistState struct {
 	prefetching bool
 	// prefetchTried 本轮加载已尝试过后台补齐：失败也不重试，退回滚动翻页。
 	prefetchTried bool
-	list          songListState
-	scroll        *ui.ScrollState
+	// viewPrefetchTried 本轮加载已因列表内搜索/排序触发过后台补齐：拉不齐
+	// 就按已加载部分排序，不反复重试。
+	viewPrefetchTried bool
+	list              songListState
+	scroll            *ui.ScrollState
 	// listRect/scrollRect 是上一帧布局里内层列表与外层滚动视口的窗口盒：
 	// 「定位到正在播放」用它直接算目标偏移，给持久 ScrollState 做缓动。
 	listRect   ui.Rect
@@ -1013,6 +1323,8 @@ type playlistState struct {
 	// listActionsAtTop 是右下角浮钮的「是否在顶部」布尔信号：只在布尔翻转时
 	// 写它，偏移逐帧变化不重挂按钮节点（见 listactions.go: trackListAtTop）。
 	listActionsAtTop *ui.Signal[bool]
+	// sticky 是页头→吸顶条的连续形变状态（见 stickybar.go）。
+	sticky stickyMorph
 }
 
 func (a *App) playlistView(id int64) {
@@ -1026,44 +1338,68 @@ func (a *App) playlistView(id int64) {
 
 	root := a.pageEnter(ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)))
 	root.Children(func() {
+		// 滚动状态懒建：这一段先于下面的 ScrollView 跑，首次进入本页时
+		// st.scroll 还是 nil。
+		sc := scrollState(&st.scroll)
+		var headEl ui.Element
 		// 浮钮先建：点击落在本帧时，后面铺开的行才能在同一帧挂上
 		// ScrollIntoView 请求。
 		if st.err == "" && st.info.Title != "" && len(st.songs) > 0 {
-			// 滚动状态懒建：这一段先于下面的 ScrollView 跑，首次进入本页时
-			// st.scroll 还是 nil。
-			sc := scrollState(&st.scroll)
 			a.advanceScrollTo(&st.scrollAnim, sc)
 			atTop := func() bool { return sc.Y() <= 1 }
 			atTopSig := a.listAtTopSignal(&st.listActionsAtTop, atTop)
 			a.trackListAtTop(atTopSig, atTop)
-			a.songListActions(st.songs, atTopSig,
-				func(idx int) {
-					if idx < 0 {
-						return
-					}
-					// ScrollIntoView 的平滑动画挂在当帧的滚动容器节点上，
-					// 视图重建就丢了；算好目标偏移，交给持久 ScrollState。
-					if st.listRect.H > 0 && st.scrollRect.H > 0 {
-						rowY := st.listRect.Y + float32(idx)*songRowHeight
-						to := sc.Y() + rowY - st.scrollRect.Y - (st.scrollRect.H-songRowHeight)/2
-						if to < 0 {
-							to = 0
+			// 定位钮要找「当前曲在显示列表里的行号」：包在只读搜索/排序
+			// 信号的 Dynamic 里，过滤/排序后定位仍落到显示行（行号即显示
+			// 行下标，listRect 量的是显示列表的布局盒）。
+			ui.Dynamic(func() {
+				applySongView(&st.list)
+				a.songListActions(st.list.displaySongs(), atTopSig,
+					func(idx int) {
+						if idx < 0 {
+							return
 						}
-						if max := sc.MaxY(); max > 0 && to > max {
-							to = max
+						// ScrollIntoView 的平滑动画挂在当帧的滚动容器节点上，
+						// 视图重建就丢了；算好目标偏移，交给持久 ScrollState。
+						if st.listRect.H > 0 && st.scrollRect.H > 0 {
+							rowY := st.listRect.Y + float32(idx)*songRowHeight
+							to := sc.Y() + rowY - st.scrollRect.Y - (st.scrollRect.H-songRowHeight)/2
+							if to < 0 {
+								to = 0
+							}
+							// 不在这里按当前 MaxY 夹紧：布局后内容高度可能还在变化，
+							// 提前夹紧会停在旧上限；ScrollState.ScrollTo 会按布局后的
+							// 真实上限夹好。
+							st.scrollAnim = listScrollAnim{active: true, from: float64(sc.Y()), to: float64(to), start: ui.Current().Now()}
+							a.animationFrame()
+							return
 						}
-						st.scrollAnim = listScrollAnim{active: true, from: float64(sc.Y()), to: float64(to), start: ui.Current().Now()}
+						st.reveal, st.revealRow = true, idx
+					},
+					func() {
+						st.scrollAnim = listScrollAnim{active: true, from: float64(sc.Y()), to: 0, start: ui.Current().Now()}
 						a.animationFrame()
-						return
-					}
-					st.reveal, st.revealRow = true, idx
-				},
-				func() {
-					st.scrollAnim = listScrollAnim{active: true, from: float64(sc.Y()), to: 0, start: ui.Current().Now()}
-					a.animationFrame()
-				})
+					})
+			})
 		}
-		sv := ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24), style.Gap(16)).TrackScroll(scrollState(&st.scroll))
+		if st.err == "" && st.info.Title != "" {
+			// 与其它四个页面一致：没有歌曲时不出搜索/排序控件与 36 高占位。
+			var dock func()
+			if len(st.songs) > 0 {
+				dock = func() { a.stickyDockLayer(&st.sticky, sc, &st.list.view) }
+			}
+			a.stickyMorphLayer(&st.sticky, sc, st.info.Title, func() ui.Element {
+				box := ui.Box().Style(style.Width(stickyCoverSize), style.Height(stickyCoverSize), style.NoShrink(true), style.Radius(14), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center))
+				box.Children(func() {
+					ui.Icon(Icons["note"]).Style(style.FontSize(fz(48)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
+					if st.info.Picurl != "" {
+						a.coverImage(st.info.Picurl)
+					}
+				})
+				return box
+			}, "歌单封面", stickyAvatarOpts{}, dock)
+		}
+		sv := ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24)).TrackScroll(sc)
 		ui.Effect(func() {
 			sv.Size().Get()
 			ui.Current().Size().Get()
@@ -1081,60 +1417,63 @@ func (a *App) playlistView(id int64) {
 				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(48)).Children(func() { ui.Spinner() })
 				return
 			}
-			// 头部
-			ui.Row().Style(style.Width(style.Fill), style.Gap(20), style.Align(style.Start)).Children(func() {
-				ui.Box().Style(style.Width(168), style.Height(168)).Style(style.NoShrink(true), style.Radius(14), style.Overflow(style.Clip), style.Background(style.Palette.SurfaceHover), style.Align(style.Center), style.Justify(style.Center)).Label("歌单封面").Children(func() {
-					ui.Icon(Icons["note"]).Style(style.FontSize(fz(48)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
-					if st.info.Picurl != "" {
-						a.coverImage(st.info.Picurl)
-					}
-				})
-				ui.Column().Style(style.Grow(1), style.Gap(8)).Children(func() {
-					ui.Text(st.info.Title).Style(style.FontSize(fz(26)), style.FontWeight(800), style.MaxLines(2), style.Ellipsis("…"))
-					created := a.isCreatedPlaylist(id)
-					meta := ""
-					if !created {
-						meta = st.creator.Nick
-						if meta == "" {
-							meta = st.info.Nickname
-						}
-					}
-					if n := st.info.Songnum; n > 0 {
-						if meta != "" {
-							meta += " · "
-						}
-						meta += strconv.FormatInt(n, 10) + " 首"
-					}
-					ui.Text(meta).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
-					if st.info.Desc != "" {
-						lines := 2
-						toggle := "展开"
-						if st.expanded {
-							lines = 0
-							toggle = "收起"
-						}
-						body := ui.Text(st.info.Desc).Style(style.FontSize(fz(12.5)), style.TextColor(style.Palette.TextMuted))
-						if lines > 0 {
-							body = body.Style(style.MaxLines(lines), style.Ellipsis("…"))
-						}
-						linkButton(toggle, func() {
-							st.expanded = !st.expanded
-							a.invalidate()
-						})
-					}
-					ui.Row().Style(style.Gap(8), style.Margin(4, 0, 0, 0)).Children(func() {
-						primaryBtn("播放全部", func() { a.playFrom(st.songs, 0, st.list.source) })
-						// 自建歌单不显示收藏按钮：收藏是收藏别人的歌单。
-						if !a.isCreatedPlaylist(id) {
-							favLabel := "收藏歌单"
-							if st.faved {
-								favLabel = "已收藏"
+			// 头部：封面/标题由 stickyMorphLayer 从页头原位连续形变进吸顶条，
+			// 这里留同尺寸占位；meta/简介/按钮随展开进度淡出。
+			headEl = ui.Row().Style(style.Width(style.Fill), style.Gap(20), style.Align(style.Start)).Children(func() {
+				stickyCoverSlot()
+				ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(8)).Children(func() {
+					stickyTitleSlot()
+					metaCol := ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Style(a.stickyFade(&st.sticky))
+					metaCol.Children(func() {
+						created := a.isCreatedPlaylist(id)
+						meta := ""
+						if !created {
+							meta = st.creator.Nick
+							if meta == "" {
+								meta = st.info.Nickname
 							}
-							plainBtn(favLabel, func() { a.togglePlaylistFav(st, id) })
 						}
+						if n := st.info.Songnum; n > 0 {
+							if meta != "" {
+								meta += " · "
+							}
+							meta += strconv.FormatInt(n, 10) + " 首"
+						}
+						ui.Text(meta).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
+						if st.info.Desc != "" {
+							lines := 2
+							toggle := "展开"
+							if st.expanded {
+								lines = 0
+								toggle = "收起"
+							}
+							body := ui.Text(st.info.Desc).Style(style.FontSize(fz(12.5)), style.TextColor(style.Palette.TextMuted))
+							if lines > 0 {
+								body = body.Style(style.MaxLines(lines), style.Ellipsis("…"))
+							}
+							linkButton(toggle, func() {
+								st.expanded = !st.expanded
+								a.invalidate()
+							})
+						}
+						ui.Row().Style(style.Gap(8), style.Margin(4, 0, 0, 0)).Children(func() {
+							primaryBtn("播放全部", func() { a.playFrom(st.list.displaySongs(), 0, st.list.source) })
+							// 自建歌单不显示收藏按钮：收藏是收藏别人的歌单。
+							if !a.isCreatedPlaylist(id) {
+								favLabel := "收藏歌单"
+								if st.faved {
+									favLabel = "已收藏"
+								}
+								plainBtn(favLabel, func() { a.togglePlaylistFav(st, id) })
+							}
+						})
 					})
 				})
 			})
+
+			// 列表内搜索/排序控件的占位：控件画在吸顶覆盖层里随 p 插值，
+			// 这里留同高占位，替换掉原来的 16 高空盒；没有歌曲时不出控件。
+			stickyDockGap(len(st.songs) > 0)
 
 			// 歌曲行：整页滚动（原版行为），触底翻页
 			//
@@ -1145,93 +1484,119 @@ func (a *App) playlistView(id int64) {
 			//
 			// 末尾那段 Padding 是落点：无尺寸列表的底边就是最后一行的底边，指针压
 			// 在那条线上已经算列表外，「拖到最后一首之后」会被判成丢在外面。
-			reveal := -1
-			if st.reveal {
-				reveal, st.reveal = st.revealRow, false
-			}
-			st.list.songs = st.songs
-			if a.canReorderPlaylist(st, id) {
-				a.enableSongReorder(&st.list, func(rows []int, to int) { a.reorderCreatedPlaylist(st, id, rows, to) })
-			} else {
-				st.list.list.reorder = nil
-				st.list.list.key = nil
-			}
-			// 只有自建歌单才有「从歌单删除」；非自建歌单传 nil，菜单不会
-			// 因为空追加项多出一条分隔线。
-			var extraMenu func(m *ui.Menu, s player.Song, row int)
-			if a.isCreatedPlaylist(id) {
-				extraMenu = func(m *ui.Menu, s player.Song, row int) {
-					m.Item("从歌单删除").OnClick(func() {
-						a.deleteFromPlaylist(st, row, s)
-					})
+			//
+			// 列表内搜索/排序：整个列表子树包在 Dynamic 里，只读搜索词与
+			// 排序档两个信号——打字与点排序只重建列表，不重建吸顶覆盖层
+			// 里的输入框（输入法组字不被打断）。所有操作都作用在显示列表
+			// 上，过滤/排序态下的删除/定位先映射回原始下标（见 songview.go）。
+			ui.Dynamic(func() {
+				st.list.songs = st.songs
+				applySongView(&st.list)
+				reveal := -1
+				if st.reveal {
+					reveal, st.reveal = st.revealRow, false
 				}
-			}
-			// 打开页面时用户歌单可能还没同步上来（冷启动直接进歌单页），
-			// ensurePlaylist 那会儿认不出自建歌单；认出后在这里补一次。
-			if a.isCreatedPlaylist(id) && st.loaded && st.hasMore && !st.prefetching && !st.loadingMore && !st.prefetchTried {
-				st.prefetching, st.prefetchTried = true, true
-				go a.prefetchPlaylistPages(st, id, st.page+1)
-			}
-			songsKey := songListKey
-			lst := ui.List(st.songs, songsKey, func(s player.Song, r ui.ListRow) {
-				// 行函数构造时只读一次行号：列表本身负责行的复用，这里
-				// 不需要订阅索引信号，用 Untrack 标明是故意的。
-				idx := ui.Untrack(func() int { return r.Index() })
-				row := a.songRow(&st.list, idx, nil, extraMenu)
-				// The row keeps the press on the list's own row node, so the
-				// list still hears the click and the double click. Pairing the
-				// two clicks by time survives a rebuild between them.
-				el := r.Element()
-				el.OnPointer(func(ev ui.PointerEvent) {
-					if ev.Kind == ui.PointerPress && ev.Button == 0 {
-						a.rowPressed(songClickKey(s, idx), func() { a.playFrom(st.songs, idx, st.list.source) })
+				display := st.list.displaySongs()
+				if a.canReorderPlaylist(st, id) && st.list.view.isDefault() {
+					a.enableSongReorder(&st.list, func(rows []int, to int) { a.reorderCreatedPlaylist(st, id, rows, to) })
+				} else {
+					st.list.list.reorder = nil
+					st.list.list.key = nil
+				}
+				// 只有自建歌单才有「从歌单删除」；非自建歌单传 nil，菜单不会
+				// 因为空追加项多出一条分隔线。删除拿到的是显示行下标，先映射
+				// 回原始下标再删，否则过滤/排序后会删错歌。
+				var extraMenu func(m *ui.Menu, s player.Song, row int)
+				if a.isCreatedPlaylist(id) {
+					extraMenu = func(m *ui.Menu, s player.Song, row int) {
+						m.Item("从歌单删除").OnClick(func() {
+							a.deleteFromPlaylist(st, st.list.originalIndex(row), s)
+						})
+					}
+				}
+				// 打开页面时用户歌单可能还没同步上来（冷启动直接进歌单页），
+				// ensurePlaylist 那会儿认不出自建歌单；认出后在这里补一次。
+				if a.isCreatedPlaylist(id) && st.loaded && st.hasMore && !st.prefetching && !st.loadingMore && !st.prefetchTried {
+					st.prefetching, st.prefetchTried = true, true
+					go a.prefetchPlaylistPages(st, id, st.page+1)
+				}
+				// 非自建歌单还有页没拉完时，选了非默认排序或输入搜索就后台
+				// 拉齐剩余页（拉齐前按已加载部分排序，拉不齐不报错中断）。
+				// 只尝试一次：失败后停在已加载部分，不因重建反复重试。
+				if !a.isCreatedPlaylist(id) && st.loaded && st.hasMore && !st.prefetching && !st.loadingMore && !st.viewPrefetchTried && !st.list.view.isDefault() {
+					st.viewPrefetchTried = true
+					st.prefetching = true
+					go a.prefetchPlaylistPages(st, id, st.page+1)
+				}
+				if len(display) == 0 && st.list.viewRows != nil {
+					// 过滤后一首都不剩：给出明确提示，不再走列表。
+					ui.Text("没有匹配的歌曲").Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted), style.Padding(24))
+					return
+				}
+				songsKey := songListKey
+				lst := ui.List(display, songsKey, func(s player.Song, r ui.ListRow) {
+					// 行函数构造时只读一次行号：列表本身负责行的复用，这里
+					// 不需要订阅索引信号，用 Untrack 标明是故意的。
+					idx := ui.Untrack(func() int { return r.Index() })
+					row := a.songRow(&st.list, idx, nil, extraMenu)
+					// The row keeps the press on the list's own row node, so the
+					// list still hears the click and the double click. Pairing the
+					// two clicks by time survives a rebuild between them.
+					el := r.Element()
+					el.OnPointer(func(ev ui.PointerEvent) {
+						if ev.Kind == ui.PointerPress && ev.Button == 0 {
+							a.rowPressed(songClickKey(s, idx), func() { a.playFrom(display, idx, st.list.source) })
+						}
+					})
+					a.keepPress(el)
+					if idx == reveal {
+						row.ScrollIntoView(ui.ScrollIntoViewOptions{Align: style.Center, Animation: &ui.Smooth})
 					}
 				})
-				a.keepPress(el)
-				if idx == reveal {
-					row.ScrollIntoView(ui.ScrollIntoViewOptions{Align: style.Center, Animation: &ui.Smooth})
-				}
-			})
-			lst.OnActivate(func(s player.Song) {
-				if a.rowActivatedRecently() {
-					return
-				}
-				key := songListKey(s)
-				if key == "" {
-					return
-				}
-				for i := range st.songs {
-					if songListKey(st.songs[i]) == key {
-						a.playFrom(st.songs, i, st.list.source)
+				lst.OnActivate(func(s player.Song) {
+					if a.rowActivatedRecently() {
 						return
 					}
+					key := songListKey(s)
+					if key == "" {
+						return
+					}
+					for i := range display {
+						if songListKey(display[i]) == key {
+							a.playFrom(display, i, st.list.source)
+							return
+						}
+					}
+				})
+				lst.Style(style.Width(style.Fill), style.Padding(0, 0, 24, 0)).RowHeight(songRowHeight).TrackScroll(st.list.list.state())
+				if st.list.list.reorder != nil {
+					lst.Reorder(st.list.list.reorder)
 				}
-			})
-			lst.Style(style.Width(style.Fill), style.Padding(0, 0, 24, 0)).RowHeight(songRowHeight).TrackScroll(st.list.list.state())
-			if st.list.list.reorder != nil {
-				lst.Reorder(st.list.list.reorder)
-			}
-			ui.Effect(func() {
-				lst.Size().Get()
-				if b := lst.Bounds(); b.H > 0 {
-					st.listRect = b
+				ui.Effect(func() {
+					lst.Size().Get()
+					if b := lst.Bounds(); b.H > 0 {
+						st.listRect = b
+					}
+				})
+				if st.loadingMore {
+					ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(14)).Children(func() { ui.Spinner() })
 				}
-			})
-			if st.loadingMore {
-				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(14)).Children(func() { ui.Spinner() })
-			}
 
-			// 接近底部：翻页（自建歌单后台补齐期间不重复拉）。滚动位置
-			// 在这里读一次就够（重建会再读），Untrack 说明是故意的。
-			if st.hasMore && !st.loadingMore && !st.prefetching && ui.Untrack(func() bool {
-				max := st.scroll.MaxY()
-				return max > 0 && st.scroll.Y() >= max-300
-			}) {
-				st.loadingMore = true
-				st.page++
-				go a.loadPlaylistPage(st, id, st.page)
-			}
+				// 接近底部：翻页（后台补齐期间不重复拉）。滚动位置
+				// 在这里读一次就够（重建会再读），Untrack 说明是故意的。
+				if st.hasMore && !st.loadingMore && !st.prefetching && ui.Untrack(func() bool {
+					max := st.scroll.MaxY()
+					return max > 0 && st.scroll.Y() >= max-300
+				}) {
+					st.loadingMore = true
+					st.page++
+					go a.loadPlaylistPage(st, id, st.page)
+				}
+			})
 		})
+		if headEl.Valid() && st.err == "" && st.info.Title != "" {
+			a.measureStickyHead(headEl, sv, sc, &st.sticky)
+		}
 	})
 }
 
@@ -1241,6 +1606,8 @@ func (a *App) ensurePlaylist(st *playlistState, id int64) {
 	}
 	st.loading = true
 	st.page = 1
+	// 重载时复位搜索/排序触发的补齐标记：带着排序重载后仍要能拉齐剩余页。
+	st.viewPrefetchTried = false
 	// 自建歌单后台补齐期间，禁止滚动翻页重复拉同一页。
 	prefetchAll := a.isCreatedPlaylist(id)
 	st.prefetching = prefetchAll
@@ -1375,6 +1742,7 @@ func (a *App) deleteFromPlaylist(st *playlistState, idx int, s player.Song) {
 				st.songs = nil
 				st.list.songs = nil
 				st.prefetchTried = false
+				st.viewPrefetchTried = false
 				a.pendingToast = "删除失败：" + err.Error()
 			} else {
 				a.pendingToast = "已从歌单删除"

@@ -20,6 +20,7 @@ var (
 	packageName       string
 	packageVersion    string
 	packageIdentifier string
+	packageSlug       string // Linux alone, whose desktop entry it names
 	packageURLSchemes string // comma separated
 	// packageFileExtensions are those of the file associations.
 	packageFileExtensions string // comma separated, lower case

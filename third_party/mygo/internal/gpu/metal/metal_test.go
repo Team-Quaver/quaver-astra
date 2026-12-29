@@ -1227,14 +1227,14 @@ func TestFramesInFlight(t *testing.T) {
 	s := gputest.OpaqueScene(w, h)
 	x, y, _ := s.MaskAtlas.Alloc(16, 16)
 	s.Glyphs = append(s.Glyphs, scene.Glyph{X: 300, Y: 300, W: 16, H: 16, U: uint16(x), V: uint16(y), UW: 16, VH: 16, Color: scene.Color{A: 255}})
-	s.Ops = append(s.Ops, scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 20, Y: 250, W: 80, H: 80}, Image: img, Src: scene.Rect{W: 8, H: 8}},
+	s.Ops = append(s.Ops, scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 20, Y: 250, W: 80, H: 80}, ImageIdx: s.AddImage(img), Src: scene.Rect{W: 8, H: 8}},
 		scene.Op{Kind: scene.OpGlyphs, Start: int32(len(s.Glyphs) - 1), End: int32(len(s.Glyphs))},
 		scene.Op{Kind: scene.OpFill, Rect: scene.Rect{X: 30, Y: 40, W: 200, H: 150}, Radii: [4]float32{12, 12, 12, 12}, Color: scene.Color{G: 120, B: 200, A: 255}})
 	last := len(s.Ops) - 1
 	canvas := scene.NewCanvas(160, 100)
 	canvas.Scene.Ops = []scene.Op{{Kind: scene.OpFill, Rect: scene.Rect{W: 160, H: 100}, Color: scene.Color{R: 40, A: 255}},
 		{Kind: scene.OpFill, Rect: scene.Rect{X: 10, Y: 10, W: 40, H: 40}, Color: scene.Color{G: 220, A: 255}}}
-	s.Ops = append(s.Ops, scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 300, Y: 20, W: 160, H: 100}, Image: canvas, Src: scene.Rect{W: 160, H: 100}})
+	s.Ops = append(s.Ops, scene.Op{Kind: scene.OpImage, Rect: scene.Rect{X: 300, Y: 20, W: 160, H: 100}, ImageIdx: s.AddImage(canvas), Src: scene.Rect{W: 160, H: 100}})
 	// step makes frame i: the fill moves, and the atlas and the image change
 	// in place, the atlas at the frames 4 and 8, the image at 5 and 9.
 	step := func(i int) {
@@ -1553,8 +1553,8 @@ func TestGPUSourceFallsBackToPixels(t *testing.T) {
 	img := scene.NewImageRGBA(4, 4, nil)
 	img.Restore = func() []byte { return append([]byte(nil), red...) }
 	img.GPU = src
-	s := &scene.Scene{Width: 8, Height: 8, Scale: 1, Clear: scene.Color{A: 255}}
-	s.Ops = []scene.Op{{Kind: scene.OpImage, Rect: scene.Rect{W: 8, H: 8}, Image: img, Src: scene.Rect{W: 4, H: 4}, Opacity: 1}}
+	s := &scene.Scene{Width: 8, Height: 8, Scale: 1, Clear: scene.Color{A: 255}, Images: []*scene.Image{img}}
+	s.Ops = []scene.Op{{Kind: scene.OpImage, Rect: scene.Rect{W: 8, H: 8}, ImageIdx: 1, Src: scene.Rect{W: 4, H: 4}, Opacity: 1}}
 	// center returns the red and blue of the middle pixel, which the
 	// target holds as BGRA.
 	center := func() (red, blue byte) {

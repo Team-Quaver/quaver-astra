@@ -583,7 +583,7 @@ func (el Element) menuTriggerWith(build func(m *Menu), drawn, button bool, open 
 	reactive.OnCleanup(t.close)
 	if !button {
 		x := e.x(id)
-		x.onMenu = t.openAt
+		x.moreOf().onMenu = t.openAt
 		if e.n(id).kind == kindRun {
 			// Its paragraph opens it where its words are (RichText),
 			// built to tell whether it has items, then again as it shows:
@@ -616,9 +616,9 @@ func (el Element) menuTriggerWith(build func(m *Menu), drawn, button bool, open 
 	// scrolls around it and opens nothing.
 	el.OnClick(func() { t.toggle(true) })
 	x := e.x(id)
-	prev := x.onPointer
+	prev := x.more.onPointer
 	x.fingerPans = prev == nil || x.fingerPans
-	x.onPointer = func(ev PointerEvent) {
+	x.moreOf().onPointer = func(ev PointerEvent) {
 		if ev.Kind == PointerPress && ev.Button == 0 && e.pressed == id && !e.byFinger {
 			// The menu takes the press: no click follows its release.
 			e.pressed = 0
@@ -861,7 +861,7 @@ func menuSeparatorStyle() style.Attr {
 }
 
 func menuHiStyle() style.Attr {
-	return style.Of(style.Background(style.Palette.Accent), style.TextColor(style.Palette.AccentText))
+	return style.Of(style.Background(style.Palette.MenuHighlight), style.TextColor(style.Palette.MenuHighlightText))
 }
 
 // mutedStyle is the look of secondary text, as a menu item's subtitle,
@@ -890,8 +890,8 @@ type drawnMenu struct {
 	subOf       int
 	// subAt is the item whose submenu shows, -1 for none, which its row
 	// reads expanded by; name is a submenu's, its item's label.
-	subAt   *Signal[int]
-	name    string
+	subAt *Signal[int]
+	name  string
 	// trigger is the menu button a root menu opened from, which names
 	// it when it has no name of its own, as ARIA's menu button pattern.
 	trigger nodeID
@@ -1191,8 +1191,8 @@ func (dm *drawnMenu) rowIn(i int, it *MenuItem) nodeID {
 		if desc != it.tooltip {
 			row.access(func(n *platform.AccessNode) { n.Description = desc })
 		}
-	} else {
-		x.desc = desc
+	} else if desc != "" {
+		x.accOf().desc = desc
 	}
 	if it.checked {
 		row.Checked(true)
@@ -1226,7 +1226,7 @@ func (dm *drawnMenu) rowIn(i int, it *MenuItem) nodeID {
 		if sel.Is(i) {
 			// Red where it is legible on the highlight, else the
 			// highlight's text color, as red on the default blue is not.
-			if t := c.Theme(); it.danger && legibleOn(t.Danger, t.Accent, t.AccentText) {
+			if t := c.Theme(); it.danger && legibleOn(t.Resolve(t.Danger), t.Resolve(style.Palette.MenuHighlight), t.Resolve(style.Palette.MenuHighlightText)) {
 				return style.Of(menuHiStyle(), style.TextColor(style.Palette.Danger))
 			}
 			return menuHiStyle()
@@ -1238,8 +1238,8 @@ func (dm *drawnMenu) rowIn(i int, it *MenuItem) nodeID {
 		// keys and the submenu's arrow muted, as they are on the other
 		// rows; on a saturated one TextMuted all but disappears, and
 		// they take the highlight's text.
-		if t := c.Theme(); sel.Is(i) && !it.disabled && !mutedLegibleOn(t.TextMuted, t.Accent, t.AccentText) {
-			return style.TextColor(style.Palette.AccentText)
+		if t := c.Theme(); sel.Is(i) && !it.disabled && !mutedLegibleOn(t.Resolve(t.TextMuted), t.Resolve(style.Palette.MenuHighlight), t.Resolve(style.Palette.MenuHighlightText)) {
+			return style.TextColor(style.Palette.MenuHighlightText)
 		}
 		return mutedStyle()
 	}
@@ -1858,6 +1858,8 @@ func keyName(k Key) string {
 		return "Space"
 	case KeyDelete:
 		return "Delete"
+	case KeyInsert:
+		return "Insert"
 	case KeyHome:
 		return "Home"
 	case KeyEnd:
@@ -1884,6 +1886,18 @@ func keyName(k Key) string {
 		return "."
 	case KeySlash:
 		return "/"
+	case KeySemicolon:
+		return ";"
+	case KeyQuote:
+		return "'"
+	case KeyBracketLeft:
+		return "["
+	case KeyBracketRight:
+		return "]"
+	case KeyBackslash:
+		return `\`
+	case KeyBackquote:
+		return "`"
 	}
 	return ""
 }

@@ -5,10 +5,13 @@ package render
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/ebitengine/purego"
 	"github.com/egoist/mygo/internal/wait"
 )
 
@@ -79,4 +82,121 @@ func TestCancelStalledPipeline(t *testing.T) {
 			}
 		})
 	}
+}
+
+// gstObjectStringProp reads a string GObject property from obj and frees it.
+func gstObjectStringProp(t *testing.T, obj uintptr, prop string) string {
+	t.Helper()
+	lib, err := purego.Dlopen("libgobject-2.0.so.0", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var getStr func(obj uintptr, prop string, out *uintptr, end uintptr)
+	purego.RegisterLibFunc(&getStr, lib, "g_object_get")
+	var ptr uintptr
+	getStr(obj, prop, &ptr, 0)
+	if ptr == 0 {
+		return ""
+	}
+	defer gFree(ptr)
+	return cString(ptr)
+}
+
+// TestMP4FaststartFileBesideOutput checks that mp4mux stages its faststart
+// temporary file next to the output path instead of /tmp, and removes it
+// both after a completed encode and after an abort.
+func TestMP4FaststartFileBesideOutput(t *testing.T) {
+	if err := loadGStreamer(); err != nil {
+		t.Skip(err)
+	}
+	const w, h = 64, 64
+	pix := make([]byte, w*h*4)
+	for i := 0; i < len(pix); i += 4 {
+		pix[i+2] = 0x80
+		pix[i+3] = 0xff
+	}
+
+	t.Run("close", func(t *testing.T) {
+		out := filepath.Join(t.TempDir(), "my out.mp4")
+		s, err := newVideoSink(context.Background(), videoSpec{
+			path:      out,
+			container: mp4,
+			codec:     H264,
+			w:         w,
+			h:         h,
+			num:       30,
+			den:       1,
+			bitrate:   500_000,
+		}, nil)
+		if errors.Is(err, errors.ErrUnsupported) {
+			t.Skip(err)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		gs := s.(*gstSink)
+		wantFaststart := out + ".faststart"
+		if gs.faststart != wantFaststart {
+			gs.abort()
+			t.Fatalf("faststart = %q, want %q", gs.faststart, wantFaststart)
+		}
+		mux := gstBinGetByName(gs.pipe, "mux")
+		if mux == 0 {
+			gs.abort()
+			t.Fatal("mux element missing from pipeline")
+		}
+		gotProp := gstObjectStringProp(t, mux, "faststart-file")
+		gstObjectUnref(mux)
+		if gotProp != wantFaststart {
+			gs.abort()
+			t.Fatalf("mp4mux faststart-file = %q, want %q", gotProp, wantFaststart)
+		}
+		for i := range 10 {
+			if err := gs.frame(i, pix); err != nil {
+				gs.abort()
+				t.Fatal(err)
+			}
+		}
+		if err := gs.close(); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(out)
+		if err != nil || info.Size() == 0 {
+			t.Fatalf("output mp4 missing or empty: info=%v err=%v", info, err)
+		}
+		if _, err := os.Stat(wantFaststart); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("faststart file not cleaned up after close: %v", err)
+		}
+	})
+
+	t.Run("abort", func(t *testing.T) {
+		out := filepath.Join(t.TempDir(), "abort.mp4")
+		s, err := newVideoSink(context.Background(), videoSpec{
+			path:      out,
+			container: mp4,
+			codec:     H264,
+			w:         w,
+			h:         h,
+			num:       30,
+			den:       1,
+			bitrate:   500_000,
+		}, nil)
+		if errors.Is(err, errors.ErrUnsupported) {
+			t.Skip(err)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		gs := s.(*gstSink)
+		for i := range 5 {
+			if err := gs.frame(i, pix); err != nil {
+				gs.abort()
+				t.Fatal(err)
+			}
+		}
+		gs.abort()
+		if _, err := os.Stat(out + ".faststart"); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("faststart file leaked after abort: %v", err)
+		}
+	})
 }

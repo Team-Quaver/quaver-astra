@@ -207,6 +207,9 @@ func TestDocumentReadOnly(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the read-only attribute needs another cleanup")
 	}
+	if os.Geteuid() == 0 {
+		t.Skip("root can write a file without write permission")
+	}
 	ds := testDocs(t, DocumentsOptions[string]{Autosave: AutosaveOff})
 	path := writeTemp(t, "a.txt", "one")
 	if err := os.Chmod(path, 0o400); err != nil {

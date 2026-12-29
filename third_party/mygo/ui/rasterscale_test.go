@@ -186,9 +186,10 @@ func TestScaledTextResidual(t *testing.T) {
 	if r := transformScale(m, 0, 0); r < 0.999 || r > 1.001 {
 		t.Errorf("the glyphs' transform %+v scales them by %v, want only a turn", m, r)
 	}
-	for _, g := range tt.scene().Glyphs {
-		if g.Transform.Set {
-			t.Errorf("a glyph has a transform of its own: %+v", g.Transform)
+	sc := tt.scene()
+	for _, g := range sc.Glyphs {
+		if m := sc.GlyphTransform(&g); m.Set {
+			t.Errorf("a glyph has a transform of its own: %+v", m)
 		}
 	}
 	for _, still := range []struct {
@@ -200,7 +201,7 @@ func TestScaledTextResidual(t *testing.T) {
 	} {
 		turn.Set(still.turn)
 		grow.Set(still.grow)
-		tt.e.x(txt.node()).scales = nil // as a text that was never scaled
+		tt.e.x(txt.node()).moreOf().scales = nil // as a text that was never scaled
 		was := glyphOps(tt.scene())[0].Transform
 		tt.Frame()
 		id := box.node()
@@ -213,7 +214,7 @@ func TestScaledTextResidual(t *testing.T) {
 		if ops[0].Transform == was {
 			t.Fatalf("%s: the transform did not change", still.what)
 		}
-		if tt.e.x(txt.node()).scales != nil {
+		if tt.e.x(txt.node()).more.scales != nil {
 			t.Errorf("%s: text not scaled keeps scales to watch", still.what)
 		}
 		if h := tallest(tt.scene()); h != h1 {
@@ -341,8 +342,10 @@ func TestCacheScaledLayer(t *testing.T) {
 			if got < ref*0.9 || got > ref*1.1 {
 				t.Errorf("%s: sharpness %.0f, the card laid out at 1.6 %.0f: want them within 10%%", name, got, ref)
 			}
-			for _, op := range cached.scene().Ops {
-				if op.Kind == scene.OpImage && op.Image == cv.img && (op.Transform.Set || op.Rect.X != round(op.Rect.X)) {
+			cs := cached.scene()
+			for i := range cs.Ops {
+				op := &cs.Ops[i]
+				if op.Kind == scene.OpImage && cs.ImageOf(op) == cv.img && (op.Transform.Set || op.Rect.X != round(op.Rect.X)) {
 					t.Errorf("%s: layer drawn at %+v under %+v, want it on whole pixels", name, op.Rect, op.Transform)
 				}
 			}
@@ -398,7 +401,7 @@ func TestScaledGroupLayer(t *testing.T) {
 			return style.Of(style.Position(style.Absolute), style.Left(20), style.Top(20), style.Pose(fromCorner(2)), style.Opacity(0.8))
 		})
 	}, 700, 300, 1.25)
-	g := tt.e.x(card.node()).fading
+	g := tt.e.x(card.node()).more.fading
 	if g == nil || g.img == nil {
 		t.Fatal("no group layer")
 	}
@@ -583,16 +586,21 @@ func TestOverscrollStretchKeepsGlyphScale(t *testing.T) {
 		t.Fatalf("expected overscroll stretch, got %+v", o)
 	}
 	var layerOp *scene.Op
-	for i := range tt.scene().Ops {
-		if op := &tt.scene().Ops[i]; op.Kind == scene.OpImage && op.Image != nil && op.Image.Scene != nil {
-			layerOp = op
-			break
+	var layerImg *scene.Image
+	sc := tt.scene()
+	for i := range sc.Ops {
+		if op := &sc.Ops[i]; op.Kind == scene.OpImage {
+			if img := sc.ImageOf(op); img != nil && img.Scene != nil {
+				layerOp = op
+				layerImg = img
+				break
+			}
 		}
 	}
 	if layerOp == nil || !layerOp.Transform.Set || layerOp.Transform.D <= 1 {
 		t.Fatalf("expected stretched layer op, got %+v", layerOp)
 	}
-	if ops := glyphOps(layerOp.Image.Scene); len(ops) == 0 {
+	if ops := glyphOps(layerImg.Scene); len(ops) == 0 {
 		t.Fatalf("expected glyphs inside stretch layer")
 	}
 	if got := tt.e.text.MaskAtlas.Version(); got != maskBefore {
@@ -640,12 +648,15 @@ func TestOverscrollStretchKeepsZoomScale(t *testing.T) {
 	if got := tt.e.text.MaskAtlas.Version(); got != mask {
 		t.Errorf("MaskAtlas version advanced from %d to %d: the zoomed text rasterized again under the stretch", mask, got)
 	}
-	ops := glyphOps(tt.scene())
+	sc := tt.scene()
+	ops := glyphOps(sc)
 	if len(ops) == 0 {
-		for _, op := range tt.scene().Ops {
-			if op.Kind == scene.OpImage && op.Image != nil && op.Image.Scene != nil {
-				ops = glyphOps(op.Image.Scene)
-				break
+		for i := range sc.Ops {
+			if op := &sc.Ops[i]; op.Kind == scene.OpImage {
+				if img := sc.ImageOf(op); img != nil && img.Scene != nil {
+					ops = glyphOps(img.Scene)
+					break
+				}
 			}
 		}
 	}

@@ -7,7 +7,7 @@ require (
 	github.com/ebitengine/purego v0.11.1
 	github.com/go-text/typesetting v0.3.5
 	github.com/jfreymuth/oggvorbis v1.0.6
-	github.com/klauspost/compress v1.18.6
+	github.com/klauspost/compress v1.20.5
 	github.com/mewkiz/flac v1.0.14
 	github.com/tphakala/go-aac v0.7.1
 	github.com/tphakala/go-mp3 v0.4.0

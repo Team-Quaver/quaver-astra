@@ -90,8 +90,10 @@ func (s *smoothScroll) notch(now time.Time, dy float64, still bool) {
 		s.gliding = false
 		return
 	}
+	// shown stays where the last frame put the content: the next one moves it
+	// the way to from as well, which notches that come between two frames
+	// would drop otherwise.
 	s.glideFrom, s.glideTo, s.glideAt, s.gliding = from, s.target, now, true
-	s.shown = from
 }
 
 // at returns where the content goes at now: along a glide, or resampled
@@ -99,6 +101,13 @@ func (s *smoothScroll) notch(now time.Time, dy float64, still bool) {
 func (s *smoothScroll) at(now time.Time) float64 {
 	switch {
 	case s.gliding:
+		if now.Before(s.glideAt) {
+			// The notch came while this frame waited for the display, so the
+			// frame's time is before the glide's: the glide starts with it, as
+			// ui's scroll containers have it, and moves only forward. A step
+			// back would find the end the content is at, and stop there.
+			s.glideAt = now
+		}
 		k := float64(now.Sub(s.glideAt)) / float64(notchGlide)
 		if k >= 1 {
 			s.gliding = false
@@ -122,7 +131,7 @@ func (s *smoothScroll) resample(now time.Time) float64 {
 	when := now.Add(-resampleLag)
 	if when.Sub(last.at) > 2*resampleLag || s.n < 2 {
 		// The fingers stopped, or there is one move: ease to it.
-		return s.shown + (s.target-s.shown)*(1-math.Exp(-float64(now.Sub(s.easedAt))/float64(easeTime)))
+		return s.shown + (s.target-s.shown)*(1-math.Exp(-float64(max(now.Sub(s.easedAt), 0))/float64(easeTime)))
 	}
 	var n, st, sx, stt, stx float64
 	for i := s.n - 1; i >= 0 && last.at.Sub(s.samples[i].at) <= fitWindow; i-- {

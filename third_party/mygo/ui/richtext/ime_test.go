@@ -545,3 +545,170 @@ func TestSetSelectionKeepsComposition(t *testing.T) {
 		t.Fatalf("voice input left %q", got)
 	}
 }
+
+// Explicit marked-range updates and commits (macOS replacementRange and
+// Windows/Linux InputComposition.End -> Replace) must not expose uncommitted
+// preedit to OnChange or leave it as a separate undo step; collapsed explicit
+// ranges must move the caret to the requested offset.
+func TestCompositionExplicitRangeUndoAndOnChange(t *testing.T) {
+	t.Run("explicit marked replace", func(t *testing.T) {
+		doc := NewDocument(NewText("hello "))
+		var seen []string
+		tt := ui.NewTester(func() {
+			ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+				Editor(doc, EditorOptions{OnChange: func() { seen = append(seen, doc.Text().String()) }})
+			})
+		}, 500, 400)
+		focusEditor(t, tt)
+		doc.SetSelection(6, 6)
+		tt.Frame()
+
+		c := client(t, tt)
+		c.SetMarkedText(nil, "nihao", platform.TextRange{Start: 5, End: 5})
+		marked, ok := c.MarkedRange()
+		if !ok || marked != (platform.TextRange{Start: 6, End: 11}) {
+			t.Fatalf("marked = %+v (%v), want [6,11)", marked, ok)
+		}
+		c.SetMarkedText(&marked, "ni'hao", platform.TextRange{Start: 6, End: 6})
+		marked, _ = c.MarkedRange()
+		c.ReplaceText(&marked, "你好")
+		tt.Frame()
+
+		if len(seen) != 1 || seen[0] != "hello 你好" {
+			t.Fatalf("OnChange saw %q, want [\"hello 你好\"]", seen)
+		}
+		tt.Key(ui.Cmd, ui.KeyZ)
+		if got := doc.Text().String(); got != "hello " {
+			t.Fatalf("one undo left %q, want %q", got, "hello ")
+		}
+	})
+
+	t.Run("InputComposition End before Replace", func(t *testing.T) {
+		doc := NewDocument(NewText("cafe"))
+		tt, _ := richTester(t, doc)
+		c := client(t, tt)
+		c.SetMarkedText(&platform.TextRange{Start: 3, End: 4}, "😀", platform.TextRange{Start: 2, End: 2})
+		tt.Frame()
+		var order platform.InputComposition
+		order.End(c)
+		order.Replace(c, nil, "é")
+		tt.Frame()
+		if got := doc.Text().String(); got != "café" {
+			t.Fatalf("committed %q, want %q", got, "café")
+		}
+		tt.Key(ui.Cmd, ui.KeyZ)
+		if got := doc.Text().String(); got != "cafe" {
+			t.Fatalf("one undo after End->Replace left %q, want %q", got, "cafe")
+		}
+	})
+
+	t.Run("cancel after explicit marked update", func(t *testing.T) {
+		doc := NewDocument(TextOf(Paragraph{Style: ParagraphStyle{Heading: 1}, Runs: []Run{{Text: "hello"}}}))
+		tt, changes := richTester(t, doc)
+		c := client(t, tt)
+		c.SetMarkedText(nil, "ni", platform.TextRange{Start: 2, End: 2})
+		marked, _ := c.MarkedRange()
+		c.SetMarkedText(&marked, "nihao", platform.TextRange{Start: 5, End: 5})
+		marked, _ = c.MarkedRange()
+		c.SetMarkedText(&marked, "", platform.TextRange{})
+		tt.Frame()
+		if *changes != 0 || doc.CanUndo() || doc.Text().String() != "hello" {
+			t.Fatalf("cancelled composition: changes=%d canUndo=%v text=%q", *changes, doc.CanUndo(), doc.Text().String())
+		}
+		if doc.shown.imeEdit {
+			t.Fatal("imeEdit remained true after cancelling an explicit marked range")
+		}
+		// Subsequent ReplaceText(nil, "\n") must still route through enter()
+		// (exiting the heading at its end) rather than raw imeReplace.
+		c.ReplaceText(nil, "\n")
+		tt.Frame()
+		var ps []Paragraph
+		for _, p := range doc.Text().Paragraphs() {
+			ps = append(ps, p)
+		}
+		if len(ps) != 2 || ps[1].Style.Heading != 0 {
+			t.Fatalf("Enter after cancelled explicit mark left paragraphs %+v", ps)
+		}
+	})
+
+	t.Run("explicit marked updates preserve typing attributes over selection", func(t *testing.T) {
+		doc := NewDocument(TextOf(Paragraph{Runs: []Run{
+			{Text: "hi "},
+			{Text: "world", Attributes: Attributes{Weight: 700}},
+		}}))
+		tt, _ := richTester(t, doc)
+		doc.SetSelection(3, 8)
+		tt.Frame()
+		c := client(t, tt)
+		c.SetMarkedText(nil, "ni", platform.TextRange{Start: 2, End: 2})
+		marked, _ := c.MarkedRange()
+		c.SetMarkedText(&marked, "nihao", platform.TextRange{Start: 5, End: 5})
+		marked, _ = c.MarkedRange()
+		c.ReplaceText(&marked, "你好")
+		tt.Frame()
+		if got := doc.Text().String(); got != "hi 你好" {
+			t.Fatalf("committed %q, want %q", got, "hi 你好")
+		}
+		if w := doc.Text().AttributesAt(3).Weight; w != 700 {
+			t.Fatalf("committed weight = %d, want 700", w)
+		}
+		tt.Key(ui.Cmd, ui.KeyZ)
+		if got := doc.Text().String(); got != "hi world" {
+			t.Fatalf("one undo left %q, want %q", got, "hi world")
+		}
+	})
+
+	t.Run("collapsed explicit range moves caret", func(t *testing.T) {
+		doc := NewDocument(NewText("hello"))
+		tt, _ := richTester(t, doc)
+		doc.SetSelection(5, 5)
+		tt.Frame()
+		c := client(t, tt)
+		c.SetMarkedText(&platform.TextRange{Start: 1, End: 1}, "x", platform.TextRange{Start: 1, End: 1})
+		tt.Frame()
+		marked, ok := c.MarkedRange()
+		got, _ := c.TextForRange(platform.TextRange{Start: 0, End: 100})
+		if !ok || marked != (platform.TextRange{Start: 1, End: 2}) || got != "hxello" {
+			t.Fatalf("collapsed explicit mark: marked=%+v (%v) virtual=%q", marked, ok, got)
+		}
+		c.ReplaceText(nil, "X")
+		tt.Frame()
+		if doc.Text().String() != "hXello" {
+			t.Fatalf("committed %q, want %q", doc.Text().String(), "hXello")
+		}
+	})
+
+	t.Run("partial and disjoint explicit replace while composing", func(t *testing.T) {
+		doc := NewDocument(NewText("ab"))
+		tt, _ := richTester(t, doc)
+		doc.SetSelection(1, 1)
+		tt.Frame()
+		c := client(t, tt)
+
+		// Partial overlap inside composition ("anihaob", replace "ha" [3,5)).
+		c.SetMarkedText(nil, "nihao", platform.TextRange{Start: 5, End: 5})
+		c.ReplaceText(&platform.TextRange{Start: 3, End: 5}, "X")
+		tt.Frame()
+		if _, caret := doc.Selection(); doc.Text().String() != "aniXob" || caret != 4 {
+			t.Fatalf("partial ReplaceText = %q caret %d, want %q caret 4", doc.Text().String(), caret, "aniXob")
+		}
+		tt.Key(ui.Cmd, ui.KeyZ)
+		if doc.Text().String() != "ab" {
+			t.Fatalf("undo partial ReplaceText = %q, want %q", doc.Text().String(), "ab")
+		}
+
+		// Disjoint range before composition commits composition and joins one undo step.
+		doc.SetSelection(2, 2)
+		tt.Frame()
+		c.SetMarkedText(nil, "ni", platform.TextRange{Start: 2, End: 2})
+		c.ReplaceText(&platform.TextRange{Start: 0, End: 1}, "Z")
+		tt.Frame()
+		if doc.Text().String() != "Zbni" {
+			t.Fatalf("disjoint ReplaceText = %q, want %q", doc.Text().String(), "Zbni")
+		}
+		tt.Key(ui.Cmd, ui.KeyZ)
+		if doc.Text().String() != "ab" {
+			t.Fatalf("undo disjoint ReplaceText = %q, want %q", doc.Text().String(), "ab")
+		}
+	})
+}

@@ -103,7 +103,7 @@ func (b *Backend) composition() *composition {
 	if c.software {
 		log.Print("mygo: DirectComposition draws with WARP, without the GPU")
 	}
-	c.watch(b.appHwnd)
+	c.watch(b)
 	b.comp = c
 	return c
 }
@@ -139,7 +139,7 @@ func backoff(fails int) time.Duration { return min(time.Second<<min(fails, 6), t
 // watch has a goroutine wait for the GPU device to be removed and tell the
 // application window (deviceRemoved). free signals the event too, which
 // ends the goroutine; the main thread closes it.
-func (c *composition) watch(appHwnd uintptr) {
+func (c *composition) watch(b *Backend) {
 	dev := queryInterface(c.d3d, &iidID3D11Device4)
 	if dev == 0 {
 		return
@@ -156,7 +156,9 @@ func (c *composition) watch(appHwnd uintptr) {
 	c.removed = event
 	go func() {
 		procWaitForSingleObject.Call(event, infinite)
-		postMessage(appHwnd, wmAppDeviceRemoved, event, 0)
+		if !b.postApp(wmAppDeviceRemoved, event, 0) {
+			procCloseHandle.Call(event)
+		}
 	}()
 }
 

@@ -1,6 +1,8 @@
 package editor
 
 import (
+	"fmt"
+	"image"
 	"strconv"
 	"strings"
 	"testing"
@@ -844,6 +846,63 @@ func TestDiffFitContentBuildsSeparatorsScrolledTo(t *testing.T) {
 		}
 		if shown == 0 {
 			t.Errorf("layout %v: no separator shown in view after scrolling 3000", layout)
+		}
+	}
+}
+
+// The completions and the hover open as the theme changes show in the new
+// one's colors, as if they had opened in it: the window's theme, or a
+// Themed's around the editor.
+func TestCodeEditorPopoversFollowTheTheme(t *testing.T) {
+	open := map[string]func(st *State){
+		"completions": func(st *State) {
+			st.ShowCompletions(0, []Completion{{Label: "alpha", Kind: CompletionFunction, Detail: "func()"}, {Label: "alpine"}})
+		},
+		"hover": func(st *State) { st.ShowHover(0, 2, "al is an int", nil) },
+	}
+	for name, show := range open {
+		for _, themed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s themed=%v", name, themed), func(t *testing.T) {
+				shot := func(switched bool) *image.RGBA {
+					st := &State{Buffer: NewBuffer("al")}
+					theme := ui.NewSignal(ui.LightTheme())
+					view := func() { focus(View(st).Style(fillStyle)) }
+					tt := newTester(func() {
+						if themed {
+							ui.Themed(theme.Get).Style(fillStyle).Children(view)
+							return
+						}
+						view()
+					}, 600, 400)
+					dark := func() {
+						if themed {
+							theme.Set(ui.DarkTheme())
+						} else {
+							tt.SetDark(true)
+						}
+						tt.Tester.Frame()
+						tt.Tester.Frame()
+					}
+					tt.Frame()
+					st.SetSelections(Selection{Anchor: 2, Head: 2})
+					if !switched {
+						dark()
+					}
+					show(st)
+					tt.Frame()
+					if switched {
+						dark()
+					}
+					tt.Advance(2 * time.Second)
+					if !tt.HasText("al") || len(tt.Texts()) < 2 {
+						t.Fatalf("nothing is open: %q", tt.Texts())
+					}
+					return tt.Image()
+				}
+				if !imagesEqual(shot(true), shot(false)) {
+					t.Fatal("what was open kept the colors of the theme before")
+				}
+			})
 		}
 	}
 }

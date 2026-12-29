@@ -1,6 +1,7 @@
 package appui
 
 import (
+	"strconv"
 	"time"
 
 	"github.com/Team-Quaver/quaver-astra/internal/player"
@@ -28,29 +29,58 @@ func (a *App) historyView() {
 		st.rowRight = append(st.rowRight, formatPlayedAt(r.PlayedAt, now))
 	}
 
-	a.pageEnter(ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24), style.Gap(14))).Children(func() {
-		ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(10)).Children(func() {
-			ui.Text("播放历史").Style(style.FontSize(fz(24)), style.FontWeight(800))
-			if n := len(records); n > 0 {
-				ui.Textf("%d 首", n).Style(style.FontSize(fz(13)), style.TextColor(style.Palette.TextMuted))
-			}
-			ui.Spacer()
-			if len(records) > 0 {
-				plainBtn("清空历史", func() {
-					c := ui.Current()
-					a.PL.ClearPlayHistory()
-					c.Toast("已清空播放历史")
-				})
+	sc := scrollState(&st.pageScroll)
+	st.pageScroll = sc
+	root := a.pageEnter(ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill)))
+	root.Children(func() {
+		var dock func()
+		if len(records) > 0 {
+			dock = func() { a.stickyDockLayer(&st.sticky, sc, &st.view) }
+		}
+		a.stickyMorphLayer(&st.sticky, sc, "播放历史", func() ui.Element {
+			return virtualPlaylistCover("history", stickyCoverSize)
+		}, "播放历史封面", stickyAvatarOpts{}, dock)
+		var head ui.Element
+		sv := ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24)).TrackScroll(sc)
+		ui.Effect(func() {
+			sv.Size().Get()
+			ui.Current().Size().Get()
+			if b := sv.Bounds(); b.H > 0 {
+				st.pageRect = b
+				st.list.viewport = b.H
 			}
 		})
-		if len(records) == 0 {
-			ui.Column().Style(style.Width(style.Fill), style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(10), style.Padding(48)).Children(func() {
-				ui.Icon(Icons["history"]).Style(style.FontSize(fz(42)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
-				ui.Text("还没有播放历史").Style(style.FontSize(fz(14)), style.TextColor(style.Palette.TextMuted))
+		sv.Children(func() {
+			meta := ""
+			var play, extra func()
+			if n := len(records); n > 0 {
+				meta = strconv.Itoa(n) + " 首"
+				play = func() { a.playFrom(st.displaySongs(), 0, st.source) }
+				extra = func() {
+					plainBtn("清空历史", func() {
+						c := ui.Current()
+						a.PL.ClearPlayHistory()
+						c.Toast("已清空播放历史")
+					})
+				}
+			}
+			head = a.virtualPlaylistHeader("播放历史", meta, "history", play, extra, &st.sticky)
+			stickyDockGap(len(records) > 0)
+			if len(records) == 0 {
+				ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Gap(10), style.Padding(48)).Children(func() {
+					ui.Icon(Icons["history"]).Style(style.FontSize(fz(42)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
+					ui.Text("还没有播放历史").Style(style.FontSize(fz(14)), style.TextColor(style.Palette.TextMuted))
+				})
+				return
+			}
+			// 列表子树包 Dynamic：打字与点排序只重建列表，不重建吸顶覆盖层
+			// 里的输入框；rowRight（最近播放时间）随显示映射一起重排。
+			ui.Dynamic(func() {
+				applySongView(st)
+				a.songList(st, nil, func(i int) { a.playFrom(st.displaySongs(), i, st.source) })
 			})
-			return
-		}
-		a.songList(st, nil, func(i int) { a.playFrom(st.songs, i, st.source) })
+		})
+		a.measureStickyHead(head, sv, sc, &st.sticky)
 	})
 }
 

@@ -311,6 +311,11 @@ func TestPlaylistViewReorderAfterScroll(t *testing.T) {
 	// 视口内取两行：上面那行拖到下面那行的下边缘。
 	var src, dst ui.Rect
 	for _, text := range tester.Texts() {
+		// 列表上方多了搜索/排序控件行，只认歌曲行（"song N"）避免把控件
+		// 文字当成一行。
+		if !strings.HasPrefix(text, "song ") {
+			continue
+		}
 		r, ok := tester.Find(text)
 		if !ok || r.H <= 0 || r.Y < 200 || r.Y > 500 {
 			continue

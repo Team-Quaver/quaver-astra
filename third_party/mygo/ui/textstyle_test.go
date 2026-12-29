@@ -822,7 +822,8 @@ func TestMorphShadow(t *testing.T) {
 	value.Set("ba")
 	tt.Frame()
 	tt.Advance(20 * time.Millisecond)
-	gs := tt.scene().Glyphs
+	sc := tt.scene()
+	gs := sc.Glyphs
 	if len(gs) != 4 {
 		t.Fatalf("halfway from ab to ba, %d glyphs paint, want 2 and their shadows", len(gs))
 	}
@@ -831,7 +832,8 @@ func TestMorphShadow(t *testing.T) {
 		if sh.Color != sceneColor(red) || g.Color == sh.Color {
 			t.Fatalf("shadow %d in %v, its glyph in %v", i, sh.Color, g.Color)
 		}
-		if dx, dy := sh.X+sh.Transform.X-(g.X+g.Transform.X), sh.Y+sh.Transform.Y-(g.Y+g.Transform.Y); dx < 4 || dx > 6 || dy < 6 || dy > 8 {
+		shm, gm := sc.GlyphTransform(&sh), sc.GlyphTransform(&g)
+		if dx, dy := sh.X+shm.X-(g.X+gm.X), sh.Y+shm.Y-(g.Y+gm.Y); dx < 4 || dx > 6 || dy < 6 || dy > 8 {
 			t.Errorf("shadow %d is %v,%v from its glyph, want 5,7", i, dx, dy)
 		}
 	}

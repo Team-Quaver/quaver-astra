@@ -358,7 +358,7 @@ mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
 
 按键：
 
-- 一个字符：字母、数字或 `,`、`/` 之类的符号（`+` 写作 `Plus`）；
+- 一个字符：字母、数字或 `,`、`/` 之类的符号（`,` 也可写作 `Comma`，`+` 可写作 `Plus`）；
 - `F1` 到 `F24`；
 - `Enter`（`Return`）、`Tab`、`Space`、`Backspace`、`Delete`（`Del`）、`Insert`（`Ins`）、`Escape`（`Esc`）；
 - `Up`、`Down`、`Left`、`Right`、`Home`、`End`、`PageUp`、`PageDown`；

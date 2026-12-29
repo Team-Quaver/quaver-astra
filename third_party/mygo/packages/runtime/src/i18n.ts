@@ -277,14 +277,18 @@ function minus(n: Num, offset: number): Num {
 
 /** Whether a number written as text equals an exact case, "=1" for 1.0. */
 function exactEquals(text: string, exact: string): boolean {
-  if (text.startsWith("-")) return false;
+  const negative = text.startsWith("-");
+  const unsigned = negative ? text.slice(1) : text;
+  if (!/^\d+(\.\d+)?$/.test(unsigned)) return false;
   const norm = (s: string) => {
     let [i, f = ""] = s.split(".");
     i = i!.replace(/^0+(?=\d)/, "");
     f = f.replace(/0+$/, "");
     return f === "" ? i : `${i}.${f}`;
   };
-  return /^\d+(\.\d+)?$/.test(text) && norm(text) === norm(exact);
+  const n = norm(unsigned);
+  if (negative && n !== "0") return false;
+  return n === norm(exact);
 }
 
 const caches = new Map<string, Intl.PluralRules | Intl.NumberFormat | Intl.DateTimeFormat>();

@@ -1,11 +1,18 @@
 package mobile
 
 import (
+	"math"
 	"time"
 
+	"github.com/egoist/mygo/internal/l10n"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
+
+// defaultSheetMaxWidth is Material's bottom sheet maximum width in DIPs,
+// keeping sheets centered in wide tablet, desktop and browser windows while
+// still spanning narrower phone screens edge to edge.
+const defaultSheetMaxWidth = 640
 
 // SheetOptions are how a Sheet rests.
 type SheetOptions struct {
@@ -17,6 +24,10 @@ type SheetOptions struct {
 	// follows while it shows, as one fitting a list that grows: a change
 	// moves it, in the same order, to the detent it rests at, or the last.
 	DetentsFunc func() []float32
+	// MaxWidth caps the panel's width in DIPs, centered in the window:
+	// 640 by default (Material's bottom sheet maximum), or negative for
+	// the window's full width.
+	MaxWidth float32
 	// NoGrabber hides the grabber at its top.
 	NoGrabber bool
 	// NoDismiss keeps it from going away by a drag, a tap outside or back.
@@ -68,6 +79,14 @@ func Sheet(open *ui.Signal[bool], o SheetOptions, content func()) {
 	var shadow style.Attr
 	if bg != style.Transparent {
 		shadow = style.Shadow(style.BoxShadow{Y: -2, Blur: 16, Color: style.RGBA(0, 0, 0, 0.18)})
+	}
+	maxW := o.MaxWidth
+	if maxW == 0 || math.IsNaN(float64(maxW)) {
+		maxW = defaultSheetMaxWidth
+	}
+	var widthCap style.Attr
+	if maxW > 0 && !math.IsInf(float64(maxW), 1) {
+		widthCap = style.MaxWidth(maxW)
 	}
 	// detent is the detent it rests at, closed for none; shown
 	// says it is in the window, which it stays in as it goes down.
@@ -122,18 +141,20 @@ func Sheet(open *ui.Signal[bool], o SheetOptions, content func()) {
 		})
 		ui.Overlay(func() {
 			var panel ui.Element
-			back := ui.Box().Style(style.Dynamic(func() style.Attr {
+			back := ui.Column().Style(style.Dynamic(func() style.Attr {
 				frac := 1 - rest(detent.Get())/100
 				if h := ui.Untrack(panel.Bounds).H; h > 0 {
 					frac -= d.at.Get() / h
 				}
 				return style.Of(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Right(0), style.Bottom(0),
+					style.Justify(style.End), style.Align(style.Center),
 					style.Background(scrim(frac)), ui.Animate(d.transition()))
 			})).Modal().OverlayShortcut(0, ui.KeyEscape, dismiss).OnClick(dismiss)
 			back.Children(func() {
+				r := overlayRadius()
 				panel = ui.Column().Style(style.Dynamic(func() style.Attr {
-					return style.Of(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Height(style.Percent(tall()*100)),
-						style.Background(bg), style.Radius(overlayRadius()), shadow,
+					return style.Of(style.Width(style.Fill), widthCap, style.Height(style.Percent(tall()*100)), style.NoShrink(true),
+						style.Background(bg), style.Radius(r, r, 0, 0), shadow,
 						style.Y(d.at.Get()), style.TranslatePercent(0, rest(detent.Get())), style.Scale(1), ui.Animate(d.transition()))
 				})).Role(ui.RoleDialog).Label(o.Label).OnClick(func() {}) // clicks in it stay in it
 				d.on(panel)
@@ -207,7 +228,7 @@ type Action struct {
 // ActionSheetOptions are what an ActionSheet says.
 type ActionSheetOptions struct {
 	Title, Message string
-	// Cancel is what its button of going back says, "Cancel" by default.
+	// Cancel is what its button of going back says, localized "Cancel" by default.
 	Cancel string
 }
 
@@ -216,8 +237,12 @@ type ActionSheetOptions struct {
 // sheet's list on Material, which scrolls where there are more than it has
 // the room for. Choosing one, or going back, sets open to false.
 func ActionSheet(open *ui.Signal[bool], o ActionSheetOptions, actions ...Action) {
-	if o.Cancel == "" {
-		o.Cancel = "Cancel"
+	c := ui.Current()
+	cancelLabel := func() string {
+		if o.Cancel != "" {
+			return o.Cancel
+		}
+		return l10n.In(c.Locale()).Cancel()
 	}
 	if Current() == Cupertino {
 		Sheet(open, SheetOptions{Detents: []float32{0.6}, NoGrabber: true, Background: style.Transparent, Label: o.Title}, func() {
@@ -227,7 +252,7 @@ func ActionSheet(open *ui.Signal[bool], o ActionSheetOptions, actions ...Action)
 				ui.Column().Style(style.Background(style.Palette.Surface), style.Radius(14), style.Overflow(style.Clip)).
 					Role(ui.RoleNone).OnClick(func() {}).Children(func() {
 					if o.Title != "" || o.Message != "" {
-						ui.Column().Style(style.Padding(14, 16), style.Align(style.Center), style.Gap(2)).Children(func() {
+						ui.Column().Style(style.Padding(14, 16), style.Align(style.Center), style.Gap(2), style.NoShrink(true)).Children(func() {
 							if o.Title != "" {
 								ui.Text(o.Title).Style(style.FontSize(13), style.FontWeight(style.Bold), style.TextColor(style.Palette.TextMuted))
 							}
@@ -247,10 +272,10 @@ func ActionSheet(open *ui.Signal[bool], o ActionSheetOptions, actions ...Action)
 					})
 				})
 				cancel := ui.Row().BaseStyle(style.Direction(style.Horizontal), style.Height(57), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center),
-					style.Background(style.Palette.Surface), style.Radius(14), pressStyle()).Role(ui.RoleButton).Label(o.Cancel).
+					style.Background(style.Palette.Surface), style.Radius(14), pressStyle()).Role(ui.RoleButton).Label(cancelLabel).
 					Focusable().OnClick(func() { open.Set(false) })
 				cancel.Children(func() {
-					ui.Text(o.Cancel).Style(style.FontWeight(style.Bold), style.TextColor(style.Palette.Accent), style.FontSize(20))
+					ui.Text(cancelLabel).Style(style.FontWeight(style.Bold), style.TextColor(style.Palette.Accent), style.FontSize(20))
 				})
 			})
 		})
@@ -258,8 +283,15 @@ func ActionSheet(open *ui.Signal[bool], o ActionSheetOptions, actions ...Action)
 	}
 	Sheet(open, SheetOptions{Detents: []float32{0.5}, Label: o.Title}, func() {
 		ui.Column().Style(style.Grow(1)).Children(func() {
-			if o.Title != "" {
-				ui.Text(o.Title).Style(style.TextColor(style.Palette.TextMuted), style.Padding(12, 24))
+			if o.Title != "" || o.Message != "" {
+				ui.Column().Style(style.Padding(12, 24), style.Gap(4), style.NoShrink(true)).Children(func() {
+					if o.Title != "" {
+						ui.Text(o.Title).Style(style.TextColor(style.Palette.TextMuted))
+					}
+					if o.Message != "" {
+						ui.Text(o.Message).Style(style.FontSize(14), style.TextColor(style.Palette.TextMuted))
+					}
+				})
 			}
 			ui.ScrollView().Style(style.Grow(1)).Children(func() {
 				for _, a := range actions {

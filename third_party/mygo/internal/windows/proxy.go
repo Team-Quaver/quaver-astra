@@ -529,6 +529,7 @@ func (p *proxyState) setupAuth(w *window, ready func()) {
 		return
 	}
 	release(v11)
+	webview := w.webview
 	sessionproxy.Attach(p.config.HTTPProxy, p.config.Username, p.config.Password, w.proxyEvent, func(session, method, params string, done func(error)) {
 		var cb func(string, error)
 		if done != nil {
@@ -539,5 +540,9 @@ func (p *proxyState) setupAuth(w *window, ready func()) {
 			return
 		}
 		w.devtoolsForSession(session, method, params, cb)
-	}, ready, w.webViewFailed)
+	}, ready, func(err error) {
+		if w.webview == webview { // browserExited didn't let go of it
+			w.webViewFailed(err)
+		}
+	})
 }

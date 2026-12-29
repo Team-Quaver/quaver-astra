@@ -1,6 +1,7 @@
 package mygo
 
 import (
+	"encoding/base64"
 	"errors"
 	"io/fs"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 // Windows refuses to replace or delete a file that another program has
@@ -87,3 +89,34 @@ func retryInUse(f func() error) error {
 // inUseWait waits before the ith retry of what Windows reported in use;
 // tests replace it.
 var inUseWait = func(i int) { time.Sleep(time.Duration(i) * 100 * time.Millisecond) }
+
+// nameToJSON returns a file name as a string of JSON can hold it, for the
+// app's own files and what it hands to its first instance; nameFromJSON
+// returns the name again. On Linux names are any bytes, as those in an
+// archive packed on a Chinese or Japanese Windows, and JSON refuses all of
+// a value for one string that is not UTF-8: such a name is its bytes in
+// base64 after a NUL, which no name has.
+func nameToJSON(name string) string {
+	if utf8.ValidString(name) {
+		return name
+	}
+	return "\x00" + base64.StdEncoding.EncodeToString([]byte(name))
+}
+
+func nameFromJSON(s string) string {
+	if b, ok := strings.CutPrefix(s, "\x00"); ok {
+		if name, err := base64.StdEncoding.DecodeString(b); err == nil {
+			return string(name)
+		}
+	}
+	return s
+}
+
+// eachName returns names, each as f returns it.
+func eachName(names []string, f func(string) string) []string {
+	list := make([]string, len(names))
+	for i, name := range names {
+		list[i] = f(name)
+	}
+	return list
+}

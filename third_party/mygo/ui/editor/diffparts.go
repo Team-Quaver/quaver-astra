@@ -123,7 +123,7 @@ func DefaultSeparator(sep ui.Element, s *DiffSeparator) {
 		label := tx.UnmodifiedLines(s.Lines)
 		ui.Box().Label(tx.Expand(label)).Style(style.Padding(2, 4), style.Radius(4), style.Cursor(style.CursorPointer)).
 			OnClick(s.ExpandAll).Children(func() {
-			ui.Text(label).Style(style.FontSize(12), style.TextColor(style.Palette.TextMuted))
+			ui.Text(label).Style(style.FontSize(s.Font().Size-1), style.TextColor(style.Palette.TextMuted))
 		})
 	})
 }

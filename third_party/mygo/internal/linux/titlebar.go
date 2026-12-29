@@ -75,13 +75,18 @@ func (w *window) newControls() {
 }
 
 // layoutControls gives the bars the buttons of the desktop's layout: GTK
-// shows each only when the window can do it (maximize when it is
-// resizable, close when it is deletable).
+// shows maximize when the window is resizable and close when it is
+// deletable, and filterWindowButtons omits minimize and maximize when the
+// window's capabilities disable them.
 func (w *window) layoutControls() {
 	c := w.controls
 	start, end := buttonLayout()
 	if w.b.compositorTiles() {
 		start, end = "", ""
+	} else {
+		minOK, maxOK := w.IsMinimizable(), w.IsMaximizable()
+		start = filterWindowButtons(start, minOK, maxOK)
+		end = filterWindowButtons(end, minOK, maxOK)
 	}
 	for side, buttons := range [2]string{start, end} {
 		bar := c.bars[side]
@@ -132,7 +137,10 @@ func (w *window) newControlsBar(side int) (bar, controls ptr) {
 	gtkWidgetAddCSSClass(bar, cs("titlebar"))
 	if h := w.opts.TitleBarHeight; h > 0 {
 		gtkWidgetAddCSSClass(bar, cs("mygo-sized"))
-		gtkWidgetSetSizeRequest(bar, -1, int32(h))
+		gtkWidgetAddCSSClass(bar, cs(controlsClassForHeight(h)))
+		applyControlsHeightCSS(h)
+		width, height := controlsSizeRequest(h)
+		gtkWidgetSetSizeRequest(bar, width, height)
 	}
 	const alignStart, alignEnd = 1, 2
 	align := int32(alignEnd)
@@ -310,6 +318,22 @@ func windowButtons(side string) string {
 		case "minimize", "maximize", "close":
 			kept = append(kept, b)
 		}
+	}
+	return strings.Join(kept, ",")
+}
+
+// filterWindowButtons omits minimize or maximize from a side's button list
+// when the corresponding window capability is disabled.
+func filterWindowButtons(buttons string, minimizable, maximizable bool) string {
+	if buttons == "" || (minimizable && maximizable) {
+		return buttons
+	}
+	var kept []string
+	for b := range strings.SplitSeq(buttons, ",") {
+		if b == "minimize" && !minimizable || b == "maximize" && !maximizable {
+			continue
+		}
+		kept = append(kept, b)
 	}
 	return strings.Join(kept, ",")
 }

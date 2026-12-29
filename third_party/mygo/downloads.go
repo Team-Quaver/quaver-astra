@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,11 +26,13 @@ type DownloadEvent struct {
 	Preventable
 	// URL of the download.
 	URL string
-	// SuggestedName is the file name the page or the server suggests.
+	// SuggestedName is the file name the page or the server suggests, with
+	// underscores on Windows for what no file name there can have.
 	SuggestedName string
 	// Path is where the file is saved: by default SuggestedName in the
-	// Downloads directory, numbered when a file has that name. A file
-	// already at a Path listeners set is replaced.
+	// Downloads directory, numbered when a file, or a download that still
+	// runs, has that name. A file already at a Path listeners set is
+	// replaced.
 	Path string
 }
 
@@ -68,6 +71,9 @@ func (h *windowHandler) DownloadStarted(url, suggested string) string {
 		return ""
 	}
 	name := filepath.Base(filepath.Clean("/" + strings.ReplaceAll(suggested, `\`, "/")))
+	if runtime.GOOS == "windows" {
+		name = windowsFileName(name)
+	}
 	if name == "/" || name == "." || name == "" {
 		name = "download"
 	}
@@ -75,15 +81,37 @@ func (h *windowHandler) DownloadStarted(url, suggested string) string {
 	if dir, err := App.Path(PathDownloads); err == nil && os.MkdirAll(dir, 0o755) == nil {
 		e.Path = uniquePath(filepath.Join(dir, name))
 	}
+	first := e.Path
+	downloadMoved(w, "", first) // others may start while a listener runs
 	fire1(&w.onWillDownload, e)
 	path := e.Path
 	if e.prevented {
 		path = ""
 	}
+	downloadMoved(w, first, path)
 	if c := downloadControls.Load(); c != nil {
 		c.started(w, e, path, served)
 	}
 	return path
+}
+
+// windowsFileName returns name with an underscore for each character that
+// no file name has on Windows, as browsers save it, "" if nothing is left.
+// Most of them fail to make a file, but a colon hides what is saved: it
+// goes to a stream of the file named before the colon, which looks empty.
+func windowsFileName(name string) string {
+	name = strings.Map(func(r rune) rune {
+		if r < ' ' || strings.ContainsRune(`<>:"|?*`, r) {
+			return '_'
+		}
+		return r
+	}, name)
+	// Windows drops dots and spaces at the end; "\" is Base's of no name.
+	name = strings.TrimRight(name, `. \`)
+	if name != "" && !filepath.IsLocal(name) {
+		name = "_" + name // a device, such as NUL
+	}
+	return name
 }
 
 // servingScheme tells DownloadStarted that the core serves the download
@@ -95,7 +123,23 @@ var (
 	schemeControl func(w *downloadWriter, n int) error
 )
 
+// runningDownloads are the pages of the downloads that run, by where each is
+// saved, in lower case as many file systems ignore it. The file may not be
+// there yet: the core makes that of a custom scheme's after it got the name.
+// Main thread.
+var runningDownloads = map[string]*Window{}
+
+// downloadMoved replaces from, where a running download of w was to be
+// saved, by to: "" for one that starts, or that ended.
+func downloadMoved(w *Window, from, to string) {
+	delete(runningDownloads, strings.ToLower(from))
+	if to != "" {
+		runningDownloads[strings.ToLower(to)] = w
+	}
+}
+
 func (h *windowHandler) DownloadFinished(url, path string, err error) {
+	downloadMoved(h.w, path, "")
 	if c := downloadControls.Load(); c != nil {
 		err = c.ended(h.w, url, path, err)
 	}
@@ -111,16 +155,24 @@ func stopDownloads(w *Window) {
 	}
 }
 
-// uniquePath numbers path, like "name (2).ext", when a file has its name.
+// uniquePath numbers path, like "name (2).ext", when a file or a running
+// download has its name.
 func uniquePath(path string) string {
-	if _, err := os.Lstat(path); err != nil {
+	free := func(path string) bool {
+		if w := runningDownloads[strings.ToLower(path)]; w != nil && !w.IsDestroyed() {
+			return false // a closed window's page reports no end
+		}
+		_, err := os.Lstat(path)
+		return err != nil
+	}
+	if free(path) {
 		return path
 	}
 	ext := filepath.Ext(path)
 	base := strings.TrimSuffix(path, ext)
 	for i := 2; ; i++ {
 		p := base + " (" + strconv.Itoa(i) + ")" + ext
-		if _, err := os.Lstat(p); err != nil {
+		if free(p) {
 			return p
 		}
 	}

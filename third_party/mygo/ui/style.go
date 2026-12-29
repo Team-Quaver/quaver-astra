@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"unsafe"
 
+	"github.com/egoist/mygo/internal/reactive"
 	sa "github.com/egoist/mygo/internal/styleattr"
 	"github.com/egoist/mygo/style"
 )
@@ -27,287 +28,13 @@ type cstyle struct {
 	// for each type holding one: none is made for a type that cannot be
 	// compared.
 	_ [0]func()
-	// Direction lays the children out side by side (Horizontal) or top to
-	// bottom (Vertical, the default); Reverse lays them out the other way,
-	// a row from its end, a column from its bottom, as CSS's row-reverse
-	// and column-reverse: Justify's Start is then the end or the bottom.
-	Direction style.Axis
-	Reverse   bool
-	// Width and Height size the element: a number of DIPs, Percent of the
-	// parent's content box, Fill (all of it) or Auto (its content's size,
-	// the default). Min and Max bound them.
-	Width, Height       style.Length
-	MinWidth, MinHeight style.Length
-	MaxWidth, MaxHeight style.Length
-	// Padding is the room inside the element's edges, around its
-	// children; Margin the room outside them, which its parent keeps
-	// around it, a side of s.AutoMargin taking the room left on it, as
-	// CSS's margin: auto. Logical edges (Edges.Logical) swap their left
-	// and right right to left.
-	Padding style.Edges
-	Margin  style.Edges
-	// Gap is the room between the children: along the direction, between
-	// the lines of a Wrap, and between the columns and the rows of a grid.
-	// GapX and GapY set the room horizontally and vertically over it: a
-	// row's GapX is between its children, its GapY between its lines.
-	Gap        float32
-	GapX, GapY float32
-	// Wrap breaks the children onto more lines where they do not fit along
-	// the direction, as chips do, the lines placed across it by
-	// AlignContent; WrapReverse wraps them onto lines that stack the other
-	// way, up in a row and to the start in a column.
-	Wrap, WrapReverse bool
-	// Grow takes a share of the room left in the parent's direction, in
-	// proportion to the other children's; NoShrink keeps the element from
-	// shrinking below its size when the room is short. In a row, none
-	// shrinks below its widest word, or its MinWidth when set (CSS's
-	// min-width: auto). A widget's own
-	// Grow, as a Spacer's, gives way to a Width or Height the app sets
-	// along the parent's direction, unless the app sets Grow too.
-	Grow     float32
-	NoShrink bool
-	// Basis is the size the element starts from along its parent's
-	// direction before it grows or shrinks, as CSS's flex-basis; Shrink is
-	// its share of what the children give up where the room is short, in
-	// proportion to that size: 1 unless set, 0 as NoShrink.
-	Basis  style.Length
-	Shrink float32
-	// yieldGrow says along which axes (1 across, 2 down) the widget's own
-	// Grow gives way to a size the app set.
-	yieldGrow uint8
-	// natural says the widget's Width and Height are the size of what it
-	// shows, an Image's picture's, which give way to the app's insets on
-	// both sides of an axis as an auto size does (composeStyle).
-	natural bool
-	// themeRadius says the widget's corners are made for a theme Radius
-	// of 6 and follow the theme's (composeStyle): Radius and Corners move
-	// by what the theme's Radius differs from 6, to no less than 0.
-	themeRadius bool
-	// AspectRatio makes the element's height its width divided by it, or
-	// its width its height times it when only the height is known, as
-	// CSS's aspect-ratio: 16.0 / 9 for a video. With neither set, a column
-	// that stretches it gives it its width: a card's square cover.
-	AspectRatio float32
-	// Align places the children across the direction (Stretch by
-	// default), Justify along it; AlignSelf places the element in its
-	// parent, over the parent's Align.
-	Align     style.Alignment
-	Justify   style.Alignment
-	AlignSelf style.Alignment
-	// AlignContent places the lines of a Wrap across the direction, and a
-	// grid's rows down it, in the room they leave: Start by default for
-	// lines, and for a grid's rows sharing the room among those that fit
-	// their content; Stretch grows the lines to fill it.
-	AlignContent style.Alignment
 
-	// Columns and Rows lay the children out in a grid, as CSS grid does:
-	// they fill its cells row by row, or go where ColumnStart and RowStart
-	// put them, and the grid adds rows, fitting their content, as they
-	// need them. s.Repeat(3, s.Fr(1)) is three columns of equal width,
-	// s.Tracks(s.Fixed(220), s.Fr(1)) a sidebar and the rest. A grid's
-	// Justify places its columns in the room they leave (sharing it among
-	// those that fit their content when not set), AlignContent its rows;
-	// JustifyItems places its children in their cells horizontally
-	// (Stretch by default), Align vertically.
-	Columns, Rows style.TrackList
-	JustifyItems  style.Alignment
-	// JustifySelf places the element in its grid cell horizontally, over
-	// its grid's JustifyItems, as AlignSelf does vertically.
-	JustifySelf style.Alignment
-	// ColumnStart and RowStart put the element in a column and a row of
-	// its grid, counting from 1 (0 places it); ColumnSpan and RowSpan
-	// make it span that many, a negative span every track to the last the
-	// grid sets.
-	ColumnStart, RowStart, ColumnSpan, RowSpan int16
-	// Position Absolute takes the element out of its parent's flow, and
-	// places it by Top, Right, Bottom and Left from the parent's edges
-	// inside its border (CSS's padding box), of which their percentages
-	// are; Sticky leaves it in the flow and holds it that far in from the
-	// edges of the scroll containers around it while its parent shows.
-	// Otherwise they move the element from where its parent's flow puts
-	// it, its siblings staying, as CSS's relative positioning. Start and
-	// End are the left and the right, the right and the left right to
-	// left, over Left and Right.
-	Position                 style.PositionMode
-	Top, Right, Bottom, Left style.Length
-	Start, End               style.Length
-	// Attach takes the element out of its parent's flow, as Absolute
-	// does, and puts a point of it on a point of its parent's padding box
-	// (s.Attach(s.AnchorTopRight, s.AnchorCenter): a badge centered on the
-	// corner), which Top, Right, Bottom and Left then move it from.
-	Attach style.Attachment
-	// ZIndex orders the element among its siblings where they paint and
-	// take the pointer, as CSS's z-index: a higher value paints above, a
-	// negative one under its siblings, still above its parent's
-	// background. The layout, Tab and assistive technology follow the
-	// tree.
-	ZIndex int16
-	// Overflow clips the children to the element, or scrolls them.
-	Overflow style.OverflowMode
-	// SnapAlign marks a place where the scroll container around the
-	// element comes to rest, if it snaps (Element.ScrollSnap): where the
-	// element's Start, Center or End lines up with the container's content
-	// box, as CSS's scroll-snap-align; SnapAlignX and SnapAlignY on one
-	// axis only.
-	SnapAlign, SnapAlignX, SnapAlignY style.Alignment
-	// Invisible hides the element and what is inside it, which keep their
-	// room but paint nothing and take neither the pointer, the focus nor
-	// assistive technology, as CSS's visibility: hidden. Element.Hidden
-	// takes the room away too.
-	Invisible bool
-
-	// Background fills the element; BorderWidth and BorderColor outline
-	// it, inside its edges; Radius rounds its corners, and Corners each
-	// corner by its own radius (s.Round(12, 12, 0, 0)), over Radius.
-	// Borders sets the border's width on each side, over BorderWidth (a
-	// line below a header: s.Pad(0, 0, 1, 0)), and BorderStyle draws it
-	// Solid or Dashed.
-	Background  style.Color
-	BorderWidth float32
-	Borders     style.Edges
-	BorderStyle style.LineStyle
-	BorderColor style.Color
-	Radius      float32
-	Corners     style.Corners
-	// Gradient fills the element in place of Background: a
-	// LinearGradient, RadialGradient or ConicGradient, or Stripes, which
-	// paint over Background. BorderGradient paints the border in place of
-	// BorderColor. Styles compare them as the one value given (sameValue):
-	// make them once, as package variables, as the styles of states are.
-	Gradient       Gradient
-	BorderGradient Gradient
-	// Shadow is cast under the element (or inside it, Inset), and Shadows
-	// after it, each over those before. A style that sets Shadows sets
-	// all the shadows: merged over another (With), it takes off the
-	// other's Shadow too, so that Shadows: &s.Shadows{} has none, as
-	// CSS's box-shadow: none.
-	Shadow  style.BoxShadow
-	Shadows *[]style.BoxShadow
-	// ClipInset clips the element and what is inside it, its shadows
-	// included, to its box inset by so much on each side, as CSS's
-	// clip-path: inset(): what the clip hides takes no clicks.
-	ClipInset style.Inset
-	// Opacity fades the element and what is inside it as one group, as
-	// CSS's opacity does (opaque by default): what overlaps inside it,
-	// children or its own background, renders into a layer drawn at the
-	// opacity, rather than each faded through the others.
-	Opacity style.Fraction
-	// Pose moves, scales and turns the element and what is inside it
-	// where it paints, after layout, and where the pointer finds it.
-	Pose style.Transform
-	// Transforms are transforms composed in their order, before the
-	// Pose: nil for none (Transforms).
-	Transforms *[]style.Transform
-	// BackfaceHidden hides the element, and takes it from the pointer,
-	// while its Pose turns its back to the viewer, as CSS's
-	// backface-visibility: hidden: the two faces of a card turning over,
-	// the back turned 180 degrees more than the front, show one at a time.
-	BackfaceHidden bool
-	// Collapse takes the element's room along its parent's direction
-	// away, its height in a column or its width in a row, its content
-	// clipped rather than laid out smaller: in an Enter or an Exit, it
-	// grows in and collapses out, moving its siblings, and changing, it
-	// opens and closes a panel, with a Transition.
-	Collapse bool
-	// Cursor is the pointer's shape over the element.
-	Cursor style.CursorShape
-	// Blur blurs the element and what is in it by that many DIPs, as an
-	// Enter or Exit crossing through a blur. Its code comes with
-	// transitions': it blurs in apps with a Transition.
-	Blur float32
-
-	// Font is the family of the text ("" inherits, and the theme's at the
-	// top); FontSize its size in DIPs; FontWeight its weight, from 100 to
-	// 900.
-	Font       string
-	FontSize   float32
-	FontWeight style.Weight
-	Italic     bool
-	TextAlign  style.Alignment
-	TextColor  style.Color
-	// LineHeight is the height of a line as a multiple of FontSize.
-	LineHeight    float32
-	LetterSpacing float32
-	// MaxLines cuts the text to that many lines, ending it with "…";
-	// NoWrap keeps it on one line per paragraph. SingleLine keeps it on
-	// one line, cut with "…", which a row shrinks to nothing.
-	MaxLines   int
-	NoWrap     bool
-	SingleLine bool
-	// Underline and Strikethrough draw lines along the text, as a link's
-	// on hover: s.Hover(s.Underline(true)).
-	Underline, Strikethrough bool
-	// FixedLineHeight is the height of a line in DIPs, whatever the font
-	// size, over LineHeight: rows of text that line up with a grid.
-	FixedLineHeight float32
-	// WavyUnderline and DottedUnderline underline the text in a wave, as
-	// spell checkers mark a word, or in dots. DecorationColor and
-	// DecorationThickness are the color and thickness in DIPs of its
-	// underlines and strikethroughs, and UnderlineOffset puts its
-	// underlines that many DIPs below the baseline, or above it when
-	// negative, as CSS's text-decoration-color, text-decoration-thickness
-	// and text-underline-offset: a link underlined clear of the
-	// descenders. Zero leaves them where the font puts them.
-	WavyUnderline, DottedUnderline       bool
-	DecorationColor                      style.Color
-	DecorationThickness, UnderlineOffset float32
-	// BaselineShift raises a run of a RichText that many DIPs above the
-	// baseline, or lowers it when negative, as superscripts and
-	// subscripts with a smaller FontSize: footnote references, exponents,
-	// chemical formulas. The line makes room for it, and its underline
-	// and strikethrough go with it. It moves an element in a RichText's
-	// lines as much, as CSS's vertical-align: a formula reaching below the
-	// baseline. It is not inherited.
-	BaselineShift float32
-	// TextBackground fills the lines of the text behind it, as a
-	// highlight.
-	TextBackground style.Color
-	// TextStroke strokes the outlines of the glyphs under their fill
-	// (NewTextStroke), a halo that keeps a label readable over what is
-	// behind it, and TextShadow casts a shadow of them (NewTextShadow),
-	// as a caption over a photo: the text of the elements inside takes
-	// them too, unless it sets its own.
-	TextStroke textStroke
-	TextShadow textShadow
-	// FontFeatures turns on OpenType features of the font by tag, or sets
-	// them with tag=value, comma separated: "tnum" gives digits of one
-	// width for numbers that change, "liga=0" turns ligatures off. A font
-	// without a feature ignores it.
-	FontFeatures string
-	// TabSize puts tab stops every TabSize spaces of the font from the
-	// start of each line, as CSS's tab-size: a code block's tabs indent 2
-	// or 4 columns. Without it, tabs stop where the system's text stack
-	// puts them, which differs between systems.
-	TabSize float32
-	// Balance wraps the element's text in lines of about the same length,
-	// as CSS's text-wrap: balance, a heading of two lines splitting near
-	// its middle; Pretty keeps the last line of each paragraph from
-	// holding a single word, as text-wrap: pretty. Ellipsis ends text that
-	// MaxLines cuts in place of "…". Like MaxLines, they apply to the
-	// element's own text.
-	Balance, Pretty bool
-	// BreakAll breaks lines of the text between any two graphemes, within
-	// words too, as CSS's word-break: break-all and the platforms'
-	// character wrapping. The text inside the element takes it, unless it
-	// sets its own.
-	BreakAll bool
-	Ellipsis string
-	// SelectionColor is the highlight of selected text in place of the
-	// theme's Selection, as text on a colored bubble needs one that shows
-	// on it; CaretColor the color of the caret of text inputs, as CSS's
-	// caret-color, and PlaceholderColor that of the placeholder an empty
-	// input shows, in place of the theme's TextMuted.
-	SelectionColor, CaretColor, PlaceholderColor style.Color
-	// CaretWidth is how wide the caret of text inputs is, in DIPs, 1
-	// when 0: a terminal-like field's block or a thicker caret on a large
-	// font. It is painted on whole device pixels, one at least; a
-	// negative width hides the caret, as a field drawing its own does.
-	CaretWidth float32
-	// TextBoxTrim trims the top of the element's text's first line and
-	// the bottom of its last to the edges TextBoxEdge gives, as CSS's
-	// text-box-trim. It is not inherited. TextBoxEdge is inherited.
-	TextBoxTrim style.TextTrim
-	TextBoxEdge style.TextEdges
+	// Pointer-containing fields are grouped first so GC stops scanning
+	// after ptrdata (240 bytes instead of 824 bytes). The three string
+	// fields of text (Font, FontFeatures, Ellipsis) sit at the end of the
+	// pointer section, immediately before the scalar text fields, keeping
+	// the entire text property range [OffFont, OffDirection) contiguous for
+	// styleDiff's sameRange check.
 
 	// The styles merged over this one while the element is hovered,
 	// pressed, has the focus, has the focus the keyboard gave it, is
@@ -337,25 +64,164 @@ type cstyle struct {
 	// state's style under it, as a widget's.
 	Hover, Pressed, Focused, FocusVisible, Disabled, Checked, Invalid *cstyle
 	FocusWithin, GroupHover, GroupPressed, GroupFocusWithin           *cstyle
+	Enter, Exit                                                       *cstyle
 
-	// Transition, a *Transition, animates the changes of the element's
-	// style: of its states', its bindings', the theme's. Enter is the
-	// style merged over this one that the element comes from as it
-	// appears, and Exit the one it goes to as it leaves, with the
-	// Transition. They merge as the states' styles do: an empty one
-	// takes a widget's away, as a menu that should not move.
-	Transition  TransitionValue
-	Enter, Exit *cstyle
-
-	// AutoRows and AutoColumns size implicitly created grid rows and columns;
-	// AutoFlow controls grid auto-placement (FlowRow, FlowColumn, dense);
-	// Order sets flex/grid layout order among siblings.
+	// Shadows holds additional box shadows after Shadow.
+	Shadows *[]style.BoxShadow
+	// Transforms are transforms composed in their order, before the
+	// Pose: nil for none (Transforms).
+	Transforms *[]style.Transform
+	// Columns, Rows, AutoRows and AutoColumns lay the children out in a grid.
+	Columns, Rows         style.TrackList
 	AutoRows, AutoColumns style.TrackList
-	AutoFlow              style.GridFlow
-	Order                 int16
+	// Gradient fills the element in place of Background; BorderGradient
+	// paints the border in place of BorderColor.
+	Gradient       Gradient
+	BorderGradient Gradient
+	// Transition, a *Transition, animates the changes of the element's
+	// style: of its states', its bindings', the theme's.
+	Transition TransitionValue
 
-	// HitSlop is how far past its box the element takes the pointer, in
-	// DIPs.
+	// --- Start of contiguous text range [OffFont, OffDirection) ---
+	// Font is the family of the text ("" inherits, and the theme's at the
+	// top).
+	Font string
+	// FontFeatures turns on OpenType features of the font by tag.
+	FontFeatures string
+	// Ellipsis ends text that MaxLines cuts in place of "…".
+	Ellipsis string
+
+	// MaxLines cuts the text to that many lines, ending it with "…".
+	MaxLines int
+	// FontSize is the text's size in DIPs.
+	FontSize float32
+	// LineHeight is the height of a line as a multiple of FontSize.
+	LineHeight    float32
+	LetterSpacing float32
+	// FixedLineHeight is the height of a line in DIPs, whatever the font
+	// size, over LineHeight: rows of text that line up with a grid.
+	FixedLineHeight                      float32
+	DecorationThickness, UnderlineOffset float32
+	// BaselineShift raises or lowers a run of a RichText.
+	BaselineShift float32
+	// TabSize puts tab stops every TabSize spaces of the font.
+	TabSize float32
+	// CaretWidth is how wide the caret of text inputs is, in DIPs.
+	CaretWidth float32
+	TextColor  style.Color
+	// DecorationColor is the color of underlines and strikethroughs.
+	DecorationColor style.Color
+	// TextBackground fills the lines of the text behind it.
+	TextBackground style.Color
+	// TextStroke and TextShadow outline and cast shadows of glyphs.
+	TextStroke textStroke
+	TextShadow textShadow
+	// SelectionColor, CaretColor and PlaceholderColor style text inputs.
+	SelectionColor, CaretColor, PlaceholderColor style.Color
+	FontWeight                                   style.Weight
+	TextBoxEdge                                  style.TextEdges
+	Italic                                       bool
+	TextAlign                                    style.Alignment
+	NoWrap                                       bool
+	SingleLine                                   bool
+	Underline, Strikethrough                     bool
+	WavyUnderline, DottedUnderline               bool
+	Balance, Pretty                              bool
+	BreakAll                                     bool
+	TextBoxTrim                                  style.TextTrim
+
+	// --- End of contiguous text range; start of scalar layout/paint fields ---
+	// Direction lays the children out side by side (Horizontal) or top to
+	// bottom (Vertical, the default); Reverse lays them out the other way.
+	Direction style.Axis
+	Reverse   bool
+	// Width and Height size the element: a number of DIPs, Percent of the
+	// parent's content box, Fill (all of it) or Auto (its content's size,
+	// the default). Min and Max bound them.
+	Width, Height       style.Length
+	MinWidth, MinHeight style.Length
+	MaxWidth, MaxHeight style.Length
+	// Padding is the room inside the element's edges, around its
+	// children; Margin the room outside them.
+	Padding style.Edges
+	Margin  style.Edges
+	// Gap is the room between the children; GapX and GapY override per axis.
+	Gap        float32
+	GapX, GapY float32
+	// Wrap breaks the children onto more lines where they do not fit.
+	Wrap, WrapReverse bool
+	// Grow takes a share of the room left in the parent's direction;
+	// NoShrink keeps the element from shrinking below its size.
+	Grow     float32
+	NoShrink bool
+	// Basis is the size the element starts from along its parent's direction;
+	// Shrink is its share of what the children give up where room is short.
+	Basis  style.Length
+	Shrink float32
+	// yieldGrow says along which axes (1 across, 2 down) the widget's own
+	// Grow gives way to a size the app set.
+	yieldGrow uint8
+	// natural says the widget's Width and Height are the size of what it
+	// shows, an Image's picture's.
+	natural bool
+	// themeRadius says the widget's corners follow the theme's Radius.
+	themeRadius bool
+	// AspectRatio sets the width/height ratio.
+	AspectRatio float32
+	// Align, Justify, AlignSelf and AlignContent place children and lines.
+	Align        style.Alignment
+	Justify      style.Alignment
+	AlignSelf    style.Alignment
+	AlignContent style.Alignment
+	JustifyItems style.Alignment
+	JustifySelf  style.Alignment
+	// ColumnStart, RowStart, ColumnSpan, RowSpan place grid items.
+	ColumnStart, RowStart, ColumnSpan, RowSpan int16
+	// Position, Top, Right, Bottom, Left, Start, End, Attach position elements.
+	Position                 style.PositionMode
+	Top, Right, Bottom, Left style.Length
+	Start, End               style.Length
+	Attach                   style.Attachment
+	// ZIndex orders the element among its siblings.
+	ZIndex int16
+	// Overflow clips or scrolls children.
+	Overflow style.OverflowMode
+	// SnapAlign marks scroll snap points.
+	SnapAlign, SnapAlignX, SnapAlignY style.Alignment
+	// Invisible hides the element while keeping its layout room.
+	Invisible bool
+
+	// Background, BorderWidth, Borders, BorderStyle, BorderColor, Radius,
+	// Corners paint the element's box.
+	Background  style.Color
+	BorderWidth float32
+	Borders     style.Edges
+	BorderStyle style.LineStyle
+	BorderColor style.Color
+	Radius      float32
+	Corners     style.Corners
+	// Shadow is cast under or inside the element.
+	Shadow style.BoxShadow
+	// ClipInset clips the element and its shadows to an inset box.
+	ClipInset style.Inset
+	// Opacity fades the element and its subtree as one group.
+	Opacity style.Fraction
+	// Pose moves, scales and turns the element at paint time.
+	Pose style.Transform
+	// BackfaceHidden hides the element while turned away from the viewer.
+	BackfaceHidden bool
+	// Collapse takes the element's room along its parent's direction away.
+	Collapse bool
+	// Cursor is the pointer's shape over the element.
+	Cursor style.CursorShape
+	// Blur blurs the element and what is in it.
+	Blur float32
+
+	// AutoFlow controls grid auto-placement; Order sets flex/grid order.
+	AutoFlow style.GridFlow
+	Order    int16
+
+	// HitSlop is how far past its box the element takes the pointer, in DIPs.
 	HitSlop style.Edges
 
 	// set marks the units the attributes set (styleattr.Mask).
@@ -466,8 +332,9 @@ type styleTable struct {
 	gens []uint16
 	free []uint32
 	// grown counts the styles made since the last sweep, which sweeps
-	// once it passes next.
+	// once it passes next; sweeps counts completed sweeps.
 	grown, next int
+	sweeps      uint64
 	// resolved maps a style id, states and a direction (resolveKey) to the id of the
 	// style with its states' styles merged over it, its logical sides
 	// made physical.
@@ -907,7 +774,7 @@ func (e *engine) eachStyleID() {
 		if h, ok := x.widget.(styleHolder); ok {
 			h.eachStyleID(t)
 		}
-		if h, ok := x.virt.(styleHolder); ok {
+		if h, ok := x.scroll.virt.(styleHolder); ok {
 			h.eachStyleID(t)
 		}
 	}
@@ -924,18 +791,23 @@ func (e *engine) eachStyleID() {
 // of the window keeps an id in a variable across a callback of the app's
 // otherwise, which a nested run loop could have idle run under.) Kept
 // from resting so, as by a modal's run loop, it waits for the next idle.
-func (e *engine) restStyles() {
+// It reports whether it ran.
+func (e *engine) restStyles() bool {
 	if e.inFrame || e.handling > 0 || e.replacing != 0 || len(e.layersDue) != 0 {
 		if t, ok := e.host.(tidyHost); ok {
 			t.tidyLater()
 		}
-		return
+		return false
 	}
+	e.forScratch = forScratch{}
+	reactive.Trim()
+	clear(e.freeExt)
+	e.freeExt = nil
 	t := &e.styles
 	e.sweepStyles()
 	packed, moved := e.compactStyles()
 	if !packed {
-		return
+		return true
 	}
 	if moved {
 		// It frees the slots the styles moved from.
@@ -945,6 +817,13 @@ func (e *engine) restStyles() {
 	end := len(t.list) - len(t.free)
 	t.free = slices.DeleteFunc(t.free, func(slot uint32) bool { return int(slot) >= end })
 	t.cut(end)
+	return true
+}
+
+// compactable reports whether the table has enough free slots for
+// compactStyles to pack and cut it.
+func (t *styleTable) compactable() bool {
+	return len(t.list) > 256 && 2*len(t.free) > len(t.list)
 }
 
 // compactStyles moves the styles held in slots above the table's lowest
@@ -1096,6 +975,7 @@ func (t *styleTable) sweep(held func(t *styleTable)) {
 		t.ids[h] = uint32(slot) | uint32(t.gens[slot])<<styleSlotBits + 1
 	}
 	t.grown, t.next = 0, max(styleSweepAt, n)
+	t.sweeps++
 }
 
 // styleWord is the size of the words a Style is made of, a pointer's:
@@ -1157,13 +1037,17 @@ var styleLayout = func() (l struct {
 	}
 	from := uintptr(0)
 	for _, at := range l.strs {
-		l.spans = append(l.spans, [2]uintptr{from, at})
+		if at > from {
+			l.spans = append(l.spans, [2]uintptr{from, at})
+		}
 		from = at + unsafe.Sizeof("")
 		for w := at / styleWord; w < from/styleWord; w++ {
 			l.strWords = append(l.strWords, styleWordAt(int(w)))
 		}
 	}
-	l.spans = append(l.spans, [2]uintptr{from, unsafe.Sizeof(cstyle{})})
+	if unsafe.Sizeof(cstyle{}) > from {
+		l.spans = append(l.spans, [2]uintptr{from, unsafe.Sizeof(cstyle{})})
+	}
 	return l
 }()
 
@@ -1368,8 +1252,12 @@ func resolveKey(id uint32, states uint16, rtl bool) uint64 {
 // merged over it, its logical sides put where they go right to left (rtl)
 // or left to right.
 func (t *styleTable) resolve(id uint32, states uint16, rtl bool) uint32 {
+	ms := &t.meta[id&styleSlotMask]
+	logical := t.logical && ms.restyle&rfHasLogical != 0
+	if (states == 0 || ms.restyle&rfHasStates == 0) && !logical {
+		return id
+	}
 	s := &t.list[id&styleSlotMask]
-	logical := t.logical && s.anyLogical()
 	if (states == 0 || !s.hasStates(states)) && !logical {
 		return id
 	}
@@ -1377,7 +1265,8 @@ func (t *styleTable) resolve(id uint32, states uint16, rtl bool) uint32 {
 	if r, ok := t.resolved[key]; ok {
 		return r
 	}
-	m := *s
+	m := t.take()
+	*m = *s
 	// The group's states first, the element's own over them.
 	for _, st := range [...]struct {
 		on    bool
@@ -1403,7 +1292,8 @@ func (t *styleTable) resolve(id uint32, states uint16, rtl bool) uint32 {
 	if logical {
 		m.physical(rtl)
 	}
-	r := t.intern(m)
+	r := t.internp(m)
+	t.give()
 	t.resolved[key] = r
 	t.grown++
 	return r
@@ -1467,9 +1357,9 @@ func styleDiff(a, b *cstyle) uint32 {
 		a.SnapAlignX != b.SnapAlignX || a.SnapAlignY != b.SnapAlignY {
 		d |= dirtyLayout | dirtyPaint
 	}
-	// The units of text, side by side from Font to CaretWidth: skip the
+	// The units of text, side by side from Font to Direction: skip the
 	// byte comparison when neither style sets any text unit.
-	if (a.hasAny(textUnitsMask) || b.hasAny(textUnitsMask)) && !sameRange(a, b, sa.OffFont, sa.OffHover) {
+	if (a.hasAny(textUnitsMask) || b.hasAny(textUnitsMask)) && !sameRange(a, b, sa.OffFont, sa.OffDirection) {
 		d |= textDiff(a, b)
 	}
 	if d&dirtyPaint == 0 && (a.Background != b.Background || a.BorderColor != b.BorderColor || a.Radius != b.Radius ||
@@ -1532,18 +1422,10 @@ func sameRange(a, b *cstyle, from, to uintptr) bool {
 // The units read as set or not: by layout, by the texts inside when
 // shaped, and when painted.
 var (
-	hasLayout    = unitMask(sa.UGapX, sa.UGapY)
-	hasText      = unitMask(sa.UItalic, sa.ULetterSpacing, sa.UNoWrap, sa.UTabSize)
-	hasTextPaint = unitMask(sa.UUnderline, sa.UStrikethrough, sa.UWavyUnderline, sa.UDottedUnderline)
+	hasLayout    = [sa.MaskWords]uint64{1: 1<<(sa.UGapX-64) | 1<<(sa.UGapY-64)}
+	hasText      = [sa.MaskWords]uint64{0: 1<<sa.UItalic | 1<<sa.ULetterSpacing | 1<<sa.UNoWrap | 1<<sa.UTabSize}
+	hasTextPaint = [sa.MaskWords]uint64{0: 1<<sa.UUnderline | 1<<sa.UStrikethrough | 1<<sa.UWavyUnderline | 1<<sa.UDottedUnderline}
 )
-
-// unitMask returns a mask of the units us.
-func unitMask(us ...uint) (m [sa.MaskWords]uint64) {
-	for _, u := range us {
-		m[u/64] |= 1 << (u % 64)
-	}
-	return m
-}
 
 // masked reports whether a and b differ in which of the units of m they
 // set.

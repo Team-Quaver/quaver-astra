@@ -1,12 +1,17 @@
 package editor
 
 import (
-	"github.com/egoist/mygo/internal/l10n"
+	"math"
 	"regexp"
+	"regexp/syntax"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/egoist/mygo/internal/l10n"
 )
 
 // finder is an editor's find bar and its matches, as Zed's buffer
@@ -37,12 +42,13 @@ type finder struct {
 	// hiddenVer is the version of the diff's hidden lines the matches
 	// were found of (hideV): they change with the gaps, not with the
 	// text.
-	hiddenVer int
-	err       error
-	lower     string // the text lowered, for searching without case
-	lowerVer  uint64
-	scrollTo  bool
-	builtW    float32 // the editor's width the bar was built for
+	hiddenVer    int
+	err          error
+	lower        string // the text lowered, for searching without case
+	lowerVer     uint64
+	lowerHasFold bool // cached lower text has a non-ASCII rune folding to ASCII (U+017F, U+212A)
+	scrollTo     bool
+	builtW       float32 // the editor's width the bar was built for
 	// A split diff has one find for both sides: the new side's finder (the
 	// one with the bar) has the old side's as peer, and the old side's has
 	// the new side's as master; peerEd is the editor of the other. They search the same query, the
@@ -245,19 +251,34 @@ func (f *finder) search(ed *editor) {
 			}
 		}
 	}
-	foldASCII := !f.regex && !f.caseSens && isASCII(f.query)
+	asciiQuery := !f.regex && !f.caseSens && isASCII(f.query)
 	hasLower := f.lowerVer == ed.view.version && f.lower != ""
-	var text string
-	if foldASCII && hasLower && !f.wholeWord {
-		// Plain ASCII matching only needs the folded bytes and their offsets.
-		text = f.lower
-	} else {
-		text = ed.view.text.String()
-		if foldASCII && !hasLower {
-			f.lower, f.lowerVer = asciiLower(text), ed.view.version
+	var text, lower string
+	foldASCII := false
+	switch {
+	case asciiQuery && hasLower:
+		foldASCII = f.canFoldASCII(f.query)
+		if foldASCII {
+			lower = f.lower
 		}
+		if foldASCII && !f.wholeWord {
+			// Plain ASCII matching only needs the folded bytes and their offsets.
+			text = f.lower
+		} else {
+			text = ed.view.text.String()
+		}
+	case asciiQuery:
+		text = ed.view.text.String()
+		f.lower, f.lowerHasFold = asciiLowerCheck(text)
+		f.lowerVer = ed.view.version
+		foldASCII = f.canFoldASCII(f.query)
+		if foldASCII {
+			lower = f.lower
+		}
+	default:
+		text = ed.view.text.String()
 	}
-	f.scan(ed, text, f.lower, 0, func(m diffRange, sub []int) bool {
+	f.scan(ed, text, lower, foldASCII, 0, func(m diffRange, sub []int) bool {
 		f.matches = append(f.matches, m)
 		if sub != nil {
 			f.subs = append(f.subs, sub)
@@ -278,7 +299,7 @@ func (f *finder) narrowASCIIQuery() bool {
 	// Keep the overlap check bounded for queries pasted from large selections.
 	const maxPrefixLength = 64
 	if len(f.searched) == 0 || len(f.searched) >= len(f.query) || len(f.query) > maxPrefixLength ||
-		len(f.matches) >= maxMatches || !isASCII(f.searched) || !isASCII(f.query) {
+		len(f.matches) >= maxMatches || !f.canFoldASCII(f.searched) || !f.canFoldASCII(f.query) {
 		return false
 	}
 	// When candidates are dense, a full strings.Index scan can be faster
@@ -313,25 +334,31 @@ func (f *finder) narrowASCIIQuery() bool {
 // returns false. The lines a diff collapses hold no matches: its find
 // runs over the lines it shows, one shown range at a time, and a jump to
 // a match of theirs would land on the gap's separator.
-func (f *finder) scan(ed *editor, text, lower string, base int, found func(m diffRange, sub []int) bool) {
+func (f *finder) scan(ed *editor, text, lower string, foldASCII bool, base int, found func(m diffRange, sub []int) bool) {
 	// The query's matcher, made once for the shown ranges of one search.
 	var re *regexp.Regexp
+	var rm regexMatcher
 	switch {
 	case f.regex:
-		pat := f.query
-		if !f.caseSens {
-			pat = "(?i)" + pat
-		}
 		var err error
-		if re, err = regexp.Compile("(?m)" + pat); err != nil {
+		if rm, err = compileRegexMatcher(f.query, f.caseSens); err != nil {
 			f.err = err
 			return
 		}
-	case !(f.caseSens || isASCII(f.query)):
+		re = rm.re
+	case f.caseSens:
+		// Exact byte match on text.
+	case foldASCII:
+		if lower == "" {
+			var hasFold bool
+			lower, hasFold = asciiLowerCheck(text)
+			if hasFold && !asciiFoldOnly(f.query) {
+				foldASCII = false
+				re = regexp.MustCompile("(?i)" + regexp.QuoteMeta(f.query))
+			}
+		}
+	default:
 		re = regexp.MustCompile("(?i)" + regexp.QuoteMeta(f.query))
-	case !f.caseSens && isASCII(f.query) && lower == "":
-		// The shown ranges slice the lowered text.
-		lower = asciiLower(text)
 	}
 	var hidden []diffRange
 	if ds, ok := ed.o.decor.(*diffSide); ok {
@@ -363,12 +390,190 @@ func (f *finder) scan(ed *editor, text, lower string, base int, found func(m dif
 		if from >= to {
 			break
 		}
-		if !f.scanShown(ed, text, lower, re, base, from, start, found) {
+		if !f.scanShown(ed, text, lower, foldASCII, re, &rm, base, from, start, found) {
 			return
 		}
 		from = end
 	}
-	f.scanShown(ed, text, lower, re, base, min(from, to), to, found)
+	f.scanShown(ed, text, lower, foldASCII, re, &rm, base, min(from, to), to, found)
+}
+
+type regexMatcher struct {
+	re         *regexp.Regexp
+	pat        string
+	after      *regexp.Regexp
+	hasBegin   bool
+	hasEnd     bool
+	hasEndText bool
+}
+
+func compileRegexMatcher(query string, caseSens bool) (regexMatcher, error) {
+	pat := query
+	if !caseSens {
+		pat = "(?i)" + pat
+	}
+	expr := "(?m)" + pat
+	re, err := regexp.Compile(expr)
+	if err != nil {
+		return regexMatcher{}, err
+	}
+	hasBegin, hasEnd, hasEndText := parseRegexAnchors(expr)
+	return regexMatcher{
+		re:         re,
+		pat:        pat,
+		hasBegin:   hasBegin,
+		hasEnd:     hasEnd,
+		hasEndText: hasEndText,
+	}, nil
+}
+
+// regexNeedsLeftContext reports whether pat contains a zero-width assertion
+// whose result depends on text before a search's starting offset.
+func regexNeedsLeftContext(pat string) bool {
+	hasBegin, _, _ := parseRegexAnchors(pat)
+	return hasBegin
+}
+
+func parseRegexAnchors(expr string) (hasBegin, hasEnd, hasEndText bool) {
+	p, err := syntax.Parse(expr, syntax.Perl)
+	if err != nil {
+		return true, true, true
+	}
+	var walk func(*syntax.Regexp)
+	walk = func(r *syntax.Regexp) {
+		switch r.Op {
+		case syntax.OpBeginLine, syntax.OpBeginText:
+			hasBegin = true
+		case syntax.OpEndLine:
+			hasEnd = true
+		case syntax.OpEndText:
+			hasEnd, hasEndText = true, true
+		case syntax.OpWordBoundary, syntax.OpNoWordBoundary:
+			hasBegin, hasEnd = true, true
+		}
+		for _, sub := range r.Sub {
+			walk(sub)
+		}
+	}
+	walk(p)
+	return
+}
+
+// scanRegexMatches yields each non-empty submatch index slice for re in seg
+// in document order, stopping early when yield returns false.
+func scanRegexMatches(re *regexp.Regexp, seg string, needsLeftContext bool, batch int, yield func(m []int) bool) bool {
+	if batch <= 0 {
+		batch = maxMatches
+	}
+	if needsLeftContext {
+		seen := 0
+		for limit := batch; ; {
+			ms := re.FindAllStringSubmatchIndex(seg, limit)
+			for _, m := range ms[seen:] {
+				if m[1] == m[0] {
+					continue
+				}
+				if !yield(m) {
+					return false
+				}
+			}
+			if limit < 0 || len(ms) < limit {
+				return true
+			}
+			seen = len(ms)
+			if limit > math.MaxInt/2 {
+				limit = -1
+			} else {
+				limit *= 2
+			}
+		}
+	}
+	for at := 0; at < len(seg); {
+		ms := re.FindAllStringSubmatchIndex(seg[at:], batch)
+		if len(ms) == 0 {
+			return true
+		}
+		lastStart, lastEnd := ms[len(ms)-1][0], ms[len(ms)-1][1]
+		for _, m := range ms {
+			if m[1] == m[0] {
+				continue
+			}
+			if at > 0 {
+				for j := range m {
+					if m[j] >= 0 {
+						m[j] += at
+					}
+				}
+			}
+			if !yield(m) {
+				return false
+			}
+		}
+		if len(ms) < batch {
+			return true
+		}
+		at += lastEnd
+		if lastStart == lastEnd {
+			if at >= len(seg) {
+				return true
+			}
+			_, width := utf8.DecodeRuneInString(seg[at:])
+			at += width
+		}
+	}
+	return true
+}
+
+// findNext returns the leftmost submatch of rm in seg[:end] starting at or
+// after at, preserving seg's true left context for ^, \A, \b, and \B.
+func (rm *regexMatcher) findNext(seg string, at, end int) []int {
+	if at >= end {
+		return nil
+	}
+	if at == 0 || !rm.hasBegin {
+		m := rm.re.FindStringSubmatchIndex(seg[at:end])
+		if m == nil {
+			return nil
+		}
+		if at > 0 {
+			for j := range m {
+				if m[j] >= 0 {
+					m[j] += at
+				}
+			}
+		}
+		return m
+	}
+	if rm.after == nil {
+		rm.after = regexp.MustCompile("(?m)(?s:^.+?)(" + rm.pat + ")")
+	}
+	_, prevSize := utf8.DecodeLastRuneInString(seg[:at])
+	prevStart := at - max(prevSize, 1)
+	sub := rm.after.FindStringSubmatchIndex(seg[prevStart:end])
+	if sub == nil {
+		return nil
+	}
+	m := sub[2:]
+	for j := range m {
+		if m[j] >= 0 {
+			m[j] += prevStart
+		}
+	}
+	return m
+}
+
+// skipWordStart returns the earliest offset after a (up to limit) that is not
+// immediately preceded by a word rune, so a whole-word match can start there.
+func skipWordStart(seg string, a, limit int, extra string) int {
+	p := a
+	for p < limit {
+		r, sz := utf8.DecodeRuneInString(seg[p:limit])
+		p += max(sz, 1)
+		if classOf(r, extra) != classWord {
+			break
+		}
+	}
+	return p
 }
 
 // scanShown finds the query in the shown range [from, to) of the editor's
@@ -377,83 +582,129 @@ func (f *finder) scan(ed *editor, text, lower string, base int, found func(m dif
 // mean in it what they mean in the whole text ($ and \z match empty at a
 // gap's edge, and empty matches hold nothing), and the cap counts the
 // matches kept, of the lines the diff shows (scan).
-func (f *finder) scanShown(ed *editor, text, lower string, re *regexp.Regexp, base, from, to int, found func(m diffRange, sub []int) bool) bool {
+func (f *finder) scanShown(ed *editor, text, lower string, foldASCII bool, re *regexp.Regexp, rm *regexMatcher, base, from, to int, found func(m diffRange, sub []int) bool) bool {
 	if to <= from {
 		return true
 	}
 	seg := text[from-base : to-base]
 	extra := ed.wordChars()
-	// The saved selections have ordered starts and ends, even after edits.
-	// Matches arrive in increasing offset order, so a selection ending
-	// before a match ends cannot contain this or any later match.
-	scope := f.scope
-	if f.inSelection && len(scope) > 1 && from > 0 {
-		scope = scope[sort.Search(len(scope), func(i int) bool { return scope[i].end() >= from }):]
-	}
-	keep := func(a, b int) bool {
-		if f.wholeWord && !isWholeWord(seg, a, b, extra) {
-			return false
+	// The saved selections have ordered, non-overlapping starts and ends,
+	// even after edits. Searching each clipped selection directly skips
+	// text outside the scope and avoids letting a boundary-crossing
+	// candidate swallow a valid match inside a selection.
+	eachRange := func(fn func(lo, hi int) bool) bool {
+		if !f.inSelection || len(f.scope) == 0 {
+			return fn(0, len(seg))
 		}
-		if f.inSelection && len(f.scope) > 0 {
-			if len(f.scope) == 1 {
-				s := f.scope[0]
-				return from+a >= s.start() && from+b <= s.end()
+		scope := f.scope
+		if len(scope) > 1 && from > 0 {
+			scope = scope[sort.Search(len(scope), func(i int) bool { return scope[i].end() > from }):]
+		}
+		for _, s := range scope {
+			if s.start() >= to {
+				break
 			}
-			end := from + b
-			for len(scope) > 0 && scope[0].end() < end {
-				// Dense matches walk adjacent selections; sparse
-				// matches skip long runs of expired selections.
-				const skip = 16
-				if len(scope) > skip && scope[skip-1].end() < end {
-					scope = scope[skip:]
-					scope = scope[sort.Search(len(scope), func(i int) bool { return scope[i].end() >= end }):]
-					break
-				}
-				scope = scope[1:]
+			lo := max(0, s.start()-from)
+			hi := min(len(seg), s.end()-from)
+			if hi <= lo {
+				continue
 			}
-			return len(scope) > 0 && scope[0].start() <= from+a
+			if !fn(lo, hi) {
+				return false
+			}
 		}
 		return true
 	}
 	switch {
 	case f.regex:
-		for _, m := range re.FindAllStringSubmatchIndex(seg, maxMatches) {
-			if m[1] == m[0] || !keep(m[0], m[1]) {
-				continue
+		if !f.wholeWord && !(f.inSelection && len(f.scope) > 0) {
+			return scanRegexMatches(re, seg, rm.hasBegin, maxMatches, func(m []int) bool {
+				for j := range m {
+					if m[j] >= 0 {
+						m[j] += from
+					}
+				}
+				return found(diffRange{m[0], m[1]}, m)
+			})
+		}
+		return eachRange(func(lo, hi int) bool {
+			end := hi
+			if rm.hasEnd && hi < len(seg) && (rm.hasEndText || seg[hi] != '\n') {
+				end = len(seg)
 			}
-			for j := range m {
-				if m[j] >= 0 {
-					m[j] += from
+			for at := lo; at < hi; {
+				m := rm.findNext(seg, at, end)
+				if m == nil || m[0] >= hi {
+					return true
+				}
+				a, b := m[0], m[1]
+				if b == a {
+					_, sz := utf8.DecodeRuneInString(seg[a:hi])
+					at = a + max(sz, 1)
+					continue
+				}
+				if b > hi {
+					return true
+				}
+				if !f.wholeWord || isWholeWord(seg, a, b, extra) {
+					for j := range m {
+						if m[j] >= 0 {
+							m[j] += from
+						}
+					}
+					if !found(diffRange{m[0], m[1]}, m) {
+						return false
+					}
+					at = b
+				} else {
+					at = skipWordStart(seg, a, hi, extra)
 				}
 			}
-			if !found(diffRange{m[0], m[1]}, m) {
-				return false
-			}
-		}
-	case f.caseSens || isASCII(f.query):
+			return true
+		})
+	case f.caseSens || foldASCII:
 		q, in := f.query, seg
 		if !f.caseSens {
 			q, in = asciiLower(f.query), lower[from-base:to-base]
 		}
-		for at := 0; ; {
-			i := strings.Index(in[at:], q)
-			if i < 0 {
-				return true
+		return eachRange(func(lo, hi int) bool {
+			for at := lo; at < hi; {
+				i := strings.Index(in[at:hi], q)
+				if i < 0 {
+					return true
+				}
+				a, b := at+i, at+i+len(q)
+				if !f.wholeWord || isWholeWord(seg, a, b, extra) {
+					if !found(diffRange{from + a, from + b}, nil) {
+						return false
+					}
+					at = b
+				} else {
+					at = skipWordStart(seg, a, hi, extra)
+				}
 			}
-			a, b := at+i, at+i+len(q)
-			if keep(a, b) && !found(diffRange{from + a, from + b}, nil) {
-				return false
-			}
-			at = b
-		}
+			return true
+		})
 	default:
-		for _, m := range re.FindAllStringIndex(seg, maxMatches) {
-			if keep(m[0], m[1]) && !found(diffRange{from + m[0], from + m[1]}, nil) {
-				return false
+		return eachRange(func(lo, hi int) bool {
+			for at := lo; at < hi; {
+				m := re.FindStringIndex(seg[at:hi])
+				if m == nil {
+					return true
+				}
+				a, b := at+m[0], at+m[1]
+				if !f.wholeWord || isWholeWord(seg, a, b, extra) {
+					if !found(diffRange{from + a, from + b}, nil) {
+						return false
+					}
+					at = b
+				} else {
+					at = skipWordStart(seg, a, hi, extra)
+				}
 			}
-		}
+			return true
+		})
 	}
-	return true
 }
 
 // moved follows edits of the text the matches were found in: those an
@@ -513,7 +764,7 @@ func (f *finder) searchLines(ed *editor) {
 			end++
 		}
 		found = found[:0]
-		f.scan(ed, r.Slice(a, z), "", a, func(m diffRange, _ []int) bool {
+		f.scan(ed, r.Slice(a, z), "", !f.regex && !f.caseSens && isASCII(f.query), a, func(m diffRange, _ []int) bool {
 			found = append(found, m)
 			return true
 		})
@@ -539,6 +790,63 @@ func (f *finder) searchLines(ed *editor) {
 		f.matches = f.matches[:maxMatches]
 	}
 	f.current = min(f.current, max(0, len(f.matches)-1))
+}
+
+// canFoldASCII reports whether a case-insensitive literal search for query can
+// use f.lower (whose lowerHasFold flag reflects the current buffer version).
+func (f *finder) canFoldASCII(query string) bool {
+	return isASCII(query) && (!f.lowerHasFold || asciiFoldOnly(query))
+}
+
+// asciiFoldOnly reports whether every rune of s is ASCII and has no non-ASCII
+// Unicode simple case-fold equivalent (unlike K/k with U+212A or S/s with U+017F).
+func asciiFoldOnly(s string) bool {
+	for i := range len(s) {
+		c := s[i]
+		if c >= utf8.RuneSelf {
+			return false
+		}
+		for r := unicode.SimpleFold(rune(c)); r != rune(c); r = unicode.SimpleFold(r) {
+			if r >= utf8.RuneSelf {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// foldsToASCII reports whether a non-ASCII rune has an ASCII Unicode simple
+// case-fold equivalent (such as U+212A 'K' or U+017F 'ſ').
+func foldsToASCII(r rune) bool {
+	if r < utf8.RuneSelf {
+		return false
+	}
+	for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+		if f < utf8.RuneSelf {
+			return true
+		}
+	}
+	return false
+}
+
+// asciiLowerCheck lowers the ASCII letters of s, keeping its length, and
+// reports whether s contains any non-ASCII rune that case-folds to ASCII.
+func asciiLowerCheck(s string) (string, bool) {
+	b := []byte(s)
+	hasFold := false
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + 32
+		} else if c >= utf8.RuneSelf && !hasFold {
+			r, size := utf8.DecodeRune(b[i:])
+			if foldsToASCII(r) {
+				hasFold = true
+			}
+			i += size - 1
+		}
+	}
+	return string(b), hasFold
 }
 
 // asciiLower lowers the ASCII letters of s, keeping its length.

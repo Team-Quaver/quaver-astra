@@ -90,7 +90,7 @@ func (n network) Watch() {
 	// Its second parameter is the hint by value, which amd64 passes as a
 	// pointer and arm64 in two registers, so it is not read.
 	cb := syscall.NewCallback(func(ctx, hint uintptr) uintptr {
-		postMessage(n.b.appHwnd, wmAppNetwork, 0, 0)
+		n.b.postApp(wmAppNetwork, 0, 0)
 		return 0
 	})
 	procNotifyNetworkConnectivityHintChange.Call(cb, 0, 0, uintptr(unsafe.Pointer(&networkHandle)))

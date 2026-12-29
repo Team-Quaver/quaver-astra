@@ -69,6 +69,7 @@ func TestPenSampleAxes(t *testing.T) {
 		want := pointerSample{kind: platform.PointerPen, at: point{10, 20}, time: 2.5}
 		if mask&penMaskPressure != 0 {
 			want.pressure = 0.75
+			want.pressureKnown = true
 		}
 		if mask&penMaskTiltX != 0 {
 			want.tiltX = -90
@@ -82,6 +83,13 @@ func TestPenSampleAxes(t *testing.T) {
 		if got != want {
 			t.Errorf("mask %#x: %+v, want %+v", mask, got, want)
 		}
+	}
+	zero := pointerPenInfo{Info: pointerInfo{Pixel: point{10, 20}, PerformanceCount: 25_000}, Mask: penMaskPressure, Pressure: 0}
+	if got := penSample(&zero, 10_000_000); !got.pressureKnown || got.pressure != 0 {
+		t.Errorf("zero pressure with penMaskPressure: %+v, want pressureKnown=true, pressure=0", got)
+	}
+	if ev := (&pointerSample{kind: platform.PointerPen, pressureKnown: true}).event(platform.PointerMove, 1, 2); !ev.PressureKnown || ev.Pressure != 0 {
+		t.Errorf("zero pressure event: %+v, want PressureKnown=true, Pressure=0", ev)
 	}
 }
 

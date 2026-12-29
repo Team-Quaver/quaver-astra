@@ -92,6 +92,8 @@ const (
 	spiInspector            = ""
 	spiIsUserInitiated      = ""
 
+	spiContextMenuDidCreateDownload = ""
+
 	// The GUI tests' (testhooks.go).
 	spiSetMockCaptureDevicesEnabled       = ""
 	spiSetMediaDevicesEnabled             = ""
