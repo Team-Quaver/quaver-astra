@@ -1391,7 +1391,7 @@ var navItems = []navItem{
 	{"/history", "history", "播放历史"},
 	{"/cloud", "cloud", "音乐网盘"},
 	{"/playlists", "list", "歌单"},
-	{"/singers", "user", "关注的歌手"},
+	{"/singers", "singer", "关注的歌手"},
 }
 
 // 顶栏几何。导航与右侧工具按钮共用接近的点击盒与图标尺寸，

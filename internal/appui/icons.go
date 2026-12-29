@@ -39,13 +39,16 @@ var iconBodies = map[string]string{
 	"expand":   `<path d="M6 6.5 11.5 12 6 17.5"/><path d="M12.5 6.5 18 12l-5.5 5.5"/>`,
 	"loopAll":  `<path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>`,
 	// loopOne 的 “1” 用路径绘制（MyGo SVG 不支持 <text>）
-	"loopOne":    `<path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/><path d="M10.8 9.8l1.6-1.2v6.8"/>`,
-	"shuffle":    `<path d="M17 3l4 4-4 4"/><path d="M21 7H7a4 4 0 0 0-4 4v1"/><path d="M17 21l4-4-4-4"/><path d="M3 17h2.5a4 4 0 0 0 3.3-1.8l5.4-8.4A4 4 0 0 1 17.5 5H21"/>`,
-	"queue":      `<path d="M4 6h11M4 11h11M4 16h7"/><path d="M17 13.5v6l4.5-3z" fill="COL" stroke="none"/>`,
-	"more":       `<circle cx="12" cy="5.5" r="1.7" fill="COL" stroke="none"/><circle cx="12" cy="12" r="1.7" fill="COL" stroke="none"/><circle cx="12" cy="18.5" r="1.7" fill="COL" stroke="none"/>`,
-	"clear":      `<path d="M6 6l12 12M18 6 6 18"/>`,
-	"note":       `<circle cx="8" cy="17.5" r="3"/><path d="M11 17.5V5.5l8-2v11"/><circle cx="16" cy="14.5" r="3"/>`,
-	"user":       `<circle cx="12" cy="8.5" r="4"/><path d="M4.5 20c1.2-3.6 4.1-5.5 7.5-5.5s6.3 1.9 7.5 5.5"/>`,
+	"loopOne": `<path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/><path d="M10.8 9.8l1.6-1.2v6.8"/>`,
+	"shuffle": `<path d="M17 3l4 4-4 4"/><path d="M21 7H7a4 4 0 0 0-4 4v1"/><path d="M17 21l4-4-4-4"/><path d="M3 17h2.5a4 4 0 0 0 3.3-1.8l5.4-8.4A4 4 0 0 1 17.5 5H21"/>`,
+	"queue":   `<path d="M4 6h11M4 11h11M4 16h7"/><path d="M17 13.5v6l4.5-3z" fill="COL" stroke="none"/>`,
+	"more":    `<circle cx="12" cy="5.5" r="1.7" fill="COL" stroke="none"/><circle cx="12" cy="12" r="1.7" fill="COL" stroke="none"/><circle cx="12" cy="18.5" r="1.7" fill="COL" stroke="none"/>`,
+	"clear":   `<path d="M6 6l12 12M18 6 6 18"/>`,
+	"note":    `<circle cx="8" cy="17.5" r="3"/><path d="M11 17.5V5.5l8-2v11"/><circle cx="16" cy="14.5" r="3"/>`,
+	"user":    `<circle cx="12" cy="8.5" r="4"/><path d="M4.5 20c1.2-3.6 4.1-5.5 7.5-5.5s6.3 1.9 7.5 5.5"/>`,
+	// 关注的歌手顶栏图标：左侧人像缩小左移、右侧带符尾的实心符头音符。不能用裸 user——
+	// 右上角未登录头像/登录正是 user，17px 下用户会分不清个人中心和关注的歌手。
+	"singer":     `<circle cx="7.5" cy="8.4" r="3.5"/><path d="M3 19.5c1-3.2 2.4-5 4.5-5s3.5 1.8 4.5 5"/><path d="M18.8 5.2v10.7M18.8 5.2c1.8.7 2.7 2.1 2.7 4.4"/><path d="M19.19 14.99C19.54 15.95 18.71 17.14 17.33 17.64C15.96 18.14 14.56 17.77 14.21 16.81C13.86 15.85 14.69 14.66 16.07 14.16C17.44 13.66 18.84 14.03 19.19 14.99Z" fill="COL" stroke="none"/>`,
 	"volLow":     `<path d="M4 9v6h4l5 4V5L8 9H4z" fill="COL" stroke="none"/>`,
 	"volMid":     `<path d="M4 9v6h4l5 4V5L8 9H4z" fill="COL" stroke="none"/><path d="M16 9a4.5 4.5 0 0 1 0 6"/>`,
 	"volHigh":    `<path d="M4 9v6h4l5 4V5L8 9H4z" fill="COL" stroke="none"/><path d="M16 9a4.5 4.5 0 0 1 0 6"/><path d="M18.6 6.4a8 8 0 0 1 0 11.2"/>`,
