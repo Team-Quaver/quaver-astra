@@ -964,6 +964,7 @@ func TestPlaylistNonCreatedPrefetchOnSort(t *testing.T) {
 		close(start)
 		deadline := time.Now().Add(3 * time.Second)
 		for time.Now().Before(deadline) {
+			tester.Frame()
 			app.testMu.Lock()
 			st := app.playlist[88]
 			ok := st != nil && st.loaded && !st.loading && len(st.songs) == 3
@@ -990,6 +991,7 @@ func TestPlaylistNonCreatedPrefetchOnSort(t *testing.T) {
 		close(gate)
 		deadline := time.Now().Add(3 * time.Second)
 		for time.Now().Before(deadline) {
+			tester.Frame()
 			app.testMu.Lock()
 			done := len(st.songs) == 6 && !st.prefetching
 			app.testMu.Unlock()
@@ -1019,6 +1021,7 @@ func TestPlaylistNonCreatedPrefetchOnSort(t *testing.T) {
 		close(gate)
 		deadline := time.Now().Add(3 * time.Second)
 		for time.Now().Before(deadline) {
+			tester.Frame()
 			app.testMu.Lock()
 			done := !st.prefetching
 			app.testMu.Unlock()

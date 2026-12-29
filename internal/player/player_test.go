@@ -3,6 +3,7 @@ package player
 import (
 	"io"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -264,7 +265,14 @@ func TestPlayNowKeepsQueue(t *testing.T) {
 // 往 vals 里塞值。
 type fakePrefs struct{ vals map[string]any }
 
+// fakePrefsMu 护住 fakePrefs.vals：登录/登出的后台 goroutine 会在
+// clearDefaultQuality 里 Set，测试轮询 goroutine 同时经 Quality() 读 String。
+// 用包级互斥锁即可（值拷贝 receiver 改不动原实例上的锁指针），只串行几次 map 读写。
+var fakePrefsMu sync.Mutex
+
 func (p fakePrefs) String(key, def string) string {
+	fakePrefsMu.Lock()
+	defer fakePrefsMu.Unlock()
 	if v, ok := p.vals[key].(string); ok {
 		return v
 	}
@@ -274,12 +282,16 @@ func (p fakePrefs) Float(key string, def float64) float64 {
 	return def
 }
 func (p fakePrefs) Bool(key string, def bool) bool {
+	fakePrefsMu.Lock()
+	defer fakePrefsMu.Unlock()
 	if v, ok := p.vals[key].(bool); ok {
 		return v
 	}
 	return def
 }
 func (p fakePrefs) Set(key string, val any) {
+	fakePrefsMu.Lock()
+	defer fakePrefsMu.Unlock()
 	if p.vals != nil {
 		p.vals[key] = val
 	}

@@ -158,7 +158,7 @@ func TestSingerPageUnfollowNeedsConfirm(t *testing.T) {
 	if gotReq != http.MethodDelete+" /singer/s1/follow" {
 		t.Fatalf("取消关注请求 = %q，期望 DELETE /singer/s1/follow", gotReq)
 	}
-	waitFollowCond(t, app, "取消关注缓存已清除", func() bool { return !app.isSingerFollowed("s1") })
+	waitFollowCond(t, tester, app, "取消关注缓存已清除", func() bool { return !app.isSingerFollowed("s1") })
 	waitFollowToast(t, tester, "已取消关注")
 	if _, ok := tester.Find("关注歌手"); !ok {
 		t.Fatal("取消关注成功后按钮应切回 +（关注歌手）")
@@ -217,7 +217,7 @@ func TestSingerPageFollowOptimisticAndRollback(t *testing.T) {
 	mu.Unlock()
 	app.setSingerFollow(backend.FollowedSinger{Mid: "s1", Name: "周杰伦"}, false)
 	waitFollowToast(t, tester, "取消关注失败：上游拒绝")
-	waitFollowCond(t, app, "取消失败回滚回已关注", func() bool { return app.isSingerFollowed("s1") })
+	waitFollowCond(t, tester, app, "取消失败回滚回已关注", func() bool { return app.isSingerFollowed("s1") })
 
 	app.testMu.Lock()
 	app.followCache.mids["s1"] = false
@@ -258,7 +258,7 @@ func TestFollowCachePagesCapAndTouched(t *testing.T) {
 			touched: map[string]bool{"mLocal": true, "m1": true},
 		}
 		app.ensureFollowCache()
-		waitFollowCond(t, app, "全量缓存拉取完成", func() bool { return app.followCache.loaded })
+		waitFollowCond(t, nil, app, "全量缓存拉取完成", func() bool { return app.followCache.loaded })
 		// m1 被本地显式取消（touched 且当前 false），服务端快照虽有 m1 也不应复活它。
 		if app.isSingerFollowed("m1") {
 			t.Fatal("本地刚取消的 m1 被服务端旧快照覆盖复活了")
@@ -296,7 +296,7 @@ func TestFollowCachePagesCapAndTouched(t *testing.T) {
 		app := coverApp(t)
 		app.API = backend.NewClient(srv.URL)
 		app.ensureFollowCache()
-		waitFollowCond(t, app, "上限截断完成", func() bool { return app.followCache.loaded })
+		waitFollowCond(t, nil, app, "上限截断完成", func() bool { return app.followCache.loaded })
 		mu.Lock()
 		n := count
 		mu.Unlock()
@@ -320,7 +320,7 @@ func TestFollowCachePagesCapAndTouched(t *testing.T) {
 		app := coverApp(t)
 		app.API = backend.NewClient(srv.URL)
 		app.ensureFollowCache()
-		waitFollowCond(t, app, "首次失败落 failed 标记", func() bool { return app.followCache.failed && !app.followCache.loading })
+		waitFollowCond(t, nil, app, "首次失败落 failed 标记", func() bool { return app.followCache.failed && !app.followCache.loading })
 		// 模拟多次视图重建再次触发 ensure：不应再发请求。
 		for i := 0; i < 5; i++ {
 			app.ensureFollowCache()

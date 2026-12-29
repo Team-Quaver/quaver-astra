@@ -190,7 +190,7 @@ func TestToplistPeriodDockPopupAtTopAndSticky(t *testing.T) {
 	// 不开 frameLoopOff：后台 a.update 不直接 bump frame，等 testMu 下状态落地后由 tester.Frame 驱动。
 	tester := ui.NewTester(app.View, testWinW, testWinH)
 	tester.Frame()
-	waitCond(t, func() bool {
+	waitCond(t, tester, func() bool {
 		app.testMu.Lock()
 		defer app.testMu.Unlock()
 		st := app.toplists[5]
@@ -248,7 +248,7 @@ func TestToplistPeriodDockPopupAtTopAndSticky(t *testing.T) {
 		}
 
 		wantSong := "P-" + stage.period + "-song1"
-		waitCond(t, func() bool {
+		waitCond(t, tester, func() bool {
 			app.testMu.Lock()
 			defer app.testMu.Unlock()
 			return st.period == stage.period && st.loaded && !st.loading && len(st.songs) == 40 && st.songs[0].DisplayName() == wantSong

@@ -36,8 +36,26 @@ func (a *App) update(fn func()) {
 		})
 		return
 	}
-	// A Tester has no main thread: serialize the state a goroutine fills
-	// with the frames the test drives.
+	// Tester 已挂载 View 时，fn 可能写信号、后面的 invalidate 也会写 frame：
+	// MyGo 的信号图只在单线程有效，Signal.Set 在调用方 goroutine 上同步 flush。
+	// 在 HTTP 协程上直接跑 fn 或 a.invalidate 会与 tester.Frame/Click 并发建树
+	// （上一测试的回调还会在新测试里整棵重建 viewBody）。统一 Post 到下一拍
+	// tester.Frame 的帧线程执行；普通字段仍在帧线程落盘后供 tester.Frame 渲染。
+	if c := a.viewCtx.Load(); c != nil {
+		c.Post(func() {
+			a.testMu.Lock()
+			fn()
+			transitioning := a.npTransitioning()
+			a.testMu.Unlock()
+			if transitioning {
+				a.npDirty.Store(true)
+				return
+			}
+			a.invalidateOnView()
+		})
+		return
+	}
+	// 没挂载过 View 的纯状态测试没有并发读字段的帧：原地串行回填。
 	a.testMu.Lock()
 	fn()
 	transitioning := a.npTransitioning()

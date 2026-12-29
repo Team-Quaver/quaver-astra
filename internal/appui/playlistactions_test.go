@@ -120,18 +120,21 @@ func TestPlaylistRenameFromCardMenu(t *testing.T) {
 	}
 
 	deadline := time.Now().Add(time.Second)
-	var toast string
+	foundToast := false
 	for time.Now().Before(deadline) {
+		tester.Frame()
 		app.testMu.Lock()
-		toast = app.pendingToast
+		toast := app.pendingToast
 		app.testMu.Unlock()
-		if toast != "" {
+		// pendingToast 在下一帧 viewBody 被消费成 c.Toast 并清空，两处任一命中即可。
+		if strings.Contains(toast, "已重命名歌单：新博客") || tester.HasText("已重命名歌单：新博客") {
+			foundToast = true
 			break
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
-	if !strings.Contains(toast, "已重命名歌单：新博客") {
-		t.Fatalf("成功后回执 = %q", toast)
+	if !foundToast {
+		t.Fatalf("未看到成功回执「已重命名歌单：新博客」；当前文本：%v", tester.Texts())
 	}
 	if page := app.playlist[1]; page == nil || page.info.Title != "新博客" {
 		t.Fatalf("详情页缓存标题未同步：%+v", page)

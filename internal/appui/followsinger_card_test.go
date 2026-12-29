@@ -142,7 +142,7 @@ func TestFollowSingerCardUnfollowAndCrossPageSync(t *testing.T) {
 	tester.Frame()
 	tester.Advance(400 * time.Millisecond)
 	tester.Frame()
-	waitFollowCond(t, app, "列表与关注态缓存就绪", func() bool {
+	waitFollowCond(t, tester, app, "列表与关注态缓存就绪", func() bool {
 		return app.followSingers.loaded && len(app.followSingers.singers) == 2 && app.followCache.loaded
 	})
 	tester.Frame()
@@ -167,7 +167,7 @@ func TestFollowSingerCardUnfollowAndCrossPageSync(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("确认后未发出取消关注请求")
 	}
-	waitFollowCond(t, app, "列表移除周杰伦卡片", func() bool {
+	waitFollowCond(t, tester, app, "列表移除周杰伦卡片", func() bool {
 		return !app.isSingerFollowed("s1") && !containsFollowedSinger(app.followSingers.singers, "s1")
 	})
 	tester.Frame()
@@ -196,7 +196,7 @@ func TestFollowSingerCardUnfollowAndCrossPageSync(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("歌手页关注未发出 POST 请求")
 	}
-	waitFollowCond(t, app, "歌手页关注同步回列表缓存", func() bool {
+	waitFollowCond(t, tester, app, "歌手页关注同步回列表缓存", func() bool {
 		return app.isSingerFollowed("s1") && containsFollowedSinger(app.followSingers.singers, "s1")
 	})
 	waitFollowToast(t, tester, "已关注")
@@ -237,7 +237,7 @@ func TestFollowSingerCardUnfollowFailureReloads(t *testing.T) {
 	}
 	waitFollowToast(t, tester, "取消关注失败：网络抖动")
 	// 失败重置了 ps.loaded，视图重建后 ensureFollowSingers 重拉第 1 页，拿回服务端真实的两条歌手。
-	waitFollowCond(t, app, "失败后整页重载回真实列表", func() bool {
+	waitFollowCond(t, tester, app, "失败后整页重载回真实列表", func() bool {
 		return app.followSingers.loaded && len(app.followSingers.singers) == 2 && app.isSingerFollowed("s1")
 	})
 	tester.Frame()

@@ -241,10 +241,11 @@ func playlistOrderFixture(t *testing.T, total, perPage int) (*App, chan []int64,
 	}
 	tester := ui.NewTester(app.View, testWinW, testWinH)
 	close(start)
-	// 后台补齐期间不要并发驱动 Frame：Tester 的虚拟列表在布局期直接读
-	// st.songs，而 update 在独立 goroutine 里追加它，-race 下会报数据竞争。
-	// 先在 testMu 下等后台补齐结束，再让 Tester 渲染最终树。
+	// a.update 在 Tester 下经 Context.Post 排在帧线程执行：轮询补齐状态时
+	// 必须同步驱动 Frame 让回填落地（回填本身在帧线程串行，不再与布局并发写 st.songs）。
+	deadline = time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
+		tester.Frame()
 		app.testMu.Lock()
 		st := app.playlist[77]
 		done := st != nil && !st.prefetching && !st.loading && !st.hasMore

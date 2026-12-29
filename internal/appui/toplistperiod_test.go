@@ -203,7 +203,7 @@ func TestToplistPeriodSwitchAndStaleDiscard(t *testing.T) {
 	// 首次还在加载，先切到期次 2026_51；旧 period="" 请求仍在途。
 	aSwitch := app.switchToplistPeriod
 	aSwitch(st, 5, "2026_51")
-	waitCond(t, func() bool {
+	waitCond(t, tester, func() bool {
 		app.testMu.Lock()
 		defer app.testMu.Unlock()
 		return st.loaded && !st.loading && len(st.songs) == 100
@@ -227,9 +227,9 @@ func TestToplistPeriodSwitchAndStaleDiscard(t *testing.T) {
 	// 翻到第 2 页（旧期次 2026_51 的第 2 页故意卡住），随后再切到 2026_50：
 	// 2026_51 的第 2 页晚到后不能拼到 2026_50 的列表后面。
 	app.loadToplistPage(st, 5, 2)
-	waitCond(t, func() bool { app.testMu.Lock(); defer app.testMu.Unlock(); return st.loadingMore }, "旧翻页进入 loadingMore")
+	waitCond(t, tester, func() bool { app.testMu.Lock(); defer app.testMu.Unlock(); return st.loadingMore }, "旧翻页进入 loadingMore")
 	app.switchToplistPeriod(st, 5, "2026_50")
-	waitCond(t, func() bool {
+	waitCond(t, tester, func() bool {
 		app.testMu.Lock()
 		defer app.testMu.Unlock()
 		return st.loaded && !st.loading && len(st.songs) == 100 && st.period == "2026_50"
@@ -245,7 +245,7 @@ func TestToplistPeriodSwitchAndStaleDiscard(t *testing.T) {
 	// 当前期次正常触底翻页要带同一 period。
 	app.testMu.Unlock()
 	app.loadToplistPage(st, 5, 2)
-	waitCond(t, func() bool {
+	waitCond(t, tester, func() bool {
 		app.testMu.Lock()
 		defer app.testMu.Unlock()
 		return !st.loadingMore && st.page == 2 && len(st.songs) == 150
@@ -269,10 +269,13 @@ func periodOrLatest(p string) string {
 	return p
 }
 
-func waitCond(t *testing.T, cond func() bool, what string) {
+func waitCond(t *testing.T, tester *ui.Tester, cond func() bool, what string) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
+		if tester != nil {
+			tester.Frame()
+		}
 		if cond() {
 			return
 		}
@@ -369,7 +372,7 @@ func TestToplistPeriodSelectorClickSwitches(t *testing.T) {
 	tester := ui.NewTester(app.View, testWinW, testWinH)
 	tester.Frame()
 	// 等请求彻底落完、主 goroutine 空闲后再驱动 Frame。
-	waitCond(t, func() bool {
+	waitCond(t, tester, func() bool {
 		app.testMu.Lock()
 		defer app.testMu.Unlock()
 		st := app.toplists[78]
@@ -394,7 +397,7 @@ func TestToplistPeriodSelectorClickSwitches(t *testing.T) {
 	if err := tester.Click(wantLabel); err != nil {
 		t.Fatalf("点不到期次选项 %q：%v", wantLabel, err)
 	}
-	waitCond(t, func() bool {
+	waitCond(t, tester, func() bool {
 		app.testMu.Lock()
 		defer app.testMu.Unlock()
 		return st.period == "2026_51" && st.loaded && !st.loading && len(st.songs) == 1 && st.songs[0].DisplayName() == "song-2026_51"

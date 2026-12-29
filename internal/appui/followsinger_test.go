@@ -20,10 +20,15 @@ import (
 )
 
 // waitFollowCond 等后台 HTTP 回填落地（网络异步，不能用动画 Advance 代替）。
-func waitFollowCond(t *testing.T, app *App, desc string, cond func() bool) {
+func waitFollowCond(t *testing.T, tester *ui.Tester, app *App, desc string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
+		// a.update 经 Context.Post 把回填排在下一帧帧线程：轮询条件时必须顺手
+		// 推帧，否则挂在纯 testMu 轮询上的用例会永远等不到 Post 落地。
+		if tester != nil {
+			tester.Frame()
+		}
 		app.testMu.Lock()
 		ok := cond()
 		app.testMu.Unlock()
@@ -75,7 +80,7 @@ func TestFollowSingersNavAndRoute(t *testing.T) {
 		t.Fatalf("点击后路由 = %q，期望 /singers", got)
 	}
 	tester.Frame()
-	waitFollowCond(t, app, "第一页关注的歌手加载完成", func() bool {
+	waitFollowCond(t, tester, app, "第一页关注的歌手加载完成", func() bool {
 		return app.followSingers.loaded && len(app.followSingers.singers) == 2
 	})
 	tester.Frame()
@@ -191,7 +196,7 @@ func TestFollowSingersStatesAndLoadMore(t *testing.T) {
 		tester := ui.NewTester(app.View, testWinW, testWinH)
 		tester.Frame()
 		tester.Advance(400 * time.Millisecond)
-		waitFollowCond(t, app, "首屏错误回填", func() bool { return app.followSingers.loaded && app.followSingers.err != "" })
+		waitFollowCond(t, tester, app, "首屏错误回填", func() bool { return app.followSingers.loaded && app.followSingers.err != "" })
 		tester.Frame()
 		mustFind(t, tester, "关注列表拉取失败")
 
@@ -203,7 +208,7 @@ func TestFollowSingersStatesAndLoadMore(t *testing.T) {
 		}
 		tester.Advance(400 * time.Millisecond)
 		tester.Frame()
-		waitFollowCond(t, app, "重试后拿到空列表", func() bool { return app.followSingers.loaded && app.followSingers.err == "" })
+		waitFollowCond(t, tester, app, "重试后拿到空列表", func() bool { return app.followSingers.loaded && app.followSingers.err == "" })
 		tester.Frame()
 		mustFind(t, tester, "还没有关注任何歌手")
 		mustFind(t, tester, "0 位")
@@ -230,7 +235,7 @@ func TestFollowSingersStatesAndLoadMore(t *testing.T) {
 		tester := ui.NewTester(app.View, testWinW, testWinH)
 		tester.Frame()
 		tester.Advance(400 * time.Millisecond)
-		waitFollowCond(t, app, "自动翻完第二页并去重", func() bool {
+		waitFollowCond(t, tester, app, "自动翻完第二页并去重", func() bool {
 			return app.followSingers.page == 2 && len(app.followSingers.singers) == 4 && !app.followSingers.hasMore && !app.followSingers.loadingMore
 		})
 		tester.Frame()
@@ -422,7 +427,7 @@ func TestFollowSingersRealTotalCount(t *testing.T) {
 		mu.Unlock()
 		app.setSingerFollow(list[1], false)
 		waitFollowToast(t, tester, "取消关注失败：网络抖动")
-		waitFollowCond(t, app, "取消关注失败计数回滚且重载完成", func() bool {
+		waitFollowCond(t, tester, app, "取消关注失败计数回滚且重载完成", func() bool {
 			return app.followCache.mids[list[1].Mid] && app.followSingers.loaded && len(app.followSingers.singers) == 20
 		})
 		tester.Frame()
@@ -442,14 +447,14 @@ func TestFollowSingersRealTotalCount(t *testing.T) {
 		app.followCache = singerFollowCache{}
 		tester := ui.NewTester(app.View, testWinW, testWinH)
 		tester.Frame()
-		waitFollowCond(t, app, "全量缓存撞上限完成", func() bool { return app.followCache.loaded })
+		waitFollowCond(t, tester, app, "全量缓存撞上限完成", func() bool { return app.followCache.loaded })
 		if !app.followCache.capped {
 			t.Fatal("20 页仍 hasmore=true 时 followCache.capped 应为 true")
 		}
 		if got, _ := app.followSingersTotalLabel(); got != "2000+ 位" {
 			t.Fatalf("撞上限计数文案 = %q，期望「2000+ 位」", got)
 		}
-		waitFollowCond(t, app, "列表第一页就绪", func() bool { return app.followSingers.loaded })
+		waitFollowCond(t, tester, app, "列表第一页就绪", func() bool { return app.followSingers.loaded })
 		tester.Frame()
 		mustFind(t, tester, "2000+ 位")
 		if got := hits.Load(); got != singerFollowCacheMaxPages {
@@ -498,7 +503,7 @@ func TestFollowSingersAutoPageOnScrollBottom(t *testing.T) {
 	tester := ui.NewTester(app.View, testWinW, testWinH)
 	tester.Frame()
 	tester.Advance(400 * time.Millisecond)
-	waitFollowCond(t, app, "第一页加载完成", func() bool { return app.followSingers.loaded && len(app.followSingers.singers) == 20 })
+	waitFollowCond(t, tester, app, "第一页加载完成", func() bool { return app.followSingers.loaded && len(app.followSingers.singers) == 20 })
 	tester.Frame()
 	mustFind(t, tester, "s-0")
 
@@ -527,7 +532,7 @@ func TestFollowSingersAutoPageOnScrollBottom(t *testing.T) {
 	st := &app.followSingers
 	st.scroll.ScrollTo(0, st.scroll.MaxY())
 	tester.Frame()
-	waitFollowCond(t, app, "第 2 页请求已在途", func() bool { return app.followSingers.loadingMore })
+	waitFollowCond(t, tester, app, "第 2 页请求已在途", func() bool { return app.followSingers.loadingMore })
 	// 在途期间反复触发：不得并发重复请求同一页。
 	for i := 0; i < 5; i++ {
 		app.loadMoreFollowSingers(st)
@@ -540,7 +545,7 @@ func TestFollowSingersAutoPageOnScrollBottom(t *testing.T) {
 	mu.Unlock()
 	close(gate)
 
-	waitFollowCond(t, app, "第 2 页合并完成", func() bool {
+	waitFollowCond(t, tester, app, "第 2 页合并完成", func() bool {
 		return app.followSingers.page == 2 && len(app.followSingers.singers) == 40 && !app.followSingers.hasMore && !app.followSingers.loadingMore
 	})
 	for i := 0; i < 6; i++ {
@@ -598,13 +603,13 @@ func TestFollowSingersAutoPageBrakes(t *testing.T) {
 		tester := ui.NewTester(app.View, testWinW, testWinH)
 		tester.Frame()
 		tester.Advance(400 * time.Millisecond)
-		waitFollowCond(t, app, "第一页就绪", func() bool { return app.followSingers.loaded })
+		waitFollowCond(t, tester, app, "第一页就绪", func() bool { return app.followSingers.loaded })
 		tester.Frame()
 
 		st := &app.followSingers
 		st.scroll.ScrollTo(0, st.scroll.MaxY())
 		tester.Frame()
-		waitFollowCond(t, app, "第 2 页失败落闩", func() bool { return st.moreFailed && !st.loadingMore })
+		waitFollowCond(t, tester, app, "第 2 页失败落闩", func() bool { return st.moreFailed && !st.loadingMore })
 		tester.Frame()
 		mustFind(t, tester, "重试加载更多")
 		mustFind(t, tester, "s-0")
@@ -634,7 +639,7 @@ func TestFollowSingersAutoPageBrakes(t *testing.T) {
 			t.Fatalf("点击重试加载更多失败（rect=%+v maxY=%.1f Y=%.1f）：%v", r, st.scroll.MaxY(), st.scroll.Y(), err)
 		}
 		tester.Frame()
-		waitFollowCond(t, app, "重试后第 2 页成功合并", func() bool {
+		waitFollowCond(t, tester, app, "重试后第 2 页成功合并", func() bool {
 			return st.page == 2 && len(st.singers) == 40 && !st.hasMore && !st.moreFailed && !st.loadingMore
 		})
 		for i := 0; i < 5; i++ {
@@ -669,12 +674,12 @@ func TestFollowSingersAutoPageBrakes(t *testing.T) {
 		tester := ui.NewTester(app.View, testWinW, testWinH)
 		tester.Frame()
 		tester.Advance(400 * time.Millisecond)
-		waitFollowCond(t, app, "第一页就绪", func() bool { return app.followSingers.loaded })
+		waitFollowCond(t, tester, app, "第一页就绪", func() bool { return app.followSingers.loaded })
 		tester.Frame()
 		st := &app.followSingers
 		st.scroll.ScrollTo(0, st.scroll.MaxY())
 		tester.Frame()
-		waitFollowCond(t, app, "空页回填收手", func() bool { return !st.hasMore && !st.loadingMore })
+		waitFollowCond(t, tester, app, "空页回填收手", func() bool { return !st.hasMore && !st.loadingMore })
 		for i := 0; i < 10; i++ {
 			tester.Frame()
 		}
@@ -742,7 +747,7 @@ func TestFollowSingersScrollSurvivesRebuild(t *testing.T) {
 	// 1) 追加一页（在途异步 a.update 触发整页重建）后偏移不变。
 	app.loadMoreFollowSingers(st)
 	// 预置 40 张 + 第 2 页 30 张（b0..b29 无重复）= 70 张。
-	waitFollowCond(t, app, "第 2 页追加完成", func() bool { return st.page == 2 && len(st.singers) == 70 })
+	waitFollowCond(t, tester, app, "第 2 页追加完成", func() bool { return st.page == 2 && len(st.singers) == 70 })
 	tester.Frame()
 	if y := st.scroll.Y(); absF32(y-wantY) > 2 {
 		t.Fatalf("追加一页后滚动位置被改动：Y=%.1f，期望保持 %.1f", y, wantY)
