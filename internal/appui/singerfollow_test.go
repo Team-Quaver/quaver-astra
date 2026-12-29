@@ -1,7 +1,6 @@
 package appui
 
 import (
-	"image"
 	"image/color"
 	"net/http"
 	"net/http/httptest"
@@ -57,16 +56,6 @@ func singerFollowViewFixture(t *testing.T, mids map[string]bool, windowed bool, 
 	return app, tester, reqCh
 }
 
-// hoverSingerBtn 把指针移到关注按钮中心并推进过 140ms 淡入过渡。
-func hoverSingerBtn(t *testing.T, tester *ui.Tester, label string) ui.Rect {
-	t.Helper()
-	r := mustFind(t, tester, label)
-	tester.MoveTo(r.Center())
-	tester.Advance(200 * time.Millisecond)
-	tester.Frame()
-	return r
-}
-
 // waitFollowToast 驱动帧直到界面出现指定 toast 文本（异步 HTTP 回包后轮询，不睡动画时间）。
 func waitFollowToast(t *testing.T, tester *ui.Tester, exact string) {
 	t.Helper()
@@ -81,25 +70,9 @@ func waitFollowToast(t *testing.T, tester *ui.Tester, exact string) {
 	t.Fatalf("未看到 toast %q；当前文本：%v", exact, tester.Texts())
 }
 
-// diffPixelsFrom 统计矩形内与参考底色色差明显的像素数。
-func diffPixelsFrom(img image.Image, x0, y0, x1, y1 int, bg color.RGBA) int {
-	n := 0
-	for y := y0; y < y1; y++ {
-		for x := x0; x < x1; x++ {
-			r, g, b, _ := img.At(x, y).RGBA()
-			c := color.RGBA{uint8(r >> 8), uint8(g >> 8), uint8(b >> 8), 255}
-			if absDiff(int(c.R), int(bg.R))+absDiff(int(c.G), int(bg.G))+absDiff(int(c.B), int(bg.B)) > 30 {
-				n++
-			}
-		}
-	}
-	return n
-}
-
-// TestSingerPageFollowMaskHoverReveal 守住歌手页关注蒙版的基本约定：
-// 头像原位不动、图标居中在圆头像内、蒙版默认透明且悬停圆时 GroupHover 淡入盖在覆盖层头像上，
-// 显隐前后图标位置不跳动。
-func TestSingerPageFollowMaskHoverReveal(t *testing.T) {
+// TestSingerPageFollowArcAlwaysVisible 歌手页圆弧状态条始终可见、不悬停也有颜色，
+// 头像上半部分不被压暗，圆弧按钮盒与覆盖层头像圆盒重合。
+func TestSingerPageFollowArcAlwaysVisible(t *testing.T) {
 	_, tester, _ := singerFollowViewFixture(t, map[string]bool{}, true, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"code":0,"msg":"ok","data":{"ok":true}}`))
@@ -109,23 +82,15 @@ func TestSingerPageFollowMaskHoverReveal(t *testing.T) {
 	if avatar.X != stickyCoverBaseX || avatar.Y != topBarH+stickyCoverBaseY || avatar.W != stickyCoverSize || avatar.H != stickyCoverSize {
 		t.Fatalf("覆盖层头像位置变了：%+v", avatar)
 	}
-	btn := mustFind(t, tester, "关注歌手")
-	if absF32(btn.Center().X-avatar.Center().X) > 1 || absF32(btn.Center().Y-avatar.Center().Y) > 1 {
-		t.Fatalf("关注图标应居中在圆头像内：图标中心 %+v 头像中心 %+v", btn.Center(), avatar.Center())
+	arc := mustFind(t, tester, "关注歌手")
+	if arc.W != avatar.W || arc.H != avatar.H {
+		t.Fatalf("歌手页弧元素应与覆盖层头像圆盒同尺寸：arc=%+v avatar=%+v", arc, avatar)
 	}
-
-	sp := ui.Point{X: avatar.Center().X, Y: avatar.Y + 24}
-	baseSum := rgbSum(at(tester.Image(), int(sp.X), int(sp.Y)))
-	tester.MoveTo(sp)
-	tester.Advance(200 * time.Millisecond)
-	tester.Frame()
-	afterBtn := mustFind(t, tester, "关注歌手")
-	if afterBtn != btn {
-		t.Fatalf("蒙版显隐后图标位置变化：%+v → %+v", btn, afterBtn)
-	}
-	nowSum := rgbSum(at(tester.Image(), int(sp.X), int(sp.Y)))
-	if drop := baseSum - nowSum; drop < 100 {
-		t.Fatalf("悬停圆内后蒙版未压暗头像（亮度差 %d）", drop)
+	ap := ui.Point{X: avatar.X + avatar.W*0.37, Y: avatar.Y + avatar.H*0.87}
+	arcPx := at(tester.Image(), int(ap.X), int(ap.Y))
+	topPx := at(tester.Image(), int(avatar.Center().X), int(avatar.Y+20))
+	if rgbSum(arcPx) >= rgbSum(topPx) {
+		t.Fatalf("未关注深色弧应比头像上部封面更暗（弧 %+v 上部 %+v）", arcPx, topPx)
 	}
 }
 
@@ -140,10 +105,7 @@ func TestSingerPageUnfollowNeedsConfirm(t *testing.T) {
 	if _, ok := tester.Find("关注歌手"); ok {
 		t.Fatal("已关注歌手不应显示「关注歌手」（+），应显示取消关注（−）")
 	}
-	hoverSingerBtn(t, tester, "取消关注歌手")
-	if err := tester.Click("取消关注歌手"); err != nil {
-		t.Fatalf("点击取消关注按钮失败：%v", err)
-	}
+	clickSingerArc(t, tester, "取消关注歌手")
 	tester.Frame()
 	if !app.unfollowDialogState().open.Get() {
 		t.Fatal("点击已关注按钮后应先打开二次确认框，而不是直接取关")
@@ -173,10 +135,7 @@ func TestSingerPageUnfollowNeedsConfirm(t *testing.T) {
 	}
 
 	// 再次打开并确认取消关注。
-	hoverSingerBtn(t, tester, "取消关注歌手")
-	if err := tester.Click("取消关注歌手"); err != nil {
-		t.Fatalf("再次点击取消关注失败：%v", err)
-	}
+	clickSingerArc(t, tester, "取消关注歌手")
 	tester.Frame()
 	if err := tester.Click("取消关注"); err != nil {
 		t.Fatalf("点击确认按钮「取消关注」失败：%v", err)
@@ -221,10 +180,7 @@ func TestSingerPageFollowOptimisticAndRollback(t *testing.T) {
 		_, _ = w.Write([]byte(`{"code":0,"msg":"ok","data":{"ok":true}}`))
 	})
 
-	hoverSingerBtn(t, tester, "关注歌手")
-	if err := tester.Click("关注歌手"); err != nil {
-		t.Fatalf("点击关注按钮失败：%v", err)
-	}
+	clickSingerArc(t, tester, "关注歌手")
 	select {
 	case req := <-reqCh:
 		if req != http.MethodPost+" /singer/s1/follow" {

@@ -133,10 +133,10 @@ func (a *App) singerView(mid, name string) {
 						a.coverImage(url)
 					}
 					if a.PL.LoggedIn() {
-						// 蒙版画在覆盖层头像上（跟着一起形变），p 增大缩成 36px 小头像时蒙版整体淡出，
-						// 吸顶条小头像上不显示图标也不响应图标点击。
-						maskSlot := ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(style.Fill), style.Height(style.Fill))
-						maskSlot.Style(ui.LiveOpacity(func() float32 {
+						// 底部圆弧状态条画在覆盖层头像里，随头像一起形变且始终可见（不靠 hover）；
+						// 吸顶缩成小头像时弧整体淡出并关掉点击。
+						arcSlot := ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(style.Fill), style.Height(style.Fill))
+						arcSlot.Style(ui.LiveOpacity(func() float32 {
 							k := 1 - a.stickyLive(&st.sticky)*4
 							if k < 0 {
 								return 0
@@ -146,9 +146,8 @@ func (a *App) singerView(mid, name string) {
 							}
 							return k
 						}))
-						maskSlot.Children(func() {
-							a.singerAvatarMask(backend.FollowedSinger{Mid: mid, Name: st.displayName(), Pic: headURL()}, singerPageMaskIconSize, func() bool {
-								// 吸顶缩成小头像后蒙版已淡出，图标同步不响应点击。
+						arcSlot.Children(func() {
+							a.singerAvatarArc(backend.FollowedSinger{Mid: mid, Name: st.displayName(), Pic: headURL()}, func() bool {
 								return st.sticky.p < 0.2
 							})
 						})

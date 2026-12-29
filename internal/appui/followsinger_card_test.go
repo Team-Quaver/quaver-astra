@@ -39,8 +39,8 @@ func cardFollowFixture(t *testing.T, windowed bool) (*App, chan string, func()) 
 				out = append(out, `{"mid":"`+g.Mid+`","name":"`+g.Name+`","pic":""}`)
 			}
 			_, _ = w.Write([]byte(`{"code":0,"data":{"singers":[` + strings.Join(out, ",") + `],"hasmore":false}}`))
-		case r.Method == http.MethodDelete && r.URL.Path == "/singer/s1/follow":
-			reqCh <- "DELETE /singer/s1/follow"
+		case r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/follow"):
+			reqCh <- r.Method + " " + r.URL.Path
 			if failUnfollow {
 				w.WriteHeader(http.StatusBadRequest)
 				_, _ = w.Write([]byte(`{"code":-1,"msg":"网络抖动","data":null}`))
@@ -54,8 +54,8 @@ func cardFollowFixture(t *testing.T, windowed bool) (*App, chan string, func()) 
 			}
 			serverSingers = kept
 			_, _ = w.Write([]byte(`{"code":0,"data":{"ok":true}}`))
-		case r.Method == http.MethodPost && r.URL.Path == "/singer/s1/follow":
-			reqCh <- "POST /singer/s1/follow"
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/follow"):
+			reqCh <- r.Method + " " + r.URL.Path
 			found := false
 			for _, g := range serverSingers {
 				if g.Mid == "s1" {
@@ -110,9 +110,8 @@ func pixelDiffCount(a, b image.Image, r ui.Rect) int {
 	return n
 }
 
-// TestFollowSingerCardGroupHover 列表卡片关注图标居中在圆头像内、蒙版默认透明、
-// 悬停头像圆时 GroupHover 显现，显隐前后图标与卡片位置不动。
-func TestFollowSingerCardGroupHover(t *testing.T) {
+// TestFollowSingerCardArcCompact 卡片圆弧状态条在圆头像内、卡片保持紧凑高度。
+func TestFollowSingerCardArcCompact(t *testing.T) {
 	app, _, _ := cardFollowFixture(t, true)
 	app.followSingers = followSingersState{
 		loaded: true, page: 1,
@@ -125,28 +124,13 @@ func TestFollowSingerCardGroupHover(t *testing.T) {
 	tester.Frame()
 
 	card := mustFind(t, tester, "周杰伦")
-	btn := mustFind(t, tester, "取消关注歌手")
-	if absF32(btn.Center().X-(card.X+card.W/2)) > 1 || absF32(btn.Center().Y-(card.Y+card.W/2)) > 1 {
-		t.Fatalf("卡片关注图标应居中于头像圆内：btn=%+v card=%+v", btn, card)
+	arc := mustFind(t, tester, "取消关注歌手")
+	if arc.W != card.W || absF32(arc.X-card.X) > 1 || absF32(arc.Y-card.Y) > 1 {
+		t.Fatalf("圆弧元素应铺满卡片顶部圆头像盒：arc=%+v card=%+v", arc, card)
 	}
-	beforeImg := tester.Image()
-	tester.MoveTo(ui.Point{X: card.X + card.W/2, Y: card.Y + card.W/2})
-	tester.Advance(200 * time.Millisecond)
-	tester.Frame()
-	afterBtn := mustFind(t, tester, "取消关注歌手")
-	afterCard := mustFind(t, tester, "周杰伦")
-	if afterBtn != btn || afterCard != card {
-		t.Fatalf("悬停显隐引起了位置/尺寸抖动：btn %+v→%+v，card %+v→%+v", btn, afterBtn, card, afterCard)
+	if wantH := card.W + 5 + fz(18); absF32(card.H-wantH) > 2 {
+		t.Fatalf("卡片高度 %.1f 应回到紧凑原高度 %.1f", card.H, wantH)
 	}
-	diff := pixelDiffCount(beforeImg, tester.Image(), cardAvatarSquare(card))
-	if diff < 2000 {
-		t.Fatalf("悬停头像圆后蒙版覆盖区域只变了 %d 个像素，蒙版没有覆盖整圆淡入", diff)
-	}
-}
-
-// cardAvatarSquare 卡片圆头像的 1:1 外接方盒（卡片第一个子元素）。
-func cardAvatarSquare(card ui.Rect) ui.Rect {
-	return ui.Rect{X: card.X, Y: card.Y, W: card.W, H: card.W}
 }
 
 // TestFollowSingerCardUnfollowAndCrossPageSync 列表里取消关注（走同一个确认框）：
@@ -165,9 +149,7 @@ func TestFollowSingerCardUnfollowAndCrossPageSync(t *testing.T) {
 	mustFind(t, tester, "周杰伦")
 	mustFind(t, tester, "林俊杰")
 
-	if err := tester.Click("取消关注歌手"); err != nil {
-		t.Fatalf("点击卡片取消关注按钮失败：%v", err)
-	}
+	clickSingerArc(t, tester, "取消关注歌手")
 	if got := app.Router.Path(); got != "/singers" {
 		t.Fatalf("点卡片上的关注按钮不应触发卡片跳转，当前路由 %q", got)
 	}
@@ -203,9 +185,7 @@ func TestFollowSingerCardUnfollowAndCrossPageSync(t *testing.T) {
 	}
 
 	// 在歌手页关注回来 → 列表状态同步加回卡片。
-	if err := tester.Click("关注歌手"); err != nil {
-		t.Fatalf("歌手页点击关注失败：%v", err)
-	}
+	clickSingerArc(t, tester, "关注歌手")
 	select {
 	case req := <-reqCh:
 		if req != "POST /singer/s1/follow" {
@@ -242,9 +222,7 @@ func TestFollowSingerCardUnfollowFailureReloads(t *testing.T) {
 	tester.Advance(400 * time.Millisecond)
 	tester.Frame()
 
-	if err := tester.Click("取消关注歌手"); err != nil {
-		t.Fatalf("点击卡片取消关注按钮失败：%v", err)
-	}
+	clickSingerArc(t, tester, "取消关注歌手")
 	tester.Frame()
 	if err := tester.Click("取消关注"); err != nil {
 		t.Fatalf("点击确认按钮失败：%v", err)

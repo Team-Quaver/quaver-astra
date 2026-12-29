@@ -514,8 +514,8 @@ func (a *App) stickyMorphLayer(m *stickyMorph, sc *ui.ScrollState, title string,
 	//     时带一个空的 OnPointer 吞掉按下/双击；右侧留出滚动条宽度不拦，
 	//     滚动条仍可拖；
 	//   - 条上滚轮转发给外层 ScrollState，鼠标停在条上也能继续滚页面；
-	//   - 封面/标题只负责画：除歌手页开启 avatarOpt.interactive（圆组 + 圆 HitTest +
-	//     滚轮转发给 sc）外，其余页面始终 IgnoreInput，不挡任何区域；
+	//   - 封面/标题只负责画：除歌手页开启 avatarOpt.interactive（内嵌可点圆弧 + 滚轮
+	//     转发给 sc）外，其余页面始终 IgnoreInput，不挡任何区域；
 	//   - 覆盖层其余部分没有可命中节点，指针照常落到列表/浮钮。
 	layer := ui.Box().Style(
 		style.Position(style.Absolute),
@@ -558,10 +558,9 @@ func (a *App) stickyMorphLayer(m *stickyMorph, sc *ui.ScrollState, title string,
 		if !avatarOpt.interactive {
 			cov.IgnoreInput(true)
 		} else {
-			// 歌手页：蒙版与图标画在 cov 里，跟随 stickyCoverPose 一起形变，所以悬停组
-			// 也必须在这层才能看到蒙版。圆外 HitTest 穿透给下方滚动内容；自身不加 OnClick
-			// （歌手页头像本不可点，点非图标区 pressTarget 为 0），滚轮转发给外层 ScrollView。
-			cov.Group().HitTest(avatarCircleHitTest)
+			// 歌手页：底部圆弧状态条画在 cov 里随头像一起形变。cov 自身不加 Group/OnClick，
+			// 弧外点击不做任何事（歌手页头像本不可点）；弧内图标由子级 ButtonBase 自己命中。
+			// 滚轮转发给外层 ScrollView，鼠标停在头像或弧上都能继续滚页面。
 			cov.OnScroll(func(ev ui.ScrollEvent) bool {
 				if sc == nil || ev.DY == 0 {
 					return false

@@ -2,9 +2,9 @@ package appui
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/Team-Quaver/quaver-astra/internal/backend"
 
@@ -25,9 +25,6 @@ const (
 	// singerFollowCacheMaxPages 是硬上限（最多 2000 个歌手）：防止服务端 hasmore
 	// 异常恒为 true 时无限翻页把内存和请求打满。
 	singerFollowCacheMaxPages = 20
-
-	singerCardMaskIconSize = 32
-	singerPageMaskIconSize = 40
 )
 
 type singerFollowCache struct {
@@ -249,55 +246,73 @@ func removeFollowedSinger(list []backend.FollowedSinger, mid string) []backend.F
 	return out
 }
 
-// avatarCircleHitTest 把悬停/点击组的命中收窄到 1:1 圆盒的内切正圆。
-// Radius 只控制画出来的圆角/圆裁剪，引擎命中默认仍是矩形（e.holds 只看 r.Contains），
-// 所以方盒四角必须靠 HitTest 排除。图标小按钮（正方形）套它同样得到圆形点击区。
-func avatarCircleHitTest(x, y float32, r ui.Rect) bool {
-	rad := min(r.W, r.H) / 2
-	if rad <= 0 {
-		return false
-	}
-	dx, dy := x-(r.X+r.W/2), y-(r.Y+r.H/2)
-	return dx*dx+dy*dy <= rad*rad
-}
-
-// singerAvatarMask 盖在圆头像上的悬停蒙版：与头像同圆、铺满整张图的半透明深色蒙版
-// （rgba(0,0,0,0.55)，与歌单卡悬停播放钮同口径），140ms 淡入；正中只有白色 +/− 图标。
-// 蒙版本身不接输入（普通 Box，无 OnClick/背景按钮），指针穿过它落到圆盒上：
-// 在列表卡上点蒙版非图标区照常进歌手页；只有正中央的圆形图标按钮可点。
-// canClick 非 nil 且返回 false 时图标不响应点击（例如歌手页吸顶缩成小头像、蒙版已淡出时）。
-func (a *App) singerAvatarMask(sg backend.FollowedSinger, iconSize float32, canClick func() bool) {
+// singerAvatarArc 在圆头像底部画一段始终可见的扇环状态条（未关注深色弧白 +，已关注强调色弧白 −）。
+// 用同一 avatarArcPath 同时负责 Draw 填充与 HitTest 命中：画出来的弧和点得到的弧逐像素重合，
+// 弧外（含圆心）点击不落在弧上。canClick 非 nil 且返回 false 时弧不响应点击（歌手页吸顶淡出后）。
+func (a *App) singerAvatarArc(sg backend.FollowedSinger, canClick func() bool) {
 	followed := a.isSingerFollowed(sg.Mid)
 	icon, label := "plus", "关注歌手"
+	arcCol := style.RGBA(0, 0, 0, 0.55) // 未关注：半透明深色弧
 	if followed {
+		arcCol = style.Palette.Accent // 已关注：主题强调色实心弧
 		icon, label = "minus", "取消关注歌手"
 	}
-	mask := ui.Box().Style(
+	arc := ui.ButtonBase().Style(
 		style.Position(style.Absolute), style.Left(0), style.Top(0),
 		style.Width(style.Fill), style.Height(style.Fill),
-		style.Radius(999), style.Background(style.RGBA(0, 0, 0, 0.55)),
-		style.Align(style.Center), style.Justify(style.Center),
 	)
-	// 悬停淡入沿用歌单卡悬停播放钮的 140ms 过渡：读 GroupHover 不重建视图。
-	// 按钮在蒙版内部、也在头像圆组内部，指针移到图标上时 GroupHover 不会断开。
-	mask.Style(style.Opacity(0), style.GroupHover(style.Opacity(1)),
-		ui.Animate(&ui.Transition{Opacity: true, Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}}))
-	mask.Children(func() {
-		btn := ui.ButtonBase().Style(
-			style.Width(iconSize), style.Height(iconSize), style.Radius(iconSize/2),
-			style.Align(style.Center), style.Justify(style.Center),
-		).HitTest(func(x, y float32, r ui.Rect) bool {
-			if canClick != nil && !canClick() {
-				return false
-			}
-			return avatarCircleHitTest(x, y, r)
-		})
-		btn.Label(label)
-		btn.Tooltip(label)
-		btn.Children(func() {
-			ui.Icon(Icons[icon]).Style(style.FontSize(fz(iconSize)), style.TextColor(style.Hex("#ffffff")), style.AlignSelf(style.Center))
-		})
-		btn.OnClick(func() { a.requestToggleSingerFollow(sg) })
-		a.keepPress(btn)
+	arc.Draw(func(p *ui.Painter, r ui.Rect) { p.FillPath(avatarArcPath(r), arcCol) })
+	arc.HitTest(func(x, y float32, r ui.Rect) bool {
+		if canClick != nil && !canClick() {
+			return false
+		}
+		return avatarArcPath(r).Contains(x, y)
 	})
+	arc.Label(label)
+	arc.Tooltip(label)
+	// 图标放在弧带正中（底部 20% 高度带内居中）：Bottom 为 0、Top 为 80%，与扇环内径 rIn=0.6R 对齐。
+	arc.Children(func() {
+		ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(style.Percent(80)), style.Bottom(0), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+			ui.Icon(Icons[icon]).Style(style.FontSize(fz(singerArcIconSize)), style.TextColor(style.Hex("#ffffff")), style.AlignSelf(style.Center))
+		})
+	})
+	arc.OnClick(func() { a.requestToggleSingerFollow(sg) })
+	a.keepPress(arc)
+}
+
+const (
+	// 扇环半角（距正下方）：总弧角约 110°，贴在头像底部一段弧而不是整圈环。
+	singerArcHalfAngle = 55.0 * math.Pi / 180
+	singerArcIconSize  = 28
+)
+
+// avatarArcPath 构造以头像圆心为圆心的底部扇环：外半径 R=宽/2，内半径 0.6R（弧厚 0.4R ≈ 直径 20%）。
+// 用两段三次曲线逼近外弧、两段反向逼近内弧，两端直线封口。
+func avatarArcPath(r ui.Rect) *ui.Path {
+	cx, cy := r.X+r.W/2, r.Y+r.H/2
+	rOut := min(r.W, r.H) / 2
+	rIn := rOut * 0.6
+	a0 := math.Pi/2 - singerArcHalfAngle
+	a1 := math.Pi/2 + singerArcHalfAngle
+	p := new(ui.Path)
+	p.MoveTo(cx+rOut*float32(math.Cos(a0)), cy+rOut*float32(math.Sin(a0)))
+	appendArcSegs(p, cx, cy, rOut, a0, a1, 2)
+	p.LineTo(cx+rIn*float32(math.Cos(a1)), cy+rIn*float32(math.Sin(a1)))
+	appendArcSegs(p, cx, cy, rIn, a1, a0, 2)
+	return p.Close()
+}
+
+// appendArcSegs 按顺时针（角度增大方向）追加圆弧段，不额外 MoveTo，供首尾相接的扇环使用。
+func appendArcSegs(path *ui.Path, cx, cy, rad float32, from, to float64, n int) {
+	step := (to - from) / float64(n)
+	k := float32(float64(rad) * (4.0 / 3.0) * math.Tan(step/4))
+	at := func(a float64) (x, y, tx, ty float32) {
+		s, c := math.Sincos(a)
+		return cx + rad*float32(c), cy + rad*float32(s), -float32(s), float32(c)
+	}
+	for i := 0; i < n; i++ {
+		x0, y0, t0x, t0y := at(from + float64(i)*step)
+		x1, y1, t1x, t1y := at(from + float64(i+1)*step)
+		path.CubeTo(x0+k*t0x, y0+k*t0y, x1-k*t1x, y1-k*t1y, x1, y1)
+	}
 }

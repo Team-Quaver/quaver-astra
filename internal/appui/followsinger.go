@@ -191,13 +191,12 @@ func (a *App) mergeFollowedMids(list []backend.FollowedSinger) {
 // followSingerCard 歌手卡：卡宽/列距/行距与 playlistCard 同一套网格轨道，
 // 封面换成 1:1 正圆头像，不加歌单卡那种悬停播放按钮（歌手不是歌单）。
 func (a *App) followSingerCard(sg backend.FollowedSinger) {
-	// 卡片恢复原高度：圆头像 + 名字，头像外没有任何按钮或预留行。
+	// 卡片高度保持「圆头像 + 名字」紧凑原样，头像外没有任何按钮或预留行。
 	card := ui.Column().Style(style.NoShrink(true), style.Gap(5)).Label(sg.Name)
 	card.Children(func() {
-		// 卡宽由 auto-fill 轨道在布局期决定，写死数值半径会随轨道变宽变成椭圆；
-		// Radius(999) 在 1:1 方盒上恒被夹到 宽/2，与 avatarImage 同一口径。
-		// 圆盒自身是悬停组并配圆 HitTest：蒙版画在圆盒里，圆外四角/名字行不触发。
-		box := ui.Box().Style(style.Width(style.Fill), style.AspectRatio(1), style.Overflow(style.Clip), style.Radius(999), style.Background(style.Palette.SurfaceHover)).Group().HitTest(avatarCircleHitTest)
+		// 1:1 圆盒只负责画与圆裁剪：不加 Group、不加圆悬停 HitTest，头像无任何 hover 效果。
+		// 底部圆弧状态条始终可见，作为圆盒内唯一带 OnClick 的子元素覆盖在图上。
+		box := ui.Box().Style(style.Width(style.Fill), style.AspectRatio(1), style.Overflow(style.Clip), style.Radius(999), style.Background(style.Palette.SurfaceHover))
 		box.Children(func() {
 			ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 				ui.Icon(Icons["user"]).Style(style.FontSize(fz(34)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
@@ -206,7 +205,7 @@ func (a *App) followSingerCard(sg backend.FollowedSinger) {
 				a.coverImage(u)
 			}
 			if a.PL.LoggedIn() {
-				a.singerAvatarMask(sg, singerCardMaskIconSize, nil)
+				a.singerAvatarArc(sg, nil)
 			}
 		})
 		// 名字区固定高度 + 单行省略：长名字不会把同排后续行或卡片撑歪。

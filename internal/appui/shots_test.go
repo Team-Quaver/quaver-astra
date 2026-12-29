@@ -364,7 +364,7 @@ func TestUIShots(t *testing.T) {
 		{Mid: "s5", Name: "五月天", Pic: "cover://fs5"},
 		{Mid: "s6", Name: "孙燕姿"},
 	}
-	favMids := map[string]bool{"s1": true, "s2": true, "s3": true, "s4": true, "s5": true, "s6": true}
+	favMids := map[string]bool{"s1": true, "s2": false, "s3": true, "s4": false, "s5": true, "s6": false}
 	favCols := []color.RGBA{
 		{R: 210, G: 90, B: 70, A: 255}, {R: 70, G: 130, B: 215, A: 255}, {R: 90, G: 170, B: 110, A: 255},
 		{R: 175, G: 95, B: 190, A: 255}, {R: 225, G: 165, B: 60, A: 255},
@@ -393,32 +393,33 @@ func TestUIShots(t *testing.T) {
 	}
 	_, fsTester := newFollowShotApp(false)
 	shot(fsTester, "followsingers.png")
-	_, fsHoverAppTester := newFollowShotApp(true)
-	fsCard := mustFind(t, fsHoverAppTester, "周杰伦")
-	// 指针停在头像圆内（略偏圆心上方）：整圆压暗蒙版 + 居中白色图标显现。
-	fsHoverAppTester.MoveTo(ui.Point{X: fsCard.X + fsCard.W/2, Y: fsCard.Y + fsCard.W*0.35})
-	fsHoverAppTester.Advance(200 * time.Millisecond)
-	shot(fsHoverAppTester, "followsingers-hover.png")
 
-	// 对照图：指针移出圆到名字行，蒙版与图标完全隐去、头像外干净。
-	fsNameY := fsCard.Y + fsCard.W + 5 + fz(9)
-	fsHoverAppTester.MoveTo(ui.Point{X: fsCard.X + fsCard.W/2, Y: fsNameY})
-	fsHoverAppTester.Advance(250 * time.Millisecond)
-	shot(fsHoverAppTester, "followsingers-hover-outside.png")
+	// 悬停头像圆心与悬停圆外对照：圆弧始终可见、不随 hover 变化，头像也不整圆压暗。
+	_, fsHoverTester := newFollowShotApp(true)
+	fsCard := mustFind(t, fsHoverTester, "周杰伦")
+	fsHoverTester.MoveTo(ui.Point{X: fsCard.X + fsCard.W/2, Y: fsCard.Y + fsCard.W/2})
+	fsHoverTester.Advance(250 * time.Millisecond)
+	shot(fsHoverTester, "followsingers-hover.png")
+	fsHoverTester.MoveTo(ui.Point{X: fsCard.X + 8, Y: fsCard.Y + 8})
+	fsHoverTester.Advance(250 * time.Millisecond)
+	shot(fsHoverTester, "followsingers-hover-outside.png")
 
-	// 歌手页头像下方关注按钮：悬停显现（−）与取消关注二次确认框。
+	// 歌手页：圆弧画在覆盖层头像底部，未关注与已关注两种形态各一张（均不悬停）。
 	sfa, sft := newFollowShotApp(true)
+	sfa.followCache.mids["s1"] = true
 	sfa.Router.Push("/singer/s1?name=周杰伦")
 	sft.Frame()
 	sft.Advance(500 * time.Millisecond)
 	sft.Frame()
-	btnR, ok := sft.Find("取消关注歌手")
-	if !ok {
-		t.Fatal("歌手页定妆照缺少关注按钮")
-	}
-	sft.MoveTo(btnR.Center())
-	sft.Advance(200 * time.Millisecond)
-	shot(sft, "singer-follow-hover.png")
+	shot(sft, "singer-arc-followed.png")
+
+	sfa.followCache.mids["s1"] = false
+	sfa.invalidate()
+	sft.Frame()
+	shot(sft, "singer-arc-unfollowed.png")
+
+	sfa.followCache.mids["s1"] = true
+	sfa.invalidate()
 	unfollowSt := sfa.unfollowDialogState()
 	unfollowSt.target = backend.FollowedSinger{Mid: "s1", Name: "周杰伦"}
 	unfollowSt.open.Set(true)
