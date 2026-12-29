@@ -35,8 +35,8 @@ type singerFollowCache struct {
 	loading bool
 	// failed 标记上一次全量拉取失败：失败后不随每次视图重建立刻重试，避免接口报错
 	// 时每帧再发一轮 20 页请求形成重试风暴。手动点「刷新」或登录态变化时再放开。
-	failed  bool
-	mids    map[string]bool
+	failed bool
+	mids   map[string]bool
 	// touched 记录本次登录内本机点过关注/取关的 mid。后台全量拉取用的是请求
 	// 发出时刻的旧快照，若直接整表覆盖会把用户在拉取途中刚点的关注冲掉；
 	// 回填时对这些 mid 保留本机当前选择即可避免这一竞态。
