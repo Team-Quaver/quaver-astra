@@ -78,6 +78,8 @@ type singerState struct {
 	scroll   *ui.ScrollState // 跨重建保留滚动位置（标签切换、展开收起、后台回填）
 	// sticky 是头像/标签→吸顶条的连续形变状态（见 stickybar.go）。
 	sticky stickyMorph
+	// arcHover 覆盖层头像圆当前是否悬停（普通字段，cov OnHover 写），给弧点击 HitTest 门控。
+	arcHover bool
 
 	hotList songListState
 	newList songListState
@@ -133,8 +135,8 @@ func (a *App) singerView(mid, name string) {
 						a.coverImage(url)
 					}
 					if a.PL.LoggedIn() {
-						// 底部圆弧状态条画在覆盖层头像里，随头像一起形变且始终可见（不靠 hover）；
-						// 吸顶缩成小头像时弧整体淡出并关掉点击。
+						// 细圆弧画在覆盖层头像里随头像形变，悬停圆内才淡入；
+						// 吸顶缩成小头像时弧随 p 整体淡出并关掉点击。
 						arcSlot := ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(style.Fill), style.Height(style.Fill))
 						arcSlot.Style(ui.LiveOpacity(func() float32 {
 							k := 1 - a.stickyLive(&st.sticky)*4
@@ -148,13 +150,17 @@ func (a *App) singerView(mid, name string) {
 						}))
 						arcSlot.Children(func() {
 							a.singerAvatarArc(backend.FollowedSinger{Mid: mid, Name: st.displayName(), Pic: headURL()}, func() bool {
-								return st.sticky.p < 0.2
+								// 未悬停弧透明时绝不能吃点击；吸顶缩成小头像后弧淡出也关掉点击。
+								return st.arcHover && st.sticky.p < 0.2
 							})
 						})
 					}
 				})
 				return box
-			}, "歌手头像", stickyAvatarOpts{interactive: a.PL.LoggedIn()})
+			}, "歌手头像", stickyAvatarOpts{
+				interactive: a.PL.LoggedIn(),
+				onHover:     func(in bool) { st.arcHover = in },
+			})
 		}
 		sv := ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24)).TrackScroll(sc)
 		sv.Children(func() {

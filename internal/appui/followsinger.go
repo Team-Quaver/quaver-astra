@@ -24,6 +24,9 @@ type followSingersState struct {
 	singers     []backend.FollowedSinger
 	hasMore     bool
 	page        int
+	// hoverArcMid 当前悬停头像圆的是哪张歌手（普通字段，OnHover 里写）。
+	// 未悬停时圆弧透明，HitTest 用它直接拒绝弧点击，防止点头像底边被误关注。
+	hoverArcMid string
 }
 
 func (a *App) followSingersView() {
@@ -194,9 +197,17 @@ func (a *App) followSingerCard(sg backend.FollowedSinger) {
 	// 卡片高度保持「圆头像 + 名字」紧凑原样，头像外没有任何按钮或预留行。
 	card := ui.Column().Style(style.NoShrink(true), style.Gap(5)).Label(sg.Name)
 	card.Children(func() {
-		// 1:1 圆盒只负责画与圆裁剪：不加 Group、不加圆悬停 HitTest，头像无任何 hover 效果。
-		// 底部圆弧状态条始终可见，作为圆盒内唯一带 OnClick 的子元素覆盖在图上。
-		box := ui.Box().Style(style.Width(style.Fill), style.AspectRatio(1), style.Overflow(style.Clip), style.Radius(999), style.Background(style.Palette.SurfaceHover))
+		// 1:1 圆盒是 Group 并配圆 HitTest：悬停圆内才亮出底部细弧，圆外方角/名字行不触发。
+		// 圆盒自身无 OnClick，除弧以外的区域点击照常落到卡片进歌手页。
+		box := ui.Box().Style(style.Width(style.Fill), style.AspectRatio(1), style.Overflow(style.Clip), style.Radius(999), style.Background(style.Palette.SurfaceHover)).Group().HitTest(avatarCircleHitTest)
+		box.OnHover(func(in bool) {
+			// 事件回调里写普通字段（不在视图体写信号），弧 HitTest 读它门控是否可点。
+			if in {
+				a.followSingers.hoverArcMid = sg.Mid
+			} else if a.followSingers.hoverArcMid == sg.Mid {
+				a.followSingers.hoverArcMid = ""
+			}
+		})
 		box.Children(func() {
 			ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 				ui.Icon(Icons["user"]).Style(style.FontSize(fz(34)), style.TextColor(style.Palette.TextMuted), style.AlignSelf(style.Center))
@@ -205,7 +216,7 @@ func (a *App) followSingerCard(sg backend.FollowedSinger) {
 				a.coverImage(u)
 			}
 			if a.PL.LoggedIn() {
-				a.singerAvatarArc(sg, nil)
+				a.singerAvatarArc(sg, func() bool { return a.followSingers.hoverArcMid == sg.Mid })
 			}
 		})
 		// 名字区固定高度 + 单行省略：长名字不会把同排后续行或卡片撑歪。

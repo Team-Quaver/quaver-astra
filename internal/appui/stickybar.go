@@ -483,6 +483,8 @@ func (a *App) songViewControls(view *songViewFilter) {
 // 零值保持原行为：头像 IgnoreInput 纯绘制，完全不影响其余五个吸顶页。
 type stickyAvatarOpts struct {
 	interactive bool
+	// onHover 回传头像圆组的悬停进出，调用方只写普通字段给弧 HitTest 门控用。
+	onHover func(in bool)
 }
 
 func (a *App) stickyMorphLayer(m *stickyMorph, sc *ui.ScrollState, title string, cover func() ui.Element, coverLabel string, avatarOpt stickyAvatarOpts, dock ...func()) ui.Element {
@@ -514,7 +516,7 @@ func (a *App) stickyMorphLayer(m *stickyMorph, sc *ui.ScrollState, title string,
 	//     时带一个空的 OnPointer 吞掉按下/双击；右侧留出滚动条宽度不拦，
 	//     滚动条仍可拖；
 	//   - 条上滚轮转发给外层 ScrollState，鼠标停在条上也能继续滚页面；
-	//   - 封面/标题只负责画：除歌手页开启 avatarOpt.interactive（内嵌可点圆弧 + 滚轮
+	//   - 封面/标题只负责画：除歌手页开启 avatarOpt.interactive（圆悬停组 + 细弧 + 滚轮
 	//     转发给 sc）外，其余页面始终 IgnoreInput，不挡任何区域；
 	//   - 覆盖层其余部分没有可命中节点，指针照常落到列表/浮钮。
 	layer := ui.Box().Style(
@@ -558,9 +560,12 @@ func (a *App) stickyMorphLayer(m *stickyMorph, sc *ui.ScrollState, title string,
 		if !avatarOpt.interactive {
 			cov.IgnoreInput(true)
 		} else {
-			// 歌手页：底部圆弧状态条画在 cov 里随头像一起形变。cov 自身不加 Group/OnClick，
-			// 弧外点击不做任何事（歌手页头像本不可点）；弧内图标由子级 ButtonBase 自己命中。
-			// 滚轮转发给外层 ScrollView，鼠标停在头像或弧上都能继续滚页面。
+			// 歌手页：细圆弧画在 cov 里随头像形变；cov 是悬停组并配圆 HitTest（圆外方角不触发），
+			// 自身不加 OnClick（歌手页头像本不可点）；滚轮转发给外层 ScrollView 照常滚页面。
+			cov.Group().HitTest(avatarCircleHitTest)
+			if avatarOpt.onHover != nil {
+				cov.OnHover(avatarOpt.onHover)
+			}
 			cov.OnScroll(func(ev ui.ScrollEvent) bool {
 				if sc == nil || ev.DY == 0 {
 					return false

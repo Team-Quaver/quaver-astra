@@ -2,6 +2,7 @@ package appui
 
 import (
 	"image/color"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -37,7 +38,7 @@ func singerFollowViewFixture(t *testing.T, mids map[string]bool, windowed bool, 
 	st := app.singers["s1"]
 	st.info.Avatar = ""
 	st.profile.Pic = ""
-	app.Covers.PutRaw(singerPicURL("s1", ""), solidCoverPNG(t, color.RGBA{G: 120, B: 200, A: 255}))
+	app.Covers.PutRaw(singerPicURL("s1", ""), photoLikeCoverPNG(t, false))
 	if mids == nil {
 		mids = map[string]bool{}
 	}
@@ -70,9 +71,8 @@ func waitFollowToast(t *testing.T, tester *ui.Tester, exact string) {
 	t.Fatalf("未看到 toast %q；当前文本：%v", exact, tester.Texts())
 }
 
-// TestSingerPageFollowArcAlwaysVisible 歌手页圆弧状态条始终可见、不悬停也有颜色，
-// 头像上半部分不被压暗，圆弧按钮盒与覆盖层头像圆盒重合。
-func TestSingerPageFollowArcAlwaysVisible(t *testing.T) {
+// TestSingerPageFollowArcHiddenUntilHover 歌手页圆弧未悬停时不可见，悬停圆内才淡入。
+func TestSingerPageFollowArcHiddenUntilHover(t *testing.T) {
 	_, tester, _ := singerFollowViewFixture(t, map[string]bool{}, true, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"code":0,"msg":"ok","data":{"ok":true}}`))
@@ -82,15 +82,24 @@ func TestSingerPageFollowArcAlwaysVisible(t *testing.T) {
 	if avatar.X != stickyCoverBaseX || avatar.Y != topBarH+stickyCoverBaseY || avatar.W != stickyCoverSize || avatar.H != stickyCoverSize {
 		t.Fatalf("覆盖层头像位置变了：%+v", avatar)
 	}
-	arc := mustFind(t, tester, "关注歌手")
-	if arc.W != avatar.W || arc.H != avatar.H {
-		t.Fatalf("歌手页弧元素应与覆盖层头像圆盒同尺寸：arc=%+v avatar=%+v", arc, avatar)
-	}
-	ap := ui.Point{X: avatar.X + avatar.W*0.37, Y: avatar.Y + avatar.H*0.87}
-	arcPx := at(tester.Image(), int(ap.X), int(ap.Y))
-	topPx := at(tester.Image(), int(avatar.Center().X), int(avatar.Y+20))
-	if rgbSum(arcPx) >= rgbSum(topPx) {
-		t.Fatalf("未关注深色弧应比头像上部封面更暗（弧 %+v 上部 %+v）", arcPx, topPx)
+	// 贴边采样点：角度 70°、半径 R-1.2（避开正中图标）。
+	cx, cy := float64(avatar.Center().X), float64(avatar.Center().Y)
+	a := 70.0 * math.Pi / 180
+	rad := float64(avatar.W) / 2
+	px, py := int(cx+(rad-1.2)*math.Cos(a)), int(cy+(rad-1.2)*math.Sin(a))
+
+	tester.MoveTo(ui.Point{X: testWinW - 5, Y: testWinH - 5})
+	tester.Advance(250 * time.Millisecond)
+	tester.Frame()
+	baseRim := at(tester.Image(), px, py)
+
+	// 悬停圆内非弧点：贴边环带明显压暗出弧。
+	tester.MoveTo(ui.Point{X: float32(cx), Y: float32(cy - 20)})
+	tester.Advance(250 * time.Millisecond)
+	tester.Frame()
+	hovRim := at(tester.Image(), px, py)
+	if rgbSum(hovRim) > rgbSum(baseRim)-40 {
+		t.Fatalf("悬停圆内后贴边环带未显现弧色：未悬停 %+v → 悬停 %+v", baseRim, hovRim)
 	}
 }
 

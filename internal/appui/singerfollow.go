@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/Team-Quaver/quaver-astra/internal/backend"
 
@@ -246,9 +247,94 @@ func removeFollowedSinger(list []backend.FollowedSinger, mid string) []backend.F
 	return out
 }
 
-// singerAvatarArc 在圆头像底部画一段始终可见的扇环状态条（未关注深色弧白 +，已关注强调色弧白 −）。
-// 用同一 avatarArcPath 同时负责 Draw 填充与 HitTest 命中：画出来的弧和点得到的弧逐像素重合，
-// 弧外（含圆心）点击不落在弧上。canClick 非 nil 且返回 false 时弧不响应点击（歌手页吸顶淡出后）。
+// avatarCircleHitTest 1:1 圆头像盒的内切圆命中：Group 悬停只认圆，圆外方角/名字行不触发。
+func avatarCircleHitTest(x, y float32, r ui.Rect) bool {
+	rad := min(r.W, r.H) / 2
+	if rad <= 0 {
+		return false
+	}
+	dx, dy := x-(r.X+r.W/2), y-(r.Y+r.H/2)
+	return dx*dx+dy*dy <= rad*rad
+}
+
+// singerArcSpec 是细圆弧的统一几何参数：Draw 的描边中心线、宽度、圆头半角与 HitTest 全读它。
+// 厚度 = 直径的 11%（在 8%~12% 区间内偏中段，18.5px 细弧容得下清晰的白色小图标）；
+// 中心线半径 rMid = R - w/2，描边外缘恰好 = R（与头像圆同圆心同半径，严丝合缝不外溢），
+// 圆头半圆也以 rMid 为圆心，最远点距圆心恰好 rMid + w/2 = R（两端圆头同样不出圆）。
+type singerArcSpec struct {
+	cx, cy float32
+	rMid   float32 // 中心线半径 = R - w/2
+	w      float32 // 描边厚度 = 直径 * 11%
+	halfW  float32
+	rIn    float32 // 内缘半径 = R - w（图标盒顶对齐用）
+	a0, a1 float32 // 弧度起止角（3 点钟为零、顺时针，底部 pi/2 对称）
+}
+
+const (
+	// singerArcWidthFrac 弧厚占头像直径的比例（11%，在 8%~12% 内）。
+	singerArcWidthFrac = 0.11
+	// 弧角：总角 110°（100°~120° 内）。
+	singerArcHalfAngle = 55.0 * math.Pi / 180
+	// 图标字形大小随弧厚走：24px 字形笔画内高约 13px，放进约 18.5px 细弧里留白匀称。
+	singerArcIconFontSize = 24
+)
+
+func newSingerArcSpec(r ui.Rect) singerArcSpec {
+	cx, cy := r.X+r.W/2, r.Y+r.H/2
+	rad := min(r.W, r.H) / 2
+	w := float32(singerArcWidthFrac) * 2 * rad
+	return singerArcSpec{
+		cx: cx, cy: cy,
+		rMid:  rad - w/2,
+		w:     w,
+		halfW: w / 2,
+		rIn:   rad - w,
+		a0:    float32(math.Pi/2 - singerArcHalfAngle),
+		a1:    float32(math.Pi/2 + singerArcHalfAngle),
+	}
+}
+
+// contains 精确判断点 (x,y) 是否落在「中心线圆弧 + 两端圆头半圆」覆盖区内：
+// 角度在弧角范围内比径向距离，越出端点角度则比两端圆头圆心的距离——与圆头描边完全等价。
+func (s singerArcSpec) contains(x, y float32) bool {
+	dx, dy := x-s.cx, y-s.cy
+	ang := math.Atan2(float64(dy), float64(dx))
+	if ang >= float64(s.a0) && ang <= float64(s.a1) {
+		d := math.Hypot(float64(dx), float64(dy))
+		return math.Abs(d-float64(s.rMid)) <= float64(s.halfW)
+	}
+	for _, a := range []float64{float64(s.a0), float64(s.a1)} {
+		ex := s.cx + s.rMid*float32(math.Cos(a))
+		ey := s.cy + s.rMid*float32(math.Sin(a))
+		if math.Hypot(float64(x-ex), float64(y-ey)) <= float64(s.halfW) {
+			return true
+		}
+	}
+	return false
+}
+
+// centerline 生成中心线圆弧路径（圆头 Cap(RoundCap)，供 StrokePath 描边）。
+func (s singerArcSpec) centerline() *ui.Path {
+	p := new(ui.Path).Cap(ui.RoundCap)
+	p.MoveTo(s.cx+s.rMid*float32(math.Cos(float64(s.a0))), s.cy+s.rMid*float32(math.Sin(float64(s.a0))))
+	step := (float64(s.a1) - float64(s.a0)) / 2
+	for i := 0; i < 2; i++ {
+		as := float64(s.a0) + float64(i)*step
+		ae := float64(s.a0) + float64(i+1)*step
+		k := float32(float64(s.rMid) * (4.0 / 3.0) * math.Tan(step/4))
+		x0, y0 := s.cx+s.rMid*float32(math.Cos(as)), s.cy+s.rMid*float32(math.Sin(as))
+		x1, y1 := s.cx+s.rMid*float32(math.Cos(ae)), s.cy+s.rMid*float32(math.Sin(ae))
+		// 切向 ( -sin a, cos a )：圆在屏幕坐标下顺时针走向的切线方向
+		t0x, t0y := -float32(math.Sin(as)), float32(math.Cos(as))
+		t1x, t1y := -float32(math.Sin(ae)), float32(math.Cos(ae))
+		p.CubeTo(x0+k*t0x, y0+k*t0y, x1-k*t1x, y1-k*t1y, x1, y1)
+	}
+	return p
+}
+
+// singerAvatarArc 悬停头像圆时 140ms 淡入的细圆弧状态条（画在圆头像盒内并被圆裁剪兜底）。
+// 未关注深色弧白 +、已关注主题强调色弧白 −；只画这一条细弧，头像其余部分不变色不压暗。
+// 只有弧可点：canClick 必须同时检查「当前已悬停（未悬停时弧透明，绝不能吃点击）」。
 func (a *App) singerAvatarArc(sg backend.FollowedSinger, canClick func() bool) {
 	followed := a.isSingerFollowed(sg.Mid)
 	icon, label := "plus", "关注歌手"
@@ -261,58 +347,28 @@ func (a *App) singerAvatarArc(sg backend.FollowedSinger, canClick func() bool) {
 		style.Position(style.Absolute), style.Left(0), style.Top(0),
 		style.Width(style.Fill), style.Height(style.Fill),
 	)
-	arc.Draw(func(p *ui.Painter, r ui.Rect) { p.FillPath(avatarArcPath(r), arcCol) })
+	arc.Draw(func(p *ui.Painter, r ui.Rect) {
+		spec := newSingerArcSpec(r)
+		p.StrokePath(spec.centerline(), spec.w, arcCol)
+	})
 	arc.HitTest(func(x, y float32, r ui.Rect) bool {
 		if canClick != nil && !canClick() {
 			return false
 		}
-		return avatarArcPath(r).Contains(x, y)
+		return newSingerArcSpec(r).contains(x, y)
 	})
+	// 140ms 淡入淡出：GroupHover 原生过渡，不触发视图重建。
+	arc.Style(style.Opacity(0), style.GroupHover(style.Opacity(1)),
+		ui.Animate(&ui.Transition{Opacity: true, Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}}))
 	arc.Label(label)
 	arc.Tooltip(label)
-	// 图标放在弧带正中（底部 20% 高度带内居中）：Bottom 为 0、Top 为 80%，与扇环内径 rIn=0.6R 对齐。
+	// 底部弧带高度正好是底部 (11% * 直径) 高的一带：Top = 89%、Bottom = 0 内居中放图标。
+	iconTopPct := float32((1 - singerArcWidthFrac) * 100)
 	arc.Children(func() {
-		ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(style.Percent(80)), style.Bottom(0), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-			ui.Icon(Icons[icon]).Style(style.FontSize(fz(singerArcIconSize)), style.TextColor(style.Hex("#ffffff")), style.AlignSelf(style.Center))
+		ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Top(style.Percent(iconTopPct)), style.Bottom(0), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+			ui.Icon(Icons[icon]).Style(style.FontSize(fz(singerArcIconFontSize)), style.TextColor(style.Hex("#ffffff")), style.AlignSelf(style.Center))
 		})
 	})
 	arc.OnClick(func() { a.requestToggleSingerFollow(sg) })
 	a.keepPress(arc)
-}
-
-const (
-	// 扇环半角（距正下方）：总弧角约 110°，贴在头像底部一段弧而不是整圈环。
-	singerArcHalfAngle = 55.0 * math.Pi / 180
-	singerArcIconSize  = 28
-)
-
-// avatarArcPath 构造以头像圆心为圆心的底部扇环：外半径 R=宽/2，内半径 0.6R（弧厚 0.4R ≈ 直径 20%）。
-// 用两段三次曲线逼近外弧、两段反向逼近内弧，两端直线封口。
-func avatarArcPath(r ui.Rect) *ui.Path {
-	cx, cy := r.X+r.W/2, r.Y+r.H/2
-	rOut := min(r.W, r.H) / 2
-	rIn := rOut * 0.6
-	a0 := math.Pi/2 - singerArcHalfAngle
-	a1 := math.Pi/2 + singerArcHalfAngle
-	p := new(ui.Path)
-	p.MoveTo(cx+rOut*float32(math.Cos(a0)), cy+rOut*float32(math.Sin(a0)))
-	appendArcSegs(p, cx, cy, rOut, a0, a1, 2)
-	p.LineTo(cx+rIn*float32(math.Cos(a1)), cy+rIn*float32(math.Sin(a1)))
-	appendArcSegs(p, cx, cy, rIn, a1, a0, 2)
-	return p.Close()
-}
-
-// appendArcSegs 按顺时针（角度增大方向）追加圆弧段，不额外 MoveTo，供首尾相接的扇环使用。
-func appendArcSegs(path *ui.Path, cx, cy, rad float32, from, to float64, n int) {
-	step := (to - from) / float64(n)
-	k := float32(float64(rad) * (4.0 / 3.0) * math.Tan(step/4))
-	at := func(a float64) (x, y, tx, ty float32) {
-		s, c := math.Sincos(a)
-		return cx + rad*float32(c), cy + rad*float32(s), -float32(s), float32(c)
-	}
-	for i := 0; i < n; i++ {
-		x0, y0, t0x, t0y := at(from + float64(i)*step)
-		x1, y1, t1x, t1y := at(from + float64(i+1)*step)
-		path.CubeTo(x0+k*t0x, y0+k*t0y, x1-k*t1x, y1-k*t1y, x1, y1)
-	}
 }

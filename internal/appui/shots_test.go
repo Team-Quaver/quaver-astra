@@ -2,6 +2,7 @@ package appui
 
 import (
 	"errors"
+	"image"
 	"image/color"
 	"image/png"
 	"os"
@@ -355,35 +356,29 @@ func TestUIShots(t *testing.T) {
 	cov.favLists = favListsState{loaded: true}
 	shot(ui.NewTester(cov.View, testWinW, testWinH), "playlists.png")
 
-	// 关注的歌手页：正圆头像卡片网格 + 悬停卡片露出右下角 − 按钮。
+	// 关注的歌手页：真实纹理「照片」头像 + 底部细圆弧（悬停圆才淡入，未悬停头像完全干净）。
 	favSingers := []backend.FollowedSinger{
 		{Mid: "s1", Name: "周杰伦", Pic: "cover://fs1"},
 		{Mid: "s2", Name: "林俊杰", Pic: "cover://fs2"},
 		{Mid: "s3", Name: "陈奕迅", Pic: "cover://fs3"},
 		{Mid: "s4", Name: "邓紫棋", Pic: "cover://fs4"},
 		{Mid: "s5", Name: "五月天", Pic: "cover://fs5"},
-		{Mid: "s6", Name: "孙燕姿"},
+		{Mid: "s6", Name: "孙燕姿", Pic: "cover://fs6"},
 	}
 	favMids := map[string]bool{"s1": true, "s2": false, "s3": true, "s4": false, "s5": true, "s6": false}
-	favCols := []color.RGBA{
-		{R: 210, G: 90, B: 70, A: 255}, {R: 70, G: 130, B: 215, A: 255}, {R: 90, G: 170, B: 110, A: 255},
-		{R: 175, G: 95, B: 190, A: 255}, {R: 225, G: 165, B: 60, A: 255},
-	}
-	newFollowShotApp := func(windowed bool) (*App, *ui.Tester) {
+	newFollowShotApp := func() (*App, *ui.Tester) {
 		fa := coverApp(t)
 		fa.singers = map[string]*singerState{}
 		seedSinger(fa)
 		fa.singers["s1"].info.Avatar = ""
 		fa.singers["s1"].profile.Pic = ""
-		fa.Covers.PutRaw(singerPicURL("s1", ""), solidCoverPNG(t, favCols[0]))
-		for i, c := range favCols {
-			fa.Covers.PutRaw(favSingers[i].Pic, solidCoverPNG(t, c))
+		fa.Covers.PutRaw(singerPicURL("s1", ""), photoLikeCoverPNG(t, true))
+		for i := range favSingers {
+			fa.Covers.PutRaw(favSingers[i].Pic, photoLikeCoverPNG(t, i%2 == 0))
 		}
 		fa.followSingers = followSingersState{loaded: true, page: 1, singers: favSingers}
 		fa.followCache = singerFollowCache{loaded: true, mids: favMids}
-		if windowed {
-			windowMode(fa)
-		}
+		windowMode(fa)
 		fa.Router = ui.NewRouter("/singers")
 		ft := ui.NewTester(fa.View, testWinW, testWinH)
 		ft.Frame()
@@ -391,40 +386,79 @@ func TestUIShots(t *testing.T) {
 		ft.Frame()
 		return fa, ft
 	}
-	_, fsTester := newFollowShotApp(false)
-	shot(fsTester, "followsingers.png")
+	// 放大导出工具：最近邻整数倍放大头像底部外接区（含圆外四角边缘）检查贴合。
+	zoomSave := func(name string, src image.Image, r ui.Rect, scale int) {
+		dst := image.NewRGBA(image.Rect(0, 0, int(r.W)*scale, int(r.H)*scale))
+		for y := 0; y < dst.Bounds().Dy(); y++ {
+			for x := 0; x < dst.Bounds().Dx(); x++ {
+				dst.Set(x, y, src.At(int(r.X)+x/scale, int(r.Y)+y/scale))
+			}
+		}
+		f, err := os.Create(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, dst); err != nil {
+			t.Fatal(err)
+		}
+	}
 
-	// 悬停头像圆心与悬停圆外对照：圆弧始终可见、不随 hover 变化，头像也不整圆压暗。
-	_, fsHoverTester := newFollowShotApp(true)
+	// 1) 未悬停：所有头像干净无弧。
+	_, fsCleanTester := newFollowShotApp()
+	fsCleanTester.MoveTo(ui.Point{X: testWinW - 5, Y: testWinH - 5})
+	fsCleanTester.Advance(250 * time.Millisecond)
+	shot(fsCleanTester, "followsingers.png")
+
+	// 2) 悬停圆内：第一张卡底部细弧淡入贴边。
+	_, fsHoverTester := newFollowShotApp()
 	fsCard := mustFind(t, fsHoverTester, "周杰伦")
-	fsHoverTester.MoveTo(ui.Point{X: fsCard.X + fsCard.W/2, Y: fsCard.Y + fsCard.W/2})
+	fsHoverTester.MoveTo(ui.Point{X: fsCard.X + fsCard.W/2, Y: fsCard.Y + fsCard.W*0.3})
 	fsHoverTester.Advance(250 * time.Millisecond)
 	shot(fsHoverTester, "followsingers-hover.png")
-	fsHoverTester.MoveTo(ui.Point{X: fsCard.X + 8, Y: fsCard.Y + 8})
+	// 细弧贴合 4x / 8x 放大图（裁底部区域并外扩 6px 圆外边缘）。
+	cardCrop := ui.Rect{X: float32(int(fsCard.X)) - 6, Y: float32(int(fsCard.Y + fsCard.W*0.74)), W: float32(int(fsCard.W)) + 12, H: float32(int(fsCard.W*0.26)) + 12}
+	zoomSave("arc-zoom-card-4x.png", fsHoverTester.Image(), cardCrop, 4)
+	zoomSave("arc-zoom-card-8x.png", fsHoverTester.Image(), cardCrop, 8)
+
+	// 3) 悬停圆外（方角/名字行）：第一张卡弧淡出消失、头像恢复干净。
+	fsHoverTester.MoveTo(ui.Point{X: fsCard.X + 6, Y: fsCard.Y + 6})
 	fsHoverTester.Advance(250 * time.Millisecond)
 	shot(fsHoverTester, "followsingers-hover-outside.png")
 
-	// 歌手页：圆弧画在覆盖层头像底部，未关注与已关注两种形态各一张（均不悬停）。
-	sfa, sft := newFollowShotApp(true)
-	sfa.followCache.mids["s1"] = true
-	sfa.Router.Push("/singer/s1?name=周杰伦")
-	sft.Frame()
-	sft.Advance(500 * time.Millisecond)
-	sft.Frame()
-	shot(sft, "singer-arc-followed.png")
+	// 4) 歌手页悬停：覆盖层 168 头像底部细弧贴边出现（已关注强调色弧白 −）；另出未悬停干净对照。
+	sfa2, sft2 := newFollowShotApp()
+	sfa2.followCache.mids["s1"] = true
+	sfa2.Router.Push("/singer/s1?name=周杰伦")
+	sft2.Frame()
+	sft2.Advance(500 * time.Millisecond)
+	sft2.Frame()
+	sft2.MoveTo(ui.Point{X: testWinW - 5, Y: testWinH - 5})
+	sft2.Advance(250 * time.Millisecond)
+	shot(sft2, "singer-arc-clean.png")
 
-	sfa.followCache.mids["s1"] = false
-	sfa.invalidate()
-	sft.Frame()
-	shot(sft, "singer-arc-unfollowed.png")
+	sav, svt := newFollowShotApp()
+	sav.followCache.mids["s1"] = true
+	sav.Router.Push("/singer/s1?name=周杰伦")
+	svt.Frame()
+	svt.Advance(500 * time.Millisecond)
+	svt.Frame()
+	savAvatar := mustFind(t, svt, "歌手头像")
+	svt.MoveTo(ui.Point{X: savAvatar.Center().X, Y: savAvatar.Y + 45})
+	svt.Advance(250 * time.Millisecond)
+	shot(svt, "singer-arc-hover.png")
+	singerCrop := ui.Rect{X: float32(int(savAvatar.X)) - 6, Y: float32(int(savAvatar.Y + savAvatar.H*0.74)), W: float32(int(savAvatar.W)) + 12, H: float32(int(savAvatar.H*0.26)) + 12}
+	zoomSave("arc-zoom-singer-4x.png", svt.Image(), singerCrop, 4)
+	zoomSave("arc-zoom-singer-8x.png", svt.Image(), singerCrop, 8)
 
-	sfa.followCache.mids["s1"] = true
-	sfa.invalidate()
-	unfollowSt := sfa.unfollowDialogState()
+	// 歌手页取消关注确认框沿用同一全局弹窗。
+	sav.followCache.mids["s1"] = true
+	sav.invalidate()
+	unfollowSt := sav.unfollowDialogState()
 	unfollowSt.target = backend.FollowedSinger{Mid: "s1", Name: "周杰伦"}
 	unfollowSt.open.Set(true)
-	sft.Frame()
-	shot(sft, "singer-unfollow-dialog.png")
+	svt.Frame()
+	shot(svt, "singer-unfollow-dialog.png")
 
 	// 设置 - 快捷键：一格处于录制态，绑定态与录制态同框
 	hk, _, _ := hotkeyApp(t)
