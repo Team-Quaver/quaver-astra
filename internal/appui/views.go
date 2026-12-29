@@ -632,7 +632,7 @@ func (a *App) startHomeToplistFeatures(st *homeState) {
 		go func() {
 			var d backend.ToplistDetail
 			var err error
-			a.withAPILimit(func() { d, err = a.API.ToplistDetail(id, 1, 5) })
+			a.withAPILimit(func() { d, err = a.API.ToplistDetail(id, 1, 5, "") })
 			a.update(func() {
 				c.loading = false
 				c.loaded = true

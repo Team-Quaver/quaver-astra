@@ -336,19 +336,87 @@ type GuessSongs struct {
 	Rounds int    `json:"rounds"`
 }
 
+// ToplistHistory 榜单期次历史：year 与 sub_period 一一对应——第 i 个年份
+// year[i] 下可用的周次列表是 sub_period[i]（真实 /top/category 返回的就是
+// 数组的数组，例如 year=[2026,2025]，sub_period=[[52..1],[52..1]]）。
+// 兼容个别上游只给扁平 []int 的形状。
+type ToplistHistory struct {
+	Year      []int
+	SubPeriod [][]int
+}
+
+func decodeTopIntList(raw json.RawMessage) []int {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var nums []json.Number
+	if err := json.Unmarshal(raw, &nums); err != nil {
+		return nil
+	}
+	out := make([]int, 0, len(nums))
+	for _, n := range nums {
+		if v, err := strconv.Atoi(n.String()); err == nil {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// UnmarshalJSON 兼容 sub_period 的二维数组与扁平一维数组两种形状。
+func (h *ToplistHistory) UnmarshalJSON(data []byte) error {
+	var m struct {
+		Year      json.RawMessage `json:"year"`
+		SubPeriod json.RawMessage `json:"sub_period"`
+	}
+	if err := json.Unmarshal(data, &m); err != nil {
+		return err
+	}
+	h.Year = decodeTopIntList(m.Year)
+	h.SubPeriod = nil
+	trimmed := strings.TrimSpace(string(m.SubPeriod))
+	if trimmed == "" || trimmed == "null" || trimmed == "[]" {
+		return nil
+	}
+	if strings.HasPrefix(trimmed, "[[") {
+		var rows []json.RawMessage
+		if err := json.Unmarshal(m.SubPeriod, &rows); err != nil {
+			return err
+		}
+		for _, row := range rows {
+			h.SubPeriod = append(h.SubPeriod, decodeTopIntList(row))
+		}
+		return nil
+	}
+	// 扁平数组兜底：长度与 year 一致时每年只对应单个值，否则视作一组期次。
+	flat := decodeTopIntList(m.SubPeriod)
+	if len(flat) == 0 {
+		return nil
+	}
+	if len(h.Year) == len(flat) {
+		for _, v := range flat {
+			h.SubPeriod = append(h.SubPeriod, []int{v})
+		}
+	} else {
+		h.SubPeriod = [][]int{flat}
+	}
+	return nil
+}
+
 // ToplistSummary 首页榜单卡片（/top/category 归一化后的形状）。
 type ToplistSummary struct {
-	ID               int64  `json:"id"`
-	Title            string `json:"title"`
-	Picurl           string `json:"picurl"`
-	Desc             string `json:"desc"`
-	Songnum          int64  `json:"songnum"`
-	Listennum        int64  `json:"listennum"`
-	Period           string `json:"period"`
-	UpdateType       int    `json:"update_type"`
-	UpdateTime       string `json:"update_time"`
-	UpdateTips       string `json:"update_tips"`
-	HistorySupported bool   `json:"history_supported"`
+	ID               int64          `json:"id"`
+	Title            string         `json:"title"`
+	Picurl           string         `json:"picurl"`
+	Desc             string         `json:"desc"`
+	Songnum          int64          `json:"songnum"`
+	Listennum        int64          `json:"listennum"`
+	Period           string         `json:"period"`
+	UpdateType       int            `json:"update_type"`
+	UpdateTime       string         `json:"update_time"`
+	UpdateTips       string         `json:"update_tips"`
+	TitleDetail      string         `json:"title_detail"`
+	History          ToplistHistory `json:"history"`
+	HistorySupported bool           `json:"history_supported"`
 }
 
 // ToplistGroup 榜单分类。
@@ -363,12 +431,31 @@ type ToplistCategories struct {
 	Groups []ToplistGroup `json:"groups"`
 }
 
-// ToplistDetail /top/{id}/detail 响应；info 与歌单摘要同形。
+// ToplistInfo 榜单详情页头信息（/top/{id}/detail 的 info）：比歌单摘要多了
+// period / update_type / update_time / update_tips / history 等回溯所需字段。
+// 不挂在 SonglistSummary 上，免得歌单摘要带着一堆歌单用不上的榜单字段。
+type ToplistInfo struct {
+	ID          int64          `json:"id"`
+	Title       string         `json:"title"`
+	Picurl      string         `json:"picurl"`
+	Desc        string         `json:"desc"`
+	Songnum     int64          `json:"songnum"`
+	Listennum   int64          `json:"listennum"`
+	Period      string         `json:"period"`
+	UpdateType  int            `json:"update_type"`
+	UpdateTime  string         `json:"update_time"`
+	UpdateTips  string         `json:"update_tips"`
+	TitleDetail string         `json:"title_detail"`
+	TitleShare  string         `json:"title_share"`
+	History     ToplistHistory `json:"history"`
+}
+
+// ToplistDetail /top/{id}/detail 响应；info 为榜单专属元信息。
 type ToplistDetail struct {
-	Info    SonglistSummary `json:"info"`
-	Songs   []Song          `json:"songs"`
-	Total   int64           `json:"total"`
-	Hasmore bool            `json:"hasmore"`
+	Info    ToplistInfo `json:"info"`
+	Songs   []Song      `json:"songs"`
+	Total   int64       `json:"total"`
+	Hasmore bool        `json:"hasmore"`
 }
 
 // Tier 音质档位。
@@ -1402,9 +1489,10 @@ func (c *Client) ToplistCategories() (ToplistCategories, error) {
 }
 
 // ToplistDetail 榜单详情，形状与歌单详情近似，可复用歌曲行。
-func (c *Client) ToplistDetail(id int64, page, num int) (ToplistDetail, error) {
+// period 为空时取最新一期；非空时透传 ?period= 给上游回溯指定历史期次。
+func (c *Client) ToplistDetail(id int64, page, num int, period string) (ToplistDetail, error) {
 	var out ToplistDetail
-	err := c.getJSON("/top/"+strconv.FormatInt(id, 10)+"/detail", q("page", page, "num", num), &out)
+	err := c.getJSON("/top/"+strconv.FormatInt(id, 10)+"/detail", q("page", page, "num", num, "period", period), &out)
 	return out, err
 }
 

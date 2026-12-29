@@ -33,7 +33,7 @@ func toplistFixtureApp(t *testing.T, n int) (*App, *ui.Tester) {
 		Covers: NewCoverCache(),
 		toplists: map[int64]*toplistState{26: {
 			loaded: true, page: 1,
-			info:    backend.SonglistSummary{ID: 26, Title: "热歌榜", Songnum: int64(n), Listennum: 12340000},
+			info:    backend.ToplistInfo{ID: 26, Title: "热歌榜", Songnum: int64(n), Listennum: 12340000},
 			songs:   songs,
 			hasMore: false,
 		}},

@@ -242,14 +242,18 @@ func TestLyricRequestsTranslationRomanizationAndQRC(t *testing.T) {
 }
 
 func TestDiscoveryHomeResponses(t *testing.T) {
+	wantPeriod := ""
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/recommend/ai-songlist":
 			_, _ = w.Write([]byte(`{"code":0,"msg":"ok","data":{"songlists":[{"id":1,"title":"AI"}],"total":9,"hasmore":true}}`))
 		case "/top/category":
-			_, _ = w.Write([]byte(`{"code":0,"msg":"ok","data":{"groups":[{"id":1,"name":"精选","toplists":[{"id":4,"title":"热歌榜","update_tips":"每日更新"}]}]}}`))
+			_, _ = w.Write([]byte(`{"code":0,"msg":"ok","data":{"groups":[{"id":1,"name":"精选","toplists":[{"id":4,"title":"热歌榜","update_tips":"每日更新","history_supported":true}]}]}}`))
 		case "/top/4/detail":
-			_, _ = w.Write([]byte(`{"code":0,"msg":"ok","data":{"info":{"id":4,"title":"热歌榜","songnum":1},"songs":[{"mid":"m1","name":"歌"}],"total":1,"hasmore":false}}`))
+			if got := r.URL.Query().Get("period"); got != wantPeriod {
+				t.Errorf("period query = %q，期望 %q", got, wantPeriod)
+			}
+			_, _ = w.Write([]byte(`{"code":0,"msg":"ok","data":{"info":{"id":4,"title":"热歌榜","songnum":1,"period":"2026_51","update_type":0,"update_time":"2026-12-17","update_tips":"每周更新","history":{"year":[2026,2025],"sub_period":[[52,51],[52]]}},"songs":[{"mid":"m1","name":"歌"}],"total":1,"hasmore":false}}`))
 		default:
 			t.Errorf("unexpected path %s", r.URL.Path)
 		}
@@ -264,9 +268,43 @@ func TestDiscoveryHomeResponses(t *testing.T) {
 	if err != nil || len(top.Groups) != 1 || top.Groups[0].Toplists[0].ID != 4 {
 		t.Fatalf("榜单分类响应错误：%+v %v", top, err)
 	}
-	d, err := c.ToplistDetail(4, 1, 100)
+	wantPeriod = "2026_51"
+	d, err := c.ToplistDetail(4, 1, 100, "2026_51")
 	if err != nil || len(d.Songs) != 1 || d.Info.Title != "热歌榜" {
 		t.Fatalf("榜单详情响应错误：%+v %v", d, err)
+	}
+	if d.Info.Period != "2026_51" || d.Info.UpdateType != 0 || d.Info.UpdateTime != "2026-12-17" ||
+		len(d.Info.History.Year) != 2 || len(d.Info.History.SubPeriod) != 2 || d.Info.History.SubPeriod[0][1] != 51 {
+		t.Fatalf("榜单 info 期次/history 解析错误：%+v", d.Info)
+	}
+	// 空 period 不带 ?period=，由后端取最新一期。
+	wantPeriod = ""
+	if _, err := c.ToplistDetail(4, 1, 100, ""); err != nil {
+		t.Fatalf("空 period 请求失败：%v", err)
+	}
+}
+
+func TestToplistHistoryUnmarshalShapes(t *testing.T) {
+	var nested ToplistHistory
+	if err := json.Unmarshal([]byte(`{"year":[2026,2025],"sub_period":[[52,51],[50,49]]}`), &nested); err != nil {
+		t.Fatal(err)
+	}
+	if len(nested.Year) != 2 || len(nested.SubPeriod) != 2 || nested.SubPeriod[1][0] != 50 {
+		t.Fatalf("二维 sub_period 解析错误：%+v", nested)
+	}
+	var flat ToplistHistory
+	if err := json.Unmarshal([]byte(`{"year":[2026,2025],"sub_period":[52,50]}`), &flat); err != nil {
+		t.Fatal(err)
+	}
+	if len(flat.SubPeriod) != 2 || flat.SubPeriod[1][0] != 50 {
+		t.Fatalf("扁平 sub_period 兼容失败：%+v", flat)
+	}
+	var empty ToplistHistory
+	if err := json.Unmarshal([]byte(`{"year":[],"sub_period":[]}`), &empty); err != nil {
+		t.Fatal(err)
+	}
+	if len(empty.Year) != 0 || len(empty.SubPeriod) != 0 {
+		t.Fatalf("空 history 应为空切片：%+v", empty)
 	}
 }
 

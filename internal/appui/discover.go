@@ -98,13 +98,20 @@ type toplistState struct {
 	loading     bool
 	loadingMore bool
 	err         string
-	info        backend.SonglistSummary
+	info        backend.ToplistInfo
 	songs       []player.Song
 	total       int64
 	hasMore     bool
 	page        int
 	list        songListState
 	scroll      *ui.ScrollState
+	// period 是当前查看的期次（"" = 最新一期）；gen 是请求代号，切换期次时
+	// 自增，在途的旧期次请求回来后对不上 gen 一律丢弃，不能盖掉新期次数据。
+	period     string
+	periodSel  *ui.Signal[string]
+	periods    []topPeriodOption
+	periodVals []string
+	gen        int
 	// sticky 是页头→吸顶条的连续形变状态（见 stickybar.go），跨重建保留。
 	sticky stickyMorph
 }
@@ -161,6 +168,14 @@ func (a *App) toplistView(id int64) {
 		sv.Children(func() {
 			if st.err != "" {
 				ui.Text(st.err).Style(s.FontSize(fz(13)), s.TextColor(s.Palette.TextMuted))
+				// 上游对部分不存在的期次会直接拒签报错：给出「重试 / 回到最新一期」，
+				// 不让用户卡死在没有出口的错误页。
+				ui.Row().Style(s.Gap(10), s.Margin(8, 0, 0, 0)).Children(func() {
+					plainBtn("重试", func() { a.reloadToplist(st, id) })
+					if st.period != "" {
+						linkButton("回到最新一期", func() { a.switchToplistPeriod(st, id, "") })
+					}
+				})
 				return
 			}
 			if st.info.Title == "" {
@@ -188,8 +203,20 @@ func (a *App) toplistView(id int64) {
 						if meta != "" {
 							ui.Text(meta).Style(s.FontSize(fz(13)), s.TextColor(s.Palette.TextMuted))
 						}
-						ui.Row().Style(s.Gap(8), s.Margin(4, 0, 0, 0)).Children(func() {
+						ui.Row().Style(s.Gap(8), s.Margin(4, 0, 0, 0), s.Align(s.Center)).Children(func() {
 							primaryBtn("播放全部", func() { a.playFrom(st.songs, 0, st.list.source) })
+							// 只在可回溯且有可选期次时显示期次选择器；放在页头按钮行，
+							// 随页头一起滚动/淡出，吸顶条右侧保持干净。
+							if toplistHistorySupported(st.info) && len(st.periodVals) > 1 {
+								if st.periodSel == nil {
+									st.periodSel = ui.NewSignal(st.period)
+								}
+								open := a.selectOpen("topPeriod:" + strconv.FormatInt(id, 10))
+								a.watchSelectClose(open)
+								sel := ui.SelectOpenNamed(st.periodSel, open, st.periodVals, toplistPeriodLabeler(st.periods)).Style(s.Width(188))
+								sel.Label("选择榜单期次")
+								sel.OnChange(func() { a.switchToplistPeriod(st, id, st.periodSel.Get()) })
+							}
 						})
 					})
 				})
@@ -214,17 +241,40 @@ func (a *App) toplistView(id int64) {
 	})
 }
 
-func (a *App) ensureToplist(st *toplistState, id int64) {
-	if st.loaded || st.loading {
-		return
+func applyToplistFirstPage(st *toplistState, d backend.ToplistDetail) {
+	st.info = d.Info
+	st.songs = toPlayerSongs(d.Songs)
+	st.total = d.Total
+	st.hasMore = d.Hasmore
+	st.page = 1
+	st.list.songs = st.songs
+	st.list.hasMore = st.hasMore
+	st.list.page = st.page
+	setToplistPeriodOptions(st, d.Info)
+}
+
+// setToplistPeriodOptions 在第一页回填后按当期 info 重算近三个月可选期次。
+// 只在后台回填/切换落地时改普通字段，绝不在视图体里重算或写信号。
+func setToplistPeriodOptions(st *toplistState, info backend.ToplistInfo) {
+	opts := recentToplistPeriods(info, time.Now())
+	st.periods = opts
+	vals := make([]string, len(opts))
+	for i, o := range opts {
+		vals[i] = o.Value
 	}
-	st.loading = true
-	st.err = ""
+	st.periodVals = vals
+}
+
+func (a *App) fetchToplistFirstPage(st *toplistState, id int64, period string, gen int) {
 	go func() {
 		var d backend.ToplistDetail
 		var err error
-		a.withAPILimit(func() { d, err = a.API.ToplistDetail(id, 1, 100) })
+		a.withAPILimit(func() { d, err = a.API.ToplistDetail(id, 1, 100, period) })
 		a.update(func() {
+			// 切过期次后旧请求才回来：代号不一致直接丢弃，不把旧期次盖到新列表上。
+			if gen != st.gen {
+				return
+			}
 			st.loading = false
 			st.loaded = true
 			st.list.loading = false
@@ -233,16 +283,62 @@ func (a *App) ensureToplist(st *toplistState, id int64) {
 				st.err = err.Error()
 				return
 			}
-			st.info = d.Info
-			st.songs = toPlayerSongs(d.Songs)
-			st.total = d.Total
-			st.hasMore = d.Hasmore
-			st.page = 1
-			st.list.songs = st.songs
-			st.list.hasMore = st.hasMore
-			st.list.page = st.page
+			st.err = ""
+			applyToplistFirstPage(st, d)
 		})
 	}()
+}
+
+func (a *App) ensureToplist(st *toplistState, id int64) {
+	if st.loaded || st.loading {
+		return
+	}
+	st.loading = true
+	st.err = ""
+	gen, period := st.gen, st.period
+	a.fetchToplistFirstPage(st, id, period, gen)
+}
+
+// reloadToplist 错误页「重试」：不带期次变化重拉当前期次第一页。
+func (a *App) reloadToplist(st *toplistState, id int64) {
+	st.gen++
+	st.loading = true
+	st.loaded = false
+	st.err = ""
+	st.list.loading = true
+	a.fetchToplistFirstPage(st, id, st.period, st.gen)
+	a.invalidate()
+}
+
+// switchToplistPeriod 切换期次（Select 的事件回调里调用）：复位分页、列表
+// 与整页滚动位置，并带新 period 重拉第一页；旧在途请求由 gen 作废。
+func (a *App) switchToplistPeriod(st *toplistState, id int64, period string) {
+	if st.period == period {
+		return
+	}
+	st.period = period
+	st.gen++
+	st.loaded, st.loading, st.loadingMore = false, true, false
+	st.err = ""
+	st.songs = nil
+	st.total, st.hasMore, st.page = 0, false, 1
+	st.list.songs = nil
+	st.list.loading = true
+	st.list.hasMore = false
+	st.list.page = 1
+	st.list.fetching = false
+	st.list.scrollAnim = listScrollAnim{}
+	if st.scroll != nil {
+		st.scroll.ScrollTo(0, 0)
+	}
+	// 先清空期次列表，加载中不残留上一期的选项；回填后按新 info 重建。
+	st.periods = []topPeriodOption{{Value: "", Label: "最新一期"}}
+	st.periodVals = []string{""}
+	if st.periodSel != nil && st.periodSel.Peek() != period {
+		st.periodSel.Set(period)
+	}
+	a.fetchToplistFirstPage(st, id, period, st.gen)
+	a.invalidate()
 }
 
 func (a *App) loadToplistPage(st *toplistState, id int64, page int) {
@@ -252,11 +348,15 @@ func (a *App) loadToplistPage(st *toplistState, id int64, page int) {
 	st.loadingMore = true
 	st.list.loading = true
 	st.list.page = page
+	gen, period := st.gen, st.period
 	go func() {
 		var d backend.ToplistDetail
 		var err error
-		a.withAPILimit(func() { d, err = a.API.ToplistDetail(id, page, 100) })
+		a.withAPILimit(func() { d, err = a.API.ToplistDetail(id, page, 100, period) })
 		a.update(func() {
+			if gen != st.gen {
+				return
+			}
 			st.loadingMore = false
 			st.list.loading = false
 			st.list.fetching = false

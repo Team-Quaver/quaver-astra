@@ -210,12 +210,20 @@ func TestUIShots(t *testing.T) {
 		Covers: NewCoverCache(),
 		toplists: map[int64]*toplistState{26: {
 			loaded: true, page: 1,
-			info:  backend.SonglistSummary{ID: 26, Title: "热歌榜", Songnum: 300, Listennum: 12340000},
+			info: backend.ToplistInfo{
+				ID: 5, Title: "内地榜", Songnum: 300, Listennum: 12340000,
+				Period: "2026_52", UpdateType: 0, UpdateTime: "2026-12-24", UpdateTips: "每周更新",
+				History: backend.ToplistHistory{
+					Year:      []int{2026},
+					SubPeriod: [][]int{[]int{52, 51, 50, 49, 48, 47, 46, 45, 44, 43}},
+				},
+			},
 			songs: toplistShotSongs,
 		}},
 		playlist:      map[int64]*playlistState{},
 		lastLyricLine: -2,
 	}
+	setToplistPeriodOptions(toplistShot.toplists[26], toplistShot.toplists[26].info)
 	toplistShot.initSignals()
 	toplistShot.PL.PlayList(toplistShotSongs, 3)
 	shot(ui.NewTester(toplistShot.View, testWinW, testWinH), "toplist-detail.png")
