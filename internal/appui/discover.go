@@ -2,6 +2,7 @@ package appui
 
 import (
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Team-Quaver/quaver-astra/internal/backend"
@@ -371,6 +372,53 @@ func (a *App) loadToplistPage(st *toplistState, id int64, page int) {
 			st.list.page = st.page
 		})
 	}()
+}
+
+// isHiddenToplistTitle 按 trim 后的精确标题过滤空壳/失效榜单（不改子模块，保持零漂移）。
+// 真实探针实测：畅销实体榜（id=134）info.songnum=20，但第 1、2 页 songs 均为空
+// 且 compat.go 算出 hasmore=true；中国原创榜（id=138）详情 CGI 直接报 code=10007。
+// 过滤条件只写在这一个地方，首页分组在渲染入口统一过一遍。
+func isHiddenToplistTitle(title string) bool {
+	switch strings.TrimSpace(title) {
+	case "畅销实体榜", "中国原创榜":
+		return true
+	}
+	return false
+}
+
+// filterHiddenToplists 过滤掉隐藏榜单；某分类因此一个榜都不剩时整组去掉，
+// 免得留下一个点进去全是空白的分类标签。没有命中过滤时原样返回，零分配。
+func filterHiddenToplists(groups []backend.ToplistGroup) []backend.ToplistGroup {
+	hit := false
+	for _, g := range groups {
+		for _, pl := range g.Toplists {
+			if isHiddenToplistTitle(pl.Title) {
+				hit = true
+				break
+			}
+		}
+		if hit {
+			break
+		}
+	}
+	if !hit {
+		return groups
+	}
+	out := make([]backend.ToplistGroup, 0, len(groups))
+	for _, g := range groups {
+		kept := make([]backend.ToplistSummary, 0, len(g.Toplists))
+		for _, pl := range g.Toplists {
+			if !isHiddenToplistTitle(pl.Title) {
+				kept = append(kept, pl)
+			}
+		}
+		if len(kept) == 0 {
+			continue
+		}
+		g.Toplists = kept
+		out = append(out, g)
+	}
+	return out
 }
 
 // toplistGrid 是榜单卡片的自适应网格，和歌单网格同一套 auto-fill 轨道，

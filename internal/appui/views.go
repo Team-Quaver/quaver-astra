@@ -508,6 +508,9 @@ func (a *App) homeAI(st *homeState) ui.Element {
 }
 
 func (a *App) homeToplists(st *homeState) ui.Element {
+	// 空壳/失效榜单在首页排行榜入口统一过滤一次：分类标签、分类卡片网格、
+	// 巅峰榜 Top5 与「其余榜单」网格以及跳详情的卡片都从这里取数据。
+	topGroups := filterHiddenToplists(st.topGroups)
 	if st.topErr != "" {
 		return ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
 			sectionHeader("排行榜", func() {
@@ -520,22 +523,22 @@ func (a *App) homeToplists(st *homeState) ui.Element {
 			ui.Text(st.topErr).Style(style.FontSize(fz(12.5)), style.TextColor(style.Palette.TextMuted))
 		})
 	}
-	if st.topBusy && len(st.topGroups) == 0 {
+	if st.topBusy && len(topGroups) == 0 {
 		return ui.Column().Style(style.Width(style.Fill), style.Gap(10)).Children(func() {
 			sectionHeader("排行榜", nil)
 			ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.Center), style.Padding(28)).Children(func() { ui.Spinner() })
 		})
 	}
-	if len(st.topGroups) == 0 {
+	if len(topGroups) == 0 {
 		return ui.Element{}
 	}
-	if st.topGroup < 0 || st.topGroup >= len(st.topGroups) {
+	if st.topGroup < 0 || st.topGroup >= len(topGroups) {
 		st.topGroup = 0
 	}
 	return ui.Column().Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
 		sectionHeader("排行榜", func() {
 			ui.Row().Style(style.Wrap(true), style.Gap(6)).Children(func() {
-				for i, g := range st.topGroups {
+				for i, g := range topGroups {
 					idx := i
 					label := g.Name
 					if label == "" {
@@ -566,7 +569,7 @@ func (a *App) homeToplists(st *homeState) ui.Element {
 				}
 			})
 		})
-		g := st.topGroups[st.topGroup]
+		g := topGroups[st.topGroup]
 		if isFeaturedToplistGroup(g) {
 			a.homeToplistFeatured(st, g)
 		} else {

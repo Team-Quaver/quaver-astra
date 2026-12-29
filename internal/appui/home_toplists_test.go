@@ -278,7 +278,6 @@ func TestHomeToplistFeaturedShowsRestOfGroup(t *testing.T) {
 				{ID: 4, Title: "流行指数榜", UpdateTips: "每日更新"},
 				{ID: 607, Title: "分享热度榜", UpdateTips: "每日更新"},
 				{ID: 133, Title: "音乐指数榜", UpdateTips: "每分钟更新"},
-				{ID: 134, Title: "畅销实体榜", UpdateTips: "每日更新"},
 				{ID: 505, Title: "铃声榜", UpdateTips: "每日更新"},
 				{ID: 67, Title: "听歌识曲榜", UpdateTips: "每日更新"},
 				{ID: 136, Title: "收藏人气榜", UpdateTips: "8首新歌上榜"},
@@ -294,7 +293,7 @@ func TestHomeToplistFeaturedShowsRestOfGroup(t *testing.T) {
 	tester.Frame()
 
 	rest := []string{
-		"巅峰潮流榜", "分享热度榜", "音乐指数榜", "畅销实体榜",
+		"巅峰潮流榜", "分享热度榜", "音乐指数榜",
 		"铃声榜", "听歌识曲榜", "收藏人气榜", "评论人气榜", "腾讯音乐榜",
 	}
 	for _, title := range rest {

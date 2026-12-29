@@ -111,3 +111,65 @@ func TestToplistViewUsesPlaylistStickySkeleton(t *testing.T) {
 		t.Fatalf("点击回到顶部后滚动位置仍在 %.1f", st.scroll.Y())
 	}
 }
+
+// TestHiddenEmptyToplistsFiltered 守「畅销实体榜 / 中国原创榜」统一隐藏：
+// 用户反馈这两个榜点进去是空的（实测 134 详情恒 0 首且 hasmore=true，138 CGI 10007 报错），
+// 病根是上游 GetAll 仍下发它们的卡片元信息。过滤必须按 trim 后精确标题在一处生效，
+// 使首页分类标签、分类网格、巅峰榜其余榜网格与详情入口都不再出现它们，
+// 且封面通用规则表不受影响。
+func TestHiddenEmptyToplistsFiltered(t *testing.T) {
+	app := loggedApp(t)
+	app.Router = ui.NewRouter("/")
+	app.home = homeState{
+		loaded: true, topLoaded: true,
+		topGroups: []backend.ToplistGroup{
+			{Name: "巅峰榜", Toplists: []backend.ToplistSummary{
+				{ID: 62, Title: "飙升榜"},
+				{ID: 26, Title: "热歌榜"},
+				{ID: 427, Title: "新歌榜"},
+				{ID: 4, Title: "流行指数榜"},
+				{ID: 134, Title: "畅销实体榜"},
+				{ID: 135, Title: "巅峰潮流榜"},
+			}},
+			{Name: "特色榜", Toplists: []backend.ToplistSummary{
+				{ID: 138, Title: " 中国原创榜 "}, // 带空白也必须按 trim 后命中
+				{ID: 78, Title: "国乐榜"},
+			}},
+			{Name: "空壳分类", Toplists: []backend.ToplistSummary{
+				{ID: 138, Title: "中国原创榜"},
+			}},
+		},
+	}
+	tester := ui.NewTester(app.View, testWinW, 1800)
+	tester.Frame()
+	tester.Frame()
+
+	if tester.HasExactText("畅销实体榜") || tester.HasExactText("中国原创榜") {
+		t.Fatalf("首页不该出现畅销实体榜/中国原创榜；文本：%v", tester.Texts())
+	}
+	if tester.HasExactText("空壳分类") {
+		t.Error("整组只剩隐藏榜单时，空壳分类标签不该留下")
+	}
+	if !tester.HasExactText("巅峰潮流榜") {
+		t.Error("同组其它正常榜单（巅峰潮流榜）不应被误伤")
+	}
+	// 切到特色榜：国乐榜还在，带空白的 中国原创榜 不出现。
+	if err := tester.Click("特色榜"); err != nil {
+		t.Fatalf("点不到特色榜标签：%v", err)
+	}
+	tester.Frame()
+	if !tester.HasExactText("国乐榜") || tester.HasExactText("中国原创榜") {
+		t.Fatalf("特色榜过滤结果不对：%v", tester.Texts())
+	}
+
+	if _, ok := toplistArtExact["畅销实体榜"]; ok {
+		t.Error("toplistArtExact 里畅销实体榜条目没删掉")
+	}
+	if _, ok := toplistArtExact["中国原创榜"]; ok {
+		t.Error("toplistArtExact 里中国原创榜条目没删掉")
+	}
+	// 通用关键词规则仍保留：含「原创」的新榜仍命中 quill 图标。
+	if got := toplistArtFor("某未收录原创榜"); got.icon != toplistArtIcons["quill"] {
+		t.Error("通用封面规则表被动到了")
+	}
+}
