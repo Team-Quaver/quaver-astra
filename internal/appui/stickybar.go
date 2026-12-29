@@ -291,15 +291,25 @@ const (
 // 控件元素的布局原点是覆盖层左上角（Left/Top 均为 0），宽度始终
 // songDockW、不缩放：x/y 由 transform 平移到目标，缩放恒 1。
 func (a *App) stickyDockPose(m *stickyMorph) style.Attr {
+	return a.stickyDockPoseW(m, songDockW)
+}
+
+// stickyDockPoseW 与 stickyDockPose 同一套插值口径，只是把槽位宽度参数化，
+// 供宽度不是 songDockW 的 dock 控件（如榜单期次下拉）复用：起终点都按各自
+// 宽度右对齐到列表右缘/吸顶条右缘（让出滚动条滑位），并夹在 songDockLeftMin 右侧。
+func (a *App) stickyDockPoseW(m *stickyMorph, w float32) style.Attr {
+	if w <= 0 {
+		w = songDockW
+	}
 	return ui.LivePose(func() style.Transform {
 		p := a.stickyLive(m)
 		dock := m.dockSignal().Get()
 		viewW := m.widthSignal().Get()
-		startX := viewW - stickyBarPadX - songDockW
+		startX := viewW - stickyBarPadX - w
 		if startX < songDockLeftMin {
 			startX = songDockLeftMin
 		}
-		endX := viewW - stickyBarPadX - songDockW - songDockBarInset
+		endX := viewW - stickyBarPadX - w - songDockBarInset
 		if endX < songDockLeftMin {
 			endX = songDockLeftMin
 		}
@@ -315,22 +325,32 @@ func (a *App) stickyDockPose(m *stickyMorph) style.Attr {
 	})
 }
 
-// stickyDockLayer 把列表内搜索/排序控件画进吸顶形变层：由 stickyDockPose
-// 驱动位置；p>0 时自带一条随 p 淡入的底色，盖住条内标题可能溢出到右侧
-// 的部分。控件只吞自己矩形内的指针（命中不透传），不挡列表行与右下
-// 浮钮；滚轮转发给外层滚动状态，停在控件上也能继续滚页面。
+// stickyDockLayer 把列表内搜索/排序控件画进吸顶形变层（宿主逻辑见 stickyDockHost）。
 func (a *App) stickyDockLayer(m *stickyMorph, sc *ui.ScrollState, view *songViewFilter) {
+	// 记下当前页的搜索/排序状态：整页重建的守卫要问输入框是否正在组字
+	// （见 app.go 的 blockComposing）。只搜索/排序宿主登记它，其它 dock（如榜单
+	// 期次下拉）不写 a.songView，免得空 filter 干扰组字守卫。
+	a.songView.Store(view)
+	a.stickyDockHost(m, sc, "列表内搜索排序", func() { a.songViewControls(view) })
+}
+
+// stickyDockHost 是吸顶 dock 的通用宿主：由 stickyDockPoseW 驱动位置，p>0 时
+// 自带一条随 p 淡入的条内底色盖住标题溢出；控件只吞自己矩形内指针、不挡列表行
+// 与右下浮钮；滚轮转发给外层滚动状态。width 缺省/非正时取 songDockW；控件由
+// controls 填充，宽度跟随宿主槽位（s.Width(s.Fill)）即自然右对齐在槽内。
+func (a *App) stickyDockHost(m *stickyMorph, sc *ui.ScrollState, label string, controls func(), width ...float32) {
+	w := float32(songDockW)
+	if len(width) > 0 && width[0] > 0 {
+		w = width[0]
+	}
 	c := ui.Current()
 	t := ui.Untrack(func() *ui.Theme { return c.Theme() })
-	// 记下当前页的搜索/排序状态：整页重建的守卫要问输入框是否正在组字
-	// （见 app.go 的 blockComposing）。
-	a.songView.Store(view)
 	dock := ui.Box().Style(
 		style.Position(style.Absolute), style.Left(0), style.Top(0),
-		style.Width(songDockW), style.Height(songDockCtrlHeight),
+		style.Width(w), style.Height(songDockCtrlHeight),
 	)
-	dock.Label("列表内搜索排序")
-	dock.Style(a.stickyDockPose(m))
+	dock.Label(label)
+	dock.Style(a.stickyDockPoseW(m, w))
 	dock.OnScroll(func(ev ui.ScrollEvent) bool {
 		if sc == nil || ev.DY == 0 {
 			return false
@@ -341,7 +361,7 @@ func (a *App) stickyDockLayer(m *stickyMorph, sc *ui.ScrollState, view *songView
 	dock.Children(func() {
 		// 条内底色单独一层，随 p 淡入盖住标题溢出到控件区域的部分；
 		// 透明度只挂在底色上，控件本体任何时候都保持不透明（顶部状态
-		// 下输入框与排序按钮必须看得见）。底色不接输入。
+		// 下控件必须看得见）。底色不接输入。
 		bg := ui.Box().Style(
 			style.Position(style.Absolute), style.Left(0), style.Top(0), style.Right(0), style.Bottom(0),
 			style.Background(t.Background),
@@ -353,7 +373,7 @@ func (a *App) stickyDockLayer(m *stickyMorph, sc *ui.ScrollState, view *songView
 			}
 			return p
 		}))
-		a.songViewControls(view)
+		controls()
 	})
 }
 

@@ -27,6 +27,11 @@ type topPeriodOption struct {
 	Label string // 下拉框显示文案
 }
 
+// topPeriodDockW 是期次下拉在 dock 槽位里的宽度：下拉文字比「搜索框+三档排序」
+// 窄得多，用 songDockW(374) 会空出一大块底色；188 足够放下「1月2日–1月8日」标签
+// 与下拉箭头，同时避免窄窗过早撞到 songDockLeftMin。
+const topPeriodDockW = 188
+
 // toplistHistoryAllowTitles 是按清单收窄回溯榜单的唯一开关：
 // nil（或空切片）表示不额外按标题收窄，只看上游 history_supported 口径。
 // 用户确认具体榜单清单后只需填这里的 trim 后标题，UI 其它地方不用动。

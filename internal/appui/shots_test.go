@@ -201,7 +201,7 @@ func TestUIShots(t *testing.T) {
 	}
 	shot(ui.NewTester(shotHome.View, 1280, 1800), "home-toplists.png")
 
-	// 排行榜详情：与歌单同一套页头/吸顶形变版式，不做列表内搜索排序。
+	// 排行榜详情：与歌单同一套页头/吸顶形变版式，期次下拉放在吸顶 dock 槽位。
 	toplistShotSongs := listActionSongs(24)
 	toplistShot := &App{
 		PL:     player.New(npBackend{}, loadEngine{}, &nullPrefs{}),
@@ -226,7 +226,23 @@ func TestUIShots(t *testing.T) {
 	setToplistPeriodOptions(toplistShot.toplists[26], toplistShot.toplists[26].info)
 	toplistShot.initSignals()
 	toplistShot.PL.PlayList(toplistShotSongs, 3)
-	shot(ui.NewTester(toplistShot.View, testWinW, testWinH), "toplist-detail.png")
+	toplistTester := ui.NewTester(toplistShot.View, testWinW, testWinH)
+	toplistTester.Frame()
+	toplistTester.Frame()
+	shot(toplistTester, "toplist-detail.png")
+	// 期次弹层展开在覆盖层 dock 里：截一张确认弹层不被吸顶覆盖层裁切/遮挡。
+	if err := toplistTester.Click("选择榜单期次"); err == nil {
+		toplistTester.Frame()
+		shot(toplistTester, "toplist-period-open.png")
+		toplistTester.Key(0, ui.KeyEscape)
+		toplistTester.Frame()
+	}
+	// 吸顶态：期次下拉收进吸顶条右侧。
+	ts := toplistShot.toplists[26]
+	ts.scroll.ScrollTo(0, ts.sticky.headBottom-stickyBarHeight)
+	toplistTester.Frame()
+	settleSticky(t, toplistTester)
+	shot(toplistTester, "toplist-detail-sticky.png")
 
 	// 四个虚拟歌单页：正式歌单版式头部 + 歌曲列表。
 	dailyApp := &App{

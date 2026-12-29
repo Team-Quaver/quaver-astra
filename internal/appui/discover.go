@@ -142,8 +142,25 @@ func (a *App) toplistView(id int64) {
 					func() { a.scrollSongListToTop(&st.list) })
 			})
 		}
+		showPeriodDock := st.err == "" && st.info.Title != "" && toplistHistorySupported(st.info) && len(st.periodVals) > 1
 		if st.err == "" && st.info.Title != "" {
-			// 榜单页不要列表内搜索/排序：不传 dock，吸顶条右侧保持干净。
+			// 榜单页不要列表内搜索/排序：dock 槽位只放期次回溯下拉（不可回溯则不传）。
+			// 它与歌单搜索/排序共用 stickyDockHost 的形变插值，吸顶时收进吸顶条右侧。
+			var dockFn func()
+			if showPeriodDock {
+				dockFn = func() {
+					a.stickyDockHost(&st.sticky, sc, "榜单期次回溯", func() {
+						if st.periodSel == nil {
+							st.periodSel = ui.NewSignal(st.period)
+						}
+						open := a.selectOpen("topPeriod:" + strconv.FormatInt(id, 10))
+						a.watchSelectClose(open)
+						sel := ui.SelectOpenNamed(st.periodSel, open, st.periodVals, toplistPeriodLabeler(st.periods)).Style(s.Width(s.Fill), s.Height(songDockCtrlHeight))
+						sel.Label("选择榜单期次")
+						sel.OnChange(func() { a.switchToplistPeriod(st, id, st.periodSel.Get()) })
+					}, topPeriodDockW)
+				}
+			}
 			a.stickyMorphLayer(&st.sticky, sc, st.info.Title, func() ui.Element {
 				box := ui.Box().Style(s.Width(stickyCoverSize), s.Height(stickyCoverSize), s.NoShrink(true), s.Radius(14), s.Overflow(s.Clip), s.Background(s.Palette.SurfaceHover), s.Align(s.Center), s.Justify(s.Center))
 				box.Children(func() {
@@ -153,7 +170,7 @@ func (a *App) toplistView(id int64) {
 					}
 				})
 				return box
-			}, "榜单封面")
+			}, "榜单封面", dockFn)
 		}
 		sv := ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20, 24, 24, 24)).TrackScroll(sc)
 		ui.Effect(func() {
@@ -206,25 +223,14 @@ func (a *App) toplistView(id int64) {
 						}
 						ui.Row().Style(s.Gap(8), s.Margin(4, 0, 0, 0), s.Align(s.Center)).Children(func() {
 							primaryBtn("播放全部", func() { a.playFrom(st.songs, 0, st.list.source) })
-							// 只在可回溯且有可选期次时显示期次选择器；放在页头按钮行，
-							// 随页头一起滚动/淡出，吸顶条右侧保持干净。
-							if toplistHistorySupported(st.info) && len(st.periodVals) > 1 {
-								if st.periodSel == nil {
-									st.periodSel = ui.NewSignal(st.period)
-								}
-								open := a.selectOpen("topPeriod:" + strconv.FormatInt(id, 10))
-								a.watchSelectClose(open)
-								sel := ui.SelectOpenNamed(st.periodSel, open, st.periodVals, toplistPeriodLabeler(st.periods)).Style(s.Width(188))
-								sel.Label("选择榜单期次")
-								sel.OnChange(func() { a.switchToplistPeriod(st, id, st.periodSel.Get()) })
-							}
 						})
 					})
 				})
 			})
 
-			// 没有列表内搜索/排序控件，沿用 16 高的普通间隔占位。
-			stickyDockGap(false)
+			// 可回溯榜有期次 dock：留与控件行同高的 36 高占位（控件画在吸顶覆盖层
+			// 里随 p 插值）；不可回溯榜不显示 dock，沿用 16 高的普通间隔。
+			stickyDockGap(showPeriodDock)
 
 			// 虚拟化 ui.List（在 songList 内）：整页滚动、触底翻页。
 			st.list.songs = st.songs
