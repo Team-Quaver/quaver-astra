@@ -170,7 +170,7 @@ func (a *App) toplistView(id int64) {
 					}
 				})
 				return box
-			}, "榜单封面", dockFn)
+			}, "榜单封面", stickyAvatarOpts{}, dockFn)
 		}
 		sv := ui.ScrollView().Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(20, 24, 24, 24)).TrackScroll(sc)
 		ui.Effect(func() {

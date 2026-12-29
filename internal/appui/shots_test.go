@@ -395,13 +395,13 @@ func TestUIShots(t *testing.T) {
 	shot(fsTester, "followsingers.png")
 	_, fsHoverAppTester := newFollowShotApp(true)
 	fsCard := mustFind(t, fsHoverAppTester, "周杰伦")
-	// 指针停在头像圆心：按钮应在头像正下方居中显现。
-	fsHoverAppTester.MoveTo(ui.Point{X: fsCard.X + fsCard.W/2, Y: fsCard.Y + fsCard.W/2})
+	// 指针停在头像圆内（略偏圆心上方）：整圆压暗蒙版 + 居中白色图标显现。
+	fsHoverAppTester.MoveTo(ui.Point{X: fsCard.X + fsCard.W/2, Y: fsCard.Y + fsCard.W*0.35})
 	fsHoverAppTester.Advance(200 * time.Millisecond)
 	shot(fsHoverAppTester, "followsingers-hover.png")
 
-	// 对照图：指针移出圆到卡片方角/名字行，按钮必须重新隐去。
-	fsNameY := fsCard.Y + fsCard.W + 4 + singerFollowRowHeight + 12
+	// 对照图：指针移出圆到名字行，蒙版与图标完全隐去、头像外干净。
+	fsNameY := fsCard.Y + fsCard.W + 5 + fz(9)
 	fsHoverAppTester.MoveTo(ui.Point{X: fsCard.X + fsCard.W/2, Y: fsNameY})
 	fsHoverAppTester.Advance(250 * time.Millisecond)
 	shot(fsHoverAppTester, "followsingers-hover-outside.png")

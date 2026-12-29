@@ -26,8 +26,8 @@ const (
 	// 异常恒为 true 时无限翻页把内存和请求打满。
 	singerFollowCacheMaxPages = 20
 
-	singerFollowRowHeight = 40
-	singerFollowBtnSize   = 32
+	singerCardMaskIconSize = 32
+	singerPageMaskIconSize = 40
 )
 
 type singerFollowCache struct {
@@ -249,42 +249,55 @@ func removeFollowedSinger(list []backend.FollowedSinger, mid string) []backend.F
 	return out
 }
 
-// avatarCircleHitTest 把悬停组的命中收窄到组顶部那个 1:1 正圆头像。
+// avatarCircleHitTest 把悬停/点击组的命中收窄到 1:1 圆盒的内切正圆。
 // Radius 只控制画出来的圆角/圆裁剪，引擎命中默认仍是矩形（e.holds 只看 r.Contains），
-// 所以方盒四角必须靠 HitTest 排除。组里第一个子元素是宽 r.W、高 r.W 的圆头像，
-// 因此圆心固定在 (r.X+r.W/2, r.Y+r.W/2)、半径 r.W/2，与下方按钮行高度无关。
+// 所以方盒四角必须靠 HitTest 排除。图标小按钮（正方形）套它同样得到圆形点击区。
 func avatarCircleHitTest(x, y float32, r ui.Rect) bool {
-	rad := r.W / 2
+	rad := min(r.W, r.H) / 2
 	if rad <= 0 {
 		return false
 	}
-	dx, dy := x-(r.X+rad), y-(r.Y+rad)
+	dx, dy := x-(r.X+r.W/2), y-(r.Y+r.H/2)
 	return dx*dx+dy*dy <= rad*rad
 }
 
-// singerFollowButton 圆形 +/− 小按钮：未关注显示 +（关注歌手），已关注显示 −（取消关注歌手）。
-// 默认 Opacity(0)，由最近的头像圆 .Group() 祖先悬停触发 GroupHover 淡入（140ms，不触发重建）；
-// 叠加自身 style.Hover(Opacity(1))：指针从圆移向按钮、GroupHover 短暂断开的途中，按钮不会淡出点不到。
-// 调用方必须在头像处提供 .Group()，且按钮要是该组的子孙。
-func (a *App) singerFollowButton(sg backend.FollowedSinger, size float32) ui.Element {
+// singerAvatarMask 盖在圆头像上的悬停蒙版：与头像同圆、铺满整张图的半透明深色蒙版
+// （rgba(0,0,0,0.55)，与歌单卡悬停播放钮同口径），140ms 淡入；正中只有白色 +/− 图标。
+// 蒙版本身不接输入（普通 Box，无 OnClick/背景按钮），指针穿过它落到圆盒上：
+// 在列表卡上点蒙版非图标区照常进歌手页；只有正中央的圆形图标按钮可点。
+// canClick 非 nil 且返回 false 时图标不响应点击（例如歌手页吸顶缩成小头像、蒙版已淡出时）。
+func (a *App) singerAvatarMask(sg backend.FollowedSinger, iconSize float32, canClick func() bool) {
 	followed := a.isSingerFollowed(sg.Mid)
 	icon, label := "plus", "关注歌手"
 	if followed {
 		icon, label = "minus", "取消关注歌手"
 	}
-	btn := ui.ButtonBase().Style(
-		style.Width(size), style.Height(size),
-		style.Radius(size/2), style.Align(style.Center), style.Justify(style.Center),
-		style.Background(style.Palette.Surface), style.BorderWidth(1), style.BorderColor(style.Palette.Border),
-	).Style(hoverFade).Style(style.Hover(style.Background(style.Palette.SurfaceHover), style.Opacity(1)))
-	// 悬停淡入单独走 Opacity 过渡：和 playlistCard 的悬停播放钮同一条时间曲线。
-	btn.Style(style.Opacity(0), style.GroupHover(style.Opacity(1)),
+	mask := ui.Box().Style(
+		style.Position(style.Absolute), style.Left(0), style.Top(0),
+		style.Width(style.Fill), style.Height(style.Fill),
+		style.Radius(999), style.Background(style.RGBA(0, 0, 0, 0.55)),
+		style.Align(style.Center), style.Justify(style.Center),
+	)
+	// 悬停淡入沿用歌单卡悬停播放钮的 140ms 过渡：读 GroupHover 不重建视图。
+	// 按钮在蒙版内部、也在头像圆组内部，指针移到图标上时 GroupHover 不会断开。
+	mask.Style(style.Opacity(0), style.GroupHover(style.Opacity(1)),
 		ui.Animate(&ui.Transition{Opacity: true, Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}}))
-	btn.Label(label)
-	btn.Tooltip(label)
-	btn.Children(func() {
-		ui.Icon(Icons[icon]).Style(style.FontSize(fz(size/2)), style.TextColor(style.Palette.Text), style.AlignSelf(style.Center))
+	mask.Children(func() {
+		btn := ui.ButtonBase().Style(
+			style.Width(iconSize), style.Height(iconSize), style.Radius(iconSize/2),
+			style.Align(style.Center), style.Justify(style.Center),
+		).HitTest(func(x, y float32, r ui.Rect) bool {
+			if canClick != nil && !canClick() {
+				return false
+			}
+			return avatarCircleHitTest(x, y, r)
+		})
+		btn.Label(label)
+		btn.Tooltip(label)
+		btn.Children(func() {
+			ui.Icon(Icons[icon]).Style(style.FontSize(fz(iconSize)), style.TextColor(style.Hex("#ffffff")), style.AlignSelf(style.Center))
+		})
+		btn.OnClick(func() { a.requestToggleSingerFollow(sg) })
+		a.keepPress(btn)
 	})
-	btn.OnClick(func() { a.requestToggleSingerFollow(sg) })
-	return a.keepPress(btn)
 }

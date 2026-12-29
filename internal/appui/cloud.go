@@ -166,7 +166,7 @@ func (a *App) cloudView() {
 		if formal {
 			a.stickyMorphLayer(&st.list.sticky, sc, "音乐网盘", func() ui.Element {
 				return virtualPlaylistCover("cloud", stickyCoverSize)
-			}, "音乐网盘封面", func() { a.stickyDockLayer(&st.list.sticky, sc, &st.list.view) })
+			}, "音乐网盘封面", stickyAvatarOpts{}, func() { a.stickyDockLayer(&st.list.sticky, sc, &st.list.view) })
 		}
 		var head ui.Element
 		sv := ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24)).TrackScroll(sc)

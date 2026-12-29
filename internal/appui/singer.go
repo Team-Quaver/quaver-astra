@@ -77,7 +77,8 @@ type singerState struct {
 	expand   bool
 	scroll   *ui.ScrollState // 跨重建保留滚动位置（标签切换、展开收起、后台回填）
 	// sticky 是头像/标签→吸顶条的连续形变状态（见 stickybar.go）。
-	sticky  stickyMorph
+	sticky stickyMorph
+
 	hotList songListState
 	newList songListState
 }
@@ -131,9 +132,30 @@ func (a *App) singerView(mid, name string) {
 					if url := headURL(); url != "" {
 						a.coverImage(url)
 					}
+					if a.PL.LoggedIn() {
+						// 蒙版画在覆盖层头像上（跟着一起形变），p 增大缩成 36px 小头像时蒙版整体淡出，
+						// 吸顶条小头像上不显示图标也不响应图标点击。
+						maskSlot := ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(style.Fill), style.Height(style.Fill))
+						maskSlot.Style(ui.LiveOpacity(func() float32 {
+							k := 1 - a.stickyLive(&st.sticky)*4
+							if k < 0 {
+								return 0
+							}
+							if k > 1 {
+								return 1
+							}
+							return k
+						}))
+						maskSlot.Children(func() {
+							a.singerAvatarMask(backend.FollowedSinger{Mid: mid, Name: st.displayName(), Pic: headURL()}, singerPageMaskIconSize, func() bool {
+								// 吸顶缩成小头像后蒙版已淡出，图标同步不响应点击。
+								return st.sticky.p < 0.2
+							})
+						})
+					}
 				})
 				return box
-			}, "歌手头像")
+			}, "歌手头像", stickyAvatarOpts{interactive: a.PL.LoggedIn()})
 		}
 		sv := ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24)).TrackScroll(sc)
 		sv.Children(func() {
@@ -204,25 +226,9 @@ func (a *App) singerView(mid, name string) {
 // 里，这里留同尺寸占位；meta/简介/按钮随展开进度淡出。
 func (a *App) singerHead(st *singerState, mid string, m *stickyMorph) {
 	ui.Row().Style(style.Width(style.Fill), style.Gap(20), style.Align(style.Start)).Children(func() {
-		// 头像本身仍画在 stickyMorphLayer 覆盖层里，这里把占位盒与按钮行放进同一列：
-		// 列是 Group（让按钮能收到 GroupHover），HitTest 却只放行顶部 168 正圆，
-		// 方角、列空白与按钮行本身都不触发悬停。占位盒尺寸/坐标/NoShrink 不变。
-		// 覆盖层 PassThrough，指针落到这一侧列上才能命中圆内区域。
-		ui.Column().Style(style.Width(stickyCoverSize), style.NoShrink(true), style.Gap(4), style.Align(style.Center)).Group().HitTest(avatarCircleHitTest).Children(func() {
-			stickyCoverSlot()
-			btnRow := ui.Row().Style(style.Width(stickyCoverSize), style.Height(singerFollowRowHeight), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center))
-			btnRow.Style(a.stickyFade(m))
-			btnRow.Children(func() {
-				// 未登录不渲染死按钮（避免点了没反应），占位行保留高度不塌。
-				if a.PL.LoggedIn() {
-					pic := st.info.Avatar
-					if pic == "" {
-						pic = st.profile.Pic
-					}
-					a.singerFollowButton(backend.FollowedSinger{Mid: mid, Name: st.displayName(), Pic: pic}, singerFollowBtnSize)
-				}
-			})
-		})
+		// 头部几何回到加关注功能之前：滚动内容里只有原 168×168 占位盒，头像下方无任何按钮/预留行；
+		// 关注蒙版直接画在覆盖层头像盒里（见 singerView 的 cover 回调）。
+		stickyCoverSlot()
 		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(8)).Children(func() {
 			stickyTitleSlot()
 			metaCol := ui.Column().Style(style.Width(style.Fill), style.Gap(8)).Style(a.stickyFade(m))

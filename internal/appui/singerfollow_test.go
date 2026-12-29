@@ -96,10 +96,10 @@ func diffPixelsFrom(img image.Image, x0, y0, x1, y1 int, bg color.RGBA) int {
 	return n
 }
 
-// TestSingerPageFollowButtonHoverReveal 守住歌手页头像下方关注按钮的三条几何/显隐约定：
-// 头像原位不动（覆盖层按固定坐标画）、按钮在占位盒正下方预留固定行、默认透明且 GroupHover 后显现，
-// 悬停前后按钮矩形不跳动。
-func TestSingerPageFollowButtonHoverReveal(t *testing.T) {
+// TestSingerPageFollowMaskHoverReveal 守住歌手页关注蒙版的基本约定：
+// 头像原位不动、图标居中在圆头像内、蒙版默认透明且悬停圆时 GroupHover 淡入盖在覆盖层头像上，
+// 显隐前后图标位置不跳动。
+func TestSingerPageFollowMaskHoverReveal(t *testing.T) {
 	_, tester, _ := singerFollowViewFixture(t, map[string]bool{}, true, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"code":0,"msg":"ok","data":{"ok":true}}`))
@@ -109,35 +109,23 @@ func TestSingerPageFollowButtonHoverReveal(t *testing.T) {
 	if avatar.X != stickyCoverBaseX || avatar.Y != topBarH+stickyCoverBaseY || avatar.W != stickyCoverSize || avatar.H != stickyCoverSize {
 		t.Fatalf("覆盖层头像位置变了：%+v", avatar)
 	}
-	btn, ok := tester.Find("关注歌手")
-	if !ok {
-		t.Fatalf("已登录歌手页应有「关注歌手」按钮；当前文本：%v", tester.Texts())
-	}
-	if btn.W < 24 || btn.W != btn.H {
-		t.Errorf("关注按钮应是圆形小方盒，got %+.1f", btn)
-	}
-	if btn.Y < avatar.Y+avatar.H {
-		t.Errorf("关注按钮 y=%.1f 应在 168 头像底边 %.1f 下方", btn.Y, avatar.Y+avatar.H)
-	}
-	if cx := btn.X + btn.W/2; cx < avatar.X || cx > avatar.X+avatar.W {
-		t.Errorf("关注按钮中心 x=%.1f 未对齐在头像横向范围 [%.1f, %.1f] 内", cx, avatar.X, avatar.X+avatar.W)
+	btn := mustFind(t, tester, "关注歌手")
+	if absF32(btn.Center().X-avatar.Center().X) > 1 || absF32(btn.Center().Y-avatar.Center().Y) > 1 {
+		t.Fatalf("关注图标应居中在圆头像内：图标中心 %+v 头像中心 %+v", btn.Center(), avatar.Center())
 	}
 
-	img := tester.Image()
-	bg := at(img, int(btn.X)-20, int(btn.Center().Y))
-	before := diffPixelsFrom(img, int(btn.X)+2, int(btn.Y)+2, int(btn.X+btn.W)-2, int(btn.Y+btn.H)-2, bg)
-	if before > 3 {
-		t.Fatalf("未悬停时按钮区域已有 %d 个异色像素，默认应 Opacity(0) 不可见", before)
+	sp := ui.Point{X: avatar.Center().X, Y: avatar.Y + 24}
+	baseSum := rgbSum(at(tester.Image(), int(sp.X), int(sp.Y)))
+	tester.MoveTo(sp)
+	tester.Advance(200 * time.Millisecond)
+	tester.Frame()
+	afterBtn := mustFind(t, tester, "关注歌手")
+	if afterBtn != btn {
+		t.Fatalf("蒙版显隐后图标位置变化：%+v → %+v", btn, afterBtn)
 	}
-
-	after := hoverSingerBtn(t, tester, "关注歌手")
-	if absDiff(int(after.X*10), int(btn.X*10)) > 5 || absDiff(int(after.Y*10), int(btn.Y*10)) > 5 || after.W != btn.W || after.H != btn.H {
-		t.Fatalf("悬停前后按钮位置/尺寸发生抖动：%+v → %+v", btn, after)
-	}
-	img = tester.Image()
-	visible := diffPixelsFrom(img, int(btn.X)+2, int(btn.Y)+2, int(btn.X+btn.W)-2, int(btn.Y+btn.H)-2, bg)
-	if visible < 20 {
-		t.Fatalf("GroupHover 后按钮仍未显现（异色像素仅 %d 个）", visible)
+	nowSum := rgbSum(at(tester.Image(), int(sp.X), int(sp.Y)))
+	if drop := baseSum - nowSum; drop < 100 {
+		t.Fatalf("悬停圆内后蒙版未压暗头像（亮度差 %d）", drop)
 	}
 }
 

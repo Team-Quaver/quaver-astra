@@ -479,7 +479,13 @@ func (a *App) songViewControls(view *songViewFilter) {
 // 滚动目标由 Effect 订阅滚动偏移（以及 measureStickyHead 的尺寸变化）后
 // 写入普通字段并启动 paintTick 帧链；绘制期绑定只读 paintSig，整页重建
 // 次数为 0。
-func (a *App) stickyMorphLayer(m *stickyMorph, sc *ui.ScrollState, title string, cover func() ui.Element, coverLabel string, dock ...func()) ui.Element {
+// stickyAvatarOpts 让个别页面（目前只有歌手页）把覆盖层头像变成可悬停的圆组并画蒙版。
+// 零值保持原行为：头像 IgnoreInput 纯绘制，完全不影响其余五个吸顶页。
+type stickyAvatarOpts struct {
+	interactive bool
+}
+
+func (a *App) stickyMorphLayer(m *stickyMorph, sc *ui.ScrollState, title string, cover func() ui.Element, coverLabel string, avatarOpt stickyAvatarOpts, dock ...func()) ui.Element {
 	c := ui.Current()
 	t := ui.Untrack(func() *ui.Theme { return c.Theme() })
 	m.liveSignal()
@@ -508,7 +514,8 @@ func (a *App) stickyMorphLayer(m *stickyMorph, sc *ui.ScrollState, title string,
 	//     时带一个空的 OnPointer 吞掉按下/双击；右侧留出滚动条宽度不拦，
 	//     滚动条仍可拖；
 	//   - 条上滚轮转发给外层 ScrollState，鼠标停在条上也能继续滚页面；
-	//   - 封面/标题只负责画，始终 IgnoreInput，不挡任何区域；
+	//   - 封面/标题只负责画：除歌手页开启 avatarOpt.interactive（圆组 + 圆 HitTest +
+	//     滚轮转发给 sc）外，其余页面始终 IgnoreInput，不挡任何区域；
 	//   - 覆盖层其余部分没有可命中节点，指针照常落到列表/浮钮。
 	layer := ui.Box().Style(
 		style.Position(style.Absolute),
@@ -547,7 +554,22 @@ func (a *App) stickyMorphLayer(m *stickyMorph, sc *ui.ScrollState, title string,
 			style.Position(style.Absolute),
 			style.Left(stickyCoverBaseX), style.Top(stickyCoverBaseY),
 			style.Width(stickyCoverSize), style.Height(stickyCoverSize),
-		).Label(coverLabel).IgnoreInput(true)
+		).Label(coverLabel)
+		if !avatarOpt.interactive {
+			cov.IgnoreInput(true)
+		} else {
+			// 歌手页：蒙版与图标画在 cov 里，跟随 stickyCoverPose 一起形变，所以悬停组
+			// 也必须在这层才能看到蒙版。圆外 HitTest 穿透给下方滚动内容；自身不加 OnClick
+			// （歌手页头像本不可点，点非图标区 pressTarget 为 0），滚轮转发给外层 ScrollView。
+			cov.Group().HitTest(avatarCircleHitTest)
+			cov.OnScroll(func(ev ui.ScrollEvent) bool {
+				if sc == nil || ev.DY == 0 {
+					return false
+				}
+				sc.ScrollTo(0, sc.Y()+ev.DY)
+				return true
+			})
+		}
 		cov.Style(a.stickyCoverPose(m))
 		cov.Children(func() { cover() })
 

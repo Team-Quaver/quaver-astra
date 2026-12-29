@@ -1050,7 +1050,7 @@ func (a *App) likedView() {
 		}
 		a.stickyMorphLayer(&st.sticky, sc, "我喜欢", func() ui.Element {
 			return virtualPlaylistCover("heart", stickyCoverSize)
-		}, "我喜欢封面", dock)
+		}, "我喜欢封面", stickyAvatarOpts{}, dock)
 		var head ui.Element
 		sv := ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24)).TrackScroll(sc)
 		ui.Effect(func() {
@@ -1119,7 +1119,7 @@ func (a *App) dailyView() {
 		}
 		a.stickyMorphLayer(&st.sticky, sc, "每日 30 首", func() ui.Element {
 			return virtualPlaylistCover("daily", stickyCoverSize)
-		}, "每日 30 首封面", dock)
+		}, "每日 30 首封面", stickyAvatarOpts{}, dock)
 		var head ui.Element
 		sv := ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24)).TrackScroll(sc)
 		ui.Effect(func() {
@@ -1397,7 +1397,7 @@ func (a *App) playlistView(id int64) {
 					}
 				})
 				return box
-			}, "歌单封面", dock)
+			}, "歌单封面", stickyAvatarOpts{}, dock)
 		}
 		sv := ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24)).TrackScroll(sc)
 		ui.Effect(func() {

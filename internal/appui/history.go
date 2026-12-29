@@ -39,7 +39,7 @@ func (a *App) historyView() {
 		}
 		a.stickyMorphLayer(&st.sticky, sc, "播放历史", func() ui.Element {
 			return virtualPlaylistCover("history", stickyCoverSize)
-		}, "播放历史封面", dock)
+		}, "播放历史封面", stickyAvatarOpts{}, dock)
 		var head ui.Element
 		sv := ui.ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(20, 24, 24, 24)).TrackScroll(sc)
 		ui.Effect(func() {
