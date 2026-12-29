@@ -432,6 +432,7 @@ type App struct {
 	liked             songListState
 	history           songListState
 	favLists          favListsState
+	followSingers     followSingersState
 	daily             songListState
 	guess             guessState
 	playlistEditState playlistEditState
@@ -1332,6 +1333,9 @@ func (a *App) routeArea() {
 		case r.Match("/favlists"):
 			r.Title("收藏的歌单")
 			a.favListsView()
+		case r.Match("/singers"):
+			r.Title("关注的歌手")
+			a.followSingersView()
 		case r.Match("/toplist/{id}"):
 			r.Title("排行榜")
 			id, _ := strconv.ParseInt(r.Param("id"), 10, 64)
@@ -1377,6 +1381,7 @@ var navItems = []navItem{
 	{"/history", "history", "播放历史"},
 	{"/cloud", "cloud", "音乐网盘"},
 	{"/playlists", "list", "歌单"},
+	{"/singers", "user", "关注的歌手"},
 }
 
 // 顶栏几何。导航与右侧工具按钮共用接近的点击盒与图标尺寸，
