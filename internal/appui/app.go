@@ -86,6 +86,8 @@ type App struct {
 	qualTiers    songTierProbe
 	seekDragging atomic.Bool
 	seekFrac     float32
+	// barHover 记指针是否在播放条上（含子控件），驱动进度填充/播放头提亮。
+	barHover atomic.Bool
 	// barRepaint repaints the player bar without rebuilding the view, for
 	// the seek preview a drag shows while the pressed node must stay.
 	barRepaint          func()

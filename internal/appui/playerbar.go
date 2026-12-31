@@ -81,8 +81,18 @@ func (a *App) playerBar(t *ui.Theme) {
 
 	// 播放条贴满窗口底部：左右顶到窗口边缘，上边紧接内容区/菜单栏。
 	// 默认 Stretch 会把容器宽度完整交给条子，不额外留浮动卡片式外边距。
-	bar := ui.Row().Style(style.Height(barH), style.Padding(9, 16), style.Gap(18), style.Align(style.Center), style.Background(a.barBg(t)), style.Margin(0), style.Radius(0), style.Cursor(style.CursorResizeEW)).Focusable().FocusRing(false).Role(ui.RoleSlider).Label("播放进度")
+	// 平时不设光标（默认箭头，子按钮自己的光标优先）；只有按在播放条
+	// 本体上（statePressed，即 seek 拖拽）才切横向拖拽光标。用 mygo 原生
+	// Pressed 状态切换，指针被 bar 捕获移出窗口也仍然生效，且不重建视图。
+	bar := ui.Row().Style(style.Height(barH), style.Padding(9, 16), style.Gap(18), style.Align(style.Center), style.Background(a.barBg(t)), style.Margin(0), style.Radius(0), style.Pressed(style.Cursor(style.CursorResizeEW))).Focusable().FocusRing(false).Role(ui.RoleSlider).Label("播放进度")
 	a.barRepaint = bar.Repaint
+	// 悬停提亮只重绘不重建：invalidate 会把悬停/按下的子节点换掉。
+	// OnHover 沿祖先链冒泡语义派发，指针落在子控件上时 bar 仍在 hover 链里。
+	bar.OnHover(func(in bool) {
+		if a.barHover.Swap(in) != in {
+			bar.Repaint()
+		}
+	})
 
 	// 进度要缓动：位置采样只有 5Hz（player tick 200ms），直接用采样值画
 	// 会一格一格跳。拖拽时不做缓动，要跟手。
@@ -105,17 +115,25 @@ func (a *App) playerBar(t *ui.Theme) {
 		}
 		// 整条控制条的底色就是已播放部分：填充铺满高度，边界处加一条
 		// 细信号线，既能一眼看出进度，也不需要在控件下面再藏一条轨道。
+		// 指针停在 bar 上且未拖拽时提亮填充与播放头作为可拖提醒。
+		// 浅色纸面底色上单纯提高 glowNow 不透明度反而会变暗，所以悬停时
+		// 把填充色往白色混一档、同时让边界播放头更不透明，保证相对更亮。
+		fillCol, edgeCol := a.glowNow.Alpha(0.28), a.glowNow.Alpha(0.58)
+		if a.barHover.Load() && !a.seekDragging.Load() {
+			fillCol = a.glowNow.Mix(style.Hex("#ffffff"), 0.5).Alpha(0.25)
+			edgeCol = a.glowNow.Mix(style.Hex("#ffffff"), 0.35).Alpha(0.88)
+		}
 		if fill > 0.001 {
 			p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * fill, H: r.H},
-				a.glowNow.Alpha(0.28), 0)
+				fillCol, 0)
 			if fill < 0.999 {
 				p.Fill(ui.Rect{X: r.X + r.W*fill - 1, Y: r.Y, W: 2, H: r.H},
-					a.glowNow.Alpha(0.58), 0)
+					edgeCol, 0)
 			}
 		} else if a.PL.Duration() > 0 {
 			// At 0:00 the fill is empty, so keep the playhead visible at
 			// the very start as the "this whole bar is the progress bar" cue.
-			p.Fill(ui.Rect{X: r.X, Y: r.Y, W: 2, H: r.H}, a.glowNow.Alpha(0.58), 0)
+			p.Fill(ui.Rect{X: r.X, Y: r.Y, W: 2, H: r.H}, edgeCol, 0)
 		}
 		p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: 1}, a.glowNow.Alpha(0.35), 0)
 		if a.seekDragging.Load() {
@@ -637,12 +655,14 @@ func (a *App) barSeekInput(bar ui.Element, hits barHits) {
 			// 只重挂歌词子树的那一次（否则停手暂停时高亮会停在旧句）。
 			a.scheduleLyricDeferredFlush()
 			// 不在事件回调里立刻重建：那会把正在处理本次释放的树换掉。
-			// 下一帧再刷新即可。
+			// 下一帧再刷新即可；本拍先重绘把白色拖拽头撤掉。
+			bar.Repaint()
 			a.animationFrame()
 		case ui.PointerCancel:
 			a.hold.Store(false)
 			a.heldInvalidate.Store(false)
 			a.seekDragging.Store(false)
+			bar.Repaint()
 			a.scheduleLyricDeferredFlush()
 			a.animationFrame()
 		}

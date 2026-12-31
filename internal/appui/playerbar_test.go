@@ -347,3 +347,137 @@ func TestPlayerBarBackgroundFollowsPureThemes(t *testing.T) {
 		})
 	}
 }
+
+// TestPlayerBarCursorOnlyWhileSeekDragging 钉住走带控制的光标：
+// 用户反馈鼠标只要停在播放条上就变横向拖拽光标，且悬停在按钮上也被污染。
+// 病根是 bar 根节点写死了 style.Cursor(style.CursorResizeEW)，导致子控件
+// 不设光标时一路继承到它。修法是平时不设光标（默认箭头，子按钮自己的光标
+// 优先），只用 style.Pressed(style.Cursor(style.CursorResizeEW)) 在按住
+// bar 本体（seekDragging）期间切 ew-resize。这条测试守住：平时箭头、按钮
+// 光标不变、按住拖动（含捕获后移出 bar）为 ew-resize、松开恢复。
+func TestPlayerBarCursorOnlyWhileSeekDragging(t *testing.T) {
+	app, tester := npTestApp(t, color.RGBA{R: 96, G: 148, B: 210, A: 255})
+	tester.Advance(450 * time.Millisecond)
+	tester.Frame()
+
+	r := mustFind(t, tester, "播放进度")
+	// 顶边内侧 4px 不压任何子控件，必落在 bar 本体上。
+	blank := ui.Point{X: r.X + r.W*0.5, Y: r.Y + 4}
+	tester.MoveTo(ui.Point{X: r.X + 50, Y: r.Y - 80})
+	if got := tester.Cursor(); got != style.CursorDefault {
+		t.Fatalf("bar 外光标 = %v，期望默认箭头", got)
+	}
+
+	tester.MoveTo(blank)
+	if got := tester.Cursor(); got != style.CursorDefault {
+		t.Fatalf("仅悬停播放条时光标 = %v，期望默认箭头而非拖拽光标", got)
+	}
+
+	// 子按钮自己的光标不被 bar 污染。
+	btnR := mustFind(t, tester, "播放/暂停")
+	tester.MoveTo(btnR.Center())
+	btnCursor := tester.Cursor()
+	if btnCursor == style.CursorResizeEW {
+		t.Fatalf("悬停播放/暂停按钮不应显示横向拖拽光标")
+	}
+	tester.PressButton(btnR.Center(), 0, 1)
+	if app.seekDragging.Load() {
+		t.Fatal("按在子按钮上不应进入 seekDragging")
+	}
+	if got := tester.Cursor(); got != btnCursor {
+		t.Fatalf("按下子按钮时光标 = %v，期望保持按钮自身光标 %v", got, btnCursor)
+	}
+	tester.ReleaseButton(btnR.Center(), 0)
+
+	// 按住 bar 本体开始 seek：光标变 ew-resize，捕获期间移出 bar 也不掉。
+	tester.PressButton(blank, 0, 1)
+	if !app.seekDragging.Load() {
+		t.Fatal("按在播放条空白处应进入 seekDragging")
+	}
+	if got := tester.Cursor(); got != style.CursorResizeEW {
+		t.Fatalf("拖拽中光标 = %v，期望 ew-resize", got)
+	}
+	tester.MoveTo(ui.Point{X: r.X + r.W*0.8, Y: r.Y - 160})
+	if got := tester.Cursor(); got != style.CursorResizeEW {
+		t.Fatalf("拖拽捕获移出播放条后光标 = %v，期望仍为 ew-resize", got)
+	}
+
+	// 松开恢复箭头（不在拖拽态）。
+	tester.ReleaseButton(ui.Point{X: r.X + r.W*0.8, Y: r.Y - 160}, 0)
+	tester.Frame()
+	if app.seekDragging.Load() {
+		t.Fatal("松开后 seekDragging 未结束")
+	}
+	tester.MoveTo(blank)
+	if got := tester.Cursor(); got != style.CursorDefault {
+		t.Fatalf("松开并回到播放条后光标 = %v，期望恢复默认箭头", got)
+	}
+}
+
+// TestPlayerBarHoverBrightensProgressFill 钉住悬停进度提亮提醒：
+// 期望鼠标停在走带控制上时进度填充/播放头相对提亮，离开复位，且提亮
+// 不能靠 invalidate() 重建视图（否则会杀掉悬停/按下中的子节点）。
+// 这条测试断言：悬停 bar 与悬停其子按钮时填充亮度都高于非悬停，离开
+// bar 后亮度回落到原水平。
+func TestPlayerBarHoverBrightensProgressFill(t *testing.T) {
+	eng := &seekEngine{}
+	eng.set(60) // 60/269 ≈ 22.3%，前 120px 落在填充区内
+	app, tester := npTestAppEngine(t, color.RGBA{R: 96, G: 148, B: 210, A: 255}, testQRCXML, "", eng)
+	app.PL.SeekTo(60.0 / 269.0)
+	tester.Advance(450 * time.Millisecond)
+	tester.Frame()
+
+	r := mustFind(t, tester, "播放进度")
+	fillW := r.W * float32(app.PL.Position()/app.PL.Duration())
+	if fillW < 150 {
+		t.Fatalf("填充宽度过小（%.1f），无法稳定采样", fillW)
+	}
+	meanFill := func() float64 {
+		tester.Frame()
+		img := tester.Image()
+		var sum float64
+		var n float64
+		// 避开 1px 顶边线（r.Y..r.Y+1）与子控件主体（y ≥ r.Y+14）。
+		for y := int(r.Y + 3); y <= int(r.Y+6); y++ {
+			for x := int(r.X + 40); x <= int(r.X+120); x++ {
+				c := at(img, x, y)
+				sum += float64(int(c.R)+int(c.G)+int(c.B)) / 3
+				n++
+			}
+		}
+		return sum / n
+	}
+
+	outside := ui.Point{X: r.X + 60, Y: r.Y - 100}
+	tester.MoveTo(outside)
+	baseLum := meanFill()
+
+	// 落在 bar 顶边空白处。
+	tester.MoveTo(ui.Point{X: r.X + 60, Y: r.Y + 4})
+	if !app.barHover.Load() {
+		t.Fatal("指针在播放条上时 barHover 应为 true")
+	}
+	hoverLum := meanFill()
+	if hoverLum <= baseLum+3 {
+		t.Fatalf("悬停后进度填充未提亮：非悬停亮度 %.2f，悬停亮度 %.2f", baseLum, hoverLum)
+	}
+
+	// 指针移到子按钮（走带键）上时，bar 仍在 hover 链里，提亮应保持。
+	btnR := mustFind(t, tester, "播放/暂停")
+	tester.MoveTo(btnR.Center())
+	if !app.barHover.Load() {
+		t.Fatal("指针在走带子控件上时 bar 仍应处于悬停态")
+	}
+	if got := meanFill(); got <= baseLum+3 {
+		t.Fatalf("悬停走带按钮时进度填充未提亮：亮度 %.2f（基线 %.2f）", got, baseLum)
+	}
+
+	// 离开播放条后复位。
+	tester.MoveTo(outside)
+	if app.barHover.Load() {
+		t.Fatal("离开播放条后 barHover 应复位为 false")
+	}
+	if got := meanFill(); got > baseLum+1 {
+		t.Fatalf("离开播放条后填充亮度未复位：%.2f（基线 %.2f）", got, baseLum)
+	}
+}
